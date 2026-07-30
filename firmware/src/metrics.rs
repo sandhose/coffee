@@ -15,12 +15,17 @@
 //! # Exposed metrics
 //!
 //! ```text
-//! jura_brews_total{code="0x02",product="espresso"}   counter, per product
-//! jura_machine_total_counter                         counter, machine block 0
+//! jura_brews_total{code="0x02",product="espresso",machine=..,serial=..}  counter
+//! jura_machine_total_counter{machine=..,serial=..}     counter, machine block 0
+//! jura_care_total{kind="descaling",machine=..,serial=..}  counter, maintenance ops
 //! jura_ble_last_success_age_seconds                  gauge, data freshness
 //! jura_ble_rounds_total{result="ok"|"failed"}         counter, polling rounds
 //! jura_machine_info{article=..,machine=..,serial=..}  gauge, always 1
 //! ```
+//!
+//! The `machine`/`serial` labels identify the physical machine so that a
+//! machine swap (loaner during repair) starts new series instead of
+//! corrupting counter history.
 //!
 //! Everything that depends on having actually talked to the machine
 //! (`jura_brews_total`, `jura_machine_total_counter`,
@@ -77,6 +82,9 @@ pub struct Snapshot {
     /// Per-product lifetime counters as `(product code, count)`, block 0
     /// excluded. Ordered by product code, as the machine reports them.
     pub counters: Vec<(u8, u32), MAX_COUNTERS>,
+    /// Maintenance counters in [`jura::stats::MAINTENANCE_KINDS`] order;
+    /// `None` until the first successful maintenance read.
+    pub care: Option<[u16; 6]>,
     /// Machine identity, once an advertisement or About read provided it.
     pub machine: Option<MachineId>,
     /// When the counters were last refreshed; `None` until the first success.
@@ -93,6 +101,7 @@ impl Snapshot {
         Self {
             total: None,
             counters: Vec::new(),
+            care: None,
             machine: None,
             last_success: None,
             rounds_ok: 0,
@@ -154,6 +163,17 @@ where
     }
 }
 
+/// Stores freshly read maintenance counters.
+///
+/// Separate from [`publish`] so a round whose maintenance query fails still
+/// delivers its product counters (and vice versa keeps the last good care
+/// values).
+pub fn publish_care(values: [u16; 6]) {
+    critical_section::with(|cs| {
+        SNAPSHOT.borrow_ref_mut(cs).care = Some(values);
+    });
+}
+
 /// Counts one polling round as succeeded or failed.
 ///
 /// Call this exactly once per round, including for rounds that never got as
@@ -196,6 +216,22 @@ pub fn render(buf: &mut [u8]) -> usize {
 /// Formats `snapshot` into `out`. Write errors are the buffer running out of
 /// room, which [`BufWriter`] already latches, so they are ignored here.
 fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
+    // Machine identity goes on the counter series themselves, not only on
+    // jura_machine_info: a swapped machine (e.g. a loaner while the real
+    // one is repaired) reports unrelated lifetime counters, which must
+    // become a new series rather than a counter reset on the old one. Both
+    // 16-bit fields are included since neither alone is a guaranteed
+    // discriminator (their semantics are reverse-engineered folklore).
+    let mut identity: String<32> = String::new();
+    match snapshot.machine {
+        Some(m) => {
+            let _ = write!(identity, "machine=\"{}\",serial=\"{}\"", m.machine, m.serial);
+        }
+        None => {
+            let _ = identity.push_str("machine=\"unknown\",serial=\"unknown\"");
+        }
+    }
+
     // Anything derived from an actual read stays absent until there has been
     // one; a fabricated zero would be indistinguishable from a real reading.
     if let Some(last_success) = snapshot.last_success {
@@ -206,8 +242,9 @@ fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
         for &(code, count) in snapshot.counters.iter() {
             let _ = writeln!(
                 out,
-                "jura_brews_total{{code=\"0x{code:02x}\",product=\"{}\"}} {count}",
-                product_label(code).as_str()
+                "jura_brews_total{{code=\"0x{code:02x}\",product=\"{}\",{}}} {count}",
+                product_label(code).as_str(),
+                identity.as_str()
             );
         }
 
@@ -217,7 +254,11 @@ fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
                  (statistics block 0).\n\
                  # TYPE jura_machine_total_counter counter\n",
             );
-            let _ = writeln!(out, "jura_machine_total_counter {total}");
+            let _ = writeln!(
+                out,
+                "jura_machine_total_counter{{{}}} {total}",
+                identity.as_str()
+            );
         }
 
         let _ = out.write_str(
@@ -230,6 +271,20 @@ fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
             "jura_ble_last_success_age_seconds {}",
             last_success.elapsed().as_secs()
         );
+    }
+
+    if let Some(care) = snapshot.care {
+        let _ = out.write_str(
+            "# HELP jura_care_total Maintenance operations counter, as reported by the machine.\n\
+             # TYPE jura_care_total counter\n",
+        );
+        for (kind, count) in jura::stats::MAINTENANCE_KINDS.iter().zip(care) {
+            let _ = writeln!(
+                out,
+                "jura_care_total{{kind=\"{kind}\",{}}} {count}",
+                identity.as_str()
+            );
+        }
     }
 
     let _ = out.write_str(

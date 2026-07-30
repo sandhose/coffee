@@ -29,6 +29,29 @@ pub fn counters(decoded: &[u8]) -> impl Iterator<Item = (u8, u32)> + '_ {
         .filter(|&(_, v)| v != UNSET)
 }
 
+/// Maintenance-operation kinds in the mode-4 (`QUERY_MAINTENANCE_COUNTERS`)
+/// response, in wire order (from protocol-bt-cpp's `StatParseMode` handling).
+pub const MAINTENANCE_KINDS: [&str; 6] = [
+    "cleaning",
+    "filter_change",
+    "descaling",
+    "cappuccino_rinse",
+    "coffee_rinse",
+    "cappuccino_clean",
+];
+
+/// Iterate a decoded mode-4 maintenance blob as (kind, count).
+///
+/// Layout verified on the EF562M against the JURA app (2026-07-30): six
+/// 2-byte big-endian values, no leading total block (the app's "total" is
+/// the sum). Zeroes are real counts, not unset slots.
+pub fn maintenance_counters(decoded: &[u8]) -> impl Iterator<Item = (&'static str, u16)> + '_ {
+    MAINTENANCE_KINDS
+        .iter()
+        .zip(decoded.chunks_exact(2))
+        .map(|(&kind, c)| (kind, u16::from_be_bytes([c[0], c[1]])))
+}
+
 /// Drink names for the EF562 (Jura X6 family — what the co-working X300
 /// reports as), from the JURA app's machine XML.
 pub fn product_name_ef562(code: u8) -> Option<&'static str> {
@@ -76,6 +99,27 @@ mod tests {
                 (4, 10),
                 (6, 3),
                 (8, 9),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_real_maintenance_blob() {
+        // Captured from the co-working EF562M on 2026-07-30; the JURA app
+        // showed 71 cleanings, 25 filter changes, 29 descalings, 2704 coffee
+        // rinses at the time.
+        let blob = [
+            0x00, 0x47, 0x00, 0x19, 0x00, 0x1d, 0x00, 0x00, 0x0a, 0x90, 0x00, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(
+            maintenance_counters(&blob).collect::<Vec<_>>(),
+            vec![
+                ("cleaning", 71),
+                ("filter_change", 25),
+                ("descaling", 29),
+                ("cappuccino_rinse", 0),
+                ("coffee_rinse", 2704),
+                ("cappuccino_clean", 0),
             ]
         );
     }

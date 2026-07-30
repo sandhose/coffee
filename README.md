@@ -53,6 +53,14 @@ Useful queries:
 
 - Brews per day, per drink: `increase(jura_brews_total[1d])`
 - All-time counter (website "total coffees" number): `jura_brews_total`
+- Maintenance ops (cleanings, filter changes, descalings, rinses):
+  `jura_care_total{kind=...}` — e.g. days since last descaling:
+  `time() - max_over_time(timestamp(changes(jura_care_total{kind="descaling"}[1d]) > 0)[90d:1d])`
+  (or simply graph the counter and eyeball the steps)
+- Counter series carry `machine` and `serial` labels (the dongle's two
+  16-bit identity fields — semantics are RE folklore, neither alone is a
+  guaranteed discriminator) so a machine swap starts new series instead of
+  corrupting history
 - Freshness/alerting: `jura_ble_last_success_age_seconds > 600`
   (BLE rounds failing — machine off, dongle unplugged, or ESP wedged)
 - Scrape-side liveness: `up{job="jura"} == 0` (ESP off/WiFi down)
@@ -81,6 +89,10 @@ short-retention Prometheus, add a recording rule early, e.g.
 - Counter block 0 ("total") advanced by exactly the number of brews between
   two observations (5501 → 5503 across one Coffee + one 2-Coffee), so it
   does track brew events even though it doesn't equal the per-product sum.
+- **Maintenance (mode-4) response layout pinned** (was undocumented): six
+  2-byte big-endian values in order cleaning, filter change, descaling,
+  cappuccino rinse, coffee rinse, cappuccino clean; no total block (the
+  app's "total" is the sum); zeroes are real counts.
 - **Do not put the key in the stats query's last byte.** protocol-bt-cpp
   overrides both first and last byte with the key for long commands, but
   bytes 3-4 of the stats query are the product-selection mask — sending

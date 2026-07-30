@@ -152,3 +152,44 @@ std is the more confident choice for WiFi+BLE combos today.
 Either way, step 1 is identical and firmware-independent: port the codec +
 handshake (already proven in `jura.py`), decide the push format
 (HTTP POST of raw counters + timestamp), stand up the ingest endpoint.
+
+## Appendix: Tailscale-on-the-ESP32 feasibility (researched 2026-07-30)
+
+Question: could the C6 join the tailnet directly, à la tsnet?
+
+**tailscale-rs** (github.com/tailscale/tailscale-rs): official Tailscale
+project (Apr 2026, BSD-3), a Rust tsnet-preview. Gated behind
+`TS_RS_EXPERIMENT=this_is_unstable_software`. Full protocol suite: ts2021
+Noise control client, netmap, own sans-io WireGuard (`ts_tunnel`, RustCrypto
+based — no boringtun/ring), DERP client, smoltcp userspace netstack.
+State: **DERP-relay-only data plane** (disco/NAT traversal incomplete),
+no MagicDNS. no_std status: wire-format crates + netstack are deliberately
+no_std-first (`std` optional), but `flume` (in netstack_core) breaks true
+no_std today; `ts_control`/`ts_derp`/`ts_runtime` are tokio+reqwest-bound.
+Zero embedded mentions in repo/issues.
+
+Crypto on C6 @160 MHz (software only — the C6's AES/SHA/P-256 accelerators
+don't help ChaCha20/BLAKE2s/X25519): X25519 ~21 ms/op → ~40-60 ms handshake;
+ChaCha20-Poly1305 ~2 MB/s. Totally fine for metrics traffic.
+
+Prior art: **MicroLink** (CamM2325/microlink, C/ESP-IDF) is a real Tailscale
+client for ESP32 — ts2021 + WG + DERP + disco + STUN in **~100 KB SRAM** —
+plus an ESPHome wrapper (Csontikka/esphome-tailscale). Proves the concept
+fits this chip class. No Rust equivalent exists.
+no_std WireGuard crates: wireguard-sans-io (ideal shape, 5 weeks old,
+unaudited hand-rolled crypto), rustyguard (needs alloc), boringtun PR#448
+(unmerged, buggy). Or port tailscale-rs's own `ts_tunnel` (sans-io, official).
+
+Ladder of options:
+1. **Subnet router** (zero firmware work): any tailnet node in the space
+   advertises the coworking LAN; Prometheus scrapes the ESP over the tailnet
+   today. Tailscale's own documented IoT pattern.
+2. **Plain WireGuard to one tailnet peer** (companion pattern,
+   esp32-tailbridge style): bounded few-weeks project; vendor a sans-io WG
+   crate over embassy-net UDP. No control protocol on the device.
+3. **Real tailnet node in no_std Rust**: port tailscale-rs guts to embassy —
+   reuse the no_std crates (keys, control_serde, packet, tunnel-after-port,
+   netstack minus flume), rewrite control/DERP I/O on embassy-net +
+   esp-mbedtls. DERP-only upstream actually *simplifies* this (no NAT
+   traversal; one TLS connection to a relay). Months-scale, would be a
+   first anywhere. Upstream is a fast-moving experiment — expect churn.

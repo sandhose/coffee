@@ -594,6 +594,50 @@ async fn main(spawner: Spawner) -> ! {
                 );
 
                 // -----------------------------------------------------------
+                // 5e. Maintenance counters (mode-4 query; six 2-byte
+                // big-endian values, layout verified against the JURA app).
+                // -----------------------------------------------------------
+                let mut cmd = jura::stats::QUERY_MAINTENANCE_COUNTERS;
+                jura::encode_command(&mut cmd, key, false);
+                client.write_characteristic(&stats_cmd, &cmd).await?;
+                Timer::after(STATS_SETTLE).await;
+
+                for attempt in 0..STATS_POLL_ATTEMPTS {
+                    if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
+                        client
+                            .write_characteristic(&p_mode, &jura::heartbeat(key))
+                            .await?;
+                        last_heartbeat = Instant::now();
+                        info!("[ble] heartbeat sent");
+                    }
+
+                    let mut buf = [0u8; 32];
+                    let n = client.read_characteristic(&stats_cmd, &mut buf).await?;
+                    jura::decode_unchecked(&mut buf[..n], key);
+                    info!("[care] poll {} -> decoded {=[u8]:02x}", attempt, &buf[..n]);
+                    if n > 0 && buf[0] == 0x0E {
+                        break;
+                    }
+                    Timer::after(STATS_POLL_INTERVAL).await;
+                }
+
+                let mut care = [0u8; STATS_BUF_LEN];
+                let n = client
+                    .read_characteristic_long(&stats_data, &mut care)
+                    .await?;
+                jura::decode_unchecked(&mut care[..n], key);
+
+                let mut care_values = [0u16; 6];
+                for (slot, (kind, count)) in care_values
+                    .iter_mut()
+                    .zip(jura::stats::maintenance_counters(&care[..n]))
+                {
+                    info!("[care] {} = {=u16}", kind, count);
+                    *slot = count;
+                }
+                firmware::metrics::publish_care(care_values);
+
+                // -----------------------------------------------------------
                 // 6. Say goodbye.
                 // -----------------------------------------------------------
                 client
