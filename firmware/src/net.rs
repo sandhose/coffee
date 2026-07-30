@@ -1,0 +1,263 @@
+//! Wi-Fi station bring-up and `embassy-net` networking for the coffee-machine firmware.
+//!
+//! This module owns everything needed to get from a freshly-created
+//! [`esp_radio::wifi::WifiController`] / [`esp_radio::wifi::Interfaces`] pair to a running,
+//! DHCP-configured [`embassy_net::Stack`]:
+//!
+//! - [`WifiConfig`] holds the SSID/password, read from compile-time env vars.
+//! - [`start`] configures STA mode, builds the `embassy-net` stack over the Wi-Fi station
+//!   device, and spawns the two background tasks that keep it alive (Wi-Fi
+//!   connect/reconnect, and the `embassy-net` packet-processing runner).
+//! - [`wait_for_ip`] is a small helper to await link + DHCP completion and log the result.
+//!
+//! # Wiring this up in `src/bin/main.rs`
+//!
+//! Replace the current Wi-Fi stub:
+//!
+//! ```rust,ignore
+//! let (mut _wifi_controller, _interfaces) =
+//!     esp_radio::wifi::new(peripherals.WIFI, Default::default())
+//!         .expect("Failed to initialize Wi-Fi controller");
+//! ```
+//!
+//! with:
+//!
+//! ```rust,ignore
+//! let (wifi_controller, wifi_interfaces) =
+//!     esp_radio::wifi::new(peripherals.WIFI, Default::default())
+//!         .expect("Failed to initialize Wi-Fi controller");
+//!
+//! let stack = firmware::net::start(
+//!     &spawner,
+//!     wifi_controller,
+//!     wifi_interfaces,
+//!     firmware::net::WifiConfig::from_env(),
+//!     esp_hal::rng::Rng::new(),
+//! )
+//! .await;
+//! firmware::net::wait_for_ip(&stack).await;
+//! ```
+//!
+//! `WIFI_SSID` / `WIFI_PASSWORD` are baked in at compile time (there is no runtime
+//! provisioning yet), e.g.:
+//!
+//! ```sh
+//! WIFI_SSID=MyNetwork WIFI_PASSWORD=secret cargo build
+//! ```
+//!
+//! If unset, both default to `"changeme"` so the firmware still links; it will then simply
+//! fail to associate with any real access point, which is the intended placeholder behavior.
+//!
+//! # TODOs / known limitations
+//!
+//! - Only WPA2-Personal (or open, if `password` is empty) is supported. WPA2/3-Enterprise
+//!   (`AuthenticationMethod::Wpa2Enterprise`) would need `esp_radio::wifi::sta::eap` and is not
+//!   wired up here.
+//! - The DHCPv4 random seed is derived from [`esp_hal::rng::Rng`], which is a decent HWRNG on
+//!   the C6 but not a CSPRNG; fine for smoltcp's local-port/DHCP-transaction-id randomization,
+//!   not something to rely on for anything security-sensitive.
+//! - `embassy-net`'s own `"dns"` Cargo feature is *not* enabled (only `dhcpv4`, `tcp`, `udp`,
+//!   `medium-ethernet`), so [`embassy_net::Stack::dns_query`] is unavailable. Enable it (or
+//!   resolve the HTTP endpoint's hostname another way / hardcode its IP) before implementing
+//!   the counter-push HTTP client.
+//! - Power-save is left at whatever `esp_radio::wifi::new` defaults to
+//!   (`PowerSaveMode::None`). Since this firmware runs Wi-Fi + BLE concurrently (`coex`
+//!   feature), enabling `PowerSaveMode::Minimum` via `controller.set_power_saving(..)` before
+//!   connecting is worth revisiting if BLE needs more airtime.
+//! - Reconnect backoff below is a simple fixed-cap exponential backoff (1s -> 30s); it does not
+//!   distinguish between "AP not found", "wrong password", etc. (see [`esp_radio::wifi::WifiError`]
+//!   / [`esp_radio::wifi::DisconnectReason`]), so a persistently wrong password will retry
+//!   forever instead of giving up.
+
+use defmt::{info, warn};
+use embassy_executor::Spawner;
+use embassy_net::{Config as NetConfig, Runner, Stack, StackResources};
+use embassy_time::{Duration, Timer};
+use esp_hal::rng::Rng;
+use esp_radio::wifi::{self, AuthenticationMethod, Interfaces, WifiController};
+use static_cell::StaticCell;
+
+extern crate alloc;
+use alloc::string::String;
+
+/// Number of `embassy-net` socket slots to provision.
+///
+/// One slot is used internally for the DHCPv4 lease; the rest are free for application use
+/// (e.g. the HTTP client that will eventually push coffee-machine counters). Bump this if more
+/// concurrent sockets are needed.
+const SOCKET_COUNT: usize = 3;
+
+/// Wi-Fi station credentials.
+///
+/// Intentionally does not derive `Debug`/`defmt::Format` so that logging a value of this type
+/// can't accidentally leak the password.
+#[derive(Clone, Copy)]
+pub struct WifiConfig {
+    /// Network SSID.
+    pub ssid: &'static str,
+    /// Network password (WPA2-Personal). An empty string means an open network.
+    pub password: &'static str,
+}
+
+impl WifiConfig {
+    /// Builds a [`WifiConfig`] from the `WIFI_SSID` / `WIFI_PASSWORD` compile-time environment
+    /// variables, defaulting to `"changeme"` for either that isn't set.
+    ///
+    /// Provide real credentials at build time:
+    ///
+    /// ```sh
+    /// WIFI_SSID=MyNetwork WIFI_PASSWORD=secret cargo build
+    /// ```
+    pub fn from_env() -> Self {
+        Self {
+            ssid: option_env!("WIFI_SSID").unwrap_or("changeme"),
+            password: option_env!("WIFI_PASSWORD").unwrap_or("changeme"),
+        }
+    }
+}
+
+/// Builds the `esp-radio` station configuration for the given credentials.
+///
+/// Uses [`AuthenticationMethod::None`] (open network) when `password` is empty, and
+/// [`AuthenticationMethod::Wpa2Personal`] otherwise.
+fn station_config(config: &WifiConfig) -> wifi::Config {
+    let auth_method = if config.password.is_empty() {
+        AuthenticationMethod::None
+    } else {
+        AuthenticationMethod::Wpa2Personal
+    };
+
+    wifi::Config::Station(
+        wifi::sta::StationConfig::default()
+            .with_ssid(config.ssid)
+            .with_password(String::from(config.password))
+            .with_auth_method(auth_method),
+    )
+}
+
+/// Configures Wi-Fi station mode, brings up the `embassy-net` stack over it, and spawns the
+/// background tasks that keep both running.
+///
+/// Call this once, right after `esp_radio::wifi::new(..)`, then await [`wait_for_ip`] on the
+/// returned stack before using it. See the module-level docs for the exact wiring snippet.
+///
+/// # Panics
+///
+/// Panics if applying the Wi-Fi station configuration fails, or if either background task
+/// fails to spawn (both are considered unrecoverable init-time errors).
+pub async fn start(
+    spawner: &Spawner,
+    mut controller: WifiController<'static>,
+    interfaces: Interfaces<'static>,
+    config: WifiConfig,
+    rng: Rng,
+) -> Stack<'static> {
+    info!("net: configuring Wi-Fi station");
+
+    controller
+        .set_config(&station_config(&config))
+        .expect("Failed to apply Wi-Fi station configuration");
+
+    // Combine two 32-bit HWRNG reads into the 64-bit seed embassy-net wants for randomizing
+    // local ports and DHCP transaction IDs (see module-level TODO re: RNG quality).
+    let seed = ((rng.random() as u64) << 32) | rng.random() as u64;
+
+    static RESOURCES: StaticCell<StackResources<SOCKET_COUNT>> = StaticCell::new();
+    let resources = RESOURCES.init(StackResources::new());
+
+    let (stack, runner) = embassy_net::new(
+        interfaces.station,
+        NetConfig::dhcpv4(Default::default()),
+        resources,
+        seed,
+    );
+
+    spawner.spawn(
+        net_task(runner).expect("Failed to spawn embassy-net runner task"),
+    );
+    spawner.spawn(
+        connection_task(controller, config)
+            .expect("Failed to spawn Wi-Fi connection-manager task"),
+    );
+
+    info!("net: embassy-net stack and Wi-Fi tasks spawned");
+
+    stack
+}
+
+/// Waits until the `embassy-net` stack has both link and a valid IP configuration (i.e. DHCP
+/// has completed), then logs the acquired address.
+///
+/// This can block forever if the AP never grants a lease and the Wi-Fi connection never comes
+/// up; callers that need a timeout should race this against `embassy_time::Timer`.
+pub async fn wait_for_ip(stack: &Stack<'static>) {
+    info!("net: waiting for link + DHCP...");
+
+    stack.wait_config_up().await;
+
+    if let Some(config) = stack.config_v4() {
+        info!(
+            "net: got IP {} (gateway {:?})",
+            config.address, config.gateway
+        );
+    } else {
+        // Shouldn't happen right after `wait_config_up`, but IPv4 config could in principle
+        // race with a disconnect; don't assume it's still present.
+        warn!("net: wait_config_up completed but no IPv4 config is present");
+    }
+}
+
+/// Keeps the Wi-Fi station connected: configures the connection, connects, and reconnects with
+/// exponential backoff whenever it drops.
+#[embassy_executor::task]
+async fn connection_task(mut controller: WifiController<'static>, config: WifiConfig) {
+    const INITIAL_BACKOFF_SECS: u64 = 1;
+    const MAX_BACKOFF_SECS: u64 = 30;
+
+    let mut backoff_secs = INITIAL_BACKOFF_SECS;
+
+    loop {
+        info!("net: connecting to Wi-Fi SSID {}", config.ssid);
+
+        match controller.connect_async().await {
+            Ok(connected) => {
+                info!(
+                    "net: Wi-Fi connected (channel {=u8}, aid {=u16})",
+                    connected.channel, connected.aid
+                );
+                backoff_secs = INITIAL_BACKOFF_SECS;
+
+                // Block here until the link drops, then loop back around to reconnect.
+                match controller.wait_for_disconnect_async().await {
+                    Ok(info) => {
+                        warn!(
+                            "net: Wi-Fi disconnected (reason {:?}), reconnecting...",
+                            info.reason
+                        );
+                    }
+                    Err(e) => {
+                        warn!(
+                            "net: wait_for_disconnect_async errored: {:?}, reconnecting anyway",
+                            e
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                warn!(
+                    "net: Wi-Fi connect failed: {:?}, retrying in {} s",
+                    e, backoff_secs
+                );
+                Timer::after(Duration::from_secs(backoff_secs)).await;
+                backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
+            }
+        }
+    }
+}
+
+/// Drives the `embassy-net` stack's packet processing. Must run for as long as the stack is
+/// used.
+#[embassy_executor::task]
+async fn net_task(mut runner: Runner<'static, wifi::Interface<'static>>) {
+    runner.run().await
+}
