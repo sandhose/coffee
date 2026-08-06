@@ -1277,6 +1277,7 @@ dependencies = [
  "esp-rtos",
  "heapless 0.9.3",
  "jura-protocol",
+ "portable-atomic",
  "smoltcp",
  "static_cell",
  "trouble-host",

@@ -55,6 +55,17 @@
 //!   worker: it saves `(WORKERS - 1) * BODY_LEN` of `.bss`, and the lock is
 //!   only held for a render plus a write, which the acceptor's IO timeout
 //!   bounds.
+//!
+//! # Watchdog liveness
+//!
+//! [`Metrics::handle`] stamps [`crate::wdt::stamp_http`] once per request, so
+//! the watchdog feeder's notion of "the HTTP server is alive" is really "the
+//! HTTP server has answered a request recently" — indistinguishable from
+//! "nobody has scraped `/metrics` in a while". `wdt::HTTP_GRACE_SECS` is kept
+//! generous specifically so a quiet scrape target does not reboot the board
+//! on its own; there is no cheap alternative liveness signal to stamp from
+//! instead, since [`serve`] spends essentially all of its time inside
+//! `run_with_socket_queue`, with no periodic checkpoint of its own to hook.
 
 use core::fmt::{Debug, Display, Write as _};
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -230,6 +241,8 @@ impl Handler for Metrics {
     where
         T: Read + Write + TcpSplit,
     {
+        crate::wdt::stamp_http();
+
         // Decided up front, and nothing borrowed from `conn` is kept: the
         // response below needs `conn` mutably.
         let (method, known_path) = {

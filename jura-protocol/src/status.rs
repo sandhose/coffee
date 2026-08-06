@@ -129,6 +129,21 @@ pub fn alert_mask(decoded: &[u8]) -> u64 {
     alert_bits(decoded).fold(0u64, |mask, bit| mask | (1 << bit))
 }
 
+/// Whether any *blocking* alert is active in an [`alert_mask`], i.e. one the
+/// EF562 table types [`AlertKind::Block`]: the machine will not brew until a
+/// human deals with it. That is the subset worth escalating to (say) a status
+/// LED — `Info` is advisory and `State` is transient by definition, so
+/// neither should light anything up.
+///
+/// Bits the table does not name are *not* treated as blocking: an unknown bit
+/// is much more likely a family-specific transient state than a real block,
+/// and guessing the other way would leave the alert latched on forever.
+pub fn mask_has_blocking(mask: u64) -> bool {
+    (0..64u8).any(|bit| {
+        mask & (1 << bit) != 0 && matches!(alert_ef562(bit), Some((_, AlertKind::Block)))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +199,23 @@ mod tests {
         assert_eq!(alert_bits(&decoded).count(), 64);
         assert_eq!(alert_bits(&decoded).last(), Some(63));
         assert_eq!(alert_mask(&decoded), u64::MAX);
+    }
+
+    /// Only `Type=block` entries escalate: `Info`/`State` bits and bits the
+    /// table does not name must not (see [`mask_has_blocking`]).
+    #[test]
+    fn only_block_typed_alerts_count_as_blocking() {
+        // "insert tray" (bit 0) is Block.
+        assert!(mask_has_blocking(alert_mask(&[
+            0x2a, 0x88, 0x00, 0x00, 0x00, 0x04, 0x00, 0x08
+        ])));
+        assert!(!mask_has_blocking(0));
+        // bit 10 "no_beans" is Info, bit 12 "heating_up" is State.
+        assert!(!mask_has_blocking((1 << 10) | (1 << 12)));
+        // bit 52 is past the 48-bit table: unnamed, so not blocking.
+        assert!(!mask_has_blocking(1 << 52));
+        // ... but a Block bit alongside it still is.
+        assert!(mask_has_blocking((1 << 52) | (1 << 1)));
     }
 
     #[test]

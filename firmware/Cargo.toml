@@ -118,3 +118,9 @@ edge-nal-embassy = { version = "0.9.0", default-features = false, features = [
 critical-section = "1.2.0"
 heapless         = "0.9.3"
 static_cell      = "2.1.1"
+# Only for its `AtomicU32`: `esp_hal::ram(unstable(persistent))` requires
+# `esp_hal::Persistable`, which is implemented for `portable_atomic`'s atomics
+# but not `core::sync::atomic`'s (see `metrics::BOOT_COUNT`). esp-hal already
+# depends on this crate itself, so this just needs to resolve to a
+# semver-compatible version rather than pulling anything new into the tree.
+portable-atomic = { version = "1.11", default-features = false }

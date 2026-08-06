@@ -70,15 +70,41 @@
 //!   distinguish between "AP not found", "wrong password", etc. (see [`esp_radio::wifi::WifiError`]
 //!   / [`esp_radio::wifi::DisconnectReason`]), so a persistently wrong password will retry
 //!   forever instead of giving up.
+//!
+//! # Watchdog liveness
+//!
+//! [`connection_task`] stamps [`crate::wdt::stamp_net`] once per (re)connect
+//! attempt, but a healthy, idle connection can sit inside
+//! `wait_for_disconnect_async` for hours with no natural checkpoint to stamp
+//! from — so [`wait_for_disconnect_with_heartbeat`] races that wait against a
+//! periodic timer and re-stamps on every tick without actually giving up on
+//! the wait. Recreating the `wait_for_disconnect_async` future on every tick
+//! risks missing a disconnect event that lands exactly between two polls;
+//! accepted as negligible, in the same spirit as the 200 ms link-liveness
+//! poll in `main.rs`'s BLE session loop.
+//!
+//! # System status
+//!
+//! [`connection_task`] calls [`crate::status::set`] with
+//! [`crate::status::SystemStatus::WifiDown`] whenever the link is down
+//! (disconnected or a connect attempt failed). There is deliberately no
+//! matching "clear" call on reconnect: the BLE app loop in `main.rs`
+//! re-asserts its own status (`Scanning`, `Connecting`, `Connected`, ...) at
+//! its own next transition anyway, so overwriting `WifiDown` here would just
+//! race whichever side happens to run last.
 
 use defmt::{info, warn};
 use embassy_executor::Spawner;
+use embassy_futures::select::{Either, select};
 use embassy_net::{Config as NetConfig, DhcpConfig, Runner, Stack, StackResources};
 use embassy_time::{Duration, Timer};
 use esp_hal::rng::Rng;
-use esp_radio::wifi::{self, AuthenticationMethod, Interfaces, WifiController};
+use esp_radio::wifi::{self, AuthenticationMethod, DisconnectedStationInfo, Interfaces, WifiController, WifiError};
 use heapless::String as HeaplessString;
 use static_cell::StaticCell;
+
+use crate::status::{self, SystemStatus};
+use crate::wdt;
 
 extern crate alloc;
 use alloc::string::String;
@@ -254,6 +280,7 @@ async fn connection_task(mut controller: WifiController<'static>, config: WifiCo
     let mut backoff_secs = INITIAL_BACKOFF_SECS;
 
     loop {
+        wdt::stamp_net();
         info!("net: connecting to Wi-Fi SSID {}", config.ssid);
 
         match controller.connect_async().await {
@@ -264,8 +291,10 @@ async fn connection_task(mut controller: WifiController<'static>, config: WifiCo
                 );
                 backoff_secs = INITIAL_BACKOFF_SECS;
 
-                // Block here until the link drops, then loop back around to reconnect.
-                match controller.wait_for_disconnect_async().await {
+                // Block here until the link drops, then loop back around to reconnect. See the
+                // module docs for why this stamps the watchdog heartbeat periodically rather
+                // than just once.
+                match wait_for_disconnect_with_heartbeat(&controller).await {
                     Ok(info) => {
                         warn!(
                             "net: Wi-Fi disconnected (reason {:?}), reconnecting...",
@@ -279,15 +308,42 @@ async fn connection_task(mut controller: WifiController<'static>, config: WifiCo
                         );
                     }
                 }
+                status::set(SystemStatus::WifiDown);
             }
             Err(e) => {
                 warn!(
                     "net: Wi-Fi connect failed: {:?}, retrying in {} s",
                     e, backoff_secs
                 );
+                status::set(SystemStatus::WifiDown);
                 Timer::after(Duration::from_secs(backoff_secs)).await;
                 backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
             }
+        }
+    }
+}
+
+/// Cadence at which [`wait_for_disconnect_with_heartbeat`] re-stamps
+/// [`wdt::stamp_net`] while the link sits connected and idle. Comfortably
+/// inside `wdt::NET_GRACE_SECS`.
+const NET_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Waits for the Wi-Fi link to drop, like [`WifiController::wait_for_disconnect_async`], but
+/// stamps the net watchdog heartbeat every [`NET_HEARTBEAT_INTERVAL`] while waiting. See the
+/// module docs for why a healthy, idle connection otherwise never revisits a checkpoint.
+async fn wait_for_disconnect_with_heartbeat(
+    controller: &WifiController<'static>,
+) -> Result<DisconnectedStationInfo, WifiError> {
+    loop {
+        wdt::stamp_net();
+        match select(
+            controller.wait_for_disconnect_async(),
+            Timer::after(NET_HEARTBEAT_INTERVAL),
+        )
+        .await
+        {
+            Either::First(result) => return result,
+            Either::Second(()) => continue,
         }
     }
 }

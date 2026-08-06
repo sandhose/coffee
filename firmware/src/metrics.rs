@@ -26,7 +26,14 @@
 //! jura_ble_connected                                  gauge, 1 = session up
 //! jura_ble_disconnects_total                          counter, sessions ended
 //! jura_machine_info{article=..,machine=..,serial=..,address=..}  gauge, always 1
+//! jura_reset_info{reason=..}                          gauge, always 1
+//! jura_boot_count                                     counter, survives sw/watchdog resets
+//! jura_heap_bytes{state="used"|"total"}               gauge, allocator usage
 //! ```
+//!
+//! The last three are boot/allocator diagnostics rather than anything about
+//! the coffee machine, so unlike the machine-derived series above they are
+//! always present, from the very first scrape.
 //!
 //! Machine identity lives only on `jura_machine_info` (the info-metric
 //! pattern): slicing any series above by machine is a PromQL join, e.g.
@@ -51,8 +58,11 @@ use core::fmt::Write as _;
 use critical_section::Mutex;
 use defmt::warn;
 use embassy_time::Instant;
+use esp_hal::rtc_cntl::{SocResetReason, reset_reason};
+use esp_hal::system::Cpu;
 use heapless::{String, Vec};
 use jura_protocol as jura;
+use portable_atomic::{AtomicU32, Ordering};
 
 /// How many per-product counters a snapshot can hold. Product codes are `u8`
 /// and the observed EF562 blob has far fewer set slots than this.
@@ -426,6 +436,53 @@ pub fn snapshot() -> Snapshot {
     critical_section::with(|cs| SNAPSHOT.borrow_ref(cs).clone())
 }
 
+/// How many times this board has come up. Lives in RTC-fast memory with the
+/// `persistent` attribute, which — unlike the rest of RAM — is only zeroed on
+/// a genuine power-on reset, not on a software or watchdog reset (see
+/// `esp_hal::ram`'s docs). `Ordering::Relaxed` throughout: this is a plain
+/// counter with a single writer (whoever calls [`record_boot`], exactly once,
+/// very early in `main()`), not a synchronization point for anything else.
+///
+/// `esp_hal::Persistable` (required by `#[esp_hal::ram(unstable(persistent))]`)
+/// is implemented for `portable_atomic`'s atomics, not `core::sync::atomic`'s
+/// — hence the `portable_atomic` import instead of the usual `core` one.
+#[esp_hal::ram(unstable(rtc_fast, persistent))]
+static BOOT_COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// Increments and returns the persistent boot counter (see [`BOOT_COUNT`]).
+/// Call exactly once, early in `main()`.
+pub fn record_boot() -> u32 {
+    BOOT_COUNT.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// Label for `jura_reset_info{reason=..}`. `SocResetReason`'s variants are
+/// chip-specific (this match covers exactly the esp32c6 set); a label rather
+/// than `{:?}` because Prometheus label values want `snake_case`, not
+/// `PascalCase`.
+fn reset_reason_label(reason: SocResetReason) -> &'static str {
+    use SocResetReason::*;
+    match reason {
+        ChipPowerOn => "chip_power_on",
+        CoreSw => "core_sw",
+        CoreDeepSleep => "core_deep_sleep",
+        CoreSDIO => "core_sdio",
+        CoreMwdt0 => "core_mwdt0",
+        CoreMwdt1 => "core_mwdt1",
+        CoreRtcWdt => "core_rtc_wdt",
+        Cpu0Mwdt0 => "cpu0_mwdt0",
+        Cpu0Sw => "cpu0_sw",
+        Cpu0RtcWdt => "cpu0_rtc_wdt",
+        SysBrownOut => "sys_brown_out",
+        SysRtcWdt => "sys_rtc_wdt",
+        Cpu0Mwdt1 => "cpu0_mwdt1",
+        SysSuperWdt => "sys_super_wdt",
+        CoreEfuseCrc => "core_efuse_crc",
+        CoreUsbUart => "core_usb_uart",
+        CoreUsbJtag => "core_usb_jtag",
+        Cpu0JtagCpu => "cpu0_jtag_cpu",
+    }
+}
+
 /// Renders the current snapshot as Prometheus text format v0.0.4 into `buf`,
 /// returning how many bytes were written.
 ///
@@ -448,6 +505,33 @@ pub fn render(buf: &mut [u8]) -> usize {
 /// Formats `snapshot` into `out`. Write errors are the buffer running out of
 /// room, which [`BufWriter`] already latches, so they are ignored here.
 fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
+    // Boot/allocator diagnostics: unlike everything below, these do not
+    // depend on ever having talked to the coffee machine, so they render
+    // unconditionally from the very first scrape.
+    let reason_label = reset_reason(Cpu::ProCpu)
+        .map(reset_reason_label)
+        .unwrap_or("unknown");
+    let _ = out.write_str(
+        "# HELP jura_reset_info The reason the board most recently came up; always 1.\n\
+         # TYPE jura_reset_info gauge\n",
+    );
+    let _ = writeln!(out, "jura_reset_info{{reason=\"{reason_label}\"}} 1");
+
+    let _ = out.write_str(
+        "# HELP jura_boot_count Times this board has come up since it was last fully \
+         power-cycled (persists across software/watchdog resets).\n\
+         # TYPE jura_boot_count counter\n",
+    );
+    let _ = writeln!(out, "jura_boot_count {}", BOOT_COUNT.load(Ordering::Relaxed));
+
+    let heap = esp_alloc::HEAP.stats();
+    let _ = out.write_str(
+        "# HELP jura_heap_bytes Heap usage across all allocator regions.\n\
+         # TYPE jura_heap_bytes gauge\n",
+    );
+    let _ = writeln!(out, "jura_heap_bytes{{state=\"used\"}} {}", heap.current_usage);
+    let _ = writeln!(out, "jura_heap_bytes{{state=\"total\"}} {}", heap.size);
+
     // Machine identity is rendered only on jura_machine_info, not on every
     // series below (see the module doc's rationale) — that's the info-metric
     // pattern, and it keeps these series' label sets stable across a machine

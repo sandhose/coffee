@@ -16,6 +16,8 @@ use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
+use esp_hal::rmt::{Rmt, TxChannelConfig, TxChannelCreator};
+use esp_hal::system::software_reset;
 use esp_hal::timer::timg::TimerGroup;
 use esp_println as _;
 use esp_radio::ble::controller::BleConnector;
@@ -262,16 +264,35 @@ async fn main(spawner: Spawner) -> ! {
     let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
     let peripherals = esp_hal::init(config);
 
+    // Boot diagnostics: why did we come up, and how many times has that
+    // happened? Both are cheap boot-time facts exposed on `/metrics` (see
+    // `firmware::metrics`) rather than anything gated on Wi-Fi or BLE.
+    let boot_count = firmware::metrics::record_boot();
+    let reset_reason = esp_hal::rtc_cntl::reset_reason(esp_hal::system::Cpu::ProCpu);
+    info!(
+        "boot: #{=u32}, reset reason {}",
+        boot_count,
+        defmt::Debug2Format(&reset_reason)
+    );
+    firmware::status::set(firmware::status::SystemStatus::Booting);
+
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 65536);
     // COEX needs more RAM - so we've added some more
     esp_alloc::heap_allocator!(size: 64 * 1024);
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
+    // Armed before `esp_rtos::start`: a panic or a wedged task during Wi-Fi/BLE
+    // bring-up should reboot too, not just once the feeder task itself is
+    // running (see `firmware::wdt`).
+    let mut mwdt0 = timg0.wdt;
+    firmware::wdt::arm(&mut mwdt0);
     let sw_interrupt =
         esp_hal::interrupt::software::SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
     esp_rtos::start(timg0.timer0, sw_interrupt.software_interrupt0);
 
     info!("Embassy initialized!");
+
+    spawner.spawn(firmware::wdt::feeder(mwdt0).expect("Failed to spawn the watchdog feeder task"));
 
     let (wifi_controller, wifi_interfaces) =
         esp_radio::wifi::new(peripherals.WIFI, Default::default())
@@ -299,8 +320,27 @@ async fn main(spawner: Spawner) -> ! {
     // metrics endpoint does not depend on knowing the DHCP address.
     spawner.spawn(firmware::mdns::respond(net_stack).expect("Failed to spawn the mDNS responder"));
 
+    // -------------------------------------------------------------------
+    // Status LED (WS2812 on GPIO8): a hand-rolled RMT driver, since
+    // esp-hal-smartled does not support esp-hal 1.1 yet (see
+    // `firmware::led`'s module docs). `firmware::status` is what feeds it;
+    // BLE/net code below only ever calls `firmware::status::set`.
+    // -------------------------------------------------------------------
+    let rmt = Rmt::new(peripherals.RMT, firmware::led::RMT_FREQUENCY)
+        .expect("Failed to initialize RMT")
+        .into_async();
+    let led_channel = rmt
+        .channel0
+        .configure_tx(&TxChannelConfig::default().with_clk_divider(1))
+        .expect("Failed to configure the status LED's RMT TX channel")
+        .with_pin(peripherals.GPIO8);
+    spawner.spawn(firmware::led::led_task(led_channel).expect("Failed to spawn the LED task"));
+    spawner
+        .spawn(firmware::led::status_bridge().expect("Failed to spawn the status/LED bridge task"));
+
     // find more examples https://github.com/embassy-rs/trouble/tree/main/examples/esp32
-    let transport = BleConnector::new(peripherals.BT, Default::default()).unwrap();
+    let transport = BleConnector::new(peripherals.BT, Default::default())
+        .expect("Failed to initialize the BLE controller/transport");
     let ble_controller = ExternalController::<_, 1>::new(transport);
     let mut resources: HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX> =
         HostResources::new();
@@ -321,6 +361,7 @@ async fn main(spawner: Spawner) -> ! {
             // ---------------------------------------------------------------
             // 1. Scan.
             // ---------------------------------------------------------------
+            firmware::status::set(firmware::status::SystemStatus::Scanning);
             sink.clear();
             let mut scanner = Scanner::new(central);
             let scan_result = match scanner
@@ -352,6 +393,12 @@ async fn main(spawner: Spawner) -> ! {
                                 break;
                             }
                         }
+                        // A scan can legitimately run for the whole
+                        // `SCAN_TIMEOUT`; stamp the watchdog heartbeat here
+                        // too rather than relying solely on the main session
+                        // wake point below, which this loop hasn't reached
+                        // yet.
+                        firmware::wdt::stamp_ble();
                         Timer::after(Duration::from_millis(100)).await;
                     }
                     drop(session);
@@ -366,6 +413,7 @@ async fn main(spawner: Spawner) -> ! {
 
             let Some(peer) = scan_result else {
                 warn!("[scan] no BlueFrog dongle seen, retrying later");
+                firmware::status::set(firmware::status::SystemStatus::NoDongle);
                 firmware::metrics::record_round(false);
                 Timer::after(RETRY_INTERVAL).await;
                 continue;
@@ -374,6 +422,7 @@ async fn main(spawner: Spawner) -> ! {
             // ---------------------------------------------------------------
             // 2. Connect.
             // ---------------------------------------------------------------
+            firmware::status::set(firmware::status::SystemStatus::Connecting);
             let addr = peer.addr;
             let accept_list = [(peer.kind, &addr)];
             let connect_config = ConnectConfig {
@@ -443,6 +492,7 @@ async fn main(spawner: Spawner) -> ! {
             };
             info!("[gatt] negotiated att mtu = {=u16}", conn.att_mtu());
 
+            firmware::status::set(firmware::status::SystemStatus::Connected);
             firmware::metrics::set_connected(true);
 
             // Statistics refreshes this session completed. A session that dies
@@ -537,6 +587,13 @@ async fn main(spawner: Spawner) -> ! {
                 // they alternate rather than running back to back (see 5c).
                 let mut stats_lifetime_turn = true;
                 let mut last_alerts: Option<u64> = None;
+                // The two inputs to the session's LED status. They are
+                // combined by `status::session_status` (MachineAlert >
+                // Degraded > Connected) and republished after every status
+                // read and every refresh outcome, so neither call site can
+                // clobber the other's finding.
+                let mut blocking_alert = false;
+                let mut refresh_failed = false;
                 let session_start = Instant::now();
 
                 loop {
@@ -549,6 +606,7 @@ async fn main(spawner: Spawner) -> ! {
                         .min(next_stats)
                         .min(last_heartbeat + HEARTBEAT_INTERVAL);
                     Timer::at(wake).await;
+                    firmware::wdt::stamp_ble();
 
                     // -------------------------------------------------------
                     // 5a. Machine status: a plain encoded read, no handshake.
@@ -599,6 +657,17 @@ async fn main(spawner: Spawner) -> ! {
                             // but the previous session's values stay published.
                             if session_start.elapsed() >= STATUS_TRUST_AFTER {
                                 firmware::metrics::publish_alerts(mask);
+                                // Same trust gate as the metrics: the stale
+                                // opening snapshot must not flash the LED
+                                // orange (nor, worse, clear a real alert).
+                                // Only `block`-typed alerts escalate — `info`
+                                // and `state` bits are advisory or transient
+                                // (see `jura::status::mask_has_blocking`).
+                                blocking_alert = jura::status::mask_has_blocking(mask);
+                                firmware::status::set(firmware::status::session_status(
+                                    blocking_alert,
+                                    refresh_failed,
+                                ));
                             } else {
                                 debug!("[status] dongle snapshot still settling, not publishing");
                             }
@@ -758,6 +827,11 @@ async fn main(spawner: Spawner) -> ! {
                         );
                         firmware::metrics::record_rejected(firmware::metrics::Rejected::Timeout);
                         firmware::metrics::record_round(false);
+                        refresh_failed = true;
+                        firmware::status::set(firmware::status::session_status(
+                            blocking_alert,
+                            refresh_failed,
+                        ));
                         continue;
                     }
 
@@ -857,14 +931,28 @@ async fn main(spawner: Spawner) -> ! {
                         Timer::after(STATS_POLL_INTERVAL).await;
                     }
 
+                    // The refresh's verdict also drives the LED: a session
+                    // that stays up but stops producing usable counters is
+                    // `Degraded`, not `Connected` (and not, on its own,
+                    // enough to clear a `MachineAlert`).
                     if !published {
                         warn!("[{}] refresh discarded, previous values kept", tag);
                         firmware::metrics::record_round(false);
+                        refresh_failed = true;
+                        firmware::status::set(firmware::status::session_status(
+                            blocking_alert,
+                            refresh_failed,
+                        ));
                         continue;
                     }
 
                     refreshes.set(refreshes.get() + 1);
                     firmware::metrics::record_round(true);
+                    refresh_failed = false;
+                    firmware::status::set(firmware::status::session_status(
+                        blocking_alert,
+                        refresh_failed,
+                    ));
                 }
             };
 
@@ -896,6 +984,10 @@ async fn main(spawner: Spawner) -> ! {
                 firmware::metrics::record_round(false);
             }
             firmware::metrics::set_connected(false);
+            // Back to `Scanning` immediately rather than waiting out
+            // `RETRY_INTERVAL` showing a stale `Connected`; the top of the
+            // next iteration will set it again regardless.
+            firmware::status::set(firmware::status::SystemStatus::Scanning);
 
             // No goodbye write: a session only ends on error or link loss, so
             // the link is usually gone already and the write would only add a
@@ -917,7 +1009,15 @@ async fn main(spawner: Spawner) -> ! {
         Either::Second(()) => warn!("[app] application loop stopped"),
     }
 
-    loop {
-        Timer::after(Duration::from_secs(60)).await;
-    }
+    // Getting here means the BLE host runner or the application loop itself
+    // died outright — not a single session dropping, which the loop above
+    // already retries forever on its own. Nothing is left driving BLE (the
+    // GATT client, scanner and connection are all gone with it), so rather
+    // than parking forever with a wedged-but-still-HTTP-serving board (the
+    // old behavior), reboot: with the watchdog armed this turns a silent,
+    // permanent BLE outage into a bounded one.
+    firmware::status::set(firmware::status::SystemStatus::BleDown);
+    warn!("[ble] host stack died, rebooting in 5 s");
+    Timer::after(Duration::from_secs(5)).await;
+    software_reset();
 }
