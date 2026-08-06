@@ -2,7 +2,7 @@
 //!
 //! Pure `core` — no BLE stack, no alloc. The caller does the GATT I/O; this
 //! crate does the byte work: the obfuscation codec, command framing, and
-//! parsing of advertisements / About / statistics payloads.
+//! parsing of advertisements / About / statistics / machine-status payloads.
 //!
 //! Protocol reference: Jutta-Proto/protocol-bt-cpp and AlexxIT/Jura
 //! (see RESEARCH.md at the repository root).
@@ -11,6 +11,7 @@
 
 pub mod codec;
 pub mod stats;
+pub mod status;
 pub mod uuids;
 
 use codec::enc_dec;

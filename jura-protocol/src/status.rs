@@ -1,0 +1,197 @@
+//! Machine status: the alert bitfield of characteristic `5a401524`.
+//!
+//! Unlike statistics, this needs no command handshake — it is a plain encoded
+//! read: decode with the key ([`crate::decode_read`], which also verifies the
+//! key echo in byte 0), then bytes 1.. are a bitfield of active alerts,
+//! **MSB-first within each byte**: alert `i` lives in byte `(i >> 3) + 1` at
+//! bit `7 - (i & 7)`. Both reference implementations (Jutta-Proto's
+//! `parse_machine_status`, AlexxIT/Jura's `Device.read_alerts`) extract it
+//! exactly this way.
+//!
+//! Which alert a bit means is machine-specific, defined in the JURA app's
+//! `<ALERTS>` block per machine family; [`alert_ef562`] is the EF562 table
+//! (article 15154 — what the co-working X300 reports as).
+
+/// How the caller should treat an alert.
+///
+/// From the `Type` attribute of the machine XML's `<ALERT>` entries; the
+/// unqualified ones are transient machine states rather than alerts as such.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AlertKind {
+    /// `Type=block`: the machine refuses to brew until it is dealt with.
+    Block,
+    /// `Type=info`: advisory (consumables, due maintenance, accessories).
+    Info,
+    /// Untyped in the XML: transient state (heating up, rinsing, welcome, ...).
+    State,
+}
+
+impl AlertKind {
+    /// Stable lowercase name, suitable as a metric label value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Info => "info",
+            Self::State => "state",
+        }
+    }
+}
+
+/// Alert name and kind for the EF562 (Jura X6 family), from the JURA app's
+/// `documents/xml/EF562/1.0.xml` `<ALERTS>` block.
+///
+/// Names are snake_case so they can go straight into a label value.
+pub fn alert_ef562(bit: u8) -> Option<(&'static str, AlertKind)> {
+    use AlertKind::{Block, Info, State};
+    Some(match bit {
+        0 => ("insert_tray", Block),
+        1 => ("fill_water", Block),
+        2 => ("empty_grounds", Block),
+        3 => ("empty_tray", Block),
+        4 => ("insert_coffee_bin", Block),
+        5 => ("outlet_missing", Block),
+        6 => ("rear_cover_missing", Block),
+        7 => ("milk_alert", State),
+        8 => ("fill_system", Block),
+        9 => ("system_filling", State),
+        10 => ("no_beans", Info),
+        11 => ("welcome", State),
+        12 => ("heating_up", State),
+        13 => ("coffee_ready", State),
+        14 => ("no_milk_sensor", Info),
+        15 => ("error_milk_sensor", Info),
+        16 => ("no_signal_milk_sensor", Info),
+        17 => ("please_wait", Block),
+        18 => ("coffee_rinsing", State),
+        19 => ("ventilation_closed", State),
+        20 => ("close_powder_cover", Block),
+        21 => ("fill_powder", Block),
+        22 => ("system_emptying", State),
+        23 => ("not_enough_powder", Info),
+        24 => ("remove_water_tank", State),
+        25 => ("press_rinse", State),
+        26 => ("goodbye", State),
+        27 => ("periphery_alert", Info),
+        28 => ("powder_product", Info),
+        29 => ("program_mode", Block),
+        30 => ("error_status", Block),
+        31 => ("enjoy_product", State),
+        32 => ("filter_alert", Info),
+        33 => ("decalc_alert", Info),
+        34 => ("cleaning_alert", Info),
+        35 => ("cappu_rinse_alert", Info),
+        36 => ("energy_save", State),
+        37 => ("active_rf_filter", State),
+        38 => ("remote_screen", State),
+        39 => ("locked_keys", State),
+        40 => ("close_tap", Block),
+        41 => ("cappu_clean_alert", Info),
+        42 => ("info_cappu_clean", State),
+        43 => ("info_coffee_clean", State),
+        44 => ("info_decalc", State),
+        45 => ("info_filter_used_up", State),
+        46 => ("steam_ready", State),
+        47 => ("switchoff_delay_active", Block),
+        _ => return None,
+    })
+}
+
+/// Alert bytes considered: bits 0-63 live in decoded bytes 1..=8.
+///
+/// The EF562 defines 48 bits, and the observed payload is 8 bytes (bits
+/// 0-55); other machines are reported with longer status values, whose bits
+/// past 63 are dropped here so that a mask always fits a `u64`.
+const MAX_ALERT_BYTES: usize = 8;
+
+/// Iterate the indices of the alerts set in a *decoded* status payload.
+///
+/// Byte 0 is the key echo and is skipped; bytes 1.. carry the bitfield
+/// MSB-first (see the module docs). Bits beyond 63 are ignored
+/// ([`MAX_ALERT_BYTES`]).
+pub fn alert_bits(decoded: &[u8]) -> impl Iterator<Item = u8> + '_ {
+    decoded
+        .iter()
+        .skip(1)
+        .take(MAX_ALERT_BYTES)
+        .enumerate()
+        .flat_map(|(byte, &value)| {
+            // `byte` is 0..8 and `pos` 0..8, so the index fits a u8.
+            let base = byte as u8 * 8;
+            (0..8u8).filter_map(move |pos| (value & (0x80 >> pos) != 0).then_some(base + pos))
+        })
+}
+
+/// Bitmask of the alerts set in a *decoded* status payload: bit `i` is set iff
+/// alert `i` is active. Convenient to store and diff; see [`alert_bits`] for
+/// the extraction rules and the 64-bit cap.
+pub fn alert_mask(decoded: &[u8]) -> u64 {
+    alert_bits(decoded).fold(0u64, |mask, bit| mask | (1 << bit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Real capture from AlexxIT/Jura's `tests/test_misc.py` (decoded, key
+    /// 0x2a): "insert tray" + "insert coffee bin" on that machine, plus two
+    /// bits its XML does not name.
+    #[test]
+    fn parses_real_status_payload() {
+        let decoded = [0x2a, 0x88, 0x00, 0x00, 0x00, 0x04, 0x00, 0x08];
+        assert_eq!(alert_bits(&decoded).collect::<Vec<_>>(), vec![0, 4, 37, 52]);
+        assert_eq!(
+            alert_mask(&decoded),
+            (1 << 0) | (1 << 4) | (1 << 37) | (1u64 << 52)
+        );
+        assert_eq!(alert_ef562(0), Some(("insert_tray", AlertKind::Block)));
+        assert_eq!(
+            alert_ef562(4),
+            Some(("insert_coffee_bin", AlertKind::Block))
+        );
+    }
+
+    /// Same machine with the water tank empty (second vector from the same
+    /// AlexxIT test).
+    #[test]
+    fn parses_real_status_payload_fill_water() {
+        let decoded = [0x2a, 0x40, 0x00, 0x00, 0x00, 0x04, 0x00, 0x08];
+        assert_eq!(alert_bits(&decoded).collect::<Vec<_>>(), vec![1, 37, 52]);
+        assert_eq!(alert_ef562(1), Some(("fill_water", AlertKind::Block)));
+    }
+
+    #[test]
+    fn no_alerts_yields_nothing() {
+        assert_eq!(alert_bits(&[0x2a; 1]).count(), 0);
+        assert_eq!(alert_mask(&[0x2a, 0, 0, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(alert_mask(&[]), 0);
+    }
+
+    /// Byte 0 echoes the key, not alerts: the same non-zero byte counts only
+    /// once it is at index 1.
+    #[test]
+    fn key_echo_is_ignored() {
+        assert_eq!(alert_bits(&[0xFF]).count(), 0);
+        assert_eq!(alert_bits(&[0xFF, 0x80]).collect::<Vec<_>>(), vec![0]);
+    }
+
+    /// Longer payloads exist on other machines; everything past bit 63 is
+    /// dropped so the mask stays a u64.
+    #[test]
+    fn caps_at_bit_63() {
+        let mut decoded = [0xFFu8; 16];
+        decoded[0] = 0x2a;
+        assert_eq!(alert_bits(&decoded).count(), 64);
+        assert_eq!(alert_bits(&decoded).last(), Some(63));
+        assert_eq!(alert_mask(&decoded), u64::MAX);
+    }
+
+    #[test]
+    fn table_covers_exactly_48_bits() {
+        assert!((0..48).all(|bit| alert_ef562(bit).is_some()));
+        assert_eq!(alert_ef562(48), None);
+        assert_eq!(AlertKind::Block.as_str(), "block");
+        assert_eq!(AlertKind::Info.as_str(), "info");
+        assert_eq!(AlertKind::State.as_str(), "state");
+    }
+}

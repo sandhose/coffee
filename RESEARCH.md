@@ -77,6 +77,80 @@ inconsistent with the per-product sums — semantics of block 0 unverified.
   protocol is poll-only as far as public RE goes.
 - Unexplored: `5a401536`/`5a401537` (unknown), `5a401538` "P-Mode read".
 
+## Machine status / alerts (researched 2026-07-30, characteristic `5a401524`)
+
+The Machine Status characteristic is a plain encoded read (no command handshake
+needed, unlike stats): decode with the key, byte 0 echoes the key, bytes 1+ are
+an alert **bitfield, MSB-first within each byte** — alert bit `i` lives at
+byte `(i >> 3) + 1`, bit `7 - (i & 7)`. Both references (Jutta-Proto
+`parse_machine_status`, AlexxIT `Device.read_alerts`) use identical logic, and
+AlexxIT's test vectors confirm it (e.g. decoded byte1 `0x88` = bits 0+4 =
+"insert tray" + "insert coffee bin"). ⚠️ `jura.py: decode_status` iterates
+byte 1 **LSB-first** — its two labels are misassigned; fix before trusting.
+
+Bit → meaning is defined per machine in the JURA app XML (`<ALERTS>` in
+`documents/xml/EF562/1.0.xml`, from AlexxIT's `resources.zip`). Full EF562
+table (48 bits; `Type=block` = machine refuses to brew, `info` = advisory):
+
+| Bit | Name | Type | | Bit | Name | Type |
+|-----|------|------|-|-----|------|------|
+| 0 | insert tray | block | | 24 | remove water tank | — |
+| 1 | fill water | block | | 25 | press rinse | — |
+| 2 | empty grounds | block | | 26 | goodbye (shutdown) | — |
+| 3 | empty tray | block | | 27 | periphery alert | info |
+| 4 | insert coffee bin | block | | 28 | powder product | info |
+| 5 | outlet missing | block | | 29 | program-mode status | block |
+| 6 | rear cover missing | block | | 30 | error status | block |
+| 7 | milk alert (empty) | — | | 31 | enjoy product | — |
+| 8 | fill system | block | | 32 | filter alert (change) | info |
+| 9 | system filling | — | | 33 | decalc alert (descale) | info |
+| 10 | no beans | info | | 34 | cleaning alert | info |
+| 11 | welcome | — | | 35 | cappu rinse alert | info |
+| 12 | heating up | — | | 36 | energy save | — |
+| 13 | coffee ready | — | | 37 | active RF filter | — |
+| 14 | no milk (milk sensor) | info | | 38 | RemoteScreen | — |
+| 15 | error milk (sensor) | info | | 39 | LockedKeys | — |
+| 16 | no signal (sensor) | info | | 40 | close tab (hot-water tap) | block |
+| 17 | please wait | block | | 41 | cappu clean alert | info |
+| 18 | coffee rinsing | — | | 42 | Info: cappu clean | — |
+| 19 | ventilation closed | — | | 43 | Info: coffee clean | — |
+| 20 | close powder cover | block | | 44 | Info: decalc | — |
+| 21 | fill powder | block | | 45 | Info: filter used up | — |
+| 22 | system emptying | — | | 46 | steam ready | — |
+| 23 | not enough powder | info | | 47 | SwitchOff delay active | block |
+
+The interesting ones for us: **1 fill water, 10 no beans, 2 empty grounds,
+3 empty tray, 0/4 tray/bin missing, 33 descale, 34 clean, 32 filter** — plus
+12/13/18/46 give a coarse "machine is doing something" signal. AlexxIT polls
+this every 60 s alongside stats and exposes ~8 of these as HA binary sensors;
+"machine off / unreachable" is just a failed connect (state goes stale, not
+cleared — remember to handle that distinctly in metrics).
+
+**Verified live on our EF562M (2026-07-30**, probe: `~/Documents/probe_status.py`):
+pulling the cup tray sets bits 0+4 (`insert_tray` + `insert_coffee_bin` — the
+grounds bin rides in the tray), the water reservoir sets bit 1, all clear on
+reinsert. Bit 13 "coffee ready" = *showing the ready screen*, not just
+post-brew. Two caveats:
+
+- ⚠️ **The dongle serves a stale status snapshot for the first ~5-10 s of a
+  BLE connection** (observed: all-zeros at t+0 s with three alerts physically
+  active, truth appeared at t+7 s with no physical change). A one-shot
+  read-right-after-connect is worthless; hold the connection and poll — which
+  is why Jutta-Proto's heartbeat thread reads status every 1 s. Presumably the
+  machine pushes updates to the dongle only while a session is up.
+- The EF562M answers 20 bytes (the XML defines bits 0-47 only). Bit 149 is
+  always set; bit 150 turned on alongside real alerts and stayed latched after
+  they cleared. AlexxIT hardcodes bits 148-151 as to-be-ignored noise.
+  `status'` (5a401532) / `status''` (5a401535) read all-zero throughout,
+  including with alerts active; progress (5a401527) idles at byte15=0x01.
+
+Also in the XML but **not** readable via any publicly-RE'd path: a
+`<PROGRESS_STATE_INTAKE>` single-byte state enum (~70 states: Startup,
+Heating Up, Rinse process, Decalcify/Cleaning/Filter sequences step-by-step,
+Coffee Ready…). Likely lives behind the Product Progress characteristic
+`5a401527` — Jutta-Proto decodes but discards its payload, AlexxIT never reads
+it. Would need empirical poking; the alert bitfield covers most needs anyway.
+
 ## Architecture insight that de-risks everything
 
 The duty cycle can be tiny: **connect → about/key check → stats handshake →
