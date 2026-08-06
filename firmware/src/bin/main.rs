@@ -54,18 +54,30 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(6);
 /// roughly the scrape rate: "fill water" or "no beans" then shows up while
 /// somebody is still standing in front of the machine.
 const STATUS_INTERVAL: Duration = Duration::from_secs(3);
-/// How often the lifetime and maintenance counters are re-read inside a
-/// session. Each handshake costs ~5 s of GATT round trips and the counters
-/// only move when somebody brews, so this keeps the old polling cadence.
+/// How often a counter query is sent inside a session. Each handshake costs
+/// ~5 s of GATT round trips and the counters only move when somebody brews, so
+/// this keeps the old polling cadence. The lifetime and maintenance queries
+/// alternate, so either metric is refreshed every other interval.
 const STATS_INTERVAL: Duration = Duration::from_secs(60);
 /// How long after connecting before status reads are trusted enough to
 /// publish: the dongle serves a stale alert snapshot for the first seconds of
 /// a session (truth observed at t+7 s on the EF562M, see RESEARCH.md).
 const STATUS_TRUST_AFTER: Duration = Duration::from_secs(10);
 /// Settle time between writing the statistics query and the first read-back.
-const STATS_SETTLE: Duration = Duration::from_millis(1200);
+///
+/// The EF562M takes ~5 s to answer (RESEARCH.md); at the old 1.2 s every first
+/// read-back still showed the *previous* command's completion marker, which is
+/// how the maintenance response ended up being parsed as lifetime counters.
+const STATS_SETTLE: Duration = Duration::from_millis(4000);
 const STATS_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// Read-backs during which a 0x0E completion marker is still assumed to belong
+/// to the *previous* command (phase 1 of the readiness poll, see 5e).
+const STATS_ACK_ATTEMPTS: usize = 6;
+/// Read-backs spent waiting for this command's completion marker (phase 2).
 const STATS_POLL_ATTEMPTS: usize = 20;
+/// How often the data characteristic is re-read when the blob it returns does
+/// not have the shape the query asked for.
+const STATS_DATA_ATTEMPTS: usize = 3;
 
 /// Largest statistics blob we are prepared to read.
 const STATS_BUF_LEN: usize = 256;
@@ -521,6 +533,9 @@ async fn main(spawner: Spawner) -> ! {
                 // -----------------------------------------------------------
                 let mut next_status = Instant::now();
                 let mut next_stats = Instant::now();
+                // Which of the two counter queries the next refresh sends;
+                // they alternate rather than running back to back (see 5c).
+                let mut stats_lifetime_turn = true;
                 let mut last_alerts: Option<u64> = None;
                 let session_start = Instant::now();
 
@@ -612,40 +627,74 @@ async fn main(spawner: Spawner) -> ! {
                     next_stats = Instant::now() + STATS_INTERVAL;
 
                     // -------------------------------------------------------
-                    // 5c. Statistics refresh: write the lifetime query.
+                    // 5c. Statistics refresh: one query per cycle, alternating
+                    // lifetime and maintenance.
+                    //
+                    // They used to be sent back to back, 100 ms apart, which
+                    // they must not be: the command characteristic keeps
+                    // reporting the *previous* command's completion marker
+                    // (see 5e), so every read handed back the other query's
+                    // answer — the 14-byte maintenance blob parsed as lifetime
+                    // product counters, giving 1.6 M ristretti. Alternating
+                    // also halves the GATT traffic; each metric is served from
+                    // its last good snapshot in between.
                     // -------------------------------------------------------
-                    // Plaintext form of what we write, for the read-back
-                    // compare: only byte 0 carries the key. Do NOT put the key
-                    // in the last byte (as protocol-bt-cpp does): bytes 3-4
-                    // are the product mask and clobbering the trailing 0xFF
-                    // with the key makes the machine omit some counters
-                    // (verified on the EF562M: 0x30/0x3F read 0 with
-                    // `..FF 2A`, real values with `..FF FF`).
-                    let mut plain = jura::stats::QUERY_LIFETIME_ALL;
+                    let lifetime = stats_lifetime_turn;
+                    stats_lifetime_turn = !stats_lifetime_turn;
+                    let (tag, mut cmd) = if lifetime {
+                        ("stats", jura::stats::QUERY_LIFETIME_ALL)
+                    } else {
+                        ("care", jura::stats::QUERY_MAINTENANCE_COUNTERS)
+                    };
+                    // The query's mode selector (1 = lifetime per product,
+                    // 4 = maintenance counters).
+                    let mode = cmd[2];
+
+                    // Plaintext form of what we write, for the log: only byte
+                    // 0 carries the key. Do NOT put the key in the last byte
+                    // (as protocol-bt-cpp does): bytes 3-4 are the product
+                    // mask and clobbering the trailing 0xFF with the key makes
+                    // the machine omit some counters (verified on the EF562M:
+                    // 0x30/0x3F read 0 with `..FF 2A`, real values with
+                    // `..FF FF`).
+                    let mut plain = cmd;
                     plain[0] = key;
 
-                    let mut cmd = jura::stats::QUERY_LIFETIME_ALL;
                     jura::encode_command(&mut cmd, key, false);
                     info!(
-                        "[stats] query plain {=[u8]:02x} encoded {=[u8]:02x}",
+                        "[{}] query plain {=[u8]:02x} encoded {=[u8]:02x}",
+                        tag,
                         &plain[..],
                         &cmd[..]
                     );
                     client.write_characteristic(&stats_cmd, &cmd).await?;
 
-                    // 5d. Let the machine work on it.
+                    // 5d. Let the machine work on it (~5 s on the EF562M).
                     Timer::after(STATS_SETTLE).await;
 
                     // -------------------------------------------------------
-                    // 5e. Poll the command characteristic until it changes.
+                    // 5e. Two-phase readiness poll.
                     //
-                    // Public reverse-engineering disagrees on the exact
-                    // "ready" marker (byte 0 == 0x0E vs != 0x0E), so log every
-                    // attempt and treat "differs from what we wrote" as ready,
-                    // proceeding anyway once the attempts run out.
+                    // A decoded read-back starting with 0x0E is the "command
+                    // completed" marker (verified on the EF562M 2026-07-30;
+                    // protocol-bt-cpp's code is right, its README has it
+                    // backwards) — but nothing clears it when a new command is
+                    // written, so it still describes the *previous* one until
+                    // the dongle picks ours up. Taking the first 0x0E at face
+                    // value is what made every refresh read the previous
+                    // query's blob.
+                    //
+                    // So: for the first STATS_ACK_ATTEMPTS reads only a
+                    // *non*-0x0E read-back counts (the dongle has left the
+                    // completed state, i.e. it is working on our command);
+                    // after that a 0x0E is accepted. Missing the transition is
+                    // possible — the dongle may finish before the first read —
+                    // which is why the length check in 5f is what actually
+                    // guards the metrics.
                     // -------------------------------------------------------
+                    let mut acked = false;
                     let mut ready = false;
-                    for attempt in 0..STATS_POLL_ATTEMPTS {
+                    for attempt in 0..STATS_ACK_ATTEMPTS + STATS_POLL_ATTEMPTS {
                         if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
                             client
                                 .write_characteristic(&p_mode, &jura::heartbeat(key))
@@ -658,94 +707,72 @@ async fn main(spawner: Spawner) -> ! {
                         let n = client.read_characteristic(&stats_cmd, &mut buf).await?;
                         let raw_first = if n > 0 { buf[0] } else { 0 };
                         jura::decode_unchecked(&mut buf[..n], key);
-                        info!(
-                            "[stats] poll {} -> {} bytes, raw[0]=0x{=u8:02x}, decoded {=[u8]:02x}",
+                        debug!(
+                            "[{}] poll {} -> {} bytes, raw[0]=0x{=u8:02x}, decoded {=[u8]:02x}",
+                            tag,
                             attempt,
                             n,
                             raw_first,
                             &buf[..n]
                         );
 
-                        // Empirically verified on the EF562M (2026-07-30):
-                        // after ~5 s the decoded read-back starts with 0x0E,
-                        // which is the "command succeeded" marker
-                        // (protocol-bt-cpp's code is right, its README has it
-                        // backwards).
-                        if n > 0 && buf[0] == 0x0E {
-                            info!("[stats] ready marker 0x0E seen");
-                            ready = true;
-                            break;
-                        }
-                        // Fallback: any change from what we wrote (compare
-                        // only the overlapping prefix; a differing length
-                        // alone is not evidence of a state change).
-                        let m = n.min(plain.len());
-                        if m > 0 && buf[..m] != plain[..m] {
-                            info!("[stats] read-back differs from the query: assuming ready");
-                            ready = true;
-                            break;
+                        let complete = n > 0 && buf[0] == 0x0E;
+                        if !complete {
+                            if !acked {
+                                info!("[{}] command taken up after {} poll(s)", tag, attempt + 1);
+                            }
+                            acked = true;
+                        } else {
+                            // If byte 2 of a completion response echoed the
+                            // query's mode selector it would make an exact,
+                            // race-free ready condition; no public source says
+                            // it does, so it is only logged here until a
+                            // capture settles it (see RESEARCH.md).
+                            if n > 2 {
+                                debug!(
+                                    "[{}] completion byte2=0x{=u8:02x}, query mode 0x{=u8:02x}",
+                                    tag, buf[2], mode
+                                );
+                            }
+                            if acked || attempt >= STATS_ACK_ATTEMPTS {
+                                info!(
+                                    "[{}] completion marker 0x0E after {} poll(s) (ack seen: {})",
+                                    tag,
+                                    attempt + 1,
+                                    acked
+                                );
+                                ready = true;
+                                break;
+                            }
                         }
                         Timer::after(STATS_POLL_INTERVAL).await;
                     }
                     if !ready {
-                        warn!("[stats] never saw a change, reading the data anyway");
+                        // Reading the data anyway is exactly how stale blobs
+                        // used to reach Prometheus; the previous values are
+                        // the honest answer.
+                        warn!(
+                            "[{}] no completion marker within the poll budget, keeping the \
+                             previous values",
+                            tag
+                        );
+                        firmware::metrics::record_rejected(firmware::metrics::Rejected::Timeout);
+                        firmware::metrics::record_round(false);
+                        continue;
                     }
 
                     // -------------------------------------------------------
-                    // 5f. Read and decode the statistics blob.
+                    // 5f. Read the answer, and publish it only once its shape
+                    // matches the query that was sent.
+                    //
+                    // The two responses are 192 and 14 bytes, so the length
+                    // alone discriminates them: a mismatch means the dongle is
+                    // still serving the previous command's answer, so give it
+                    // another poll interval and re-read a couple of times
+                    // before giving the refresh up.
                     // -------------------------------------------------------
-                    if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
-                        client
-                            .write_characteristic(&p_mode, &jura::heartbeat(key))
-                            .await?;
-                        last_heartbeat = Instant::now();
-                        info!("[ble] heartbeat sent");
-                    }
-
-                    let mut data = [0u8; STATS_BUF_LEN];
-                    // `read_characteristic_long` falls back to blob reads when
-                    // the negotiated MTU cannot carry the whole value in one
-                    // go.
-                    let n = client
-                        .read_characteristic_long(&stats_data, &mut data)
-                        .await?;
-                    info!("[stats] data {} bytes raw: {=[u8]:02x}", n, &data[..n]);
-                    jura::decode_unchecked(&mut data[..n], key);
-                    info!("[stats] data decoded: {=[u8]:02x}", &data[..n]);
-
-                    for (code, count) in jura::stats::counters(&data[..n]) {
-                        if code == 0 {
-                            info!("[stats] block 0 (total) = {=u32}", count);
-                        } else {
-                            info!(
-                                "[stats] 0x{=u8:02x} {} = {=u32}",
-                                code,
-                                jura::stats::product_name_ef562(code).unwrap_or("?"),
-                                count
-                            );
-                        }
-                    }
-
-                    // Hand the counters to the /metrics endpoint.
-                    firmware::metrics::publish(
-                        jura::stats::counters(&data[..n]),
-                        about_info.or(peer.info).map(|info| {
-                            firmware::metrics::MachineId::new(info, peer.addr.into_inner())
-                        }),
-                        Instant::now(),
-                    );
-
-                    // -------------------------------------------------------
-                    // 5g. Maintenance counters (mode-4 query; six 2-byte
-                    // big-endian values, layout verified against the JURA
-                    // app).
-                    // -------------------------------------------------------
-                    let mut cmd = jura::stats::QUERY_MAINTENANCE_COUNTERS;
-                    jura::encode_command(&mut cmd, key, false);
-                    client.write_characteristic(&stats_cmd, &cmd).await?;
-                    Timer::after(STATS_SETTLE).await;
-
-                    for attempt in 0..STATS_POLL_ATTEMPTS {
+                    let mut published = false;
+                    for attempt in 0..STATS_DATA_ATTEMPTS {
                         if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
                             client
                                 .write_characteristic(&p_mode, &jura::heartbeat(key))
@@ -754,31 +781,87 @@ async fn main(spawner: Spawner) -> ! {
                             info!("[ble] heartbeat sent");
                         }
 
-                        let mut buf = [0u8; 32];
-                        let n = client.read_characteristic(&stats_cmd, &mut buf).await?;
-                        jura::decode_unchecked(&mut buf[..n], key);
-                        info!("[care] poll {} -> decoded {=[u8]:02x}", attempt, &buf[..n]);
-                        if n > 0 && buf[0] == 0x0E {
-                            break;
+                        let mut data = [0u8; STATS_BUF_LEN];
+                        // `read_characteristic_long` falls back to blob reads
+                        // when the negotiated MTU cannot carry the whole value
+                        // in one go.
+                        let n = client
+                            .read_characteristic_long(&stats_data, &mut data)
+                            .await?;
+                        debug!("[{}] data {} bytes raw: {=[u8]:02x}", tag, n, &data[..n]);
+                        jura::decode_unchecked(&mut data[..n], key);
+                        info!(
+                            "[{}] data {} bytes decoded: {=[u8]:02x}",
+                            tag,
+                            n,
+                            &data[..n]
+                        );
+
+                        if lifetime {
+                            match jura::stats::validate_lifetime(&data[..n]) {
+                                Ok(()) => {
+                                    for (code, count) in jura::stats::counters(&data[..n]) {
+                                        if code == 0 {
+                                            info!("[stats] block 0 (total) = {=u32}", count);
+                                        } else {
+                                            info!(
+                                                "[stats] 0x{=u8:02x} {} = {=u32}",
+                                                code,
+                                                jura::stats::product_name_ef562(code)
+                                                    .unwrap_or("?"),
+                                                count
+                                            );
+                                        }
+                                    }
+
+                                    // Hand the counters to /metrics; the
+                                    // sanity window there can still turn them
+                                    // down, in which case re-reading the same
+                                    // blob would not help.
+                                    published = firmware::metrics::publish(
+                                        jura::stats::counters(&data[..n]),
+                                        about_info.or(peer.info).map(|info| {
+                                            firmware::metrics::MachineId::new(
+                                                info,
+                                                peer.addr.into_inner(),
+                                            )
+                                        }),
+                                        Instant::now(),
+                                    );
+                                    break;
+                                }
+                                Err(e) => warn!(
+                                    "[stats] read {} is not a lifetime response: {:?}",
+                                    attempt, e
+                                ),
+                            }
+                        } else {
+                            match jura::stats::maintenance_values(&data[..n]) {
+                                Ok(values) => {
+                                    for (kind, count) in jura::stats::maintenance_counters(&values)
+                                    {
+                                        info!("[care] {} = {=u16}", kind, count);
+                                    }
+                                    firmware::metrics::publish_care(values);
+                                    published = true;
+                                    break;
+                                }
+                                Err(e) => warn!(
+                                    "[care] read {} is not a maintenance response: {:?}",
+                                    attempt, e
+                                ),
+                            }
                         }
+
+                        firmware::metrics::record_rejected(firmware::metrics::Rejected::Length);
                         Timer::after(STATS_POLL_INTERVAL).await;
                     }
 
-                    let mut care = [0u8; STATS_BUF_LEN];
-                    let n = client
-                        .read_characteristic_long(&stats_data, &mut care)
-                        .await?;
-                    jura::decode_unchecked(&mut care[..n], key);
-
-                    let mut care_values = [0u16; 6];
-                    for (slot, (kind, count)) in care_values
-                        .iter_mut()
-                        .zip(jura::stats::maintenance_counters(&care[..n]))
-                    {
-                        info!("[care] {} = {=u16}", kind, count);
-                        *slot = count;
+                    if !published {
+                        warn!("[{}] refresh discarded, previous values kept", tag);
+                        firmware::metrics::record_round(false);
+                        continue;
                     }
-                    firmware::metrics::publish_care(care_values);
 
                     refreshes.set(refreshes.get() + 1);
                     firmware::metrics::record_round(true);

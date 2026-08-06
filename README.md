@@ -104,6 +104,11 @@ Useful queries:
   dongle is gone; `increase(jura_ble_disconnects_total[1h])` shows how often
   the session drops, and `jura_ble_rounds_total{result="failed"}` counts
   connection attempts that never got as far as reading counters
+- Data quality: `jura_stats_rejected_total{reason="length"|"timeout"|"sanity"}`
+  counts statistics reads thrown away before publishing. A rising `length`
+  series means the dongle is answering with the *previous* query's blob (see
+  RESEARCH.md, "Stats handshake"); `sanity` means the counters moved in a way a
+  coffee machine cannot
 - Scrape-side liveness: `up{job="jura"} == 0` (ESP off/WiFi down)
 
 Counter semantics do the right thing across machine resets and missed

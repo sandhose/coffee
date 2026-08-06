@@ -22,6 +22,7 @@
 //! jura_state{state="coffee_ready"}                    gauge, 1 = state active
 //! jura_ble_last_success_age_seconds                  gauge, data freshness
 //! jura_ble_rounds_total{result="ok"|"failed"}         counter, stats refreshes
+//! jura_stats_rejected_total{reason="length"}          counter, discarded reads
 //! jura_ble_connected                                  gauge, 1 = session up
 //! jura_ble_disconnects_total                          counter, sessions ended
 //! jura_machine_info{article=..,machine=..,serial=..,address=..}  gauge, always 1
@@ -62,6 +63,48 @@ const MAX_LABEL: usize = 40;
 
 /// Label value used for product codes this firmware has no name for.
 const UNKNOWN_PRODUCT: &str = "unknown";
+
+/// Largest plausible increase of a single product counter between two
+/// refreshes. A minute of brewing cannot move a counter by hundreds, so a
+/// bigger jump is a misparsed blob rather than a busy morning.
+const MAX_COUNTER_JUMP: u32 = 500;
+
+/// How many snapshots in a row [`publish`] may reject before it gives up and
+/// takes the next one regardless. Without this, a genuine discontinuity — the
+/// machine swapped for a loaner, or its counters reset — would wedge the
+/// metrics on the old machine's values forever.
+const MAX_CONSECUTIVE_REJECTS: u32 = 3;
+
+/// Why a statistics read was thrown away instead of published.
+///
+/// Exposed as `jura_stats_rejected_total{reason=..}`: the dongle answers a new
+/// query with the previous one's response often enough that the discard rate
+/// is worth watching.
+/// The discriminants index [`Snapshot::rejected`], so they are spelled out.
+#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
+pub enum Rejected {
+    /// The decoded blob's length does not match the query that was sent —
+    /// typically the other query's response arriving one command late.
+    Length = 0,
+    /// The command characteristic never reported completion in time.
+    Timeout = 1,
+    /// The counters parsed, but moved in a way a coffee machine cannot.
+    Sanity = 2,
+}
+
+impl Rejected {
+    /// Every reason, in [`Snapshot::rejected`] order.
+    const ALL: [Self; 3] = [Self::Length, Self::Timeout, Self::Sanity];
+
+    /// Prometheus label value.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Length => "length",
+            Self::Timeout => "timeout",
+            Self::Sanity => "sanity",
+        }
+    }
+}
 
 /// Machine identity, as reported by the advertisement's manufacturer data or
 /// the About characteristic, plus the dongle's BLE address.
@@ -124,6 +167,12 @@ pub struct Snapshot {
     pub connected: bool,
     /// BLE sessions that ended since boot (link drop, GATT error, ...).
     pub disconnects: u32,
+    /// Statistics reads discarded, indexed as
+    /// `[Length, Timeout, Sanity]` (see [`Rejected`]).
+    pub rejected: [u32; 3],
+    /// Consecutive [`publish`] calls turned away by the sanity window; reset
+    /// on any accepted snapshot. See [`MAX_CONSECUTIVE_REJECTS`].
+    sanity_rejects: u32,
 }
 
 impl Snapshot {
@@ -140,6 +189,8 @@ impl Snapshot {
             rounds_failed: 0,
             connected: false,
             disconnects: 0,
+            rejected: [0; 3],
+            sanity_rejects: 0,
         }
     }
 }
@@ -152,49 +203,157 @@ impl Default for Snapshot {
 
 static SNAPSHOT: Mutex<RefCell<Snapshot>> = Mutex::new(RefCell::new(Snapshot::new()));
 
+/// A counter movement no coffee machine can produce, i.e. evidence that the
+/// blob behind a candidate snapshot was not what it claimed to be.
+struct Anomaly {
+    /// What is wrong, as a log fragment ("went backwards", ...).
+    what: &'static str,
+    /// Product code it was seen on (0 = the machine's total block).
+    code: u8,
+    prev: u32,
+    now: u32,
+}
+
+/// Checks a candidate snapshot against what is already published.
+///
+/// Defence in depth behind the length validation in
+/// [`jura_protocol::stats`]: a blob of the right *shape* that still decodes to
+/// the wrong thing (a future firmware revision reordering blocks, a partial
+/// read that happens to land on a block boundary) shows up here, because
+/// lifetime counters only ever climb, and slowly.
+fn anomaly(snapshot: &Snapshot, total: Option<u32>, fresh: &[(u8, u32)]) -> Option<Anomaly> {
+    // Nothing to compare against yet: the first reading is the baseline.
+    snapshot.last_success?;
+
+    let moved = |code: u8, prev: u32, now: u32| {
+        if now < prev {
+            Some(Anomaly {
+                what: "went backwards",
+                code,
+                prev,
+                now,
+            })
+        } else if now - prev > MAX_COUNTER_JUMP {
+            Some(Anomaly {
+                what: "jumped",
+                code,
+                prev,
+                now,
+            })
+        } else {
+            None
+        }
+    };
+
+    if let (Some(prev), Some(now)) = (snapshot.total, total)
+        && let Some(anomaly) = moved(0, prev, now)
+    {
+        return Some(anomaly);
+    }
+
+    for &(code, prev) in snapshot.counters.iter() {
+        // A product the machine reported before cannot stop existing: an
+        // unset slot stays unset once it has been written.
+        let Some(&(_, now)) = fresh.iter().find(|&&(c, _)| c == code) else {
+            return Some(Anomaly {
+                what: "disappeared",
+                code,
+                prev,
+                now: 0,
+            });
+        };
+        if let Some(anomaly) = moved(code, prev, now) {
+            return Some(anomaly);
+        }
+    }
+
+    None
+}
+
 /// Replaces the stored counters with a freshly read set and marks the data as
-/// current.
+/// current, unless the new set fails the sanity window; returns whether it was
+/// accepted.
 ///
 /// `counters` is expected to be [`jura_protocol::stats::counters`]'s output:
 /// block 0 is the machine's total, blocks 1.. are per-product counters. Any
 /// counter beyond [`MAX_COUNTERS`] is dropped (with a warning) rather than
 /// growing the snapshot.
 ///
+/// A rejected snapshot leaves every published value untouched and counts one
+/// `jura_stats_rejected_total{reason="sanity"}`; see [`anomaly`] and
+/// [`MAX_CONSECUTIVE_REJECTS`].
+///
 /// `machine` only overwrites the stored identity when it is `Some`, so a round
 /// that could not read it keeps whatever an earlier round learned.
 ///
 /// This does not touch the round counters; call [`record_round`] for those.
-pub fn publish<I>(counters: I, machine: Option<MachineId>, at: Instant)
+#[must_use = "a rejected snapshot must not be counted as a successful refresh"]
+pub fn publish<I>(counters: I, machine: Option<MachineId>, at: Instant) -> bool
 where
     I: Iterator<Item = (u8, u32)>,
 {
+    // Built outside the critical section: the iterator is the caller's parser
+    // running over a 192-byte blob, which has no business holding interrupts.
+    let mut total = None;
+    let mut fresh: Vec<(u8, u32), MAX_COUNTERS> = Vec::new();
     let mut dropped = 0u32;
-
-    critical_section::with(|cs| {
-        let mut snapshot = SNAPSHOT.borrow_ref_mut(cs);
-
-        snapshot.total = None;
-        snapshot.counters.clear();
-        for (code, count) in counters {
-            if code == 0 {
-                snapshot.total = Some(count);
-            } else if snapshot.counters.push((code, count)).is_err() {
-                dropped += 1;
-            }
+    for (code, count) in counters {
+        if code == 0 {
+            total = Some(count);
+        } else if fresh.push((code, count)).is_err() {
+            dropped += 1;
         }
-
-        if machine.is_some() {
-            snapshot.machine = machine;
-        }
-        snapshot.last_success = Some(at);
-    });
-
+    }
     if dropped > 0 {
         warn!(
             "metrics: dropped {=u32} counters, snapshot holds at most {}",
             dropped, MAX_COUNTERS
         );
     }
+
+    let (anomaly, accepted) = critical_section::with(|cs| {
+        let mut snapshot = SNAPSHOT.borrow_ref_mut(cs);
+        let anomaly = anomaly(&snapshot, total, &fresh);
+
+        // The escape hatch: once the window has turned down this many
+        // snapshots in a row, believe the machine rather than the window.
+        if anomaly.is_some() && snapshot.sanity_rejects < MAX_CONSECUTIVE_REJECTS {
+            snapshot.sanity_rejects += 1;
+            let slot = Rejected::Sanity as usize;
+            snapshot.rejected[slot] = snapshot.rejected[slot].saturating_add(1);
+            return (anomaly, false);
+        }
+
+        snapshot.sanity_rejects = 0;
+        snapshot.total = total;
+        snapshot.counters = fresh;
+        if machine.is_some() {
+            snapshot.machine = machine;
+        }
+        snapshot.last_success = Some(at);
+        (anomaly, true)
+    });
+
+    if let Some(a) = anomaly {
+        if accepted {
+            warn!(
+                "metrics: counter 0x{=u8:02x} {} ({=u32} -> {=u32}) for the {}th time, taking it \
+                 (machine reset or swapped?)",
+                a.code,
+                a.what,
+                a.prev,
+                a.now,
+                MAX_CONSECUTIVE_REJECTS + 1
+            );
+        } else {
+            warn!(
+                "metrics: counter 0x{=u8:02x} {} ({=u32} -> {=u32}), keeping the previous \
+                 snapshot",
+                a.code, a.what, a.prev, a.now
+            );
+        }
+    }
+    accepted
 }
 
 /// Stores freshly read maintenance counters.
@@ -205,6 +364,15 @@ where
 pub fn publish_care(values: [u16; 6]) {
     critical_section::with(|cs| {
         SNAPSHOT.borrow_ref_mut(cs).care = Some(values);
+    });
+}
+
+/// Counts one statistics read thrown away before it reached the snapshot.
+pub fn record_rejected(reason: Rejected) {
+    critical_section::with(|cs| {
+        let mut snapshot = SNAPSHOT.borrow_ref_mut(cs);
+        let slot = reason as usize;
+        snapshot.rejected[slot] = snapshot.rejected[slot].saturating_add(1);
     });
 }
 
@@ -387,6 +555,22 @@ fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
         "jura_ble_rounds_total{{result=\"failed\"}} {}",
         snapshot.rounds_failed
     );
+
+    // Always present, like the round counters: a flat 0 here is the useful
+    // observation that the dongle is answering the right query, and a rising
+    // `length` series is the signature of the stale-response hazard.
+    let _ = out.write_str(
+        "# HELP jura_stats_rejected_total Statistics reads discarded before publishing, by \
+         reason.\n\
+         # TYPE jura_stats_rejected_total counter\n",
+    );
+    for (reason, count) in Rejected::ALL.iter().zip(snapshot.rejected) {
+        let _ = writeln!(
+            out,
+            "jura_stats_rejected_total{{reason=\"{}\"}} {count}",
+            reason.as_str()
+        );
+    }
 
     // Link state, not machine data: rendered from boot on, so a scrape can
     // always tell "the bridge is not connected" apart from "no data yet".

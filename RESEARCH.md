@@ -63,12 +63,27 @@ inconsistent with the per-product sums — semantics of block 0 unverified.
      counters, `00 00 08 01 00` = maintenance wear %.)
   2. Poll: re-read `5a401533` until ready. ⚠️ The three sources contradict
      each other on the ready check (README: byte0 ≠ 0x0E; C++ code:
-     byte0 == 0x0E; AlexxIT: *raw* byte1 ≠ 0xE1). Robust approach: wait
-     ≥1.2 s, poll every ~0.5–0.8 s with a ~15 s timeout until the value
-     changes, verify empirically on our machine.
+     byte0 == 0x0E; AlexxIT: *raw* byte1 ≠ 0xE1). Verified on the EF562M
+     (2026-07-30): decoded byte0 == **0x0E** is "last command completed" —
+     the C++ code is right, its README backwards.
+     ⚠️⚠️ **0x0E is sticky** (found 2026-08-06): writing a new command does
+     *not* clear it, so the marker still describes the **previous** command
+     until the dongle picks the new one up (~5 s). Polling "until byte0 ==
+     0x0E" therefore returns instantly with the previous query's answer still
+     in `5a401534` — a one-command-lag pipeline. It cost us a week of
+     `jura_brews_total` garbage: the 14-byte maintenance blob parsed as
+     product counters (1638429 ristretti = `19 00 1d` of the cleaning /
+     filter-change fields). Wait for the dongle to *leave* the completed
+     state before accepting an 0x0E, and validate the answer's length
+     (192 vs 14 bytes) before believing it. Whether a completion response
+     echoes the query's mode selector somewhere (which would give an exact,
+     race-free ready check) is **unknown** — the firmware logs the candidate
+     byte at `debug` for whoever captures it next.
   3. Read `5a401534`: flat blob of **3-byte big-endian** counters
      (everything else in the protocol is LE). Index = product code,
-     block 0 = total. `0xFFFF` = unset slot → treat as absent.
+     block 0 = total. `0xFFFF` = unset slot → treat as absent. The EF562M
+     answers mode 1 with exactly 0x40 blocks = **192 bytes**, mode 4 with
+     **14** — the length is what tells the two responses apart.
 - **Daily counters**: the machine XML defines a separate daily-counter bank
   (`@TR:42`, resettable) but no public source has the BLE selector for it —
   the `00 00 10 FF FF` guess in `jura.py` is unverified. Irrelevant for us:
