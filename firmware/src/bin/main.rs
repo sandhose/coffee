@@ -7,10 +7,10 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use bt_hci::controller::ExternalController;
-use defmt::{info, warn};
+use defmt::{debug, info, warn};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
@@ -30,20 +30,18 @@ const L2CAP_CHANNELS_MAX: usize = 1;
 /// How many primary services the GATT client can remember.
 const MAX_SERVICES: usize = 4;
 
-/// Give up on a round if the dongle does not advertise within this window.
+/// Give up on a connection attempt if the dongle does not advertise within
+/// this window.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
 /// After a first matching report, how long to wait for a second one that may
 /// carry the other half of the data (name vs. manufacturer data).
 const MERGE_WINDOW: Duration = Duration::from_millis(800);
 /// How long to wait for the connection to be established.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// Hard cap on one connected round (discovery + handshake + stats read).
-const ROUND_BUDGET: Duration = Duration::from_secs(45);
-/// Idle time between two rounds.
-const ROUND_INTERVAL: Duration = Duration::from_secs(60);
-/// Retry sooner after a failed round: BLE connection establishment to the
-/// dongle fails transiently (HCI 0x3E) often enough that waiting the full
-/// round interval would hurt.
+/// Idle time before reconnecting after a session ended. BLE connection
+/// establishment to the dongle fails transiently (HCI 0x3E) often enough that
+/// reconnecting instantly would mostly produce failed attempts, and the dongle
+/// wants a moment to notice it is alone again.
 const RETRY_INTERVAL: Duration = Duration::from_secs(10);
 /// The ATT MTU exchange inside `GattClient::new` never resolves if the link
 /// dies underneath it, so it gets its own timeout.
@@ -51,6 +49,19 @@ const GATT_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// The dongle drops an unattended connection ~20 s after it was established
 /// and wants a heartbeat at least every ~10 s; stay well inside that.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(6);
+/// How often the machine status (the alert bitfield) is re-read inside a
+/// session. It is a single plain encoded read, so it is cheap enough to run at
+/// roughly the scrape rate: "fill water" or "no beans" then shows up while
+/// somebody is still standing in front of the machine.
+const STATUS_INTERVAL: Duration = Duration::from_secs(3);
+/// How often the lifetime and maintenance counters are re-read inside a
+/// session. Each handshake costs ~5 s of GATT round trips and the counters
+/// only move when somebody brews, so this keeps the old polling cadence.
+const STATS_INTERVAL: Duration = Duration::from_secs(60);
+/// How long after connecting before status reads are trusted enough to
+/// publish: the dongle serves a stale alert snapshot for the first seconds of
+/// a session (truth observed at t+7 s on the EF562M, see RESEARCH.md).
+const STATUS_TRUST_AFTER: Duration = Duration::from_secs(10);
 /// Settle time between writing the statistics query and the first read-back.
 const STATS_SETTLE: Duration = Duration::from_millis(1200);
 const STATS_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -58,6 +69,9 @@ const STATS_POLL_ATTEMPTS: usize = 20;
 
 /// Largest statistics blob we are prepared to read.
 const STATS_BUF_LEN: usize = 256;
+/// Largest machine-status value we are prepared to read (the EF562 answers
+/// with 8 bytes; only the first 9 can carry alerts anyway).
+const STATUS_BUF_LEN: usize = 32;
 
 // Advertising data types we look at while scanning.
 const AD_SHORTENED_NAME: u8 = 0x08;
@@ -262,10 +276,16 @@ async fn main(spawner: Spawner) -> ! {
     // The BLE loop below must never wait on Wi-Fi: both the metrics server and
     // the address logging run as their own tasks, and answer/log whenever the
     // link happens to be up.
-    spawner.spawn(
-        firmware::http::serve(net_stack).expect("Failed to spawn the metrics HTTP server task"),
-    );
+    //
+    // One task for the whole HTTP server: `edge-http` multiplexes its acceptor
+    // and worker futures internally (see `firmware::http`), so the old
+    // one-task-per-listener spawn loop is gone.
+    spawner
+        .spawn(firmware::http::serve(net_stack).expect("Failed to spawn the metrics HTTP server"));
     spawner.spawn(log_address(net_stack).expect("Failed to spawn the address-logging task"));
+    // Makes the board reachable as `coffee.local` on the same LAN, so the
+    // metrics endpoint does not depend on knowing the DHCP address.
+    spawner.spawn(firmware::mdns::respond(net_stack).expect("Failed to spawn the mDNS responder"));
 
     // find more examples https://github.com/embassy-rs/trouble/tree/main/examples/esp32
     let transport = BleConnector::new(peripherals.BT, Default::default()).unwrap();
@@ -335,7 +355,7 @@ async fn main(spawner: Spawner) -> ! {
             let Some(peer) = scan_result else {
                 warn!("[scan] no BlueFrog dongle seen, retrying later");
                 firmware::metrics::record_round(false);
-                Timer::after(ROUND_INTERVAL).await;
+                Timer::after(RETRY_INTERVAL).await;
                 continue;
             };
 
@@ -411,6 +431,14 @@ async fn main(spawner: Spawner) -> ! {
             };
             info!("[gatt] negotiated att mtu = {=u16}", conn.att_mtu());
 
+            firmware::metrics::set_connected(true);
+
+            // Statistics refreshes this session completed. A session that dies
+            // before its first one counts as a failed refresh; one that ran
+            // for a while and then dropped only counts as a disconnect.
+            // `Cell` because the session future below borrows it while it runs.
+            let refreshes = Cell::new(0u32);
+
             let session = async {
                 let services = client.services_by_uuid(&uuid(jura::uuids::SERVICE)).await?;
                 let service = services.first().ok_or(Error::NotFound)?;
@@ -435,6 +463,9 @@ async fn main(spawner: Spawner) -> ! {
 
                 let about: Characteristic<[u8]> = client
                     .characteristic_by_uuid(service, &uuid(jura::uuids::ABOUT))
+                    .await?;
+                let status: Characteristic<[u8]> = client
+                    .characteristic_by_uuid(service, &uuid(jura::uuids::STATUS))
                     .await?;
                 let stats_cmd: Characteristic<[u8]> = client
                     .characteristic_by_uuid(service, &uuid(jura::uuids::STATS_CMD))
@@ -461,8 +492,10 @@ async fn main(spawner: Spawner) -> ! {
                 let key = match about_info.or(peer.info).map(|i| i.key) {
                     Some(key) => key,
                     None => {
-                        warn!("[ble] no codec key from advertisement or About, aborting round");
-                        return Ok(());
+                        warn!("[ble] no codec key from advertisement or About, giving up");
+                        // Also the only place naming the session's output
+                        // type: the loop below never returns.
+                        return Ok::<(), BleHostError<_>>(());
                     }
                 };
 
@@ -476,39 +509,93 @@ async fn main(spawner: Spawner) -> ! {
                 }
 
                 // -----------------------------------------------------------
-                // 5a. Write the statistics query.
-                // -----------------------------------------------------------
-                // Plaintext form of what we write, for the read-back compare:
-                // only byte 0 carries the key. Do NOT put the key in the last
-                // byte (as protocol-bt-cpp does): bytes 3-4 are the product
-                // mask and clobbering the trailing 0xFF with the key makes
-                // the machine omit some counters (verified on the EF562M:
-                // 0x30/0x3F read 0 with `..FF 2A`, real values with `..FF FF`).
-                let mut plain = jura::stats::QUERY_LIFETIME_ALL;
-                plain[0] = key;
-
-                let mut cmd = jura::stats::QUERY_LIFETIME_ALL;
-                jura::encode_command(&mut cmd, key, false);
-                info!(
-                    "[stats] query plain {=[u8]:02x} encoded {=[u8]:02x}",
-                    &plain[..],
-                    &cmd[..]
-                );
-                client.write_characteristic(&stats_cmd, &cmd).await?;
-
-                // 5b. Let the machine work on it.
-                Timer::after(STATS_SETTLE).await;
-
-                // -----------------------------------------------------------
-                // 5c. Poll the command characteristic until it changes.
+                // 5. Session loop.
                 //
-                // Public reverse-engineering disagrees on the exact "ready"
-                // marker (byte 0 == 0x0E vs != 0x0E), so log every attempt and
-                // treat "differs from what we wrote" as ready, proceeding
-                // anyway once the attempts run out.
+                // The dongle tolerates a single central at a time, so the
+                // connection is held for as long as it survives: the alert
+                // bitfield is then a few seconds fresh instead of up to a
+                // minute stale. This is the only task touching the GATT
+                // client, so the three cadences below interleave sequentially
+                // and cannot race — a status read falling due during the ~5 s
+                // statistics handshake just waits for it.
                 // -----------------------------------------------------------
-                let mut ready = false;
-                for attempt in 0..STATS_POLL_ATTEMPTS {
+                let mut next_status = Instant::now();
+                let mut next_stats = Instant::now();
+                let mut last_alerts: Option<u64> = None;
+                let session_start = Instant::now();
+
+                loop {
+                    // Sleep until the nearest of the three deadlines. They all
+                    // start out in the past, so the first iteration reads
+                    // status and statistics right away; a handshake that
+                    // overruns a deadline leaves it in the past too, and
+                    // `Timer::at` then returns at once rather than drifting.
+                    let wake = next_status
+                        .min(next_stats)
+                        .min(last_heartbeat + HEARTBEAT_INTERVAL);
+                    Timer::at(wake).await;
+
+                    // -------------------------------------------------------
+                    // 5a. Machine status: a plain encoded read, no handshake.
+                    // Byte 0 echoes the key, bytes 1.. are the alert bitfield.
+                    // -------------------------------------------------------
+                    if Instant::now() >= next_status {
+                        next_status = Instant::now() + STATUS_INTERVAL;
+
+                        let mut status_buf = [0u8; STATUS_BUF_LEN];
+                        let n = client.read_characteristic(&status, &mut status_buf).await?;
+                        debug!("[status] {} bytes raw: {=[u8]:02x}", n, &status_buf[..n]);
+                        if n == 0 {
+                            warn!("[status] empty read, not publishing alerts");
+                        } else if let Err(e) = jura::decode_read(&mut status_buf[..n], key) {
+                            // Garbage here must not cost us the counters: the
+                            // session carries on without touching the
+                            // published alerts.
+                            warn!("[status] {:?}, not publishing alerts", e);
+                        } else {
+                            debug!("[status] decoded: {=[u8]:02x}", &status_buf[..n]);
+                            let mask = jura::status::alert_mask(&status_buf[..n]);
+                            // Log the alert list only when it actually moved:
+                            // at one read every few seconds, logging it every
+                            // time would bury everything else.
+                            if last_alerts != Some(mask) {
+                                info!("[status] alerts changed, mask 0x{=u64:012x}", mask);
+                                for bit in jura::status::alert_bits(&status_buf[..n]) {
+                                    match jura::status::alert_ef562(bit) {
+                                        Some((name, kind)) => {
+                                            info!(
+                                                "[status] alert {=u8}: {} ({})",
+                                                bit,
+                                                name,
+                                                kind.as_str()
+                                            )
+                                        }
+                                        None => info!("[status] alert {=u8}: unknown", bit),
+                                    }
+                                }
+                                last_alerts = Some(mask);
+                            }
+                            // The dongle serves a stale snapshot right after a
+                            // connection is established (observed on the
+                            // EF562M: all-zeros at t+0 s with three alerts
+                            // physically active, truth at t+7 s — see
+                            // RESEARCH.md). Publishing it would clear real
+                            // alerts for a scrape, so early reads are logged
+                            // but the previous session's values stay published.
+                            if session_start.elapsed() >= STATUS_TRUST_AFTER {
+                                firmware::metrics::publish_alerts(mask);
+                            } else {
+                                debug!("[status] dongle snapshot still settling, not publishing");
+                            }
+                        }
+                    }
+
+                    // -------------------------------------------------------
+                    // 5b. Heartbeat, tracked across the whole session: only a
+                    // heartbeat write resets the timer, so the dongle keeps
+                    // seeing one every HEARTBEAT_INTERVAL no matter what else
+                    // the session was busy with.
+                    // -------------------------------------------------------
                     if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
                         client
                             .write_characteristic(&p_mode, &jura::heartbeat(key))
@@ -517,174 +604,219 @@ async fn main(spawner: Spawner) -> ! {
                         info!("[ble] heartbeat sent");
                     }
 
-                    let mut buf = [0u8; 32];
-                    let n = client.read_characteristic(&stats_cmd, &mut buf).await?;
-                    let raw_first = if n > 0 { buf[0] } else { 0 };
-                    jura::decode_unchecked(&mut buf[..n], key);
+                    // Everything below is the statistics refresh; when it is
+                    // not due yet, go back to sleep.
+                    if Instant::now() < next_stats {
+                        continue;
+                    }
+                    next_stats = Instant::now() + STATS_INTERVAL;
+
+                    // -------------------------------------------------------
+                    // 5c. Statistics refresh: write the lifetime query.
+                    // -------------------------------------------------------
+                    // Plaintext form of what we write, for the read-back
+                    // compare: only byte 0 carries the key. Do NOT put the key
+                    // in the last byte (as protocol-bt-cpp does): bytes 3-4
+                    // are the product mask and clobbering the trailing 0xFF
+                    // with the key makes the machine omit some counters
+                    // (verified on the EF562M: 0x30/0x3F read 0 with
+                    // `..FF 2A`, real values with `..FF FF`).
+                    let mut plain = jura::stats::QUERY_LIFETIME_ALL;
+                    plain[0] = key;
+
+                    let mut cmd = jura::stats::QUERY_LIFETIME_ALL;
+                    jura::encode_command(&mut cmd, key, false);
                     info!(
-                        "[stats] poll {} -> {} bytes, raw[0]=0x{=u8:02x}, decoded {=[u8]:02x}",
-                        attempt,
-                        n,
-                        raw_first,
-                        &buf[..n]
+                        "[stats] query plain {=[u8]:02x} encoded {=[u8]:02x}",
+                        &plain[..],
+                        &cmd[..]
+                    );
+                    client.write_characteristic(&stats_cmd, &cmd).await?;
+
+                    // 5d. Let the machine work on it.
+                    Timer::after(STATS_SETTLE).await;
+
+                    // -------------------------------------------------------
+                    // 5e. Poll the command characteristic until it changes.
+                    //
+                    // Public reverse-engineering disagrees on the exact
+                    // "ready" marker (byte 0 == 0x0E vs != 0x0E), so log every
+                    // attempt and treat "differs from what we wrote" as ready,
+                    // proceeding anyway once the attempts run out.
+                    // -------------------------------------------------------
+                    let mut ready = false;
+                    for attempt in 0..STATS_POLL_ATTEMPTS {
+                        if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
+                            client
+                                .write_characteristic(&p_mode, &jura::heartbeat(key))
+                                .await?;
+                            last_heartbeat = Instant::now();
+                            info!("[ble] heartbeat sent");
+                        }
+
+                        let mut buf = [0u8; 32];
+                        let n = client.read_characteristic(&stats_cmd, &mut buf).await?;
+                        let raw_first = if n > 0 { buf[0] } else { 0 };
+                        jura::decode_unchecked(&mut buf[..n], key);
+                        info!(
+                            "[stats] poll {} -> {} bytes, raw[0]=0x{=u8:02x}, decoded {=[u8]:02x}",
+                            attempt,
+                            n,
+                            raw_first,
+                            &buf[..n]
+                        );
+
+                        // Empirically verified on the EF562M (2026-07-30):
+                        // after ~5 s the decoded read-back starts with 0x0E,
+                        // which is the "command succeeded" marker
+                        // (protocol-bt-cpp's code is right, its README has it
+                        // backwards).
+                        if n > 0 && buf[0] == 0x0E {
+                            info!("[stats] ready marker 0x0E seen");
+                            ready = true;
+                            break;
+                        }
+                        // Fallback: any change from what we wrote (compare
+                        // only the overlapping prefix; a differing length
+                        // alone is not evidence of a state change).
+                        let m = n.min(plain.len());
+                        if m > 0 && buf[..m] != plain[..m] {
+                            info!("[stats] read-back differs from the query: assuming ready");
+                            ready = true;
+                            break;
+                        }
+                        Timer::after(STATS_POLL_INTERVAL).await;
+                    }
+                    if !ready {
+                        warn!("[stats] never saw a change, reading the data anyway");
+                    }
+
+                    // -------------------------------------------------------
+                    // 5f. Read and decode the statistics blob.
+                    // -------------------------------------------------------
+                    if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
+                        client
+                            .write_characteristic(&p_mode, &jura::heartbeat(key))
+                            .await?;
+                        last_heartbeat = Instant::now();
+                        info!("[ble] heartbeat sent");
+                    }
+
+                    let mut data = [0u8; STATS_BUF_LEN];
+                    // `read_characteristic_long` falls back to blob reads when
+                    // the negotiated MTU cannot carry the whole value in one
+                    // go.
+                    let n = client
+                        .read_characteristic_long(&stats_data, &mut data)
+                        .await?;
+                    info!("[stats] data {} bytes raw: {=[u8]:02x}", n, &data[..n]);
+                    jura::decode_unchecked(&mut data[..n], key);
+                    info!("[stats] data decoded: {=[u8]:02x}", &data[..n]);
+
+                    for (code, count) in jura::stats::counters(&data[..n]) {
+                        if code == 0 {
+                            info!("[stats] block 0 (total) = {=u32}", count);
+                        } else {
+                            info!(
+                                "[stats] 0x{=u8:02x} {} = {=u32}",
+                                code,
+                                jura::stats::product_name_ef562(code).unwrap_or("?"),
+                                count
+                            );
+                        }
+                    }
+
+                    // Hand the counters to the /metrics endpoint.
+                    firmware::metrics::publish(
+                        jura::stats::counters(&data[..n]),
+                        about_info.or(peer.info).map(|info| {
+                            firmware::metrics::MachineId::new(info, peer.addr.into_inner())
+                        }),
+                        Instant::now(),
                     );
 
-                    // Empirically verified on the EF562M (2026-07-30): after
-                    // ~5 s the decoded read-back starts with 0x0E, which is
-                    // the "command succeeded" marker (protocol-bt-cpp's code
-                    // is right, its README has it backwards).
-                    if n > 0 && buf[0] == 0x0E {
-                        info!("[stats] ready marker 0x0E seen");
-                        ready = true;
-                        break;
-                    }
-                    // Fallback: any change from what we wrote (compare only
-                    // the overlapping prefix; a differing length alone is not
-                    // evidence of a state change).
-                    let m = n.min(plain.len());
-                    if m > 0 && buf[..m] != plain[..m] {
-                        info!("[stats] read-back differs from the query: assuming ready");
-                        ready = true;
-                        break;
-                    }
-                    Timer::after(STATS_POLL_INTERVAL).await;
-                }
-                if !ready {
-                    warn!("[stats] never saw a change, reading the data anyway");
-                }
+                    // -------------------------------------------------------
+                    // 5g. Maintenance counters (mode-4 query; six 2-byte
+                    // big-endian values, layout verified against the JURA
+                    // app).
+                    // -------------------------------------------------------
+                    let mut cmd = jura::stats::QUERY_MAINTENANCE_COUNTERS;
+                    jura::encode_command(&mut cmd, key, false);
+                    client.write_characteristic(&stats_cmd, &cmd).await?;
+                    Timer::after(STATS_SETTLE).await;
 
-                // -----------------------------------------------------------
-                // 5d. Read and decode the statistics blob.
-                // -----------------------------------------------------------
-                if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
-                    client
-                        .write_characteristic(&p_mode, &jura::heartbeat(key))
+                    for attempt in 0..STATS_POLL_ATTEMPTS {
+                        if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
+                            client
+                                .write_characteristic(&p_mode, &jura::heartbeat(key))
+                                .await?;
+                            last_heartbeat = Instant::now();
+                            info!("[ble] heartbeat sent");
+                        }
+
+                        let mut buf = [0u8; 32];
+                        let n = client.read_characteristic(&stats_cmd, &mut buf).await?;
+                        jura::decode_unchecked(&mut buf[..n], key);
+                        info!("[care] poll {} -> decoded {=[u8]:02x}", attempt, &buf[..n]);
+                        if n > 0 && buf[0] == 0x0E {
+                            break;
+                        }
+                        Timer::after(STATS_POLL_INTERVAL).await;
+                    }
+
+                    let mut care = [0u8; STATS_BUF_LEN];
+                    let n = client
+                        .read_characteristic_long(&stats_data, &mut care)
                         .await?;
-                    info!("[ble] heartbeat sent");
-                }
+                    jura::decode_unchecked(&mut care[..n], key);
 
-                let mut data = [0u8; STATS_BUF_LEN];
-                // `read_characteristic_long` falls back to blob reads when the
-                // negotiated MTU cannot carry the whole value in one go.
-                let n = client
-                    .read_characteristic_long(&stats_data, &mut data)
-                    .await?;
-                info!("[stats] data {} bytes raw: {=[u8]:02x}", n, &data[..n]);
-                jura::decode_unchecked(&mut data[..n], key);
-                info!("[stats] data decoded: {=[u8]:02x}", &data[..n]);
-
-                for (code, count) in jura::stats::counters(&data[..n]) {
-                    if code == 0 {
-                        info!("[stats] block 0 (total) = {=u32}", count);
-                    } else {
-                        info!(
-                            "[stats] 0x{=u8:02x} {} = {=u32}",
-                            code,
-                            jura::stats::product_name_ef562(code).unwrap_or("?"),
-                            count
-                        );
+                    let mut care_values = [0u16; 6];
+                    for (slot, (kind, count)) in care_values
+                        .iter_mut()
+                        .zip(jura::stats::maintenance_counters(&care[..n]))
+                    {
+                        info!("[care] {} = {=u16}", kind, count);
+                        *slot = count;
                     }
+                    firmware::metrics::publish_care(care_values);
+
+                    refreshes.set(refreshes.get() + 1);
+                    firmware::metrics::record_round(true);
                 }
-
-                // Hand the counters to the /metrics endpoint.
-                firmware::metrics::publish(
-                    jura::stats::counters(&data[..n]),
-                    about_info.or(peer.info).map(Into::into),
-                    Instant::now(),
-                );
-
-                // -----------------------------------------------------------
-                // 5e. Maintenance counters (mode-4 query; six 2-byte
-                // big-endian values, layout verified against the JURA app).
-                // -----------------------------------------------------------
-                let mut cmd = jura::stats::QUERY_MAINTENANCE_COUNTERS;
-                jura::encode_command(&mut cmd, key, false);
-                client.write_characteristic(&stats_cmd, &cmd).await?;
-                Timer::after(STATS_SETTLE).await;
-
-                for attempt in 0..STATS_POLL_ATTEMPTS {
-                    if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
-                        client
-                            .write_characteristic(&p_mode, &jura::heartbeat(key))
-                            .await?;
-                        last_heartbeat = Instant::now();
-                        info!("[ble] heartbeat sent");
-                    }
-
-                    let mut buf = [0u8; 32];
-                    let n = client.read_characteristic(&stats_cmd, &mut buf).await?;
-                    jura::decode_unchecked(&mut buf[..n], key);
-                    info!("[care] poll {} -> decoded {=[u8]:02x}", attempt, &buf[..n]);
-                    if n > 0 && buf[0] == 0x0E {
-                        break;
-                    }
-                    Timer::after(STATS_POLL_INTERVAL).await;
-                }
-
-                let mut care = [0u8; STATS_BUF_LEN];
-                let n = client
-                    .read_characteristic_long(&stats_data, &mut care)
-                    .await?;
-                jura::decode_unchecked(&mut care[..n], key);
-
-                let mut care_values = [0u16; 6];
-                for (slot, (kind, count)) in care_values
-                    .iter_mut()
-                    .zip(jura::stats::maintenance_counters(&care[..n]))
-                {
-                    info!("[care] {} = {=u16}", kind, count);
-                    *slot = count;
-                }
-                firmware::metrics::publish_care(care_values);
-
-                // -----------------------------------------------------------
-                // 6. Say goodbye.
-                // -----------------------------------------------------------
-                client
-                    .write_characteristic(&p_mode, &jura::goodbye(key))
-                    .await?;
-                info!("[ble] goodbye sent");
-
-                Ok::<(), BleHostError<_>>(())
             };
 
             // If the dongle drops us mid-handshake, an outstanding ATT request
-            // would never get its response, so watch the link and cap the
-            // whole round instead of waiting forever.
+            // would never get its response, so watch the link instead of
+            // waiting forever. A persistent session has no overall budget: it
+            // ends when the link, the GATT client or a request does.
             let link_watch = async {
                 while conn.is_connected() {
                     Timer::after(Duration::from_millis(200)).await;
                 }
             };
 
-            let round_ok =
-                match with_timeout(ROUND_BUDGET, select3(client.task(), session, link_watch)).await
-                {
-                    Ok(Either3::First(Err(e))) => {
-                        warn!("[gatt] client task ended: {:?}", e);
-                        false
-                    }
-                    Ok(Either3::First(Ok(()))) => false,
-                    Ok(Either3::Second(Err(e))) => {
-                        warn!("[ble] round failed: {:?}", e);
-                        false
-                    }
-                    Ok(Either3::Second(Ok(()))) => {
-                        info!("[ble] round complete");
-                        true
-                    }
-                    Ok(Either3::Third(())) => {
-                        warn!("[ble] link dropped mid-round");
-                        false
-                    }
-                    Err(_) => {
-                        warn!("[ble] round exceeded its time budget");
-                        false
-                    }
-                };
+            match select3(client.task(), session, link_watch).await {
+                Either3::First(Err(e)) => warn!("[gatt] client task ended: {:?}", e),
+                Either3::First(Ok(())) => warn!("[gatt] client task ended"),
+                Either3::Second(Err(e)) => warn!("[ble] session failed: {:?}", e),
+                Either3::Second(Ok(())) => warn!("[ble] session gave up"),
+                Either3::Third(()) => warn!("[ble] link dropped"),
+            }
 
-            firmware::metrics::record_round(round_ok);
+            info!(
+                "[ble] session ended after {=u32} statistics refresh(es)",
+                refreshes.get()
+            );
+            // Only a session that never got as far as its counters counts as a
+            // failed refresh; the drop itself is counted by `set_connected`.
+            if refreshes.get() == 0 {
+                firmware::metrics::record_round(false);
+            }
+            firmware::metrics::set_connected(false);
 
+            // No goodbye write: a session only ends on error or link loss, so
+            // the link is usually gone already and the write would only add a
+            // timeout to the teardown.
             conn.disconnect();
             drop(client);
             // Give the host a moment to process the disconnect before the
@@ -692,7 +824,7 @@ async fn main(spawner: Spawner) -> ! {
             Timer::after(Duration::from_millis(500)).await;
             drop(conn);
 
-            Timer::after(if round_ok { ROUND_INTERVAL } else { RETRY_INTERVAL }).await;
+            Timer::after(RETRY_INTERVAL).await;
         }
     };
 

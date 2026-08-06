@@ -9,6 +9,8 @@
 //!   device, and spawns the two background tasks that keep it alive (Wi-Fi
 //!   connect/reconnect, and the `embassy-net` packet-processing runner).
 //! - [`wait_for_ip`] is a small helper to await link + DHCP completion and log the result.
+//! - [`HOSTNAME`] is the name the board goes by, both in the DHCP request (option 12) and over
+//!   mDNS as `coffee.local` (see [`crate::mdns`]).
 //!
 //! # Wiring this up in `src/bin/main.rs`
 //!
@@ -71,10 +73,11 @@
 
 use defmt::{info, warn};
 use embassy_executor::Spawner;
-use embassy_net::{Config as NetConfig, Runner, Stack, StackResources};
+use embassy_net::{Config as NetConfig, DhcpConfig, Runner, Stack, StackResources};
 use embassy_time::{Duration, Timer};
 use esp_hal::rng::Rng;
 use esp_radio::wifi::{self, AuthenticationMethod, Interfaces, WifiController};
+use heapless::String as HeaplessString;
 use static_cell::StaticCell;
 
 extern crate alloc;
@@ -82,10 +85,28 @@ use alloc::string::String;
 
 /// Number of `embassy-net` socket slots to provision.
 ///
-/// One slot is used internally for the DHCPv4 lease; the rest are free for application use
-/// (e.g. the HTTP client that will eventually push coffee-machine counters). Bump this if more
-/// concurrent sockets are needed.
-const SOCKET_COUNT: usize = 3;
+/// `TcpSocket::new` panics ("adding a socket to a full SocketSet") if the pool is exhausted,
+/// so this must cover the *peak* number of simultaneously live sockets, not the average:
+///
+/// - 1 for the DHCPv4 lease, used internally by the stack.
+/// - [`crate::http::SOCKET_QUEUE`] for the metrics server. That is the whole HTTP budget, not
+///   `SOCKET_QUEUE + WORKERS`: `edge-http`'s socket queue runs one acceptor per queue slot and
+///   re-arms an acceptor only after the worker that took *its* socket has finished with it, so
+///   each slot owns at most one socket at a time (accepting, queued, or being served).
+///   `edge-nal-embassy` creates the `embassy_net::tcp::TcpSocket` inside `accept()` and drops it
+///   when the worker is done, and `embassy-net`'s `Drop` removes the socket from the `SocketSet`
+///   outright (no lingering TIME-WAIT slot), so "owned" and "holding a slot" coincide.
+/// - 1 for the mDNS responder's UDP socket ([`crate::mdns::respond`]).
+/// - 1 spare for application use (e.g. the HTTP client that will eventually push
+///   coffee-machine counters).
+const SOCKET_COUNT: usize = 1 + crate::http::SOCKET_QUEUE + 1 + 1;
+
+/// The name this board goes by on the network.
+///
+/// Used twice: as the DHCP client hostname (option 12, see [`start`]) and as the mDNS name
+/// [`crate::mdns`] answers to, i.e. `coffee.local`. Keep it a plain lowercase DNS label —
+/// both uses want one, and mDNS is case-insensitive but not punctuation-tolerant.
+pub const HOSTNAME: &str = "coffee";
 
 /// Wi-Fi station credentials.
 ///
@@ -135,6 +156,22 @@ fn station_config(config: &WifiConfig) -> wifi::Config {
     )
 }
 
+/// Builds the DHCPv4 client configuration, which is the default one plus a hostname.
+///
+/// Sending [`HOSTNAME`] as DHCP option 12 is what makes the board show up as `coffee` rather
+/// than as an anonymous MAC address in the router's client list, and most home routers also
+/// register the name in their own DNS, so `coffee` (or `coffee.<lan-domain>`) resolves for
+/// clients using the router as a resolver. That is best-effort and router-dependent, which is
+/// exactly why [`crate::mdns`] exists as well; this costs one option in the DHCP request, so
+/// there is no reason not to do both.
+fn dhcp_config() -> DhcpConfig {
+    let mut config = DhcpConfig::default();
+    // Infallible: `HOSTNAME` is a short DNS label and embassy-net's buffer holds 32 bytes.
+    // Failing to set it would only cost us the name, so don't panic over it either way.
+    config.hostname = HeaplessString::try_from(HOSTNAME).ok();
+    config
+}
+
 /// Configures Wi-Fi station mode, brings up the `embassy-net` stack over it, and spawns the
 /// background tasks that keep both running.
 ///
@@ -167,7 +204,7 @@ pub async fn start(
 
     let (stack, runner) = embassy_net::new(
         interfaces.station,
-        NetConfig::dhcpv4(Default::default()),
+        NetConfig::dhcpv4(dhcp_config()),
         resources,
         seed,
     );

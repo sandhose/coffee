@@ -15,23 +15,34 @@
 //! # Exposed metrics
 //!
 //! ```text
-//! jura_brews_total{code="0x02",product="espresso",machine=..,serial=..}  counter
-//! jura_machine_total_counter{machine=..,serial=..}     counter, machine block 0
-//! jura_care_total{kind="descaling",machine=..,serial=..}  counter, maintenance ops
+//! jura_brews_total{code="0x02",product="espresso"}    counter
+//! jura_machine_total_counter                          counter, machine block 0
+//! jura_care_total{kind="descaling"}                   counter, maintenance ops
+//! jura_alert{alert="fill_water"}                      gauge, 1 = alert active
+//! jura_state{state="coffee_ready"}                    gauge, 1 = state active
 //! jura_ble_last_success_age_seconds                  gauge, data freshness
-//! jura_ble_rounds_total{result="ok"|"failed"}         counter, polling rounds
-//! jura_machine_info{article=..,machine=..,serial=..}  gauge, always 1
+//! jura_ble_rounds_total{result="ok"|"failed"}         counter, stats refreshes
+//! jura_ble_connected                                  gauge, 1 = session up
+//! jura_ble_disconnects_total                          counter, sessions ended
+//! jura_machine_info{article=..,machine=..,serial=..,address=..}  gauge, always 1
 //! ```
 //!
-//! The `machine`/`serial` labels identify the physical machine so that a
-//! machine swap (loaner during repair) starts new series instead of
-//! corrupting counter history.
+//! Machine identity lives only on `jura_machine_info` (the info-metric
+//! pattern): slicing any series above by machine is a PromQL join, e.g.
+//! `jura_brews_total * on(instance) group_left(machine, serial)
+//! jura_machine_info`. The cost is that a physical machine swap (loaner
+//! during repair) shows up as a counter reset on the existing series rather
+//! than starting a new one — accepted for label hygiene, since the ESP only
+//! ever talks to one machine at a time anyway.
 //!
 //! Everything that depends on having actually talked to the machine
 //! (`jura_brews_total`, `jura_machine_total_counter`,
 //! `jura_ble_last_success_age_seconds`, `jura_machine_info`) is omitted
-//! entirely until the first successful round: an absent series is honest,
+//! entirely until the first successful refresh: an absent series is honest,
 //! whereas a zero would look like a machine that has never brewed anything.
+//! The link-state series (`jura_ble_connected`, `jura_ble_disconnects_total`,
+//! `jura_ble_rounds_total`) describe the bridge rather than the machine, so
+//! they are always present — a 0 there is a real observation.
 
 use core::cell::RefCell;
 use core::fmt::Write as _;
@@ -53,7 +64,7 @@ const MAX_LABEL: usize = 40;
 const UNKNOWN_PRODUCT: &str = "unknown";
 
 /// Machine identity, as reported by the advertisement's manufacturer data or
-/// the About characteristic.
+/// the About characteristic, plus the dongle's BLE address.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct MachineId {
     /// JURA article number (15154 = X6 / EF562 family).
@@ -62,14 +73,25 @@ pub struct MachineId {
     pub machine: u16,
     /// Serial number.
     pub serial: u16,
+    /// The dongle's BLE (MAC) address, in the wire (little-endian) byte order
+    /// as `main.rs` reads it off `BdAddr`. [`render_into`] reverses it back
+    /// to the conventional big-endian display order when formatting.
+    pub addr: [u8; 6],
 }
 
-impl From<jura::MachineInfo> for MachineId {
-    fn from(info: jura::MachineInfo) -> Self {
+impl MachineId {
+    /// Builds a [`MachineId`] from a decoded [`jura::MachineInfo`] and the
+    /// dongle's BLE address.
+    ///
+    /// A plain constructor rather than `From<jura::MachineInfo>`: the address
+    /// is not part of `MachineInfo`, so there is no lossless conversion from
+    /// the info alone.
+    pub fn new(info: jura::MachineInfo, addr: [u8; 6]) -> Self {
         Self {
             article: info.article_number,
             machine: info.machine_number,
             serial: info.serial_number,
+            addr,
         }
     }
 }
@@ -85,27 +107,39 @@ pub struct Snapshot {
     /// Maintenance counters in [`jura::stats::MAINTENANCE_KINDS`] order;
     /// `None` until the first successful maintenance read.
     pub care: Option<[u16; 6]>,
+    /// Machine alert bitfield (bit `i` = alert `i` of
+    /// [`jura::status::alert_ef562`]); `None` until the first successful status
+    /// read.
+    pub alerts: Option<u64>,
     /// Machine identity, once an advertisement or About read provided it.
     pub machine: Option<MachineId>,
     /// When the counters were last refreshed; `None` until the first success.
     pub last_success: Option<Instant>,
-    /// Polling rounds that completed.
+    /// Statistics refreshes that completed.
     pub rounds_ok: u32,
-    /// Polling rounds that failed (no dongle, connect error, timeout, ...).
+    /// Statistics refreshes that never happened or failed (no dongle, connect
+    /// error, session died before its first refresh, ...).
     pub rounds_failed: u32,
+    /// Whether the BLE session to the dongle is currently established.
+    pub connected: bool,
+    /// BLE sessions that ended since boot (link drop, GATT error, ...).
+    pub disconnects: u32,
 }
 
 impl Snapshot {
-    /// An empty snapshot: nothing polled yet, no rounds counted.
+    /// An empty snapshot: nothing polled yet, no session, no rounds counted.
     const fn new() -> Self {
         Self {
             total: None,
             counters: Vec::new(),
             care: None,
+            alerts: None,
             machine: None,
             last_success: None,
             rounds_ok: 0,
             rounds_failed: 0,
+            connected: false,
+            disconnects: 0,
         }
     }
 }
@@ -174,10 +208,24 @@ pub fn publish_care(values: [u16; 6]) {
     });
 }
 
-/// Counts one polling round as succeeded or failed.
+/// Stores a freshly read alert bitmask (see
+/// [`jura_protocol::status::alert_mask`]).
 ///
-/// Call this exactly once per round, including for rounds that never got as
-/// far as reading counters.
+/// Separate from [`publish`] / [`publish_care`] for the same reason: the status
+/// read is its own GATT round trip, so a failure there must not blank the
+/// counters, and a stats failure must not blank the alerts.
+pub fn publish_alerts(mask: u64) {
+    critical_section::with(|cs| {
+        SNAPSHOT.borrow_ref_mut(cs).alerts = Some(mask);
+    });
+}
+
+/// Counts one statistics refresh as succeeded or failed.
+///
+/// The BLE session is long-lived and refreshes the counters periodically, so
+/// this is called once per completed refresh — plus once with `false` whenever
+/// an attempt produced no refresh at all (no dongle found, connect or GATT
+/// setup failure, or a session that died before its first refresh).
 pub fn record_round(ok: bool) {
     critical_section::with(|cs| {
         let mut snapshot = SNAPSHOT.borrow_ref_mut(cs);
@@ -186,6 +234,22 @@ pub fn record_round(ok: bool) {
         } else {
             snapshot.rounds_failed = snapshot.rounds_failed.saturating_add(1);
         }
+    });
+}
+
+/// Records whether the BLE session to the dongle is currently established.
+///
+/// Going from connected to disconnected also counts one ended session, so
+/// `jura_ble_disconnects_total` measures link stability on its own: a session
+/// that held for an hour and then dropped counts one disconnect and no failed
+/// refresh.
+pub fn set_connected(connected: bool) {
+    critical_section::with(|cs| {
+        let mut snapshot = SNAPSHOT.borrow_ref_mut(cs);
+        if snapshot.connected && !connected {
+            snapshot.disconnects = snapshot.disconnects.saturating_add(1);
+        }
+        snapshot.connected = connected;
     });
 }
 
@@ -216,21 +280,10 @@ pub fn render(buf: &mut [u8]) -> usize {
 /// Formats `snapshot` into `out`. Write errors are the buffer running out of
 /// room, which [`BufWriter`] already latches, so they are ignored here.
 fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
-    // Machine identity goes on the counter series themselves, not only on
-    // jura_machine_info: a swapped machine (e.g. a loaner while the real
-    // one is repaired) reports unrelated lifetime counters, which must
-    // become a new series rather than a counter reset on the old one. Both
-    // 16-bit fields are included since neither alone is a guaranteed
-    // discriminator (their semantics are reverse-engineered folklore).
-    let mut identity: String<32> = String::new();
-    match snapshot.machine {
-        Some(m) => {
-            let _ = write!(identity, "machine=\"{}\",serial=\"{}\"", m.machine, m.serial);
-        }
-        None => {
-            let _ = identity.push_str("machine=\"unknown\",serial=\"unknown\"");
-        }
-    }
+    // Machine identity is rendered only on jura_machine_info, not on every
+    // series below (see the module doc's rationale) — that's the info-metric
+    // pattern, and it keeps these series' label sets stable across a machine
+    // swap.
 
     // Anything derived from an actual read stays absent until there has been
     // one; a fabricated zero would be indistinguishable from a real reading.
@@ -242,9 +295,8 @@ fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
         for &(code, count) in snapshot.counters.iter() {
             let _ = writeln!(
                 out,
-                "jura_brews_total{{code=\"0x{code:02x}\",product=\"{}\",{}}} {count}",
-                product_label(code).as_str(),
-                identity.as_str()
+                "jura_brews_total{{code=\"0x{code:02x}\",product=\"{}\"}} {count}",
+                product_label(code).as_str()
             );
         }
 
@@ -254,16 +306,12 @@ fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
                  (statistics block 0).\n\
                  # TYPE jura_machine_total_counter counter\n",
             );
-            let _ = writeln!(
-                out,
-                "jura_machine_total_counter{{{}}} {total}",
-                identity.as_str()
-            );
+            let _ = writeln!(out, "jura_machine_total_counter {total}");
         }
 
         let _ = out.write_str(
             "# HELP jura_ble_last_success_age_seconds Seconds since the last successful BLE \
-             polling round.\n\
+             counter refresh.\n\
              # TYPE jura_ble_last_success_age_seconds gauge\n",
         );
         let _ = writeln!(
@@ -279,16 +327,54 @@ fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
              # TYPE jura_care_total counter\n",
         );
         for (kind, count) in jura::stats::MAINTENANCE_KINDS.iter().zip(care) {
-            let _ = writeln!(
-                out,
-                "jura_care_total{{kind=\"{kind}\",{}}} {count}",
-                identity.as_str()
-            );
+            let _ = writeln!(out, "jura_care_total{{kind=\"{kind}\"}} {count}");
+        }
+    }
+
+    if let Some(alerts) = snapshot.alerts {
+        // The status bitfield splits into two families by the machine XML's
+        // alert type: `jura_alert` for things a human should fix (block =
+        // machine refuses to brew, info = advisory) and `jura_state` for
+        // transient machine activity (heating up, ready screen, rinsing, ...).
+        // Every *named* bit is rendered on every scrape, whether set or not: a
+        // series that only exists while active has no 0 to transition from,
+        // which breaks both alerting rules and graphs. Bits the EF562 table
+        // does not name are rendered (as alerts) only while set, so nothing
+        // the machine reports is silently dropped.
+        let _ = out.write_str(
+            "# HELP jura_alert Machine alert reported by the machine; 1 = active.\n\
+             # TYPE jura_alert gauge\n",
+        );
+        for bit in 0..u64::BITS as u8 {
+            let active = alerts & (1 << bit) != 0;
+            match jura::status::alert_ef562(bit) {
+                Some((name, kind)) if kind != jura::status::AlertKind::State => {
+                    let _ = writeln!(out, "jura_alert{{alert=\"{name}\"}} {}", u8::from(active));
+                }
+                None if active => {
+                    let _ = writeln!(out, "jura_alert{{alert=\"bit_{bit:02}\"}} 1");
+                }
+                _ => {}
+            }
+        }
+
+        let _ = out.write_str(
+            "# HELP jura_state Transient machine state reported by the machine; 1 = active.\n\
+             # TYPE jura_state gauge\n",
+        );
+        for bit in 0..u64::BITS as u8 {
+            if let Some((name, jura::status::AlertKind::State)) = jura::status::alert_ef562(bit) {
+                let _ = writeln!(
+                    out,
+                    "jura_state{{state=\"{name}\"}} {}",
+                    u8::from(alerts & (1 << bit) != 0)
+                );
+            }
         }
     }
 
     let _ = out.write_str(
-        "# HELP jura_ble_rounds_total BLE polling rounds by outcome since boot.\n\
+        "# HELP jura_ble_rounds_total BLE statistics refreshes by outcome since boot.\n\
          # TYPE jura_ble_rounds_total counter\n",
     );
     let _ = writeln!(
@@ -302,15 +388,45 @@ fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
         snapshot.rounds_failed
     );
 
+    // Link state, not machine data: rendered from boot on, so a scrape can
+    // always tell "the bridge is not connected" apart from "no data yet".
+    let _ = out.write_str(
+        "# HELP jura_ble_connected Whether the BLE session to the machine's dongle is currently \
+         established.\n\
+         # TYPE jura_ble_connected gauge\n",
+    );
+    let _ = writeln!(out, "jura_ble_connected {}", u8::from(snapshot.connected));
+
+    let _ = out.write_str(
+        "# HELP jura_ble_disconnects_total BLE sessions that ended since boot.\n\
+         # TYPE jura_ble_disconnects_total counter\n",
+    );
+    let _ = writeln!(out, "jura_ble_disconnects_total {}", snapshot.disconnects);
+
     if let Some(machine) = snapshot.machine {
+        // BLE addresses go over the air little-endian, which is the byte
+        // order `MachineId::addr` is stored in (see its doc comment); reverse
+        // it here to match the conventional big-endian colon-separated form
+        // that BLE scanners (nRF Connect, jura.py/bleak) display.
+        let mut address: String<17> = String::new();
+        for (i, byte) in machine.addr.iter().rev().enumerate() {
+            if i > 0 {
+                let _ = address.push(':');
+            }
+            let _ = write!(address, "{byte:02x}");
+        }
+
         let _ = out.write_str(
             "# HELP jura_machine_info Machine identity reported by the dongle; always 1.\n\
              # TYPE jura_machine_info gauge\n",
         );
         let _ = writeln!(
             out,
-            "jura_machine_info{{article=\"{}\",machine=\"{}\",serial=\"{}\"}} 1",
-            machine.article, machine.machine, machine.serial
+            "jura_machine_info{{article=\"{}\",machine=\"{}\",serial=\"{}\",address=\"{}\"}} 1",
+            machine.article,
+            machine.machine,
+            machine.serial,
+            address.as_str()
         );
     }
 }

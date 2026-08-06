@@ -31,7 +31,13 @@ esp-bootloader-esp-idf = { version = "0.5.0", features = ["defmt", "esp32c6"] }
 embassy-net = { version = "0.9.1", features = [
   "defmt",
   "dhcpv4",
+  # DHCP option 12 (the `hostname` field of `DhcpConfig`) is behind its own
+  # feature because it costs a fixed 32-byte buffer in `StackResources`.
+  "dhcpv4-hostname",
   "medium-ethernet",
+  # `Stack::join_multicast_group`, which the mDNS responder needs to hear
+  # 224.0.0.251.
+  "multicast",
   "tcp",
   "udp",
 ] }
@@ -74,6 +80,40 @@ trouble-host = { version = "0.6.0", features = ["defmt", "gatt", "scan"] }
 
 embassy-futures = "0.1.2"
 jura-protocol   = { path = "../jura-protocol", features = ["defmt"] }
+
+# mDNS responder (`coffee.local`) and the `/metrics` HTTP server, both from the
+# edge-net project. `edge-nal` is the trait layer, `edge-nal-embassy` the
+# embassy-net implementation of it; only the pieces our stack actually has are
+# enabled, so pulling these in cannot silently turn on embassy-net's
+# `dns`/`icmp`/`proto-ipv6` features behind our back.
+#
+# edge-http 0.8 is the line that matches: it wants edge-nal ^0.7 and
+# embassy-sync ^0.8, same as edge-mdns 0.8. (0.7 is on edge-nal ^0.6 /
+# embassy-sync ^0.7 and would fork the tree.)
+edge-mdns = { version = "0.8.0", default-features = false, features = [
+  "defmt",
+  "io",
+] }
+edge-http = { version = "0.8.0", default-features = false, features = [
+  "defmt",
+  # `io` is edge-http's default feature and what `io::server::Server` (and its
+  # `run_with_socket_queue`) live behind.
+  "io",
+] }
+edge-nal = "0.7.0"
+# Only for the `Signal` and mutex kinds `edge-mdns`'s API asks for; must stay on
+# the same 0.8 line the rest of the tree (esp-hal, embassy-net) resolves to.
+embassy-sync = { version = "0.8.0", features = ["defmt"] }
+edge-nal-embassy = { version = "0.9.0", default-features = false, features = [
+  "defmt",
+  "medium-ethernet",
+  "multicast",
+  "proto-ipv4",
+  # `Tcp`/`TcpBuffers`, which the HTTP server's acceptor is built on, are behind
+  # their own feature.
+  "tcp",
+  "udp",
+] }
 
 critical-section = "1.2.0"
 heapless         = "0.9.3"

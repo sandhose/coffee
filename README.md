@@ -38,16 +38,41 @@ The devkit (ESP32-C6-WROOM-1, 8 MB flash) enumerates as
 
 ## Prometheus
 
-The firmware serves Prometheus text format on port 80 (`/metrics`, though any
-GET path answers). Give the board a DHCP reservation, then:
+The firmware serves Prometheus text format on port 80 at `/metrics` (and at `/`,
+so a browser pointed at the board shows something); other paths 404 and
+non-`GET` methods 405. Give the board a DHCP reservation, then:
 
 ```yaml
 scrape_configs:
   - job_name: jura
-    scrape_interval: 60s        # firmware polls the machine every 60 s anyway
+    scrape_interval: 30s        # alerts are ~3 s fresh, counters ~60 s
     static_configs:
       - targets: ["<esp32-ip>:80"]
 ```
+
+For finding the board by name: it sends `coffee` as its DHCP hostname (option
+12), so it shows up as `coffee` in the router's client list and — depending on
+the router — in its DNS; and it runs an mDNS responder, so
+`http://coffee.local/metrics` works and the endpoint is discoverable as a
+DNS-SD `_http._tcp` instance ("Jura coffee counter", TXT `path=/metrics`, try
+`dns-sd -B _http._tcp`). Both are **same-LAN only** — mDNS multicast is not
+routed — so scraping from another network still needs the reservation or the
+raw IP in the target above.
+
+The server is `edge-http`'s socket-queue server (`firmware/src/http.rs`): eight
+acceptor tasks stand in for the accept backlog smoltcp does not have, and three
+worker tasks serve the queued connections. So a browser's parallel connections
+(the page, a favicon, a retried tab) queue up behind the scraper instead of
+getting RSTs, which is what the earlier pool of one-connection-at-a-time
+listeners did once all three were busy.
+
+The bridge **holds the BLE connection permanently** (heartbeat every 6 s; the
+dongle drops an unattended link after ~20 s) and only reconnects when the
+session dies. Inside a session it re-reads the alert bitfield every ~3 s and
+the lifetime + maintenance counters every 60 s, so `jura_alert` is fresh enough
+to act on while somebody is still standing at the machine. The flip side of the
+dongle's single-central limit: **the JURA phone app cannot connect while the
+ESP is powered** — unplug it if you need the app.
 
 Useful queries:
 
@@ -57,16 +82,32 @@ Useful queries:
   `jura_care_total{kind=...}` — e.g. days since last descaling:
   `time() - max_over_time(timestamp(changes(jura_care_total{kind="descaling"}[1d]) > 0)[90d:1d])`
   (or simply graph the counter and eyeball the steps)
-- Counter series carry `machine` and `serial` labels (the dongle's two
-  16-bit identity fields — semantics are RE folklore, neither alone is a
-  guaranteed discriminator) so a machine swap starts new series instead of
-  corrupting history
+- Machine alerts (bitfield from the status characteristic), two families:
+  `jura_alert{alert="fill_water"} == 1` for things a human should fix (empty
+  water/beans, full grounds, missing tray, descale/clean/filter due, ...) and
+  `jura_state{state="coffee_ready"}` for transient machine activity (ready
+  screen, heating up, rinsing, energy save, ...). Every named bit is exposed
+  on every scrape as 0 or 1 so alerting rules and graphs see transitions;
+  unnamed bits appear as `jura_alert{alert="bit_NN"}` only while active
+- Machine identity (`article`, `machine`, `serial` — the dongle's identity
+  fields, semantics RE folklore — plus `address`, the dongle's BLE MAC) lives
+  only on `jura_machine_info{article=..,machine=..,serial=..,address=..} 1`,
+  not on every counter/gauge series (the info-metric pattern). Join it in to
+  slice by machine, e.g.
+  `jura_brews_total * on(instance) group_left(machine, serial) jura_machine_info`.
+  The trade-off: a physical machine swap (loaner during repair) shows up as a
+  counter reset on the existing series rather than starting a new one
 - Freshness/alerting: `jura_ble_last_success_age_seconds > 600`
-  (BLE rounds failing — machine off, dongle unplugged, or ESP wedged)
+  (counter refreshes failing — machine off, dongle unplugged, or ESP wedged)
+- BLE link state: `jura_ble_connected` (0/1, always present) is 0 while the
+  bridge is between sessions — sustained 0 means the machine is off or the
+  dongle is gone; `increase(jura_ble_disconnects_total[1h])` shows how often
+  the session drops, and `jura_ble_rounds_total{result="failed"}` counts
+  connection attempts that never got as far as reading counters
 - Scrape-side liveness: `up{job="jura"} == 0` (ESP off/WiFi down)
 
 Counter semantics do the right thing across machine resets and missed
-rounds; `increase()`/`rate()` never double-count. For multi-year history on
+refreshes; `increase()`/`rate()` never double-count. For multi-year history on
 short-retention Prometheus, add a recording rule early, e.g.
 `jura:brews:increase1d = increase(jura_brews_total[1d])`.
 
