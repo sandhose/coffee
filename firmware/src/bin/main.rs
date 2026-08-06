@@ -63,6 +63,18 @@ const STATUS_INTERVAL: Duration = Duration::from_secs(3);
 /// cadence only has to bound how stale a brew that produced no alert edge can
 /// get. Both metrics are served from their last snapshot in between.
 const BACKGROUND_STATS_INTERVAL: Duration = Duration::from_secs(300);
+/// First retry delay for a refresh that timed out or was discarded, doubled
+/// per consecutive failure of the same query and capped at
+/// [`BACKGROUND_STATS_INTERVAL`] (30/60/120/240/300 s — see
+/// [`schedule_retry`]).
+///
+/// Sized to cover the dongle's ~20 s cleanup of a session that died without
+/// disconnecting: reboot the chip mid-session and the next session's first
+/// refresh regularly times out against a dongle still tearing the old one
+/// down. Without a retry that costs a whole background interval — five
+/// minutes with no `jura_brews_total` at all — for a problem that clears
+/// itself in twenty seconds.
+const STATS_RETRY_INITIAL: Duration = Duration::from_secs(30);
 /// How long after a brew/care alert edge the matching refresh is run. The
 /// machine shows "enjoy your product" (and the ready screen returns) a moment
 /// before it commits the counter, so querying immediately would read the
@@ -270,6 +282,55 @@ fn log_machine_info(src: &str, info: &jura::MachineInfo) {
 /// steady stream of products would starve the counters indefinitely.
 fn pull_in(slot: &mut Option<Instant>, at: Instant) {
     *slot = Some(slot.map_or(at, |current| current.min(at)));
+}
+
+/// Puts a refresh that failed back on the schedule, on an exponential backoff,
+/// and returns the delay it picked (for the log line).
+///
+/// 5c reschedules *before* the handshake, so a refresh that times out (5e) or
+/// is discarded (5f) would otherwise sit at a full
+/// [`BACKGROUND_STATS_INTERVAL`] — five minutes without counters after a boot
+/// whose first refresh lost the race with the dongle's stale-session cleanup.
+/// So the failing query's own deadline is pulled back in to
+/// [`STATS_RETRY_INITIAL`] doubled per consecutive failure, capped at the
+/// background cadence (past which the retry would be the slower of the two).
+/// The counter is reset when that query next publishes.
+///
+/// Only ever pulls in, never pushes out (see [`pull_in`]): an event edge that
+/// lands during the failed handshake keeps its earlier deadline. The other
+/// query is left alone, so 5c's stagger — which is enforced when a refresh
+/// *runs*, not when it is scheduled — still keeps the two apart.
+///
+/// The retry inherits whatever trigger is pending rather than the failed
+/// attempt's, because `record_refresh` counts attempts as they start and the
+/// failed one was already counted under its own trigger.
+fn schedule_retry(
+    lifetime: bool,
+    next_lifetime: &mut Instant,
+    lifetime_failures: &mut u32,
+    next_care: &mut Option<Instant>,
+    care_failures: &mut u32,
+) -> Duration {
+    let failures = if lifetime {
+        lifetime_failures
+    } else {
+        care_failures
+    };
+    let delay = Duration::from_secs(
+        STATS_RETRY_INITIAL
+            .as_secs()
+            .saturating_mul(1u64.checked_shl(*failures).unwrap_or(u64::MAX))
+            .min(BACKGROUND_STATS_INTERVAL.as_secs()),
+    );
+    *failures = failures.saturating_add(1);
+
+    let at = Instant::now() + delay;
+    if lifetime {
+        *next_lifetime = (*next_lifetime).min(at);
+    } else {
+        pull_in(next_care, at);
+    }
+    delay
 }
 
 /// Logs the DHCP-acquired address once Wi-Fi comes up.
@@ -628,7 +689,9 @@ async fn main(spawner: Spawner) -> ! {
                 //
                 // A refresh whose deadline is pulled in is never *pushed* out
                 // by a later trigger (see `pull_in`), and only one runs per
-                // wake — lifetime first when both are due (5c).
+                // wake — lifetime first when both are due (5c). One that
+                // fails puts itself back on the schedule sooner than the
+                // background cadence, on a backoff (see `schedule_retry`).
                 // -----------------------------------------------------------
                 let mut next_status = Instant::now();
                 // The lifetime query is the primary refresh, so its deadline
@@ -641,6 +704,11 @@ async fn main(spawner: Spawner) -> ! {
                 // Background lifetime refreshes since the last maintenance
                 // one; see MAINTENANCE_FALLBACK_EVERY.
                 let mut lifetime_since_care = 0u32;
+                // Consecutive failed refreshes per query, driving the retry
+                // backoff (see `schedule_retry`). Session-local: a fresh link
+                // starts over at STATS_RETRY_INITIAL.
+                let mut lifetime_failures = 0u32;
+                let mut care_failures = 0u32;
                 let mut last_alerts: Option<u64> = None;
                 // The last mask read *after* the trust window, i.e. the only
                 // one an edge may be computed against (see 5a).
@@ -806,10 +874,10 @@ async fn main(spawner: Spawner) -> ! {
                     // product counters, giving 1.6 M ristretti. Hence
                     // STATS_STAGGER rather than "run the second one now".
                     //
-                    // Rescheduling happens here, before the handshake, so a
-                    // refresh that fails or is discarded simply waits out the
-                    // background cadence: an event-triggered one does not
-                    // retry itself in a tight loop.
+                    // Rescheduling happens here, before the handshake, so no
+                    // refresh can retry itself in a tight loop: a failed one
+                    // comes back only because 5e/5f pull its deadline in
+                    // explicitly, on a backoff (see `schedule_retry`).
                     // -------------------------------------------------------
                     let now = Instant::now();
                     let lifetime = now >= next_lifetime;
@@ -974,6 +1042,14 @@ async fn main(spawner: Spawner) -> ! {
                         );
                         firmware::metrics::record_rejected(firmware::metrics::Rejected::Timeout);
                         firmware::metrics::record_round(false);
+                        let delay = schedule_retry(
+                            lifetime,
+                            &mut next_lifetime,
+                            &mut lifetime_failures,
+                            &mut next_care,
+                            &mut care_failures,
+                        );
+                        warn!("[{}] retrying in {=u64} s", tag, delay.as_secs());
                         refresh_failed = true;
                         firmware::status::set(firmware::status::session_status(
                             blocking_alert,
@@ -1088,6 +1164,14 @@ async fn main(spawner: Spawner) -> ! {
                     if !published {
                         warn!("[{}] refresh discarded, previous values kept", tag);
                         firmware::metrics::record_round(false);
+                        let delay = schedule_retry(
+                            lifetime,
+                            &mut next_lifetime,
+                            &mut lifetime_failures,
+                            &mut next_care,
+                            &mut care_failures,
+                        );
+                        warn!("[{}] retrying in {=u64} s", tag, delay.as_secs());
                         refresh_failed = true;
                         firmware::status::set(firmware::status::session_status(
                             blocking_alert,
@@ -1098,6 +1182,14 @@ async fn main(spawner: Spawner) -> ! {
 
                     refreshes.set(refreshes.get() + 1);
                     firmware::metrics::record_round(true);
+                    // This query is healthy again: the next failure starts
+                    // over at STATS_RETRY_INITIAL rather than at whatever the
+                    // backoff had climbed to.
+                    if lifetime {
+                        lifetime_failures = 0;
+                    } else {
+                        care_failures = 0;
+                    }
                     refresh_failed = false;
                     firmware::status::set(firmware::status::session_status(
                         blocking_alert,
