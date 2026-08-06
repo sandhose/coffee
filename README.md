@@ -59,6 +59,39 @@ DNS-SD `_http._tcp` instance ("Jura coffee counter", TXT `path=/metrics`, try
 routed — so scraping from another network still needs the reservation or the
 raw IP in the target above.
 
+### IPv6
+
+The stack is dual-stack: DHCPv4 **and** IPv6 SLAAC (router solicitation, then
+an EUI-64 address per advertised prefix, plus the advertised router as the
+default route). IPv4 stays the primary path — it is what the reservation and
+the scrape config are built on, and nothing waits on or degrades because of
+IPv6 — but everything is reachable over both:
+
+- The metrics server answers on both families from the same wildcard-bound
+  listener, so `curl -6 'http://[2001:db8::…]/metrics'` works, as does
+  `curl -g 'http://[fe80::…%en0]/metrics'` using the link-local address (no
+  router required — useful for bringing a board up on a bare switch).
+- mDNS publishes an `AAAA` record for `coffee.local` alongside the `A` one
+  whenever SLAAC has produced a global address, so `curl -6
+  http://coffee.local/metrics` resolves. The responder still runs on a single
+  IPv4 multicast socket (`224.0.0.251`) and does not join `ff02::fb`; the
+  `AAAA` answer travels over IPv4 multicast, which mDNSResponder and Avahi both
+  handle. Only the global address is published, never the link-local one.
+
+The defmt log at boot shows all of it:
+
+```
+net: IPv6 link-local fe80::xxxx:xxff:fexx:xxxx/64
+net: got IPv6 2001:db8::xxxx:xxff:fexx:xxxx/64 (gateway Some(fe80::1))
+net: got IP 192.168.1.42/24 (gateway Some(192.168.1.1))
+mdns: advertising coffee.local as 192.168.1.42 / 2001:db8::xxxx:xxff:fexx:xxxx
+http: metrics endpoint listening on port 80, IPv4 + IPv6 (3 workers, 8 queued sockets)
+```
+
+On a LAN with no router advertisements the two IPv6 lines become
+`net: no global IPv6 address (no router advertisements?), IPv4 only` and the
+mDNS line loses its second address; nothing else changes.
+
 The server is `edge-http`'s socket-queue server (`firmware/src/http.rs`): eight
 acceptor tasks stand in for the accept backlog smoltcp does not have, and three
 worker tasks serve the queued connections. So a browser's parallel connections

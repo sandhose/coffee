@@ -42,6 +42,25 @@
 //! keep-alive connection idle in a worker would starve the next client for
 //! more than it saves a 30-second scraper in handshakes.
 //!
+//! # Dual stack, one listener
+//!
+//! The stack runs IPv4 and IPv6 side by side (see [`crate::net`]), and this
+//! server answers on both without a second acceptor, a second buffer pool or a
+//! second `embassy-net` socket slot. The reason is in the two layers under it:
+//!
+//! - `edge-nal-embassy`'s `to_emb_bind_socket` maps *any* unspecified bind
+//!   address — `0.0.0.0` as much as `::` — to an
+//!   `embassy_net::IpListenEndpoint` with `addr: None`, i.e. a port-only
+//!   listen endpoint.
+//! - smoltcp's `TcpSocket::accepts` treats `addr: None` as "any destination
+//!   address", so a SYN to the DHCPv4 address and one to the SLAAC address
+//!   both match the same listening socket.
+//!
+//! So the family really is not chosen here at all; what would need a second
+//! listener is binding a *specific* address, which this server has no reason
+//! to do. IPv6 costs nothing beyond the wider `IpAddress` enum smoltcp uses
+//! once `proto-ipv6` is on.
+//!
 //! # Buffers
 //!
 //! All buffers are `static` rather than task-local, to keep the [`serve`]
@@ -180,8 +199,12 @@ pub async fn serve(stack: Stack<'static>) {
 
     let tcp = Tcp::new(stack, SOCKET_BUFS.take());
     let server = SERVER.take();
-    // `Ipv4Addr::UNSPECIFIED` because `embassy-net` has exactly one interface;
-    // there is nothing to pick between.
+    // Unspecified because `embassy-net` has exactly one interface, so there is
+    // nothing to pick between — and because an unspecified bind address is
+    // what makes this a dual-stack listener (see the module docs). Spelled
+    // `0.0.0.0` rather than `::` purely because it is the same thing one layer
+    // down and this is the family that matters most; neither commits the
+    // acceptor to one family.
     let local = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), PORT);
 
     loop {
@@ -198,8 +221,8 @@ pub async fn serve(stack: Stack<'static>) {
         };
 
         info!(
-            "http: metrics endpoint listening on port {=u16} ({=usize} workers, {=usize} queued \
-             sockets)",
+            "http: metrics endpoint listening on port {=u16}, IPv4 + IPv6 ({=usize} workers, \
+             {=usize} queued sockets)",
             PORT, WORKERS, SOCKET_QUEUE
         );
 

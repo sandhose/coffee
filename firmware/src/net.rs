@@ -12,6 +12,26 @@
 //! - [`HOSTNAME`] is the name the board goes by, both in the DHCP request (option 12) and over
 //!   mDNS as `coffee.local` (see [`crate::mdns`]).
 //!
+//! # Dual stack
+//!
+//! The stack runs DHCPv4 and IPv6 SLAAC at the same time (see [`net_config`]). Everything
+//! that matters — the [`crate::http`] metrics endpoint and the [`crate::mdns`] responder — is
+//! reachable over either family, but **IPv4 is the primary path**: it is what the DHCP
+//! reservation, the router's client list and the Prometheus scrape config are built on, and
+//! nothing in this firmware waits on, retries for, or degrades because of IPv6.
+//!
+//! That asymmetry is the reason [`wait_for_ip`] does not simply await
+//! [`Stack::wait_config_up`]: that future resolves as soon as *either* family is configured,
+//! and SLAAC normally wins the race (a router solicitation is answered in milliseconds, a
+//! DHCPv4 handshake takes a good deal longer). Treating "config up" as "we have an IPv4
+//! address" would therefore log a spurious warning on essentially every boot.
+//!
+//! The one thing IPv6 does cost is table space in smoltcp's interface: three addresses
+//! instead of one, two default routes instead of one, and a solicited-node multicast group
+//! per address. Those tables are compile-time consts, so they are sized by feature in
+//! `firmware/Cargo.toml` — see the comment on the `smoltcp` dependency for the arithmetic
+//! and for what silently breaks (or panics) at the defaults.
+//!
 //! # Wiring this up in `src/bin/main.rs`
 //!
 //! Replace the current Wi-Fi stub:
@@ -96,8 +116,10 @@
 use defmt::{info, warn};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
-use embassy_net::{Config as NetConfig, DhcpConfig, Runner, Stack, StackResources};
-use embassy_time::{Duration, Timer};
+use embassy_net::{
+    Config as NetConfig, ConfigV6, DhcpConfig, Ipv6Cidr, Runner, Stack, StackResources,
+};
+use embassy_time::{Duration, Instant, Timer};
 use esp_hal::rng::Rng;
 use esp_radio::wifi::{self, AuthenticationMethod, DisconnectedStationInfo, Interfaces, WifiController, WifiError};
 use heapless::String as HeaplessString;
@@ -125,6 +147,11 @@ use alloc::string::String;
 /// - 1 for the mDNS responder's UDP socket ([`crate::mdns::respond`]).
 /// - 1 spare for application use (e.g. the HTTP client that will eventually push
 ///   coffee-machine counters).
+///
+/// IPv6 adds nothing here: SLAAC is a state machine inside smoltcp's `Interface` (router
+/// solicitations and advertisements are ICMPv6, dispatched by the interface itself), not a
+/// socket like the DHCPv4 client is, and the metrics listener serves both families from the
+/// same wildcard-bound sockets (see [`crate::http`]).
 const SOCKET_COUNT: usize = 1 + crate::http::SOCKET_QUEUE + 1 + 1;
 
 /// The name this board goes by on the network.
@@ -198,6 +225,25 @@ fn dhcp_config() -> DhcpConfig {
     config
 }
 
+/// Builds the dual-stack `embassy-net` configuration: DHCPv4 *and* IPv6 SLAAC.
+///
+/// [`NetConfig`]'s constructors each configure one family and set the other to
+/// [`ConfigV6::None`] / `ConfigV4::None`, so a dual-stack setup has to be assembled by hand
+/// — `Config::dhcpv4(..)` would silently turn IPv6 back off. The struct is `#[non_exhaustive]`
+/// but its fields are public, hence the mutate-after-construct rather than a literal.
+///
+/// The two families are entirely independent inside the stack: DHCPv4 is a socket, SLAAC is
+/// interface state, and neither's failure touches the other's addresses or routes. That is
+/// what makes it safe to enable IPv6 unconditionally — a network with no router
+/// advertisements just leaves the board with its link-local address and nothing else, at the
+/// cost of the three router solicitations smoltcp sends on the way (4 s apart, then it gives
+/// up until the link bounces).
+fn net_config() -> NetConfig {
+    let mut config = NetConfig::dhcpv4(dhcp_config());
+    config.ipv6 = ConfigV6::Slaac;
+    config
+}
+
 /// Configures Wi-Fi station mode, brings up the `embassy-net` stack over it, and spawns the
 /// background tasks that keep both running.
 ///
@@ -228,12 +274,7 @@ pub async fn start(
     static RESOURCES: StaticCell<StackResources<SOCKET_COUNT>> = StaticCell::new();
     let resources = RESOURCES.init(StackResources::new());
 
-    let (stack, runner) = embassy_net::new(
-        interfaces.station,
-        NetConfig::dhcpv4(dhcp_config()),
-        resources,
-        seed,
-    );
+    let (stack, runner) = embassy_net::new(interfaces.station, net_config(), resources, seed);
 
     spawner.spawn(
         net_task(runner).expect("Failed to spawn embassy-net runner task"),
@@ -248,26 +289,100 @@ pub async fn start(
     stack
 }
 
-/// Waits until the `embassy-net` stack has both link and a valid IP configuration (i.e. DHCP
-/// has completed), then logs the acquired address.
+/// How often the stack's configuration is re-read while waiting for the family that has not
+/// come up yet. Only ever reached when one family is already configured (otherwise
+/// [`Stack::wait_config_up`] does the waiting), so this is a slow "is the other one here
+/// yet?" poll, not a hot loop.
+const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How long the SLAAC address is still waited for once IPv4 is up.
+///
+/// smoltcp sends up to three router solicitations 4 s apart before giving up, so an
+/// advertisement can legitimately land a good ten seconds after the DHCPv4 lease. Without
+/// this the (common enough) "DHCP won the race" ordering would log "no IPv6" and then never
+/// mention the address that turned up a moment later. Purely cosmetic — nothing waits on
+/// this, the function has already done its job by then.
+const SLAAC_GRACE: Duration = Duration::from_secs(15);
+
+/// Waits until the `embassy-net` stack has link and an **IPv4** configuration (i.e. DHCP has
+/// completed), logging the IPv6 addresses alongside it whichever family arrives first.
+///
+/// Deliberately keyed on IPv4 rather than on [`Stack::wait_config_up`]: see the module docs
+/// for why "some address" is not the readiness signal the rest of the firmware means.
 ///
 /// This can block forever if the AP never grants a lease and the Wi-Fi connection never comes
 /// up; callers that need a timeout should race this against `embassy_time::Timer`.
 pub async fn wait_for_ip(stack: &Stack<'static>) {
     info!("net: waiting for link + DHCP...");
 
-    stack.wait_config_up().await;
-
-    if let Some(config) = stack.config_v4() {
-        info!(
-            "net: got IP {} (gateway {:?})",
-            config.address, config.gateway
-        );
-    } else {
-        // Shouldn't happen right after `wait_config_up`, but IPv4 config could in principle
-        // race with a disconnect; don't assume it's still present.
-        warn!("net: wait_config_up completed but no IPv4 config is present");
+    // The link-local address is derived from the MAC (EUI-64) the moment the stack is
+    // configured, with no network involved, so it is worth logging even if no router ever
+    // answers: it is what `curl -6 'http://[fe80::..%iface]/metrics'` needs.
+    if let Some(link_local) = link_local_address(stack) {
+        info!("net: IPv6 link-local {}", link_local);
     }
+
+    let mut have_v6 = false;
+
+    loop {
+        stack.wait_config_up().await;
+
+        // SLAAC normally beats DHCPv4 to it, so this usually logs on the first pass, before
+        // the IPv4 line below.
+        have_v6 = have_v6 || log_ipv6(stack);
+
+        if let Some(config) = stack.config_v4() {
+            info!(
+                "net: got IP {} (gateway {:?})",
+                config.address, config.gateway
+            );
+            break;
+        }
+
+        Timer::after(CONFIG_POLL_INTERVAL).await;
+    }
+
+    // ...but not always, hence the grace period.
+    let deadline = Instant::now() + SLAAC_GRACE;
+    while !have_v6 && Instant::now() < deadline {
+        Timer::after(CONFIG_POLL_INTERVAL).await;
+        have_v6 = log_ipv6(stack);
+    }
+
+    if !have_v6 {
+        // Not a warning: a v4-only LAN is a perfectly good LAN, and nothing here needs v6.
+        info!("net: no global IPv6 address (no router advertisements?), IPv4 only");
+    }
+}
+
+/// Logs the stack's global IPv6 configuration, and reports whether there was one.
+///
+/// Only the SLAAC-derived *global* address: `embassy-net` filters the link-local one out of
+/// [`Stack::config_v6`], which is why [`wait_for_ip`] logs that one separately from
+/// [`link_local_address`].
+fn log_ipv6(stack: &Stack<'static>) -> bool {
+    match stack.config_v6() {
+        Some(config) => {
+            info!(
+                "net: got IPv6 {} (gateway {:?})",
+                config.address, config.gateway
+            );
+            true
+        }
+        None => false,
+    }
+}
+
+/// The stack's IPv6 link-local address, i.e. `fe80::/64` plus the EUI-64 of the Wi-Fi MAC.
+///
+/// `embassy-net` assigns exactly this address to the interface but only exposes the *global*
+/// SLAAC address through [`Stack::config_v6`], so it is recomputed here the same way
+/// `embassy_net::Inner::get_link_local_address` does. Returns `None` only if the hardware
+/// address is not one an EUI-64 can be derived from, which cannot happen for the Ethernet-like
+/// Wi-Fi station interface.
+pub fn link_local_address(stack: &Stack<'static>) -> Option<Ipv6Cidr> {
+    let prefix = Ipv6Cidr::new(Ipv6Cidr::LINK_LOCAL_PREFIX.address(), 64);
+    Ipv6Cidr::from_link_prefix(&prefix, stack.hardware_address())
 }
 
 /// Keeps the Wi-Fi station connected: configures the connection, connects, and reconnects with

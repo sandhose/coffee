@@ -7,10 +7,12 @@
 //! not: it answers name queries itself, over multicast, with no server
 //! involved. Anything on the same L2 segment can then use `coffee.local`.
 //!
-//! Two kinds of records are published, both by [`edge_mdns`]:
+//! Three kinds of records are published, all by [`edge_mdns`]:
 //!
 //! - An `A` record for `coffee.local`, so `ping coffee.local` and
 //!   `curl http://coffee.local/metrics` work.
+//! - An `AAAA` record for the same name, whenever SLAAC has given the stack a
+//!   global IPv6 address (see below).
 //! - A DNS-SD `_http._tcp` service instance named [`SERVICE_INSTANCE`] on
 //!   [`crate::http::PORT`], with a `path=/metrics` TXT key, so the endpoint
 //!   also shows up in service browsers (`dns-sd -B _http._tcp`, Avahi, the
@@ -18,14 +20,30 @@
 //!   `/metrics` is the canonical path even though [`crate::http`] also serves
 //!   metrics at `/`: it is what a scrape config wants pasted in.
 //!
-//! # IPv4 only
+//! # AAAA over an IPv4 socket
 //!
-//! The `embassy-net` stack is built without `proto-ipv6`, so
-//! [`edge_mdns::host::Host::ipv6`] is left at [`Ipv6Addr::UNSPECIFIED`] and no
-//! IPv6 interface is handed to [`edge_mdns::io::Mdns`]. `edge-mdns` reads that
-//! as "no AAAA to give": AAAA queries are answered with an empty answer section
-//! rather than stalling the responder, and nothing is ever sent to
-//! `ff02::fb`.
+//! The responder owns exactly one UDP socket, bound to `0.0.0.0:5353` and
+//! joined to `224.0.0.251`. The `AAAA` record is served over *that* socket,
+//! and the `ff02::fb` group is not joined at all.
+//!
+//! This is not a shortcut around a missing capability — it is a deliberate
+//! trade. Nothing in mDNS ties a record's type to the transport it is carried
+//! over: a querier that asks for `AAAA coffee.local` over IPv4 multicast gets
+//! the answer it asked for, and both mDNSResponder and Avahi query over
+//! whichever families they have and merge the answers. A second socket on
+//! `[::]:5353` would buy only the case of a querier that has IPv6 and *not*
+//! IPv4 on the same segment, and it would cost another `embassy-net` socket
+//! slot plus another 2 x [`PACKET_LEN`] of buffers, for a board whose primary
+//! path is the IPv4 DHCP reservation anyway.
+//!
+//! Only the **global** SLAAC address is published, never the link-local one:
+//! [`edge_mdns::host::Host`] has a single `ipv6` slot, and an `fe80::` answer
+//! is useless to any resolver that does not also carry the scope back to the
+//! caller. When there is no global address (a LAN with no router
+//! advertisements), [`edge_mdns::host::Host::ipv6`] stays at
+//! [`Ipv6Addr::UNSPECIFIED`], which `edge-mdns` reads as "no AAAA to give":
+//! `AAAA` queries are answered with an empty answer section rather than
+//! stalling the responder.
 //!
 //! # Known limitations
 //!
@@ -38,7 +56,7 @@
 
 use core::net::{Ipv4Addr, Ipv6Addr};
 
-use defmt::{info, warn};
+use defmt::{debug, info, warn};
 use edge_mdns::HostAnswersMdnsHandler;
 use edge_mdns::buf::VecBufAccess;
 use edge_mdns::domain::base::Ttl;
@@ -77,24 +95,38 @@ const PACKET_LEN: usize = 1500;
 /// mDNS query is simply re-asked by the querier.
 const PACKET_METADATA: usize = 2;
 
-/// How often [`stack.config_v4()`] is re-read to notice a lease change.
-///
-/// [`stack.config_v4()`]: Stack::config_v4
+/// How often the stack's addresses are re-read to notice a lease change or a
+/// SLAAC prefix change.
 const ADDRESS_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// Backoff after a failed bind, so a persistent failure cannot spin.
 const BIND_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// The addresses the responder advertises, i.e. everything a rebuild keys on.
+///
+/// `ipv6` is [`Ipv6Addr::UNSPECIFIED`] when the stack has no global IPv6
+/// address, which is exactly the value [`edge_mdns::host::Host`] wants for "do
+/// not publish an AAAA" — so the "no IPv6" case needs no `Option` and no
+/// special casing beyond the log line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Addresses {
+    ipv4: Ipv4Addr,
+    ipv6: Ipv6Addr,
+}
 
 /// Answers mDNS queries for `coffee.local` forever.
 ///
 /// Runs independently of the BLE polling loop and of the HTTP server: it only
 /// needs the stack to have an address.
 ///
-/// The advertised `A` record has to match the address we actually hold, and a
-/// DHCP renewal can change it. Rather than mutating the running responder (the
-/// address is baked into the [`Host`] it borrows), the whole responder is torn
-/// down and rebuilt around the new address: [`run_until_address_changes`] owns
-/// one address' worth of responder, and this loop restarts it. Rebuilds happen
-/// at most once per lease change, so the churn is irrelevant.
+/// The advertised `A`/`AAAA` records have to match the addresses we actually
+/// hold, and a DHCP renewal or a changed SLAAC prefix can move either. Rather
+/// than mutating the running responder (the addresses are baked into the
+/// [`Host`] it borrows), the whole responder is torn down and rebuilt around
+/// the new ones: [`run_until_address_changes`] owns one [`Addresses`]' worth of
+/// responder, and this loop restarts it. Rebuilds happen at most once per
+/// address change, so the churn is irrelevant — including the extra one at
+/// boot, when SLAAC's global address typically lands a moment after the DHCPv4
+/// lease.
 #[embassy_executor::task]
 pub async fn respond(stack: Stack<'static>) {
     // `ConstStaticCell` rather than plain `static`s, as in `http`: the buffers
@@ -117,21 +149,28 @@ pub async fn respond(stack: Stack<'static>) {
     loop {
         // Nothing to advertise without an address, and `wait_config_up` is also
         // what gates the responder on the Wi-Fi link being up at all.
-        let Some(ipv4) = wait_for_ipv4(&stack).await else {
+        let Some(addresses) = wait_for_addresses(&stack).await else {
             continue;
         };
 
-        info!("mdns: advertising {}.local as {}", HOSTNAME, ipv4);
-        run_until_address_changes(&stack, &udp, ipv4, &RECV_BUF, &SEND_BUF).await;
+        if addresses.ipv6.is_unspecified() {
+            info!("mdns: advertising {}.local as {}", HOSTNAME, addresses.ipv4);
+        } else {
+            info!(
+                "mdns: advertising {}.local as {} / {}",
+                HOSTNAME, addresses.ipv4, addresses.ipv6
+            );
+        }
+        run_until_address_changes(&stack, &udp, addresses, &RECV_BUF, &SEND_BUF).await;
     }
 }
 
-/// Serves mDNS for `ipv4` until either the responder fails or the stack's IPv4
-/// configuration moves away from `ipv4`.
+/// Serves mDNS for `addresses` until either the responder fails or the stack's
+/// configuration moves away from them.
 async fn run_until_address_changes(
     stack: &Stack<'static>,
     udp: &Udp<'static>,
-    ipv4: Ipv4Addr,
+    addresses: Addresses,
     recv_buf: &VecBufAccess<CriticalSectionRawMutex, PACKET_LEN>,
     send_buf: &VecBufAccess<CriticalSectionRawMutex, PACKET_LEN>,
 ) {
@@ -156,10 +195,11 @@ async fn run_until_address_changes(
 
     let host = Host {
         hostname: HOSTNAME,
-        ipv4,
-        // No IPv6 on this stack: leaving it unspecified tells `edge-mdns` not
-        // to publish an AAAA record and not to broadcast over IPv6.
-        ipv6: Ipv6Addr::UNSPECIFIED,
+        ipv4: addresses.ipv4,
+        // The global SLAAC address, or `UNSPECIFIED` when there is none — in
+        // which case `edge-mdns` publishes no AAAA record. See the module docs
+        // for why this is served over the IPv4 socket above.
+        ipv6: addresses.ipv6,
         ttl: RECORD_TTL,
     };
     let service = Service {
@@ -184,7 +224,10 @@ async fn run_until_address_changes(
 
     let mdns = io::Mdns::new(
         Some(Ipv4Addr::UNSPECIFIED),
-        // Same as above: no IPv6 interface to broadcast on.
+        // No IPv6 *interface*: the responder has no `ff02::fb` socket to
+        // broadcast its unsolicited announcement on (see the module docs).
+        // This says nothing about the AAAA record, which travels over the IPv4
+        // socket like every other answer.
         None,
         recv,
         send,
@@ -200,43 +243,60 @@ async fn run_until_address_changes(
     // SRV/TXT/PTR set, so the `Host` does not need to be chained in separately.
     let handler = HostAnswersMdnsHandler::new(ServiceAnswers::new(&host, &service));
 
-    match select(mdns.run(handler), wait_for_address_change(stack, ipv4)).await {
+    match select(mdns.run(handler), wait_for_address_change(stack, addresses)).await {
         Either::First(Ok(())) => warn!("mdns: responder stopped"),
         Either::First(Err(e)) => warn!("mdns: responder failed: {}", e),
-        Either::Second(()) => info!("mdns: address changed, restarting the responder"),
+        Either::Second(()) => info!("mdns: addresses changed, restarting the responder"),
     }
 }
 
-/// Waits for the stack to have an IPv4 address and returns it.
+/// The addresses to advertise right now, or `None` when there is no IPv4 one.
 ///
-/// Mirrors [`crate::net::wait_for_ip`], but yields the address instead of
-/// logging it: `None` means `wait_config_up` completed and the configuration
-/// was gone again by the time we looked, which the caller retries.
-async fn wait_for_ipv4(stack: &Stack<'static>) -> Option<Ipv4Addr> {
+/// IPv4 is what the responder is gated on, matching [`crate::net::wait_for_ip`]
+/// and for the same reason: it is the primary path, and an `A`-less
+/// `coffee.local` would be a regression for every existing user of the name.
+/// A missing IPv6 address is not a reason to withhold the `A` record.
+fn current_addresses(stack: &Stack<'static>) -> Option<Addresses> {
+    Some(Addresses {
+        ipv4: stack.config_v4()?.address.address(),
+        ipv6: stack
+            .config_v6()
+            .map_or(Ipv6Addr::UNSPECIFIED, |config| config.address.address()),
+    })
+}
+
+/// Waits for the stack to have the addresses to advertise and returns them.
+///
+/// `None` means the stack is up but has no IPv4 configuration — either it was
+/// gone again by the time we looked, or, far more commonly at boot, SLAAC
+/// finished before the DHCPv4 handshake did and `wait_config_up` resolved on
+/// the IPv6 address alone. The caller retries.
+async fn wait_for_addresses(stack: &Stack<'static>) -> Option<Addresses> {
     stack.wait_config_up().await;
 
-    match stack.config_v4() {
-        Some(config) => Some(config.address.address()),
+    match current_addresses(stack) {
+        Some(addresses) => Some(addresses),
         None => {
-            warn!("mdns: stack came up without an IPv4 config, waiting again");
+            debug!("mdns: stack is up but has no IPv4 address yet, waiting again");
             Timer::after(ADDRESS_POLL_INTERVAL).await;
             None
         }
     }
 }
 
-/// Returns once the stack's IPv4 address differs from `current` (including
-/// when it is lost entirely, e.g. the link dropped).
+/// Returns once the stack's addresses differ from `current` (including when
+/// IPv4 is lost entirely, e.g. the link dropped, and including a global IPv6
+/// address appearing or expiring).
 ///
 /// Polled rather than event-driven because `embassy-net` exposes no "config
 /// changed" await; at [`ADDRESS_POLL_INTERVAL`] the cost is negligible and the
-/// worst case is a few seconds of answering with the previous address, which
+/// worst case is a few seconds of answering with the previous addresses, which
 /// queriers re-resolve anyway.
-async fn wait_for_address_change(stack: &Stack<'static>, current: Ipv4Addr) {
+async fn wait_for_address_change(stack: &Stack<'static>, current: Addresses) {
     loop {
         Timer::after(ADDRESS_POLL_INTERVAL).await;
 
-        if stack.config_v4().map(|config| config.address.address()) != Some(current) {
+        if current_addresses(stack) != Some(current) {
             return;
         }
     }

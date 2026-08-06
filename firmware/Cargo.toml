@@ -38,6 +38,13 @@ embassy-net = { version = "0.9.1", features = [
   # `Stack::join_multicast_group`, which the mDNS responder needs to hear
   # 224.0.0.251.
   "multicast",
+  # Dual stack. `slaac` implies `proto-ipv6` (and `multicast`, for the
+  # solicited-node groups NDP needs); `proto-ipv6` is spelled out anyway so
+  # that dropping `slaac` some day cannot silently take IPv6 with it. See
+  # `net::net_config` for why both families run at once and `net::wait_for_ip`
+  # for what that means for readiness.
+  "proto-ipv6",
+  "slaac",
   "tcp",
   "udp",
 ] }
@@ -63,13 +70,42 @@ esp-radio = { version = "0.18.0", features = [
   "unstable",
   "wifi",
 ] }
+# smoltcp is embassy-net's engine; we depend on it directly only to size the
+# interface's fixed tables, which are compile-time consts selected by feature
+# (`smoltcp/build.rs`) and therefore not something embassy-net can pick for us.
+# The defaults are sized for a single-stack interface and are all too tight
+# once IPv6 is on:
+#
+# - `iface-max-addr-count` (default 2) must hold IPv4 + the SLAAC global +
+#   the link-local address = 3. At 2 the *silent* `let _ = addresses.push(..)`
+#   in smoltcp's `sync_slaac_state` (and in embassy-net's `apply_static_config`
+#   for the link-local one) simply drops the third address, so SLAAC would
+#   appear to do nothing at all.
+# - `iface-max-route-count` (default 2) holds the two default routes, which
+#   fits exactly — but a LAN with two routers sending RAs can fill the table
+#   with `::/0` entries before DHCPv4 finishes, and embassy-net's
+#   `unwrap!(add_default_ipv4_route(..))` *panics* on a full table. 4 makes
+#   that need four simultaneous routers instead of two.
+# - `iface-max-multicast-group-count` (default 4) holds 224.0.0.251 plus one
+#   solicited-node group per IPv6 address = 3 — but a changing global address
+#   transiently needs a fourth slot (the old group lingers in `Leaving` until
+#   its MLD "done" is emitted), which is exactly when the new join must not
+#   fail.
 smoltcp = { version = "0.13.0", default-features = false, features = [
   "defmt",
+  "iface-max-addr-count-3",
+  "iface-max-multicast-group-count-8",
+  "iface-max-route-count-4",
   "medium-ethernet",
   "multicast",
   "proto-dhcpv4",
   "proto-dns",
   "proto-ipv4",
+  "proto-ipv6",
+  # Router solicitation + RA processing (prefix -> EUI-64 address, and the
+  # RA's own router as the default route). Enabled by `embassy-net/slaac`
+  # too; spelled out here for the same reason as `proto-ipv6` above.
+  "proto-ipv6-slaac",
   "socket-dns",
   "socket-icmp",
   "socket-raw",
@@ -85,7 +121,7 @@ jura-protocol   = { path = "../jura-protocol", features = ["defmt"] }
 # edge-net project. `edge-nal` is the trait layer, `edge-nal-embassy` the
 # embassy-net implementation of it; only the pieces our stack actually has are
 # enabled, so pulling these in cannot silently turn on embassy-net's
-# `dns`/`icmp`/`proto-ipv6` features behind our back.
+# `dns`/`icmp` features behind our back.
 #
 # edge-http 0.8 is the line that matches: it wants edge-nal ^0.7 and
 # embassy-sync ^0.8, same as edge-mdns 0.8. (0.7 is on edge-nal ^0.6 /
@@ -109,6 +145,12 @@ edge-nal-embassy = { version = "0.9.0", default-features = false, features = [
   "medium-ethernet",
   "multicast",
   "proto-ipv4",
+  # Only gates `to_emb_addr`, i.e. converting a `core::net::IpAddr::V6` into
+  # an embassy-net address. The metrics listener binds the unspecified address
+  # and never goes through it (see `http::serve`), but leaving it off would
+  # make any *explicit* v6 address an `UnsupportedProto` error, which is a
+  # trap rather than a saving.
+  "proto-ipv6",
   # `Tcp`/`TcpBuffers`, which the HTTP server's acceptor is built on, are behind
   # their own feature.
   "tcp",
