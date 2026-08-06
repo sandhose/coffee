@@ -56,11 +56,30 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(6);
 /// roughly the scrape rate: "fill water" or "no beans" then shows up while
 /// somebody is still standing in front of the machine.
 const STATUS_INTERVAL: Duration = Duration::from_secs(3);
-/// How often a counter query is sent inside a session. Each handshake costs
-/// ~5 s of GATT round trips and the counters only move when somebody brews, so
-/// this keeps the old polling cadence. The lifetime and maintenance queries
-/// alternate, so either metric is refreshed every other interval.
-const STATS_INTERVAL: Duration = Duration::from_secs(60);
+/// How often the lifetime (per-product) counters are re-read when nothing
+/// happens at the machine. Each handshake occupies the link for ~10 s and the
+/// counters only move when somebody brews — which the alert bitfield now
+/// announces within seconds (see [`EVENT_REFRESH_DELAY`]) — so the background
+/// cadence only has to bound how stale a brew that produced no alert edge can
+/// get. Both metrics are served from their last snapshot in between.
+const BACKGROUND_STATS_INTERVAL: Duration = Duration::from_secs(300);
+/// How long after a brew/care alert edge the matching refresh is run. The
+/// machine shows "enjoy your product" (and the ready screen returns) a moment
+/// before it commits the counter, so querying immediately would read the
+/// pre-brew value — and then keep it until the next background refresh.
+const EVENT_REFRESH_DELAY: Duration = Duration::from_secs(10);
+/// Gap enforced between two refreshes that fall due together: lifetime runs
+/// first and maintenance is pushed out by this much. Measured from the start
+/// of the first handshake, which itself takes ~10 s, so the link gets a few
+/// seconds of quiet in between — back-to-back queries are exactly what the
+/// sticky-0x0E pipeline hazard feeds on (see 5e).
+const STATS_STAGGER: Duration = Duration::from_secs(15);
+/// Background lifetime refreshes after which the maintenance counters are
+/// re-read even though no care event was seen (~20 min at
+/// [`BACKGROUND_STATS_INTERVAL`]). Rinses and cleaning cycles normally
+/// announce themselves in the alert bitfield; this is the safety net for the
+/// ones that do not, and the reason maintenance needs no cadence of its own.
+const MAINTENANCE_FALLBACK_EVERY: u32 = 4;
 /// How long after connecting before status reads are trusted enough to
 /// publish: the dongle serves a stale alert snapshot for the first seconds of
 /// a session (truth observed at t+7 s on the EF562M, see RESEARCH.md).
@@ -241,6 +260,16 @@ fn log_machine_info(src: &str, info: &jura::MachineInfo) {
         Some((y, m, d)) => info!("[{}] produced {=u16}-{=u8:02}-{=u8:02}", src, y, m, d),
         None => info!("[{}] production date not set", src),
     }
+}
+
+/// Pulls a scheduled refresh in to `at`, keeping the earliest deadline
+/// (`None` = nothing scheduled yet).
+///
+/// This is the coalescing rule for the event triggers: a second brew while a
+/// refresh is already pending must not push that refresh further out, or a
+/// steady stream of products would starve the counters indefinitely.
+fn pull_in(slot: &mut Option<Instant>, at: Instant) {
+    *slot = Some(slot.map_or(at, |current| current.min(at)));
 }
 
 /// Logs the DHCP-acquired address once Wi-Fi comes up.
@@ -577,16 +606,45 @@ async fn main(spawner: Spawner) -> ! {
                 // connection is held for as long as it survives: the alert
                 // bitfield is then a few seconds fresh instead of up to a
                 // minute stale. This is the only task touching the GATT
-                // client, so the three cadences below interleave sequentially
-                // and cannot race — a status read falling due during the ~5 s
+                // client, so the cadences below interleave sequentially and
+                // cannot race — a status read falling due during the ~10 s
                 // statistics handshake just waits for it.
+                //
+                // Scheduling, in one place:
+                //
+                // - status every STATUS_INTERVAL and a heartbeat every
+                //   HEARTBEAT_INTERVAL, both unconditional;
+                // - the lifetime counters right away, then every
+                //   BACKGROUND_STATS_INTERVAL — but the status read diffs the
+                //   alert mask and pulls that deadline in to
+                //   EVENT_REFRESH_DELAY whenever a brew-completion bit rises
+                //   (5a), which is what actually keeps `jura_brews_total`
+                //   fresh;
+                // - the maintenance counters once at session start, then only
+                //   on a care event or every MAINTENANCE_FALLBACK_EVERY
+                //   background lifetime refresh. They move a handful of times
+                //   a week, so a cadence of their own would be pure link
+                //   traffic.
+                //
+                // A refresh whose deadline is pulled in is never *pushed* out
+                // by a later trigger (see `pull_in`), and only one runs per
+                // wake — lifetime first when both are due (5c).
                 // -----------------------------------------------------------
                 let mut next_status = Instant::now();
-                let mut next_stats = Instant::now();
-                // Which of the two counter queries the next refresh sends;
-                // they alternate rather than running back to back (see 5c).
-                let mut stats_lifetime_turn = true;
+                // The lifetime query is the primary refresh, so its deadline
+                // always exists; maintenance is only scheduled when something
+                // asks for it (`None` = nothing pending).
+                let mut next_lifetime = Instant::now();
+                let mut next_care = Some(Instant::now());
+                let mut lifetime_trigger = firmware::metrics::Trigger::Initial;
+                let mut care_trigger = firmware::metrics::Trigger::Initial;
+                // Background lifetime refreshes since the last maintenance
+                // one; see MAINTENANCE_FALLBACK_EVERY.
+                let mut lifetime_since_care = 0u32;
                 let mut last_alerts: Option<u64> = None;
+                // The last mask read *after* the trust window, i.e. the only
+                // one an edge may be computed against (see 5a).
+                let mut last_trusted: Option<u64> = None;
                 // The two inputs to the session's LED status. They are
                 // combined by `status::session_status` (MachineAlert >
                 // Degraded > Connected) and republished after every status
@@ -597,14 +655,17 @@ async fn main(spawner: Spawner) -> ! {
                 let session_start = Instant::now();
 
                 loop {
-                    // Sleep until the nearest of the three deadlines. They all
-                    // start out in the past, so the first iteration reads
-                    // status and statistics right away; a handshake that
-                    // overruns a deadline leaves it in the past too, and
-                    // `Timer::at` then returns at once rather than drifting.
-                    let wake = next_status
-                        .min(next_stats)
+                    // Sleep until the nearest deadline. They all start out in
+                    // the past, so the first iteration reads status and
+                    // statistics right away; a handshake that overruns a
+                    // deadline leaves it in the past too, and `Timer::at` then
+                    // returns at once rather than drifting.
+                    let mut wake = next_status
+                        .min(next_lifetime)
                         .min(last_heartbeat + HEARTBEAT_INTERVAL);
+                    if let Some(at) = next_care {
+                        wake = wake.min(at);
+                    }
                     Timer::at(wake).await;
                     firmware::wdt::stamp_ble();
 
@@ -657,6 +718,51 @@ async fn main(spawner: Spawner) -> ! {
                             // but the previous session's values stay published.
                             if session_start.elapsed() >= STATUS_TRUST_AFTER {
                                 firmware::metrics::publish_alerts(mask);
+
+                                // Event-triggered refreshes: the machine
+                                // announces the end of a dispense and its care
+                                // routines in this bitfield, so the counters
+                                // can be re-read within seconds of moving
+                                // instead of on the background cadence.
+                                //
+                                // Edges are computed against the last
+                                // *trusted* mask, never against the opening
+                                // snapshot the dongle serves stale: at t+7 s
+                                // the real alerts appear all at once, and half
+                                // of them would look like brew events. The
+                                // first trusted read therefore only sets the
+                                // baseline — no refresh is lost, the session
+                                // opens with one anyway.
+                                let rising = last_trusted.map_or(0, |prev| mask & !prev);
+                                last_trusted = Some(mask);
+
+                                if rising & jura::status::BREW_EVENT_BITS != 0 {
+                                    info!(
+                                        "[status] brew event (rising 0x{=u64:012x}), lifetime \
+                                         refresh in {=u64} s",
+                                        rising & jura::status::BREW_EVENT_BITS,
+                                        EVENT_REFRESH_DELAY.as_secs()
+                                    );
+                                    let at = Instant::now() + EVENT_REFRESH_DELAY;
+                                    if at < next_lifetime {
+                                        next_lifetime = at;
+                                        lifetime_trigger = firmware::metrics::Trigger::Event;
+                                    }
+                                }
+                                if rising & jura::status::CARE_EVENT_BITS != 0 {
+                                    info!(
+                                        "[status] care event (rising 0x{=u64:012x}), maintenance \
+                                         refresh in {=u64} s",
+                                        rising & jura::status::CARE_EVENT_BITS,
+                                        EVENT_REFRESH_DELAY.as_secs()
+                                    );
+                                    let at = Instant::now() + EVENT_REFRESH_DELAY;
+                                    if next_care.is_none_or(|current| at < current) {
+                                        care_trigger = firmware::metrics::Trigger::Event;
+                                    }
+                                    pull_in(&mut next_care, at);
+                                }
+
                                 // Same trust gate as the metrics: the stale
                                 // opening snapshot must not flash the LED
                                 // orange (nor, worse, clear a real alert).
@@ -688,28 +794,65 @@ async fn main(spawner: Spawner) -> ! {
                         info!("[ble] heartbeat sent");
                     }
 
-                    // Everything below is the statistics refresh; when it is
-                    // not due yet, go back to sleep.
-                    if Instant::now() < next_stats {
+                    // -------------------------------------------------------
+                    // 5c. Statistics refresh: at most one query per wake, and
+                    // lifetime wins when both fall due.
+                    //
+                    // The two queries must never be sent back to back (they
+                    // used to be, 100 ms apart): the command characteristic
+                    // keeps reporting the *previous* command's completion
+                    // marker (see 5e), so every read handed back the other
+                    // query's answer — the maintenance blob parsed as lifetime
+                    // product counters, giving 1.6 M ristretti. Hence
+                    // STATS_STAGGER rather than "run the second one now".
+                    //
+                    // Rescheduling happens here, before the handshake, so a
+                    // refresh that fails or is discarded simply waits out the
+                    // background cadence: an event-triggered one does not
+                    // retry itself in a tight loop.
+                    // -------------------------------------------------------
+                    let now = Instant::now();
+                    let lifetime = now >= next_lifetime;
+                    let care_due = next_care.is_some_and(|at| now >= at);
+                    if !lifetime && !care_due {
+                        // Nothing due: back to sleep.
                         continue;
                     }
-                    next_stats = Instant::now() + STATS_INTERVAL;
 
-                    // -------------------------------------------------------
-                    // 5c. Statistics refresh: one query per cycle, alternating
-                    // lifetime and maintenance.
-                    //
-                    // They used to be sent back to back, 100 ms apart, which
-                    // they must not be: the command characteristic keeps
-                    // reporting the *previous* command's completion marker
-                    // (see 5e), so every read handed back the other query's
-                    // answer — the maintenance blob parsed as lifetime product
-                    // counters, giving 1.6 M ristretti. Alternating
-                    // also halves the GATT traffic; each metric is served from
-                    // its last good snapshot in between.
-                    // -------------------------------------------------------
-                    let lifetime = stats_lifetime_turn;
-                    stats_lifetime_turn = !stats_lifetime_turn;
+                    let trigger = if lifetime {
+                        // Whatever maintenance was waiting for, it waits a
+                        // stagger longer — including a care event that landed
+                        // while this refresh was already due.
+                        if let Some(at) = next_care {
+                            next_care = Some(at.max(now + STATS_STAGGER));
+                        }
+                        let trigger = lifetime_trigger;
+                        next_lifetime = now + BACKGROUND_STATS_INTERVAL;
+                        lifetime_trigger = firmware::metrics::Trigger::Interval;
+                        // Only the background refreshes drive the fallback:
+                        // counting the event-triggered ones would re-read the
+                        // maintenance counters every four coffees.
+                        if trigger == firmware::metrics::Trigger::Interval {
+                            lifetime_since_care += 1;
+                        }
+                        if lifetime_since_care >= MAINTENANCE_FALLBACK_EVERY {
+                            pull_in(&mut next_care, now + STATS_STAGGER);
+                        }
+                        trigger
+                    } else {
+                        // Same stagger the other way round: an overdue
+                        // lifetime deadline (a brew during this handshake, or
+                        // one that simply came due meanwhile) must not fire
+                        // the moment the maintenance query returns.
+                        next_lifetime = next_lifetime.max(now + STATS_STAGGER);
+                        let trigger = care_trigger;
+                        next_care = None;
+                        care_trigger = firmware::metrics::Trigger::Interval;
+                        lifetime_since_care = 0;
+                        trigger
+                    };
+                    firmware::metrics::record_refresh(trigger);
+
                     let (tag, mut cmd) = if lifetime {
                         ("stats", jura::stats::QUERY_LIFETIME_ALL)
                     } else {
@@ -731,8 +874,9 @@ async fn main(spawner: Spawner) -> ! {
 
                     jura::encode_command(&mut cmd, key, false);
                     info!(
-                        "[{}] query plain {=[u8]:02x} encoded {=[u8]:02x}",
+                        "[{}] refresh ({}): query plain {=[u8]:02x} encoded {=[u8]:02x}",
                         tag,
+                        trigger.as_str(),
                         &plain[..],
                         &cmd[..]
                     );

@@ -45,7 +45,7 @@ non-`GET` methods 405. Give the board a DHCP reservation, then:
 ```yaml
 scrape_configs:
   - job_name: jura
-    scrape_interval: 30s        # alerts are ~3 s fresh, counters ~60 s
+    scrape_interval: 30s        # alerts are ~3 s fresh, counters ~15 s after a brew
     static_configs:
       - targets: ["<esp32-ip>:80"]
 ```
@@ -68,9 +68,15 @@ listeners did once all three were busy.
 
 The bridge **holds the BLE connection permanently** (heartbeat every 6 s; the
 dongle drops an unattended link after ~20 s) and only reconnects when the
-session dies. Inside a session it re-reads the alert bitfield every ~3 s and
-the lifetime + maintenance counters every 60 s, so `jura_alert` is fresh enough
-to act on while somebody is still standing at the machine. The flip side of the
+session dies. Inside a session it re-reads the alert bitfield every ~3 s, so
+`jura_alert` is fresh enough to act on while somebody is still standing at the
+machine — and that same bitfield **drives the counter refreshes**: the end of a
+dispense (`enjoy_product`, the ready screen coming back) schedules a lifetime
+refresh 10 s later, a rinse/clean state schedules a maintenance one, and
+otherwise the lifetime counters are re-read every 5 min (maintenance every
+~20 min). So `jura_brews_total` moves within ~15 s of a coffee instead of
+within the old two-minute alternating cycle, while the link sits idle when the
+machine does. The flip side of the
 dongle's single-central limit: **the JURA phone app cannot connect while the
 ESP is powered** — unplug it if you need the app.
 
@@ -104,6 +110,11 @@ Useful queries:
   dongle is gone; `increase(jura_ble_disconnects_total[1h])` shows how often
   the session drops, and `jura_ble_rounds_total{result="failed"}` counts
   connection attempts that never got as far as reading counters
+- Refresh scheduling: `jura_stats_refreshes_total{trigger="initial"|"interval"|"event"}`
+  counts statistics refreshes as they start, by what put them on the schedule.
+  `increase(jura_stats_refreshes_total{trigger="event"}[1d])` should track the
+  day's brews and rinses; flat while `jura_brews_total` climbs means the alert
+  edges stopped firing and only the 5-minute background cadence is left
 - Data quality: `jura_stats_rejected_total{reason="length"|"timeout"|"sanity"}`
   counts statistics reads thrown away before publishing. A rising `length`
   series means the dongle is answering with the *previous* query's blob (see

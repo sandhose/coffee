@@ -22,6 +22,7 @@
 //! jura_state{state="coffee_ready"}                    gauge, 1 = state active
 //! jura_ble_last_success_age_seconds                  gauge, data freshness
 //! jura_ble_rounds_total{result="ok"|"failed"}         counter, stats refreshes
+//! jura_stats_refreshes_total{trigger="event"}         counter, refreshes started
 //! jura_stats_rejected_total{reason="length"}          counter, discarded reads
 //! jura_ble_connected                                  gauge, 1 = session up
 //! jura_ble_disconnects_total                          counter, sessions ended
@@ -119,6 +120,41 @@ impl Rejected {
     }
 }
 
+/// What put a statistics refresh on the session's schedule.
+///
+/// Exposed as `jura_stats_refreshes_total{trigger=..}`, counted when the
+/// refresh *starts*: the point is to see the alert-driven refreshes firing
+/// (and how much of the traffic they are), which
+/// `jura_ble_rounds_total{result=..}` — an outcome, and one that also covers
+/// attempts that never reached a session — cannot show.
+/// The discriminants index [`Snapshot::refreshes`], so they are spelled out.
+#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
+pub enum Trigger {
+    /// The first lifetime / maintenance query of a session, run as soon as the
+    /// link is up.
+    Initial = 0,
+    /// The background cadence (`BACKGROUND_STATS_INTERVAL`, or the
+    /// maintenance fallback that rides on it).
+    Interval = 1,
+    /// An alert-bitfield edge said the counters just moved (see
+    /// [`jura::status::BREW_EVENT_BITS`] / [`jura::status::CARE_EVENT_BITS`]).
+    Event = 2,
+}
+
+impl Trigger {
+    /// Every trigger, in [`Snapshot::refreshes`] order.
+    const ALL: [Self; 3] = [Self::Initial, Self::Interval, Self::Event];
+
+    /// Prometheus label value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::Interval => "interval",
+            Self::Event => "event",
+        }
+    }
+}
+
 /// Machine identity, as reported by the advertisement's manufacturer data or
 /// the About characteristic, plus the dongle's BLE address.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -183,6 +219,9 @@ pub struct Snapshot {
     /// Statistics reads discarded, indexed as
     /// `[Length, Timeout, Sanity]` (see [`Rejected`]).
     pub rejected: [u32; 3],
+    /// Statistics refreshes started, indexed as
+    /// `[Initial, Interval, Event]` (see [`Trigger`]).
+    pub refreshes: [u32; 3],
     /// Consecutive [`publish`] calls turned away by the sanity window; reset
     /// on any accepted snapshot. See [`MAX_CONSECUTIVE_REJECTS`].
     sanity_rejects: u32,
@@ -203,6 +242,7 @@ impl Snapshot {
             connected: false,
             disconnects: 0,
             rejected: [0; 3],
+            refreshes: [0; 3],
             sanity_rejects: 0,
         }
     }
@@ -386,6 +426,19 @@ pub fn record_rejected(reason: Rejected) {
         let mut snapshot = SNAPSHOT.borrow_ref_mut(cs);
         let slot = reason as usize;
         snapshot.rejected[slot] = snapshot.rejected[slot].saturating_add(1);
+    });
+}
+
+/// Counts one statistics refresh as it starts, by what scheduled it.
+///
+/// Deliberately not an outcome: pair it with
+/// `jura_ble_rounds_total{result=..}` (or `jura_stats_rejected_total`) to see
+/// how the event-triggered refreshes fare against the background ones.
+pub fn record_refresh(trigger: Trigger) {
+    critical_section::with(|cs| {
+        let mut snapshot = SNAPSHOT.borrow_ref_mut(cs);
+        let slot = trigger as usize;
+        snapshot.refreshes[slot] = snapshot.refreshes[slot].saturating_add(1);
     });
 }
 
@@ -674,6 +727,21 @@ fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
         "jura_ble_rounds_total{{result=\"failed\"}} {}",
         snapshot.rounds_failed
     );
+
+    // Also always present: with the refresh cadence driven by the alert
+    // bitfield, `trigger="event"` standing still while people keep brewing is
+    // the signature of a trigger that stopped firing.
+    let _ = out.write_str(
+        "# HELP jura_stats_refreshes_total Statistics refreshes started, by what scheduled them.\n\
+         # TYPE jura_stats_refreshes_total counter\n",
+    );
+    for (trigger, count) in Trigger::ALL.iter().zip(snapshot.refreshes) {
+        let _ = writeln!(
+            out,
+            "jura_stats_refreshes_total{{trigger=\"{}\"}} {count}",
+            trigger.as_str()
+        );
+    }
 
     // Always present, like the round counters: a flat 0 here is the useful
     // observation that the dongle is answering the right query, and a rising

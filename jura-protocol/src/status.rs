@@ -97,6 +97,41 @@ pub fn alert_ef562(bit: u8) -> Option<(&'static str, AlertKind)> {
     })
 }
 
+/// Alert bits whose 0 → 1 edge means the machine has just finished dispensing
+/// something, i.e. a lifetime product counter is about to move. The firmware
+/// diffs two consecutive [`alert_mask`]s and refreshes the counters shortly
+/// after any of these appears, instead of waiting out its background cadence.
+///
+/// - bit 31 `enjoy_product`: the "enjoy your product" state the machine enters
+///   at the end of a dispense — the primary signal.
+/// - bit 13 `coffee_ready`: the ready screen. It *clears* while brewing (see
+///   RESEARCH.md), so its re-appearance marks a completed coffee product.
+/// - bit 46 `steam_ready`: the same for the steam side, whose hot-water and
+///   milk products have counters of their own.
+///
+/// Only rising edges are interesting: the falling edge of `coffee_ready` is
+/// the *start* of a dispense, when nothing has been counted yet.
+pub const BREW_EVENT_BITS: u64 = (1 << 13) | (1 << 31) | (1 << 46);
+
+/// Alert bits whose 0 → 1 edge means a care routine ran, i.e. one of the six
+/// maintenance counters ([`crate::stats::MAINTENANCE_KINDS`]) is about to
+/// move. Used exactly like [`BREW_EVENT_BITS`], for the maintenance query.
+///
+/// - bit 18 `coffee_rinsing` and bit 25 `press_rinse`: the coffee-rinse cycle
+///   running / being asked for (the `coffee rinse` counter).
+/// - bits 42-45, the `info_*` family — `info_cappu_clean`, `info_coffee_clean`,
+///   `info_decalc`, `info_filter_used_up`: the machine flagging each of the
+///   remaining care routines (cappuccino clean, cleaning, descaling, filter
+///   change).
+///
+/// The `Info`-typed *alerts* of the same families (bit 34 `cleaning_alert`,
+/// 33 `decalc_alert`, 32 `filter_alert`, 35 `cappu_rinse_alert`,
+/// 41 `cappu_clean_alert`) are deliberately **not** here: they light up when a
+/// service becomes *due*, so it is their falling edge that follows a completed
+/// routine, and the bits above cover the same events on the rising side.
+pub const CARE_EVENT_BITS: u64 =
+    (1 << 18) | (1 << 25) | (1 << 42) | (1 << 43) | (1 << 44) | (1 << 45);
+
 /// Alert bytes considered: bits 0-63 live in decoded bytes 1..=8.
 ///
 /// The EF562 defines 48 bits, and the observed payload is 8 bytes (bits
@@ -216,6 +251,52 @@ mod tests {
         assert!(!mask_has_blocking(1 << 52));
         // ... but a Block bit alongside it still is.
         assert!(mask_has_blocking((1 << 52) | (1 << 1)));
+    }
+
+    /// The event masks are written as bit numbers, so the one thing worth
+    /// pinning is that those numbers still name the alerts they were chosen
+    /// for — a table edit must not silently re-point them.
+    #[test]
+    fn event_masks_name_the_intended_alerts() {
+        let names = |mask: u64| {
+            (0..64u8)
+                .filter(|bit| mask & (1 << bit) != 0)
+                .map(|bit| alert_ef562(bit).expect("event bit is in the table").0)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            names(BREW_EVENT_BITS),
+            vec!["coffee_ready", "enjoy_product", "steam_ready"]
+        );
+        assert_eq!(
+            names(CARE_EVENT_BITS),
+            vec![
+                "coffee_rinsing",
+                "press_rinse",
+                "info_cappu_clean",
+                "info_coffee_clean",
+                "info_decalc",
+                "info_filter_used_up",
+            ]
+        );
+
+        // Both sets are transient machine states, never `Block`/`Info`
+        // alerts: an alert's rising edge means a service became *due*, not
+        // that anything was dispensed or performed.
+        for mask in [BREW_EVENT_BITS, CARE_EVENT_BITS] {
+            for bit in 0..64u8 {
+                if mask & (1 << bit) != 0 {
+                    assert_eq!(
+                        alert_ef562(bit).map(|(_, kind)| kind),
+                        Some(AlertKind::State)
+                    );
+                }
+            }
+        }
+
+        // A refresh is scheduled per set, so an overlap would queue both.
+        assert_eq!(BREW_EVENT_BITS & CARE_EVENT_BITS, 0);
     }
 
     #[test]
