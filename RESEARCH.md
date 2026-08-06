@@ -71,19 +71,37 @@ inconsistent with the per-product sums — semantics of block 0 unverified.
      until the dongle picks the new one up (~5 s). Polling "until byte0 ==
      0x0E" therefore returns instantly with the previous query's answer still
      in `5a401534` — a one-command-lag pipeline. It cost us a week of
-     `jura_brews_total` garbage: the 14-byte maintenance blob parsed as
-     product counters (1638429 ristretti = `19 00 1d` of the cleaning /
+     `jura_brews_total` garbage: the maintenance blob parsed as product
+     counters (1638429 ristretti = `19 00 1d` of the cleaning /
      filter-change fields). Wait for the dongle to *leave* the completed
-     state before accepting an 0x0E, and validate the answer's length
-     (192 vs 14 bytes) before believing it. Whether a completion response
+     state before accepting an 0x0E, and validate the answer's **shape**
+     (see 3) before believing it. Whether a completion response
      echoes the query's mode selector somewhere (which would give an exact,
      race-free ready check) is **unknown** — the firmware logs the candidate
      byte at `debug` for whoever captures it next.
-  3. Read `5a401534`: flat blob of **3-byte big-endian** counters
-     (everything else in the protocol is LE). Index = product code,
-     block 0 = total. `0xFFFF` = unset slot → treat as absent. The EF562M
-     answers mode 1 with exactly 0x40 blocks = **192 bytes**, mode 4 with
-     **14** — the length is what tells the two responses apart.
+     ⚠️ The "wait for a non-0x0E poll first" ack is **not** reliable: in the
+     2026-08-06 capture the lifetime query saw it (`taken up after 1 poll`,
+     complete after 10) but the maintenance query that followed never did —
+     `[care] completion marker 0x0E after 7 poll(s) (ack seen: false)`, the
+     sticky marker from the lifetime query outliving all six ack attempts.
+     The "accept an 0x0E after `STATS_ACK_ATTEMPTS` anyway" fallback is
+     therefore load-bearing, and the shape check in 3 is the real guard.
+  3. Read `5a401534`. ⚠️ **It is a fixed 200-byte buffer for *both* modes**
+     (EF562M, capture 2026-08-06) — the length does *not* tell the responses
+     apart, only the content does. Older/shorter reads (exactly 192 / 14
+     bytes) have also been seen, so both shapes must be accepted.
+     - **Mode 1 (lifetime)**: the first **192 bytes** are 0x40 blocks of
+       **3-byte big-endian** counters (everything else in the protocol is LE).
+       Index = product code, block 0 = total. An unset slot reads `00 ff ff`
+       (= 0x00FFFF = 65535, *not* `ff ff ff`) → treat as absent. The last real
+       block in the capture is 0x3F `00 00 f0` = 240 "2 coffee special"; the
+       8 bytes past 192 were all zero (they are not a whole block anyway —
+       200 % 3 = 2 — so a parser must slice to 192 rather than chunk the lot).
+     - **Mode 4 (maintenance)**: the first **12 bytes** are six 2-byte
+       big-endian values, and **everything from byte 12 to 199 is 0x00**.
+     That zero padding is the discriminator: maintenance ⇔ all-zero past
+     byte 12; lifetime ⇔ ≥192 bytes and not that. Only an all-zero,
+     never-used machine is ambiguous, and then both readings are zeroes.
 - **Daily counters**: the machine XML defines a separate daily-counter bank
   (`@TR:42`, resettable) but no public source has the BLE selector for it —
   the `00 00 10 FF FF` guess in `jura.py` is unverified. Irrelevant for us:

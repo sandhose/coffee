@@ -93,8 +93,11 @@ const MAX_CONSECUTIVE_REJECTS: u32 = 3;
 /// The discriminants index [`Snapshot::rejected`], so they are spelled out.
 #[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
 pub enum Rejected {
-    /// The decoded blob's length does not match the query that was sent —
-    /// typically the other query's response arriving one command late.
+    /// The decoded blob does not have the shape of the query that was sent —
+    /// typically the other query's response arriving one command late. Named
+    /// `length` on the wire for continuity: the check used to be a length
+    /// comparison, before the machine turned out to answer both queries with
+    /// the same fixed-size buffer (see `jura::stats::classify`).
     Length = 0,
     /// The command characteristic never reported completion in time.
     Timeout = 1,
@@ -446,12 +449,36 @@ pub fn snapshot() -> Snapshot {
 /// `esp_hal::Persistable` (required by `#[esp_hal::ram(unstable(persistent))]`)
 /// is implemented for `portable_atomic`'s atomics, not `core::sync::atomic`'s
 /// — hence the `portable_atomic` import instead of the usual `core` one.
+///
+/// Only meaningful when [`BOOT_COUNT_MAGIC`] holds [`BOOT_MAGIC`]; see
+/// [`record_boot`].
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static BOOT_COUNT: AtomicU32 = AtomicU32::new(0);
 
+/// Validity tag for [`BOOT_COUNT`]. `persistent` means "not zeroed on a
+/// software reset" — it does *not* mean "initialised": on the very first boot
+/// after a flash, the region holds whatever the previous firmware (or the
+/// bootloader) left there, and the zero-initialisation only happens on a
+/// genuine power-on reset. Observed on 2026-08-06: `jura_boot_count
+/// 1557600267` on a `core_usb_uart` reset. esp-hal's own docs call for pairing
+/// `persistent` data with a validity check, which is what this is.
+#[esp_hal::ram(unstable(rtc_fast, persistent))]
+static BOOT_COUNT_MAGIC: AtomicU32 = AtomicU32::new(0);
+
+/// The value [`BOOT_COUNT_MAGIC`] holds once [`BOOT_COUNT`] is known good.
+const BOOT_MAGIC: u32 = 0xC0FF_EE32;
+
 /// Increments and returns the persistent boot counter (see [`BOOT_COUNT`]).
 /// Call exactly once, early in `main()`.
+///
+/// Restarts the count from 1 whenever the RTC-RAM contents cannot be trusted
+/// (see [`BOOT_COUNT_MAGIC`]) — a lost count across a reflash is the honest
+/// answer, and much better than a nine-digit one.
 pub fn record_boot() -> u32 {
+    if BOOT_COUNT_MAGIC.load(Ordering::Relaxed) != BOOT_MAGIC {
+        BOOT_COUNT.store(0, Ordering::Relaxed);
+        BOOT_COUNT_MAGIC.store(BOOT_MAGIC, Ordering::Relaxed);
+    }
     BOOT_COUNT.fetch_add(1, Ordering::Relaxed) + 1
 }
 
@@ -522,14 +549,22 @@ fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
          power-cycled (persists across software/watchdog resets).\n\
          # TYPE jura_boot_count counter\n",
     );
-    let _ = writeln!(out, "jura_boot_count {}", BOOT_COUNT.load(Ordering::Relaxed));
+    let _ = writeln!(
+        out,
+        "jura_boot_count {}",
+        BOOT_COUNT.load(Ordering::Relaxed)
+    );
 
     let heap = esp_alloc::HEAP.stats();
     let _ = out.write_str(
         "# HELP jura_heap_bytes Heap usage across all allocator regions.\n\
          # TYPE jura_heap_bytes gauge\n",
     );
-    let _ = writeln!(out, "jura_heap_bytes{{state=\"used\"}} {}", heap.current_usage);
+    let _ = writeln!(
+        out,
+        "jura_heap_bytes{{state=\"used\"}} {}",
+        heap.current_usage
+    );
     let _ = writeln!(out, "jura_heap_bytes{{state=\"total\"}} {}", heap.size);
 
     // Machine identity is rendered only on jura_machine_info, not on every

@@ -12,73 +12,139 @@ pub const QUERY_MAINTENANCE_COUNTERS: [u8; 5] = [0x00, 0x00, 0x04, 0x01, 0x00];
 /// Query: maintenance wear percentages, 1-byte values.
 pub const QUERY_MAINTENANCE_PERCENT: [u8; 5] = [0x00, 0x00, 0x08, 0x01, 0x00];
 
-/// Counter value of an unset product slot (3-byte read of a 16-bit
-/// all-ones pattern).
+/// Counter value of an unset product slot: a 3-byte block reading `00 ff ff`.
+///
+/// **This is the one real hardware produces** — every unused slot in the
+/// EF562M capture of 2026-08-06 is `00 ff ff`, i.e. 0x00FFFF = 65535 as a
+/// 3-byte big-endian value.
 pub const UNSET: u32 = 0xFFFF;
-/// Counter value of a slot erased across all three bytes. The EF562 pads with
-/// the 16-bit pattern above, but an all-ones 24-bit slot would otherwise read
-/// as a plausible 16 777 215 brews.
+/// Counter value of a slot erased across all three bytes (`ff ff ff`).
+///
+/// Never observed on the EF562M (which uses [`UNSET`]); kept because an
+/// all-ones 24-bit slot would otherwise read as a plausible 16 777 215 brews.
 pub const UNSET_WIDE: u32 = 0xFF_FFFF;
 
 /// Number of 3-byte counter blocks in the lifetime (mode-1) response.
 /// The EF562M answers `QUERY_LIFETIME_ALL` with exactly 0x40 of them.
 pub const LIFETIME_BLOCKS: usize = 0x40;
-/// Length of the lifetime (mode-1) response: [`LIFETIME_BLOCKS`] × 3 = 192.
+/// Length of the *meaningful* part of the lifetime (mode-1) response:
+/// [`LIFETIME_BLOCKS`] × 3 = 192. The characteristic itself is longer (see
+/// [`classify`]); everything past this is padding.
 pub const LIFETIME_LEN: usize = LIFETIME_BLOCKS * 3;
-/// Length of the maintenance (mode-4) response on the EF562M: six 2-byte
-/// values plus two pad bytes.
-pub const MAINTENANCE_LEN: usize = MAINTENANCE_KINDS.len() * 2 + 2;
+/// Number of meaningful bytes in the maintenance (mode-4) response: six 2-byte
+/// big-endian values.
+pub const MAINTENANCE_VALUES_LEN: usize = MAINTENANCE_KINDS.len() * 2;
+/// Shortest blob that can be a maintenance (mode-4) response: the six values
+/// plus the two pad bytes the EF562M appended in the 2026-07-30 capture.
+pub const MAINTENANCE_LEN: usize = MAINTENANCE_VALUES_LEN + 2;
+
+/// Which query a decoded stats-data blob answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum BlobKind {
+    /// Mode 1: per-product lifetime counters (`QUERY_LIFETIME_ALL`).
+    Lifetime,
+    /// Mode 4: maintenance counters (`QUERY_MAINTENANCE_COUNTERS`).
+    Maintenance,
+}
 
 /// Why a decoded stats-data blob could not be parsed for the query it was
 /// meant to answer.
 ///
 /// The dongle's command characteristic keeps reporting the *previous*
 /// command's completion marker, so a read can hand back the other query's
-/// response (see RESEARCH.md, "Stats handshake"). The two responses have very
-/// different lengths (192 vs. 14 bytes), which makes the length the cheapest
-/// and most reliable way to tell them apart before anything is published.
+/// response (see RESEARCH.md, "Stats handshake") — which is what these guard
+/// against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum BlobError {
-    /// Shorter than the response this query produces.
+    /// Shorter than the shortest response either query can produce.
     TooShort { len: usize, min: usize },
-    /// Not a whole number of counter blocks.
-    Misaligned { len: usize },
-    /// Long enough to be another query's (longer) response — almost certainly
-    /// a stale read of the previous command's output.
-    WrongMode { len: usize, max: usize },
+    /// Long enough to be a response, but shaped like neither one: not
+    /// maintenance-padded, and too short to hold the lifetime blocks.
+    Unrecognized { len: usize },
+    /// A well-formed response to the *other* query — almost certainly a stale
+    /// read of the previous command's output.
+    WrongMode { got: BlobKind, len: usize },
+}
+
+/// Tell which query a freshly read stats-data blob answers, from its content.
+///
+/// **Length does not discriminate.** On the EF562M (capture 2026-08-06)
+/// `5a401534` is a fixed **200-byte** buffer for *both* modes; only the
+/// meaningful prefix differs (192 bytes of counter blocks vs. 12 bytes of
+/// maintenance values). Older captures came back at exactly 192 / 14 bytes,
+/// so both shapes are accepted.
+///
+/// The rules, in order:
+///
+/// * **Maintenance**: at least [`MAINTENANCE_LEN`] bytes and every byte from
+///   [`MAINTENANCE_VALUES_LEN`] (12) onward is zero. The machine pads the rest
+///   of the buffer with zeroes, and a lifetime response never is all-zero past
+///   byte 12 — unused product slots read `00 ff ff`.
+/// * **Lifetime**: at least [`LIFETIME_LEN`] bytes and *not* maintenance-shaped.
+///
+/// One case is genuinely ambiguous: a factory-fresh machine whose every
+/// counter is zero produces a lifetime blob that is all zeroes past byte 12
+/// and so classifies as maintenance. That is accepted — publishing zeroes for
+/// a machine that has brewed nothing is correct either way, the maintenance
+/// values parsed out of it are also zero, and `metrics`' sanity window guards
+/// the transition to the first real counts.
+pub fn classify(decoded: &[u8]) -> Result<BlobKind, BlobError> {
+    let len = decoded.len();
+    if len < MAINTENANCE_LEN {
+        return Err(BlobError::TooShort {
+            len,
+            min: MAINTENANCE_LEN,
+        });
+    }
+    if is_maintenance_shaped(decoded) {
+        return Ok(BlobKind::Maintenance);
+    }
+    if len < LIFETIME_LEN {
+        return Err(BlobError::Unrecognized { len });
+    }
+    Ok(BlobKind::Lifetime)
+}
+
+/// The maintenance signature: long enough, and nothing but zeroes past the six
+/// values (see [`classify`]).
+fn is_maintenance_shaped(decoded: &[u8]) -> bool {
+    decoded.len() >= MAINTENANCE_LEN && decoded[MAINTENANCE_VALUES_LEN..].iter().all(|&b| b == 0)
 }
 
 /// Check that `decoded` can only be a lifetime (mode-1) response.
 ///
-/// Call this before [`counters`] on anything that came off the wire: a blob
-/// that is too short (the 14-byte maintenance response is the one that
-/// actually happens) parses into a handful of nonsense product counters that
-/// look entirely plausible.
+/// Call this before [`counters`] on anything that came off the wire: the
+/// maintenance response — the one that actually turns up on a stale read —
+/// parses into a handful of nonsense product counters that look entirely
+/// plausible.
 pub fn validate_lifetime(decoded: &[u8]) -> Result<(), BlobError> {
-    if decoded.len() < LIFETIME_LEN {
-        return Err(BlobError::TooShort {
+    match classify(decoded)? {
+        BlobKind::Lifetime => Ok(()),
+        got => Err(BlobError::WrongMode {
+            got,
             len: decoded.len(),
-            min: LIFETIME_LEN,
-        });
+        }),
     }
-    if !decoded.len().is_multiple_of(3) {
-        return Err(BlobError::Misaligned { len: decoded.len() });
-    }
-    Ok(())
 }
 
 /// Iterate the decoded stats-data blob as (product_code, count).
 ///
 /// Block 0 is the machine's own "total" counter; blocks 1.. are indexed by
-/// product code. Unset slots ([`UNSET`], [`UNSET_WIDE`]) are skipped. A
-/// trailing 1-2 byte remainder is ignored.
+/// product code. Unset slots ([`UNSET`], [`UNSET_WIDE`]) are skipped.
 ///
-/// This does no shape checking, so that a blob whose length is already known
+/// Only the first [`LIFETIME_LEN`] bytes are read, so the machine's trailing
+/// padding cannot become a phantom 65th block; a trailing 1-2 byte remainder
+/// of a shorter blob is ignored.
+///
+/// This does no shape checking, so that a blob whose shape is already known
 /// good is not re-validated; run [`validate_lifetime`] on anything freshly
 /// read.
 pub fn counters(decoded: &[u8]) -> impl Iterator<Item = (u8, u32)> + '_ {
     decoded
+        .get(..LIFETIME_LEN)
+        .unwrap_or(decoded)
         .chunks_exact(3)
         .enumerate()
         .map(|(i, c)| (i as u8, u32::from_be_bytes([0, c[0], c[1], c[2]])))
@@ -101,28 +167,29 @@ pub const MAINTENANCE_KINDS: [&str; 6] = [
 ///
 /// Layout verified on the EF562M against the JURA app (2026-07-30): six
 /// 2-byte big-endian values, no leading total block (the app's "total" is
-/// the sum). Zeroes are real counts, not unset slots.
+/// the sum). Zeroes are real counts, not unset slots. Only the first
+/// [`MAINTENANCE_VALUES_LEN`] bytes are read; the rest of the 200-byte buffer
+/// is the machine's zero padding.
 ///
 /// Validates the shape rather than truncating: a short blob used to publish
-/// zeroes for the kinds it did not cover, and a *long* one is the lifetime
-/// response arriving one command late (see [`BlobError`]).
+/// zeroes for the kinds it did not cover, and a blob full of counter blocks is
+/// the lifetime response arriving one command late (see [`classify`]).
 pub fn maintenance_values(decoded: &[u8]) -> Result<[u16; MAINTENANCE_KINDS.len()], BlobError> {
-    let min = MAINTENANCE_KINDS.len() * 2;
-    if decoded.len() < min {
-        return Err(BlobError::TooShort {
-            len: decoded.len(),
-            min,
-        });
-    }
-    if decoded.len() >= LIFETIME_LEN {
-        return Err(BlobError::WrongMode {
-            len: decoded.len(),
-            max: LIFETIME_LEN - 1,
-        });
+    match classify(decoded)? {
+        BlobKind::Maintenance => {}
+        got => {
+            return Err(BlobError::WrongMode {
+                got,
+                len: decoded.len(),
+            });
+        }
     }
 
     let mut values = [0u16; MAINTENANCE_KINDS.len()];
-    for (slot, c) in values.iter_mut().zip(decoded.chunks_exact(2)) {
+    for (slot, c) in values
+        .iter_mut()
+        .zip(decoded[..MAINTENANCE_VALUES_LEN].chunks_exact(2))
+    {
         *slot = u16::from_be_bytes([c[0], c[1]]);
     }
     Ok(values)
@@ -161,10 +228,66 @@ mod tests {
 
     /// Captured from the co-working EF562M on 2026-07-30; the JURA app showed
     /// 71 cleanings, 25 filter changes, 29 descalings, 2704 coffee rinses at
-    /// the time.
+    /// the time. This read came back at exactly [`MAINTENANCE_LEN`] bytes,
+    /// before we learned the buffer is really 200 bytes wide (see
+    /// [`CAPTURE_MAINTENANCE`]).
     const MAINTENANCE_BLOB: [u8; MAINTENANCE_LEN] = [
         0x00, 0x47, 0x00, 0x19, 0x00, 0x1d, 0x00, 0x00, 0x0a, 0x90, 0x00, 0x00, 0x00, 0x00,
     ];
+
+    /// The width of the `5a401534` characteristic on the EF562M: a fixed
+    /// buffer, the same for both query modes.
+    const CAPTURE_LEN: usize = 200;
+
+    /// Lifetime (mode 1, mask 0xFFFF) response captured from the co-working
+    /// X300/EF562M on 2026-08-06, after `decode_unchecked`. 64 three-byte
+    /// big-endian blocks (block 0 = total, then indexed by product code),
+    /// followed by 8 bytes of padding — 200 bytes in total, which is *not* a
+    /// whole number of blocks. Unused slots read `00 ff ff` ([`UNSET`]).
+    #[rustfmt::skip]
+    const CAPTURE_LIFETIME: [u8; CAPTURE_LEN] = [
+        // blocks 0x00..0x07
+        0x00, 0x16, 0x06,  0x00, 0x0f, 0xc5,  0x00, 0x2a, 0x3e,  0x00, 0x52, 0x2c,
+        0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,
+        // blocks 0x08..0x0f
+        0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,
+        0x00, 0x00, 0x2e,  0x00, 0x08, 0x0c,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,
+        // blocks 0x10..0x17
+        0x00, 0xff, 0xff,  0x00, 0x0b, 0x42,  0x00, 0x42, 0xf5,  0x00, 0x12, 0xb6,
+        0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,
+        // blocks 0x18..0x1f
+        0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,
+        0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,
+        // blocks 0x20..0x27
+        0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,
+        0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,
+        // blocks 0x28..0x2f
+        0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,
+        0x00, 0xff, 0xff,  0x00, 0x06, 0x65,  0x00, 0xff, 0xff,  0x00, 0x15, 0x77,
+        // blocks 0x30..0x37
+        0x00, 0x03, 0xe4,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,
+        0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,
+        // blocks 0x38..0x3f
+        0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,
+        0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0xff, 0xff,  0x00, 0x00, 0xf0,
+        // 8 bytes of padding past the 192 meaningful ones
+        0x00, 0x00, 0x00,  0x00, 0x00, 0x00,  0x00, 0x00,
+    ];
+
+    /// Maintenance (mode 4) response captured in the same session: six 2-byte
+    /// big-endian values, then zeroes all the way to byte 199.
+    const CAPTURE_MAINTENANCE: [u8; CAPTURE_LEN] = {
+        let head: [u8; MAINTENANCE_VALUES_LEN] = [
+            0x00, 0x47, 0x00, 0x19, 0x00, 0x1d, 0x00, 0x00, 0x0a, 0x9e, 0x00, 0x00,
+        ];
+        let mut blob = [0u8; CAPTURE_LEN];
+        let mut i = 0;
+        while i < MAINTENANCE_VALUES_LEN {
+            blob[i] = head[i];
+            i += 1;
+        }
+        blob
+    };
 
     /// A full-length lifetime blob: `blocks` as 3-byte big-endian values,
     /// padded out to [`LIFETIME_LEN`] with erased (all-ones) slots.
@@ -213,6 +336,78 @@ mod tests {
         );
     }
 
+    /// The 200-byte capture: classified as lifetime, and every non-[`UNSET`]
+    /// block decoded (values cross-checked against the JURA app).
+    #[test]
+    fn parses_200_byte_lifetime_capture() {
+        assert_eq!(classify(&CAPTURE_LIFETIME), Ok(BlobKind::Lifetime));
+        assert_eq!(validate_lifetime(&CAPTURE_LIFETIME), Ok(()));
+        assert_eq!(
+            counters(&CAPTURE_LIFETIME).collect::<Vec<_>>(),
+            vec![
+                (0x00, 5638),  // total
+                (0x01, 4037),  // Ristretto
+                (0x02, 10814), // Espresso
+                (0x03, 21036), // Coffee
+                (0x0C, 46),    // Pot
+                (0x0D, 2060),  // Hotwater Portion
+                (0x11, 2882),  // 2 Ristretti
+                (0x12, 17141), // 2 Espressi
+                (0x13, 4790),  // 2 Coffee
+                (0x2D, 1637),  // Hotwater Portion (Green tea)
+                (0x2F, 5495),  // 1 coffee special
+                (0x30, 996),   // Espresso Doppio
+                (0x3F, 240),   // 2 coffee special
+            ]
+        );
+    }
+
+    /// The 8 padding bytes are not a whole block, but they must not become a
+    /// 65th (all-zero) one either.
+    #[test]
+    fn lifetime_capture_padding_yields_no_extra_block() {
+        assert_eq!(counters(&CAPTURE_LIFETIME).count(), 13);
+        assert!(counters(&CAPTURE_LIFETIME).all(|(code, _)| (code as usize) < LIFETIME_BLOCKS));
+    }
+
+    #[test]
+    fn parses_200_byte_maintenance_capture() {
+        assert_eq!(classify(&CAPTURE_MAINTENANCE), Ok(BlobKind::Maintenance));
+        let values = maintenance_values(&CAPTURE_MAINTENANCE).unwrap();
+        assert_eq!(values, [71, 25, 29, 0, 2718, 0]);
+        assert_eq!(
+            maintenance_counters(&values).collect::<Vec<_>>(),
+            vec![
+                ("cleaning", 71),
+                ("filter_change", 25),
+                ("descaling", 29),
+                ("cappuccino_rinse", 0),
+                ("coffee_rinse", 2718),
+                ("cappuccino_clean", 0),
+            ]
+        );
+    }
+
+    /// The regression test for the corruption this validation exists for: with
+    /// both responses 200 bytes long, only the content keeps them apart.
+    #[test]
+    fn rejects_each_200_byte_capture_as_the_other_mode() {
+        assert_eq!(
+            validate_lifetime(&CAPTURE_MAINTENANCE),
+            Err(BlobError::WrongMode {
+                got: BlobKind::Maintenance,
+                len: CAPTURE_LEN,
+            })
+        );
+        assert_eq!(
+            maintenance_values(&CAPTURE_LIFETIME),
+            Err(BlobError::WrongMode {
+                got: BlobKind::Lifetime,
+                len: CAPTURE_LEN,
+            })
+        );
+    }
+
     #[test]
     fn parses_real_maintenance_blob() {
         let values = maintenance_values(&MAINTENANCE_BLOB).unwrap();
@@ -230,15 +425,15 @@ mod tests {
     }
 
     /// The bug this validation exists for: the dongle hands back the previous
-    /// command's maintenance response, whose 14 bytes parse into four
+    /// command's maintenance response, which parses into a handful of
     /// perfectly plausible product counters (1638429 ristretti, ...).
     #[test]
     fn rejects_maintenance_blob_as_lifetime() {
         assert_eq!(
             validate_lifetime(&MAINTENANCE_BLOB),
-            Err(BlobError::TooShort {
+            Err(BlobError::WrongMode {
+                got: BlobKind::Maintenance,
                 len: MAINTENANCE_LEN,
-                min: LIFETIME_LEN,
             })
         );
     }
@@ -251,40 +446,53 @@ mod tests {
         assert_eq!(
             maintenance_values(&blob),
             Err(BlobError::WrongMode {
+                got: BlobKind::Lifetime,
                 len: LIFETIME_LEN,
-                max: LIFETIME_LEN - 1,
             })
         );
     }
 
     #[test]
     fn rejects_short_maintenance_blob() {
-        assert_eq!(
-            maintenance_values(&MAINTENANCE_BLOB[..8]),
-            Err(BlobError::TooShort { len: 8, min: 12 })
-        );
-        // Twelve bytes is the whole payload; the two pad bytes are optional.
-        assert!(maintenance_values(&MAINTENANCE_BLOB[..12]).is_ok());
+        // Anything below the shortest observed response is refused outright:
+        // truncating used to publish zeroes for the kinds it did not cover.
+        for len in [8, MAINTENANCE_VALUES_LEN, MAINTENANCE_LEN - 1] {
+            assert_eq!(
+                maintenance_values(&MAINTENANCE_BLOB[..len]),
+                Err(BlobError::TooShort {
+                    len,
+                    min: MAINTENANCE_LEN,
+                })
+            );
+        }
+        assert!(maintenance_values(&MAINTENANCE_BLOB).is_ok());
     }
 
+    /// A blob with counter-block content but not enough of it is neither
+    /// response — the padded 200-byte one, on the other hand, is fine.
     #[test]
-    fn rejects_truncated_and_misaligned_lifetime_blobs() {
+    fn rejects_truncated_lifetime_blobs_but_accepts_padded_ones() {
         let blob = lifetime_blob(&[0x00014E]);
         assert_eq!(
             validate_lifetime(&blob[..LIFETIME_LEN - 3]),
-            Err(BlobError::TooShort {
+            Err(BlobError::Unrecognized {
                 len: LIFETIME_LEN - 3,
-                min: LIFETIME_LEN,
             })
         );
-        let mut long = blob.clone();
-        long.push(0x00);
         assert_eq!(
-            validate_lifetime(&long),
-            Err(BlobError::Misaligned {
-                len: LIFETIME_LEN + 1
+            validate_lifetime(&blob[..8]),
+            Err(BlobError::TooShort {
+                len: 8,
+                min: MAINTENANCE_LEN,
             })
         );
+
+        // Not a whole number of blocks any more, and that is exactly what the
+        // hardware sends: the trailing bytes are padding, not a block.
+        let mut padded = blob.clone();
+        padded.extend_from_slice(&[0x00; CAPTURE_LEN - LIFETIME_LEN]);
+        assert_eq!(validate_lifetime(&padded), Ok(()));
+        assert_eq!(counters(&padded).collect::<Vec<_>>(), vec![(0, 334)]);
     }
 
     #[test]

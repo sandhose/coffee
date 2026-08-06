@@ -703,8 +703,8 @@ async fn main(spawner: Spawner) -> ! {
                     // they must not be: the command characteristic keeps
                     // reporting the *previous* command's completion marker
                     // (see 5e), so every read handed back the other query's
-                    // answer — the 14-byte maintenance blob parsed as lifetime
-                    // product counters, giving 1.6 M ristretti. Alternating
+                    // answer — the maintenance blob parsed as lifetime product
+                    // counters, giving 1.6 M ristretti. Alternating
                     // also halves the GATT traffic; each metric is served from
                     // its last good snapshot in between.
                     // -------------------------------------------------------
@@ -757,9 +757,12 @@ async fn main(spawner: Spawner) -> ! {
                     // *non*-0x0E read-back counts (the dongle has left the
                     // completed state, i.e. it is working on our command);
                     // after that a 0x0E is accepted. Missing the transition is
-                    // possible — the dongle may finish before the first read —
-                    // which is why the length check in 5f is what actually
-                    // guards the metrics.
+                    // possible — the dongle may finish before the first read,
+                    // and on the EF562M the care query regularly never shows a
+                    // non-0x0E poll at all (the sticky marker from the
+                    // lifetime query outlives all the ack attempts, so the
+                    // fallback below is load-bearing) — which is why the shape
+                    // check in 5f is what actually guards the metrics.
                     // -------------------------------------------------------
                     let mut acked = false;
                     let mut ready = false;
@@ -839,11 +842,14 @@ async fn main(spawner: Spawner) -> ! {
                     // 5f. Read the answer, and publish it only once its shape
                     // matches the query that was sent.
                     //
-                    // The two responses are 192 and 14 bytes, so the length
-                    // alone discriminates them: a mismatch means the dongle is
-                    // still serving the previous command's answer, so give it
-                    // another poll interval and re-read a couple of times
-                    // before giving the refresh up.
+                    // Length does *not* discriminate: `5a401534` is a fixed
+                    // 200-byte buffer for both modes, only the meaningful
+                    // prefix differs (192 bytes of counter blocks vs. 12 bytes
+                    // of maintenance values, zero-padded). `jura::stats`
+                    // classifies on that content instead; a mismatch means the
+                    // dongle is still serving the previous command's answer,
+                    // so give it another poll interval and re-read a couple of
+                    // times before giving the refresh up.
                     // -------------------------------------------------------
                     let mut published = false;
                     for attempt in 0..STATS_DATA_ATTEMPTS {
