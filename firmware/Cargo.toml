@@ -15,7 +15,7 @@ test  = false
 bench = false
 
 [dependencies]
-esp-hal = { version = "~1.1.0", features = ["defmt", "esp32c6", "unstable"] }
+esp-hal = { version = "~1.1.2", features = ["defmt", "esp32c6", "unstable"] }
 
 esp-rtos = { version = "0.3.0", features = [
   "defmt",
@@ -25,7 +25,7 @@ esp-rtos = { version = "0.3.0", features = [
   "esp32c6",
 ] }
 
-defmt                  = "1.0.1"
+defmt                  = "1.1.1"
 esp-bootloader-esp-idf = { version = "0.5.0", features = ["defmt", "esp32c6"] }
 
 embassy-net = { version = "0.9.1", features = [
@@ -58,9 +58,12 @@ esp-backtrace = { version = "0.19.0", features = [
 ] }
 esp-println = { version = "0.17.0", features = ["defmt-espflash", "esp32c6"] }
 # for more networking protocol support see https://crates.io/crates/edge-net
+# Held back at 0.8: esp-radio's BleConnector implements bt-hci 0.8's
+# Transport trait (still true as of esp-radio 1.0.0-beta.0), and trouble-host
+# 0.7 requires bt-hci 0.9 — upgrade both only once esp-radio moves to 0.9.
 bt-hci = "0.8.0"
 embassy-executor = { version = "0.10.0", features = ["defmt"] }
-embassy-time = { version = "0.5.0", features = ["defmt"] }
+embassy-time = { version = "0.5.1", features = ["defmt"] }
 esp-radio = { version = "0.18.0", features = [
   "ble",
   "coex",
@@ -91,7 +94,11 @@ esp-radio = { version = "0.18.0", features = [
 #   transiently needs a fourth slot (the old group lingers in `Leaving` until
 #   its MLD "done" is emitted), which is exactly when the new join must not
 #   fail.
-smoltcp = { version = "0.13.0", default-features = false, features = [
+smoltcp = { version = "0.13.1", default-features = false, features = [
+  # A default feature, but `default-features = false` drops it: without it the
+  # interface silently ignores ICMP echo requests (v4 and v6), i.e. the device
+  # doesn't answer pings.
+  "auto-icmp-echo-reply",
   "defmt",
   "iface-max-addr-count-3",
   "iface-max-multicast-group-count-8",
@@ -112,6 +119,7 @@ smoltcp = { version = "0.13.0", default-features = false, features = [
   "socket-tcp",
   "socket-udp",
 ] }
+# Held back at 0.6 together with bt-hci (see above).
 trouble-host = { version = "0.6.0", features = ["defmt", "gatt", "scan"] }
 
 embassy-futures = "0.1.2"
@@ -165,4 +173,4 @@ static_cell      = "2.1.1"
 # but not `core::sync::atomic`'s (see `metrics::BOOT_COUNT`). esp-hal already
 # depends on this crate itself, so this just needs to resolve to a
 # semver-compatible version rather than pulling anything new into the tree.
-portable-atomic = { version = "1.11", default-features = false }
+portable-atomic = { version = "1.14", default-features = false }
