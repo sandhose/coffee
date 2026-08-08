@@ -1,7 +1,8 @@
-//! Raw SPI-flash access: the one [`FlashStorage`] instance, the `stats` and
-//! `ota_*` partition lookups, the per-ring [`Partition`] views the brew-history
-//! rings are built on (see STATS.md) and the per-slot ones the OTA writer uses
-//! (see OTA.md and [`crate::ota`]).
+//! Raw SPI-flash access: the one [`FlashStorage`] instance, the `stats`, `nvs`
+//! and `ota_*` partition lookups, the per-ring [`Partition`] views the
+//! brew-history rings are built on (see STATS.md), the per-slot ones the OTA
+//! writer uses (see OTA.md and [`crate::ota`]) and the one the runtime
+//! configuration store lives in (see CONFIG.md and [`crate::config`]).
 //!
 //! # Why the singleton has this exact shape
 //!
@@ -47,6 +48,17 @@
 //! of delegation, byte for byte the same yields) is what makes
 //! [`Slots::with_otadata`] possible without either hand-rolling otadata's
 //! on-flash format or standing up a second, unsynchronised [`FlashStorage`].
+//!
+//! # The config partition
+//!
+//! `nvs` is looked up by label like `stats` is, checked against the same kind of
+//! compile-time cross-check, and handed out as a bare [`Partition`] view of the
+//! whole 16 KiB. Nothing here interprets it: [`crate::config`] puts a
+//! `sequential-storage` *map* on it and owns every decision about what is
+//! stored, why there is no identity sector, and what a first boot over
+//! never-erased flash looks like. The name is ESP-IDF's — no NVS library is
+//! involved, and nothing in this bare-metal firmware ever used the partition
+//! for anything else.
 //!
 //! # The OTA slots
 //!
@@ -180,6 +192,20 @@ pub const STATS_OFFSET: u32 = 0x0041_0000;
 
 /// How big `partitions.csv` makes the `stats` partition (2 MiB).
 pub const STATS_SIZE: u32 = 0x0020_0000;
+
+/// Label of the data partition the runtime configuration lives in, as spelled
+/// in `partitions.csv`. Looked up **by name** for the same reason
+/// [`STATS_LABEL`] is: the `data/nvs` subtype says nothing about whose bytes
+/// those are, and this one sits three sectors below `otadata`.
+pub const CONFIG_LABEL: &str = "nvs";
+
+/// Where `partitions.csv` puts the `nvs` partition. A cross-check against the
+/// table actually on the chip, exactly like [`STATS_OFFSET`].
+pub const CONFIG_OFFSET: u32 = 0x0000_9000;
+
+/// How big `partitions.csv` makes the `nvs` partition (16 KiB, i.e. four erase
+/// sectors — `sequential-storage`'s map needs at least two).
+pub const CONFIG_SIZE: u32 = 0x0000_4000;
 
 /// App slots in the partition table (`ota_0`, `ota_1`), as
 /// [`Ota::new`] counts them.
@@ -731,6 +757,11 @@ pub struct Handles {
     pub rings: Option<Rings>,
     /// The two OTA app slots, or `None` when the table does not have both.
     pub slots: Option<Slots>,
+    /// A view of the whole `nvs` partition, for [`crate::config`] to put its
+    /// map on, or `None` when the table has no usable one. Handed over raw
+    /// rather than opened here: nothing in this module knows or cares what is
+    /// in it.
+    pub config: Option<FlashPartition>,
 }
 
 /// Brings up flash access: parses the partition table, logs the boot's slot
@@ -751,9 +782,10 @@ pub struct Handles {
 /// drifted is not a trade worth making, and `/metrics` and BLE must survive
 /// any of it.
 ///
-/// [`Handles::slots`] is decided separately and *before* any of that, because
-/// the two features share nothing but the chip: a `stats` partition that does
-/// not check out must not take OTA down with it, and vice versa.
+/// [`Handles::slots`] and [`Handles::config`] are decided separately and
+/// *before* any of that, because the three features share nothing but the chip:
+/// a `stats` partition that does not check out must not take OTA or the
+/// configuration store down with it, and vice versa.
 pub async fn init(flash: FLASH<'static>) -> Handles {
     let mut flash = Flash {
         raw: FlashStorage::new(flash),
@@ -785,8 +817,75 @@ pub async fn init(flash: FLASH<'static>) -> Handles {
 
     Handles {
         slots: open_slots(shared, &layout),
+        config: open_config(shared, &layout, capacity),
         rings: open_stats(shared, &layout, capacity).await,
     }
+}
+
+/// Builds the [`Partition`] view of the `nvs` partition the config store lives
+/// in, if the table really has one where this build expects it.
+///
+/// Independent of everything else [`init`] decides, for the same reason the
+/// slots are: a `stats` partition that does not check out must not cost the
+/// board its Wi-Fi credentials, and a missing `nvs` must not cost it its
+/// history. `None` simply means the config store falls back to the
+/// compile-time values for everything (see [`crate::config`]).
+fn open_config(
+    shared: &'static SharedFlash,
+    layout: &Layout,
+    capacity: usize,
+) -> Option<FlashPartition> {
+    let Some((offset, size)) = layout.config else {
+        error!(
+            "storage: no '{}' partition, runtime configuration disabled (compile-time values \
+             only)",
+            CONFIG_LABEL
+        );
+        return None;
+    };
+
+    // Two independent copies of one decision, as with `stats`: the assert is
+    // the loud signal while developing, the check next to it protects a release
+    // build where the assert is compiled out.
+    debug_assert!(
+        offset == CONFIG_OFFSET && size == CONFIG_SIZE,
+        "the flashed partition table disagrees with CONFIG_OFFSET/CONFIG_SIZE"
+    );
+    if offset != CONFIG_OFFSET || size != CONFIG_SIZE {
+        error!(
+            "storage: '{}' is at 0x{=u32:08x}+0x{=u32:08x} but this build expects \
+             0x{=u32:08x}+0x{=u32:08x}; runtime configuration disabled (reflash the partition \
+             table)",
+            CONFIG_LABEL, offset, size, CONFIG_OFFSET, CONFIG_SIZE
+        );
+        return None;
+    }
+
+    // `Partition::new` panics on either; catching it here keeps the panic out
+    // of a boot path that is otherwise entirely non-fatal.
+    if !offset.is_multiple_of(SECTOR_SIZE) || !size.is_multiple_of(SECTOR_SIZE) {
+        error!(
+            "storage: '{}' at 0x{=u32:08x}+0x{=u32:08x} is not sector-aligned, runtime \
+             configuration disabled",
+            CONFIG_LABEL, offset, size
+        );
+        return None;
+    }
+
+    // Same failure as a too-small `stats`, and worth the same one-line
+    // explanation rather than N `OutOfBounds` errors later.
+    if (capacity as u64) < u64::from(offset) + u64::from(size) {
+        error!(
+            "storage: flash header says {=usize} bytes, too small for '{}' ending at \
+             0x{=u32:08x}; runtime configuration disabled",
+            capacity,
+            CONFIG_LABEL,
+            offset + size
+        );
+        return None;
+    }
+
+    Some(Partition::new(shared, offset, size))
 }
 
 /// Builds the [`Slots`] handle, if the table really has both app slots.
@@ -952,7 +1051,11 @@ async fn open_rings(
 /// [`CalculatedPageStates::new`]'s panic-on-undercount cannot fire.
 fn queue<const PAGES: usize>(usable: FlashPartition) -> RingQueue<PAGES> {
     let size = PAGES as u32 * SECTOR_SIZE;
-    debug_assert_eq!(size, usable.size(), "ring page count disagrees with its view");
+    debug_assert_eq!(
+        size,
+        usable.size(),
+        "ring page count disagrees with its view"
+    );
     QueueStorage::new(
         usable,
         QueueConfig::new(0..size),
@@ -971,6 +1074,8 @@ fn queue<const PAGES: usize>(usable: FlashPartition) -> RingQueue<PAGES> {
 struct Layout {
     /// The `stats` partition's `(offset, size)`, by label.
     stats: Option<(u32, u32)>,
+    /// The `nvs` partition's `(offset, size)`, by label.
+    config: Option<(u32, u32)>,
     /// `(offset, size)` per [`Slot`], by app subtype.
     slots: [Option<(u32, u32)>; OTA_APP_SLOTS],
     /// The slot the MMU says this image is mapped from.
@@ -1035,6 +1140,10 @@ fn inspect_partitions<'a>(raw: &'a mut FlashStorage<'static>, buf: &'a mut [u8])
     layout.stats = table
         .iter()
         .find(|entry| entry.label_as_str() == STATS_LABEL)
+        .map(|entry| (entry.offset(), entry.len()));
+    layout.config = table
+        .iter()
+        .find(|entry| entry.label_as_str() == CONFIG_LABEL)
         .map(|entry| (entry.offset(), entry.len()));
     for slot in Slot::ALL {
         layout.slots[slot.index()] = table
