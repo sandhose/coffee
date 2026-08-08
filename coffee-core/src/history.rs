@@ -36,7 +36,21 @@
 //!   [`MAX_PLAUSIBLE_BUCKET_BREWS`] the bucket is marked unknown and
 //!   [`Summary::epoch_uncertain`] is set — "epoch reset, no reliable count"
 //!   rather than a fabricated spike (STATS.md, "Failure model": the machine
-//!   swapped *back* is the case naive clamping gets wrong).
+//!   swapped *back* is the case naive clamping gets wrong). The rule is not
+//!   the total's alone: every *single* counter, product or maintenance, is
+//!   held to [`MAX_PLAUSIBLE_COUNTER_DELTA`] as well, because a corrupt
+//!   per-product counter next to a sane total would otherwise fabricate
+//!   ticker entries and a window breakdown out of one misparse. A refused
+//!   counter is refused **alone** — the total is the ground truth for the
+//!   brew count and is not thrown away with it — and counted in
+//!   [`Detail::implausible_deltas`].
+//! * **A clock that steps backwards observed nothing.** Two readings on
+//!   opposite sides of a backward clock step were dated by two different
+//!   clocks, so the span between them is time nobody can place: it is treated
+//!   exactly like an outage rather than as continuous coverage (see
+//!   [`MAX_CLOCK_BACKSTEP_SECS`]). Believing the signed difference instead
+//!   would mark cells as observed on the strength of a reading taken outside
+//!   them, which is the one thing the gap bitmap exists to prevent.
 //! * **Unclocked data is counted, not dated.** Before the first SNTP sync
 //!   nothing can be put in a calendar bucket, so brews land in
 //!   [`Summary::unclocked_brews`] and the hourly record is stamped with uptime
@@ -156,6 +170,19 @@ pub const BOOT_RECORD_INTERVAL_SECS: i64 = 3600;
 /// so nothing renders it as a precise hour.
 pub const MAX_OBSERVATION_GAP_SECS: i64 = 900;
 
+/// How far the wall clock may step **backwards** between two readings before
+/// the interval between them stops being observed time.
+///
+/// SNTP corrects by a second or two routinely, and hatching an hour every time
+/// it does would make the gap bitmap meaningless. A larger backward step is a
+/// different thing entirely: the firmware's sync floor only refuses a sync that
+/// predates the newest record *on flash*, so a step of up to an hour reaches
+/// this module, and the readings on its two sides were dated by two clocks that
+/// disagree. The signed difference is then negative, which is smaller than
+/// [`MAX_OBSERVATION_GAP_SECS`] — so believing it would report *continuous
+/// coverage* across the very discontinuity it is evidence of.
+pub const MAX_CLOCK_BACKSTEP_SECS: i64 = 2;
+
 /// How far before a delta's timestamp its bucket is looked up.
 ///
 /// The unit of the whole design is an **interval**, never an instant: a reading
@@ -215,6 +242,23 @@ pub const fn credit_instant(stamp: i64) -> i64 {
 /// ceiling: the guard that catches a machine swapped *back* in, whose returning
 /// lifetime counter would otherwise dump years of coffee into one afternoon.
 pub const MAX_PLAUSIBLE_BUCKET_BREWS: u32 = 120;
+
+/// Movement above which a **single** counter's delta is refused as implausible.
+///
+/// [`MAX_PLAUSIBLE_BUCKET_BREWS`] is the ceiling on a whole bucket; this is the
+/// same ceiling read per counter, and it is what makes "refused, not clamped" a
+/// rule about the per-product and maintenance halves too. Without it a single
+/// misparsed counter — a jump the snapshot's sanity window lets through because
+/// it is under [`crate::snapshot::MAX_COUNTER_JUMP`], or one it waves through
+/// after [`crate::snapshot::MAX_CONSECUTIVE_REJECTS`] — reaches the record
+/// format, is *clamped* to 255 by [`DeltaSet::add`] and by the event encoding,
+/// and shows up as 255 cups of one product in the ticker and in the window
+/// breakdown, next to a machine total that says one.
+///
+/// The same number as the bucket ceiling rather than a second tunable: no
+/// single product can plausibly outrun the whole machine, and no maintenance
+/// counter comes close to either.
+pub const MAX_PLAUSIBLE_COUNTER_DELTA: u32 = MAX_PLAUSIBLE_BUCKET_BREWS;
 
 // ---------------------------------------------------------------------------
 // Small containers
@@ -665,6 +709,13 @@ pub struct Detail {
     unclocked_brews: u32,
     /// Buckets refused for exceeding [`MAX_PLAUSIBLE_BUCKET_BREWS`].
     implausible_buckets: u32,
+    /// Single counter movements refused for exceeding
+    /// [`MAX_PLAUSIBLE_COUNTER_DELTA`], products and maintenance together.
+    implausible_deltas: u32,
+    /// Event records that did not fit in one publish's batch
+    /// ([`MAX_EVENTS_PER_PUBLISH`]). The ticker entry was still made; what was
+    /// lost is the record that would have survived a reboot.
+    dropped_events: u32,
     /// Counter discontinuities seen (machine swapped or reset).
     epoch_breaks: u32,
 }
@@ -695,6 +746,8 @@ impl Detail {
             },
             unclocked_brews: 0,
             implausible_buckets: 0,
+            implausible_deltas: 0,
+            dropped_events: 0,
             epoch_breaks: 0,
         }
     }
@@ -798,6 +851,22 @@ impl Detail {
     /// Buckets refused as implausible (see [`MAX_PLAUSIBLE_BUCKET_BREWS`]).
     pub fn implausible_buckets(&self) -> u32 {
         self.implausible_buckets
+    }
+
+    /// Single counter movements refused as implausible (see
+    /// [`MAX_PLAUSIBLE_COUNTER_DELTA`]): a product or maintenance counter that
+    /// moved further in one interval than anything real could.
+    pub fn implausible_deltas(&self) -> u32 {
+        self.implausible_deltas
+    }
+
+    /// Event records lost to a full batch (see [`MAX_EVENTS_PER_PUBLISH`]).
+    ///
+    /// Never silent, like every other overflow here: the movement is in the
+    /// ticker and in the bucket either way, but no record carries it across a
+    /// reboot.
+    pub fn dropped_events(&self) -> u32 {
+        self.dropped_events
     }
 
     /// Counter discontinuities seen.
@@ -1431,6 +1500,18 @@ impl History {
             if delta == 0 {
                 continue;
             }
+            if delta > MAX_PLAUSIBLE_COUNTER_DELTA {
+                // "Refused, not clamped", per counter. Refused *alone*: the
+                // machine total is a separate reading and has already passed
+                // its own ceiling above, so the hour keeps its honest brew
+                // count and only loses the breakdown of the counter that
+                // misbehaved. The window says so — its per-product half is
+                // now incomplete, which is exactly what `approx` means.
+                self.detail.implausible_deltas =
+                    self.detail.implausible_deltas.saturating_add(1);
+                self.bucket.approx = true;
+                continue;
+            }
             self.bucket.deltas.add(code, delta);
             self.push_event(now, snapshot, &mut batch, code, delta, widened);
         }
@@ -1706,14 +1787,22 @@ impl History {
             uptime_minutes,
             unix_minute,
         };
-        // One anchor per boot: a later one supersedes the earlier one (its
-        // uptime is higher, so it dates strictly more records).
+        // One anchor per boot, and the one with the **highest uptime** wins:
+        // [`History::dated`] refuses any stamp past its anchor's own uptime, so
+        // a higher anchor dates strictly more of that boot's records. Replay
+        // sees records in no order — a half-erased page can hand back the ring
+        // from anywhere — so "whichever arrived last" would let an earlier
+        // anchor undate every record written after it.
         let slot = self
             .anchors
             .iter()
             .position(|a| a.is_some_and(|a| a.boot_id == boot_id))
             .unwrap_or(self.next_anchor as usize);
-        self.anchors[slot] = Some(anchor);
+        let superseded = self.anchors[slot]
+            .is_none_or(|held| held.boot_id != boot_id || held.uptime_minutes <= uptime_minutes);
+        if superseded {
+            self.anchors[slot] = Some(anchor);
+        }
         if slot == self.next_anchor as usize {
             self.next_anchor = (self.next_anchor + 1) % MAX_REPLAY_ANCHORS as u8;
         }
@@ -2003,11 +2092,23 @@ impl History {
 
     // -- internals ----------------------------------------------------------
 
-    /// Whether the interval since the last publish is wider than one reading is
-    /// taken to vouch for.
+    /// Whether the interval since the last publish is one this reading can
+    /// vouch for.
+    ///
+    /// Two ways it cannot, and they are the same answer: the interval is wider
+    /// than [`MAX_OBSERVATION_GAP_SECS`] (an outage), or the clock moved
+    /// *backwards* by more than [`MAX_CLOCK_BACKSTEP_SECS`] (a resync, which
+    /// means the two readings are stamped by two clocks that disagree). A
+    /// backward step makes the signed difference negative — smaller than the
+    /// outage threshold, not larger — so testing only the upper bound would
+    /// report the most broken interval this module ever sees as the most
+    /// trustworthy one.
     fn observation_gap(&self, now: Now) -> bool {
         match (self.last_publish_unix, now.unix) {
-            (Some(previous), Some(unix)) => unix - previous > MAX_OBSERVATION_GAP_SECS,
+            (Some(previous), Some(unix)) => {
+                let step = unix.saturating_sub(previous);
+                !(-MAX_CLOCK_BACKSTEP_SECS..=MAX_OBSERVATION_GAP_SECS).contains(&step)
+            }
             _ => match (self.last_publish_uptime, now.uptime) {
                 (Some(previous), uptime) => {
                     uptime.as_secs().saturating_sub(previous.as_secs()) as i64
@@ -2041,12 +2142,28 @@ impl History {
                 let whole = self.covered_from.is_some_and(|from| from <= cell_start);
                 self.detail.set_gap(slot.index as usize, hour, !whole);
             }
-            // An outage: the delta is still right (the counters are absolute),
-            // but nobody knows when inside the span it happened, so every cell
-            // it touches — including this one and the one the last reading was
-            // in — is marked unknown, and a fresh coverage run starts here.
+            // An outage, or a clock that stepped backwards: the delta is still
+            // right (the counters are absolute), but nobody knows when inside
+            // the span it happened, so every cell it touches — including this
+            // one and the one the last reading was in — is marked unknown, and
+            // a fresh coverage run starts here.
+            //
+            // Ordered, because the span can point either way. A backward step
+            // is not an interval anybody watched *in reverse*: it is two
+            // readings dated by two disagreeing clocks, and everything between
+            // them was credited by whichever of the two was wrong. The raw
+            // credit instant is used as the lower end rather than `at`, which
+            // [`History::bucket_instant`] has clamped forward to the open
+            // bucket's start — that clamp is there to keep a *delta* where its
+            // record will be, and applying it here would leave the hours the
+            // step reached back into looking observed.
             (Some(previous), true) => {
-                self.detail.mark_gap_range(previous, at);
+                let (from, to) = if previous <= at {
+                    (previous, at)
+                } else {
+                    (credit_instant(unix), previous)
+                };
+                self.detail.mark_gap_range(from, to);
                 self.covered_from = Some(unix);
             }
             // First reading after a clock arrival: nothing before it is known.
@@ -2124,7 +2241,14 @@ impl History {
         if approx {
             event = event.approx();
         }
-        let _ = batch.events.push(event);
+        // Past [`MAX_EVENTS_PER_PUBLISH`] there is no room in the batch, and
+        // the record is lost — the ticker entry above is not, so the movement
+        // is still shown, it just will not survive a reboot. Counted rather
+        // than silent, like every other overflow here ([`CounterSet::dropped`],
+        // [`DeltaSet::dropped`], [`History::push_deferred`]).
+        if batch.events.push(event).is_err() {
+            self.detail.dropped_events = self.detail.dropped_events.saturating_add(1);
+        }
     }
 
     /// Credits `brews` to the bucket containing `at`.
@@ -2237,6 +2361,19 @@ impl History {
             // maintenance operation either — it is a number from somewhere else.
             let delta = u32::from(count.saturating_sub(previous));
             if delta == 0 {
+                continue;
+            }
+            if delta > MAX_PLAUSIBLE_COUNTER_DELTA {
+                // The same refusal the products get, and for a stronger
+                // reason: nothing here is a countdown that may be reset by a
+                // number nobody believes. A descale that never happened would
+                // move "cups since the last descale" to zero and hold it
+                // wrong for months, which is longer than any other lie this
+                // module can tell. The absolute count still follows the
+                // machine (set above) — it is the *conclusion* that is
+                // withheld.
+                self.detail.implausible_deltas =
+                    self.detail.implausible_deltas.saturating_add(1);
                 continue;
             }
             state.moved = true;
@@ -2518,6 +2655,17 @@ mod tests {
             self.advance(until - self.now);
         }
 
+        /// An SNTP resync that moves the wall clock `secs` **backwards**.
+        ///
+        /// Uptime is monotonic and does not move with it — that is the whole
+        /// shape of the event: the same instant, a different opinion about
+        /// what time it is. No hour tick fires, because the boundaries the
+        /// firmware scheduled were the old clock's.
+        fn step_clock_back(&mut self, secs: i64) {
+            self.boot_unix -= secs;
+            self.now -= secs;
+        }
+
         fn summary(&self) -> Summary {
             self.history.summary(self.at(), &self.snapshot)
         }
@@ -2552,13 +2700,15 @@ mod tests {
         let history = core::mem::size_of::<History>();
         let summary = core::mem::size_of::<Summary>();
 
-        assert_eq!(detail, 16_808, "Detail grew; is that deliberate?");
+        // 16_808 before the per-counter plausibility ceiling and the event
+        // overflow counter; those are two more u32 tallies, deliberately.
+        assert_eq!(detail, 16_816, "Detail grew; is that deliberate?");
         // ~900 B above the aggregate itself is replay scaffolding — the
         // duplicate-suppression window, the boot anchors and the deferred
         // records — all of it fixed-size and all of it dead once
         // `finish_replay` has run. Kept in the same struct rather than handed
         // in per call because the firmware has exactly one of these, in `.bss`.
-        assert_eq!(history, 18_256, "History grew; is that deliberate?");
+        assert_eq!(history, 18_264, "History grew; is that deliberate?");
         assert!(history <= 18 * 1024, "over STATS.md's ~18 KiB budget");
 
         // The Summary crosses a critical section on every republish and is
@@ -2830,6 +2980,93 @@ mod tests {
         assert!(down.summary().gap_hours_today >= 4);
     }
 
+    /// A resync that moves the clock *backwards* is a discontinuity, not a
+    /// negative interval. The signed difference between the two readings is
+    /// below every threshold in the file, so the naive test reports the most
+    /// broken interval this module sees as the most trustworthy one and clears
+    /// a gap bit on the strength of it.
+    #[test]
+    fn a_backward_clock_step_inside_the_hour_is_not_observation() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 10, 0));
+        bridge.refresh();
+        bridge.poll_until(utc_at(2026, 2, 2, 10, 30));
+
+        // Continuously watched from the top of the hour: a measured cell.
+        assert!(!bridge.gap(utc_at(2026, 2, 2, 10, 30)));
+
+        // SNTP corrects five minutes backwards — well inside the hour, and
+        // inside what the firmware's sync floor (the newest record on flash)
+        // lets through.
+        bridge.step_clock_back(300);
+        bridge.machine.brew(ESPRESSO);
+        bridge.refresh();
+
+        assert!(
+            bridge.gap(utc_at(2026, 2, 2, 10, 25)),
+            "the two readings were dated by two different clocks, so the hour \
+             between them is not observed time"
+        );
+        let entry = *bridge.history.detail().ticker().last().unwrap();
+        assert_eq!((entry.code, entry.delta), (ESPRESSO, 1));
+        assert!(
+            entry.approx,
+            "the cup is certain; the moment it was made is not"
+        );
+
+        // The brew itself is never lost — the counters are absolute.
+        assert_eq!(bridge.summary().today, Some(1));
+
+        // The hour's record says so too, rather than reading as a precise hour.
+        bridge.advance(utc_at(2026, 2, 2, 11, 0) - bridge.now);
+        assert!(
+            bridge.hourly.last().unwrap().0.flags.contains(Flags::APPROX),
+            "the bucket spans the step, so its record is approximate"
+        );
+
+        // A one-second correction is not a discontinuity: SNTP makes those
+        // routinely, and hatching an hour for each would empty the bitmap of
+        // meaning.
+        let mut steady = Bridge::new(utc_at(2026, 2, 2, 10, 0));
+        steady.refresh();
+        steady.poll_until(utc_at(2026, 2, 2, 10, 30));
+        steady.step_clock_back(1);
+        steady.machine.brew(ESPRESSO);
+        steady.refresh();
+        assert!(!steady.gap(utc_at(2026, 2, 2, 10, 30)));
+        assert!(!steady.history.detail().ticker().last().unwrap().approx);
+    }
+
+    /// The same step, across an hour mark: every cell the step reaches back
+    /// into is hatched, exactly as an outage of the same span would be. The two
+    /// hours were credited by a clock now known to have been wrong, so neither
+    /// may keep claiming it was measured.
+    #[test]
+    fn a_backward_clock_step_across_an_hour_hatches_the_span() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 9, 0));
+        bridge.refresh();
+        bridge.poll_until(utc_at(2026, 2, 2, 11, 10));
+        assert!(!bridge.gap(utc_at(2026, 2, 2, 9, 30)));
+        assert!(!bridge.gap(utc_at(2026, 2, 2, 10, 30)));
+        assert!(!bridge.gap(utc_at(2026, 2, 2, 11, 5)));
+
+        // Forty minutes back: from 11:10 to 10:30.
+        bridge.step_clock_back(40 * 60);
+        bridge.refresh();
+
+        assert!(bridge.gap(utc_at(2026, 2, 2, 10, 30)), "the hour stepped into");
+        assert!(bridge.gap(utc_at(2026, 2, 2, 11, 5)), "the hour stepped out of");
+        assert!(
+            !bridge.gap(utc_at(2026, 2, 2, 9, 30)),
+            "only the span between the two readings is in doubt; the hours \
+             before it were watched by one clock throughout"
+        );
+
+        // A fresh coverage run starts at the corrected clock, so the next full
+        // hour is measured again.
+        bridge.poll_until(utc_at(2026, 2, 2, 12, 30));
+        assert!(!bridge.gap(utc_at(2026, 2, 2, 12, 15)));
+    }
+
     // -----------------------------------------------------------------------
     // Daylight saving
     // -----------------------------------------------------------------------
@@ -3002,6 +3239,112 @@ mod tests {
         bridge.advance(300);
         bridge.refresh();
         assert_eq!(bridge.summary().today, Some(before.unwrap_or(0) + 1));
+    }
+
+    /// The plausibility ceiling is not the total's alone. One per-product
+    /// counter misparsing next to a sane total is the realistic corruption —
+    /// the sanity window passes it, because 300 is under `MAX_COUNTER_JUMP` —
+    /// and clamping it into the record format's `u8` would put 255 espressos in
+    /// the ticker and in the hour's breakdown, next to a machine total that
+    /// says one cup was made.
+    #[test]
+    fn an_implausible_product_delta_is_refused_not_clamped() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.poll_until(utc_at(2026, 2, 2, 9, 0));
+        let before = bridge.summary().today.unwrap_or(0);
+        let events_before = bridge.events.len();
+
+        // One real cup, and a counter that says a year of them.
+        bridge.machine.brew(COFFEE);
+        for slot in &mut bridge.machine.counters {
+            if slot.0 == ESPRESSO {
+                slot.1 += 300;
+            }
+        }
+        bridge.advance(300);
+        bridge.refresh();
+
+        assert_eq!(bridge.rejected, 0, "the sanity window allows a 300 jump");
+
+        // The ticker and the event ring saw the cup, and only the cup.
+        let entry = *bridge.history.detail().ticker().last().unwrap();
+        assert_eq!(
+            (entry.code, entry.delta),
+            (COFFEE, 1),
+            "255 espressos next to a total that says one cup is a fabrication"
+        );
+        assert_eq!(bridge.events.len(), events_before + 1);
+        assert_eq!(
+            bridge.events.last().unwrap().entry,
+            ProductDelta::new(COFFEE, 1)
+        );
+        assert_eq!(bridge.history.detail().implausible_deltas(), 1);
+
+        // Refused alone: the total is a separate reading and still plausible,
+        // so the hour keeps its honest count.
+        assert_eq!(bridge.summary().today, Some(before + 1));
+        assert_eq!(bridge.history.detail().implausible_buckets(), 0);
+        assert!(!bridge.summary().epoch_uncertain);
+
+        // Nor does the hour's record carry it — and it says its breakdown is
+        // incomplete rather than pretending to be exact.
+        bridge.advance(utc_at(2026, 2, 2, 10, 0) - bridge.now);
+        let (prefix, deltas) = bridge.hourly.last().unwrap();
+        assert_eq!(deltas, &std::vec![ProductDelta::new(COFFEE, 1)]);
+        assert!(prefix.flags.contains(Flags::APPROX));
+
+        // The baseline still moved on, so the *next* cup of the refused product
+        // is one cup and not three hundred and one.
+        bridge.machine.brew(ESPRESSO);
+        bridge.advance(300);
+        bridge.refresh();
+        assert_eq!(
+            bridge.events.last().unwrap().entry,
+            ProductDelta::new(ESPRESSO, 1)
+        );
+        assert_eq!(bridge.history.detail().implausible_deltas(), 1);
+    }
+
+    /// Same rule for the maintenance counters, and a longer-lived lie if it is
+    /// not applied: a descale that never happened moves "cups since the last
+    /// descale" to zero and holds it wrong until the next real one, months
+    /// later.
+    #[test]
+    fn an_implausible_care_delta_is_refused_not_clamped() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.refresh();
+        assert_eq!(bridge.summary().cups_since_care[2], None);
+        let ticker_before = bridge.history.detail().ticker().count();
+
+        // The descaling counter jumps by two hundred.
+        bridge.machine.care[2] += 200;
+        bridge.advance(300);
+        bridge.refresh();
+
+        assert_eq!(
+            bridge.history.detail().ticker().count(),
+            ticker_before,
+            "no ticker line for a descale nobody could have performed"
+        );
+        assert!(bridge.events.is_empty());
+        assert_eq!(
+            bridge.summary().cups_since_care[2],
+            None,
+            "the countdown still measures from nowhere, which is the truth"
+        );
+        assert_eq!(bridge.history.detail().implausible_deltas(), 1);
+        // The absolute count follows the machine regardless: it is what the
+        // machine says, and the next delta has to be measured from it.
+        assert_eq!(bridge.summary().care_counts[2], 229);
+
+        // One real descale afterwards is believed, from the counter's new home.
+        bridge.machine.care[2] += 1;
+        bridge.advance(300);
+        bridge.refresh();
+        assert_eq!(bridge.summary().cups_since_care[2], Some(0));
+        assert_eq!(bridge.history.detail().implausible_deltas(), 1);
     }
 
     // -----------------------------------------------------------------------
@@ -3184,6 +3527,44 @@ mod tests {
         let ticker: std::vec::Vec<_> = bridge.history.detail().ticker().copied().collect();
         assert_eq!(ticker.len(), TICKER_LEN);
         assert!(ticker.iter().all(|t| t.code == ESPRESSO));
+    }
+
+    /// More distinct products move between two readings than one batch can
+    /// carry. The aggregates keep every cup; the *records* past the eighth
+    /// cannot be written, and that loss is counted rather than silent — the
+    /// same treatment every other overflow in this file gets.
+    #[test]
+    fn event_records_lost_to_a_full_batch_are_counted() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        // Products the machine already reports, so the second reading
+        // differences them rather than seeding them.
+        let extra: std::vec::Vec<u8> = (0x10..0x1A).collect();
+        assert_eq!(extra.len(), MAX_EVENTS_PER_PUBLISH + 2);
+        for &code in &extra {
+            bridge.machine.counters.push((code, 10));
+        }
+        bridge.refresh();
+
+        bridge.advance(300);
+        for &code in &extra {
+            bridge.machine.brew(code);
+        }
+        bridge.refresh();
+
+        assert_eq!(bridge.events.len(), MAX_EVENTS_PER_PUBLISH);
+        assert_eq!(
+            bridge.history.detail().dropped_events(),
+            2,
+            "two movements had no room for a record"
+        );
+
+        // Nothing is lost from the aggregates: the hour has all ten cups, and
+        // its record all ten breakdowns — it is only the per-movement replay
+        // trail that was truncated.
+        assert_eq!(bridge.summary().today, Some(10));
+        bridge.advance(utc_at(2026, 2, 2, 9, 0) - bridge.now);
+        let (_, deltas) = bridge.hourly.last().unwrap();
+        assert_eq!(deltas.len(), extra.len());
     }
 
     // -----------------------------------------------------------------------
@@ -3879,6 +4260,63 @@ mod tests {
         history.finish_replay(Now::synced(synced_at, Uptime::ZERO), &Snapshot::new());
         assert_eq!(history.detail().daily(local_day_number(synced_at)), Some(6));
         assert_eq!(history.detail().unclocked_brews(), 9);
+    }
+
+    /// Two anchors from one boot, in the order a rotated ring hands them back.
+    ///
+    /// [`History::dated`] refuses any stamp past its anchor's own uptime, so
+    /// the higher-uptime anchor dates strictly more of that boot's records and
+    /// is the one that must be kept. "Whichever arrived last" would let the
+    /// earlier anchor undate everything written after it — and replay sees
+    /// records in no order at all.
+    #[test]
+    fn the_highest_uptime_anchor_wins_whatever_the_replay_order() {
+        // That boot started at 06:00: uptime minute 60 is 07:00, 180 is 09:00.
+        let boot = 5u16;
+        let day = local_day_number(utc_at(2026, 2, 2, 8, 0));
+        let mut history = History::new();
+
+        // A record from late in the boot, before any anchor turns up.
+        let mut buf = [0u8; 512];
+        let view = unsynced_hourly(&mut buf, boot, 150, 3);
+        history.replay_record(Ring::Hourly, view);
+
+        // uptime 180 ↔ 09:00, which dates the waiting record (uptime 150 =
+        // 08:30, covering the hour that ended there).
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Baseline::anchor(boot, 180, START_TOTAL, (utc_at(2026, 2, 2, 9, 0) / 60) as u32)
+                .encode(b)
+                .unwrap()
+        });
+        history.replay_record(Ring::Baseline, view);
+        assert_eq!(history.detail().daily(day), Some(3));
+
+        // An earlier anchor from the same boot, arriving afterwards. It agrees
+        // with the first — same boot, same clock — it just speaks for less.
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Baseline::anchor(boot, 60, START_TOTAL, (utc_at(2026, 2, 2, 7, 0) / 60) as u32)
+                .encode(b)
+                .unwrap()
+        });
+        history.replay_record(Ring::Baseline, view);
+
+        // So a record from uptime 170 (08:50) still dates.
+        let mut buf = [0u8; 512];
+        let view = unsynced_hourly(&mut buf, boot, 170, 2);
+        history.replay_record(Ring::Hourly, view);
+        history.finish_replay(
+            Now::synced(utc_at(2026, 2, 2, 10, 0), Uptime::ZERO),
+            &Snapshot::new(),
+        );
+
+        assert_eq!(
+            history.detail().unclocked_brews(),
+            0,
+            "the later record is inside the surviving anchor's reach"
+        );
+        assert_eq!(history.detail().daily(day), Some(5));
     }
 
     /// A boot that lost power before it ever synced leaves records nothing can

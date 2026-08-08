@@ -77,7 +77,10 @@ impl MachineInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct KeyMismatch {
-    pub got: u8,
+    /// The decoded key echo, or `None` when the read was empty — a GATT read
+    /// that returned no bytes echoes nothing, which is a failed read rather
+    /// than some particular wrong byte.
+    pub got: Option<u8>,
 }
 
 /// Encode an outgoing command in place.
@@ -86,24 +89,33 @@ pub struct KeyMismatch {
 /// commands (the 5-byte stats query, start-product) additionally carry the
 /// key in their *last* byte (`key_in_last_byte`); short ones (heartbeat,
 /// disconnect, lock) do not.
+///
+/// An empty buffer is left alone: there is no command in it to key, and this
+/// crate never panics on a caller's byte slice.
 pub fn encode_command(buf: &mut [u8], key: u8, key_in_last_byte: bool) {
-    buf[0] = key;
-    if key_in_last_byte {
-        if let Some(last) = buf.last_mut() {
-            *last = key;
-        }
+    let Some(first) = buf.first_mut() else {
+        return;
+    };
+    *first = key;
+    if key_in_last_byte
+        && let Some(last) = buf.last_mut()
+    {
+        *last = key;
     }
     enc_dec(buf, key);
 }
 
 /// Decode an encoded characteristic read in place, verifying the key echo in
 /// byte 0 (wrong key or garbage read otherwise).
+///
+/// An empty read is a [`KeyMismatch`] with no byte: nothing came back, so
+/// nothing vouches for the key.
 pub fn decode_read(buf: &mut [u8], key: u8) -> Result<(), KeyMismatch> {
     enc_dec(buf, key);
-    if buf[0] != key {
-        return Err(KeyMismatch { got: buf[0] });
+    match buf.first() {
+        Some(&got) if got == key => Ok(()),
+        got => Err(KeyMismatch { got: got.copied() }),
     }
-    Ok(())
 }
 
 /// Decode without the key-echo check (statistics command/data reads don't
@@ -146,7 +158,32 @@ mod tests {
         assert_eq!(buf, [0x2A, 0x7F, 0x80]);
 
         let mut buf = [0x77, 0x65, 0x6D];
-        assert!(decode_read(&mut buf, 0x77).is_err());
+        assert_eq!(
+            decode_read(&mut buf, 0x77),
+            Err(KeyMismatch { got: Some(0x56) })
+        );
+    }
+
+    /// The crate's contract is "never panic on wire bytes", and a zero-length
+    /// GATT read is wire bytes too: the BLE stack can hand back an empty
+    /// notification or a truncated read at any time.
+    #[test]
+    fn empty_buffers_are_handled_rather_than_indexed() {
+        for key_in_last_byte in [false, true] {
+            let mut empty: [u8; 0] = [];
+            encode_command(&mut empty, 0x2A, key_in_last_byte);
+            assert_eq!(empty, []);
+        }
+
+        let mut empty: [u8; 0] = [];
+        assert_eq!(
+            decode_read(&mut empty, 0x2A),
+            Err(KeyMismatch { got: None }),
+            "an empty read echoes nothing, so it cannot verify the key"
+        );
+
+        let mut empty: [u8; 0] = [];
+        decode_unchecked(&mut empty, 0x2A);
     }
 
     #[test]
