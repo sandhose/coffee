@@ -11,6 +11,11 @@
 //! the display's editorial call, and it is made against
 //! [`jura_protocol::status::alert_ef562`]'s `AlertKind` at the call site. These
 //! functions only turn a name into a label.
+//!
+//! [`signal_bars`] is the same kind of thing one step further from the wire: a
+//! dBm figure quantised to the four steps a staircase glyph can draw. It is
+//! here for the same reason — thresholds are exactly the sort of thing that
+//! wants a test, and this crate is the only place that can have one.
 
 use heapless::String;
 
@@ -60,6 +65,32 @@ pub fn spoken(name: &str) -> String<MAX_LABEL> {
     out
 }
 
+/// Wi-Fi signal strength quantised to a four-step staircase: 0 (no link or
+/// unusable) to 4 (strong).
+///
+/// The thresholds are the conventional dBm bands — better than −60 is
+/// excellent, −70 is workable, −80 is marginal, below −85 is barely a link —
+/// and they are stepped so that a board sitting in one place does not flicker
+/// between two heights: each band is a full 10 dB wide, which is far more than
+/// the couple of dB a stationary link wanders by.
+///
+/// `None` (the link is down) is 0 bars, not "no staircase": an empty staircase
+/// where a full one used to be is the fact the reader wants, and a slot that
+/// disappears reads as a rendering bug.
+#[must_use]
+pub const fn signal_bars(rssi_dbm: Option<i32>) -> u8 {
+    let Some(dbm) = rssi_dbm else { return 0 };
+    match dbm {
+        // Open-ended at the top: a positive reading is a driver bug rather
+        // than a signal, and calling it "strong" is at least monotone.
+        -60.. => 4,
+        -70..-60 => 3,
+        -80..-70 => 2,
+        -90..-80 => 1,
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +125,31 @@ mod tests {
             };
             assert_eq!(shout(name).len(), name.len(), "{name}");
             assert!(!shout(name).contains('_'), "{name}");
+        }
+    }
+
+    #[test]
+    fn signal_bands_are_monotone_and_bounded() {
+        assert_eq!(signal_bars(None), 0);
+        assert_eq!(signal_bars(Some(-40)), 4);
+        assert_eq!(signal_bars(Some(-60)), 4);
+        assert_eq!(signal_bars(Some(-61)), 3);
+        assert_eq!(signal_bars(Some(-70)), 3);
+        assert_eq!(signal_bars(Some(-71)), 2);
+        assert_eq!(signal_bars(Some(-80)), 2);
+        assert_eq!(signal_bars(Some(-81)), 1);
+        assert_eq!(signal_bars(Some(-90)), 1);
+        assert_eq!(signal_bars(Some(-91)), 0);
+
+        // Never above the staircase's four steps, and never increasing as the
+        // signal gets worse — including for the nonsense a driver could hand
+        // back on an error path.
+        let mut previous = 5;
+        for dbm in (-120..=20).rev() {
+            let bars = signal_bars(Some(dbm));
+            assert!(bars <= 4, "{dbm} dBm -> {bars}");
+            assert!(bars <= previous, "{dbm} dBm went up to {bars}");
+            previous = bars;
         }
     }
 }

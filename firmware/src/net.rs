@@ -117,6 +117,8 @@
 //! its own next transition anyway, so overwriting `WifiDown` here would just
 //! race whichever side happens to run last.
 
+use core::sync::atomic::{AtomicI32, Ordering};
+
 use defmt::{info, warn};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
@@ -453,6 +455,33 @@ async fn connection_task(mut controller: WifiController<'static>, config: WifiCo
 /// inside `wdt::NET_GRACE_SECS`.
 const NET_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 
+/// Sentinel for "no reading": the link is down, or the controller refused.
+///
+/// A sentinel rather than an `Option` in a mutex because the only writer is
+/// [`wait_for_disconnect_with_heartbeat`] and the only reader is the display
+/// task — one `i32` of shared state does not need a lock, and `i32::MIN` is
+/// not a dBm figure any radio will ever report.
+const RSSI_NONE: i32 = i32::MIN;
+
+/// Last RSSI reading of the station link, in dBm (see [`rssi_dbm`]).
+static RSSI_DBM: AtomicI32 = AtomicI32::new(RSSI_NONE);
+
+/// Signal strength of the Wi-Fi link in dBm, or `None` while it is down.
+///
+/// Sampled every [`NET_HEARTBEAT_INTERVAL`] from the connection manager, which
+/// is the one task holding the [`WifiController`] — `esp_radio` only exposes
+/// the figure through it, and it is the reason this reading exists at all
+/// rather than the display inventing bars from "the link is up".
+///
+/// Up to one heartbeat stale, which is far fresher than the panel that reads
+/// it (see `crate::display`'s refresh policy).
+pub fn rssi_dbm() -> Option<i32> {
+    match RSSI_DBM.load(Ordering::Relaxed) {
+        RSSI_NONE => None,
+        dbm => Some(dbm),
+    }
+}
+
 /// Waits for the Wi-Fi link to drop, like [`WifiController::wait_for_disconnect_async`], but
 /// stamps the net watchdog heartbeat every [`NET_HEARTBEAT_INTERVAL`] while waiting. See the
 /// module docs for why a healthy, idle connection otherwise never revisits a checkpoint.
@@ -461,13 +490,21 @@ async fn wait_for_disconnect_with_heartbeat(
 ) -> Result<DisconnectedStationInfo, WifiError> {
     loop {
         wdt::stamp_net();
+        // Free to take here and nowhere else: this is the only place the
+        // controller sits idle with a live station link. Any error (including
+        // the "not a station" one) reads as no signal rather than as a stale
+        // number.
+        RSSI_DBM.store(controller.rssi().unwrap_or(RSSI_NONE), Ordering::Relaxed);
         match select(
             controller.wait_for_disconnect_async(),
             Timer::after(NET_HEARTBEAT_INTERVAL),
         )
         .await
         {
-            Either::First(result) => return result,
+            Either::First(result) => {
+                RSSI_DBM.store(RSSI_NONE, Ordering::Relaxed);
+                return result;
+            }
             Either::Second(()) => continue,
         }
     }
