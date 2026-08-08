@@ -1,0 +1,20 @@
+[package]
+edition      = "2024"
+name         = "coffee-core"
+rust-version = "1.88"
+version      = "0.1.0"
+description  = "Host-testable core of the coffee bridge: the counter snapshot, its Prometheus rendering, civil-time math and the on-flash record codec"
+
+[dependencies]
+defmt = { version = "1.1.1", optional = true }
+# The snapshot's fixed-capacity counter vector and the rendering's label
+# buffers. Same version the firmware resolves to, and pure `core` — nothing
+# embassy- or esp-flavoured comes in with it.
+heapless = "0.9.3"
+# Product names, maintenance kinds and the EF562 alert table, i.e. everything
+# the exposition's label values are made of. No dependency inversion here:
+# jura-protocol is the machine's wire format and knows nothing about us.
+jura-protocol = { path = "../jura-protocol" }
+
+[features]
+defmt = ["dep:defmt", "jura-protocol/defmt"]

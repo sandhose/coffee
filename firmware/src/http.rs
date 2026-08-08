@@ -34,9 +34,57 @@
 //!   scraper only ever asks for `/metrics` (and that is what the DNS-SD `path`
 //!   TXT key advertises, see [`crate::mdns`]); `/` is there so that typing
 //!   `http://coffee.local/` into a browser shows something useful.
+//! - `GET /history.bin` dumps the brew-history rings as raw flash bytes; see
+//!   [`serve_history`]. Registered only when a token was compiled in.
 //! - Any other path: `404`, with a one-line body.
-//! - Those two paths with a method other than `GET`: `405` plus `Allow: GET`.
-//! - A query string is ignored (`/metrics?debug=1` still serves metrics).
+//! - A known path with a method other than `GET`: `405` plus `Allow: GET`.
+//! - A query string is ignored on the metrics paths (`/metrics?debug=1` still
+//!   serves metrics); `/history.bin` reads `?ring=` out of it.
+//!
+//! # `GET /history.bin`
+//!
+//! A debugging endpoint, and deliberately the dumbest thing that works: it
+//! copies the three ring regions out of flash byte for byte, so the on-flash
+//! layout can be verified with a hex editor and an offline decoder *before* any
+//! decoder runs on the device at boot (STATS.md's step 5 gates step 6 on
+//! exactly this).
+//!
+//! ```text
+//! GET /history.bin                 -> all three rings, in Ring order
+//! GET /history.bin?ring=hourly     -> just that one (hourly|baseline|events)
+//! Authorization: Bearer $HISTORY_TOKEN
+//! ```
+//!
+//! The body is a concatenation of `(header, contents)` pairs, one per ring, all
+//! integers little-endian:
+//!
+//! ```text
+//! 0..4    magic         "JRB1" — the framing's own version, not the records'
+//! 4       ring id       0 hourly, 1 baseline, 2 events (`storage::Ring`)
+//! 5       layout        `storage::LAYOUT_VERSION`, i.e. which sub-layout wrote it
+//! 6..8    reserved      0
+//! 8..12   flash offset  absolute address of the region on the chip
+//! 12..16  length        bytes of region content that follow
+//! ```
+//!
+//! The dumped region **includes each ring's identity sector**, so the first
+//! 4 KiB of every ring is the identity record followed by erased flash and the
+//! ring proper starts at `+0x1000`. That is on purpose: the identity is what
+//! says which layout version wrote the bytes, and an offline decoder wants to
+//! check it before believing anything after it.
+//!
+//! Auth is mandatory and compile-time: the token comes from
+//! `option_env!("HISTORY_TOKEN")`, and with it unset the route is not registered
+//! at all (`404`), the same rule OTA.md sets for `POST /update`. The endpoint
+//! binds the same `0.0.0.0:80` as everything else, i.e. it is LAN-exposed, and
+//! half a megabyte of flash contents is not something to hand out unauthenticated.
+//! `initiate_response` drains the request body before writing the response —
+//! a `GET` has none, so unlike a future `POST /update` this needs no care.
+//!
+//! Streaming is chunked through one small `align(4)` static, taking the flash
+//! lock per chunk and yielding between chunks. Holding it for the whole ~1.5 s
+//! response would starve the history task's pushes and, worse, pin interrupts
+//! off for far longer than any single ROM call needs to be.
 //!
 //! Responses carry `Connection: Close`: with [`WORKERS`] workers, letting a
 //! keep-alive connection idle in a worker would starve the next client for
@@ -95,6 +143,7 @@ use edge_http::io::Error as HttpError;
 use edge_http::io::server::{Connection, Handler, Server};
 use edge_nal::{TcpBind, TcpSplit, WithTimeout};
 use edge_nal_embassy::{Tcp, TcpBuffers};
+use embassy_futures::yield_now;
 use embassy_net::Stack;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
@@ -104,6 +153,7 @@ use heapless::String;
 use static_cell::ConstStaticCell;
 
 use crate::metrics;
+use crate::storage::{self, Ring, Rings};
 
 /// Port the metrics endpoint listens on.
 pub const PORT: u16 = 80;
@@ -142,7 +192,16 @@ const TX_BUF_LEN: usize = 2048;
 /// at ~85 bytes each on top of the counters, which no longer leaves 64 product
 /// counters room in 4 KiB; [`metrics::render`] truncates and warns rather than
 /// overflowing. Shared by all workers (see the module docs).
-const BODY_LEN: usize = 8192;
+///
+/// Measured (`coffee_core::render`'s `the_body_fits_the_firmware_buffer`):
+/// ~7.3 KiB for a three-product machine, ~8.4 KiB at 24 products, of which
+/// ~1.2 KiB is the derived history block added in STATS.md's step 4 and ~0.8 KiB
+/// the ring push/error counters added in step 5. 8 KiB therefore *just* held a
+/// realistic machine and had nothing left for the 63 the stats blob can carry.
+/// 12 KiB is 4 KiB of `.bss` against 512 KiB of HP SRAM, and it buys back the
+/// margin — worth it, because the failure mode here is a silently incomplete
+/// exposition rather than an error. ~3.6 KiB of that margin is still unspent.
+const BODY_LEN: usize = 12_288;
 /// Per-worker work area `edge-http` parses the request head into. The whole
 /// header block must fit; 2 KiB (the crate default) holds a chatty browser's
 /// request with room to spare.
@@ -169,10 +228,39 @@ const RESTART_DELAY: Duration = Duration::from_secs(1);
 
 /// Paths that serve metrics.
 const METRICS_PATHS: [&str; 2] = ["/metrics", "/"];
+/// The raw ring dump (see the module docs).
+const HISTORY_PATH: &str = "/history.bin";
 /// Prometheus text format v0.0.4.
 const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 const NOT_FOUND_BODY: &str = "not found; try /metrics\n";
 const NOT_ALLOWED_BODY: &str = "method not allowed; GET only\n";
+const UNAUTHORIZED_BODY: &str = "unauthorized\n";
+const BAD_RING_BODY: &str = "unknown ring; try ?ring=hourly|baseline|events\n";
+
+/// Bearer token for [`HISTORY_PATH`], baked in at build time:
+///
+/// ```sh
+/// HISTORY_TOKEN=$(openssl rand -hex 16) cargo build --release
+/// ```
+///
+/// `None` — the default — means the route does not exist at all, which is the
+/// only safe default for an endpoint that hands out flash contents on a
+/// co-working LAN. (Like `WIFI_SSID`, this is not wired to a
+/// `cargo:rerun-if-env-changed`, so `touch src/http.rs` after changing it.)
+const HISTORY_TOKEN: Option<&str> = option_env!("HISTORY_TOKEN");
+
+/// Bytes of [`serve_history`]'s per-ring header (see the module docs).
+const DUMP_HEADER_LEN: usize = 16;
+/// Magic word starting each per-ring header. Bump the digit if the framing
+/// changes; it is the dump's own version, unrelated to the record format's.
+const DUMP_MAGIC: [u8; 4] = *b"JRB1";
+/// Flash bytes per read while streaming a dump.
+///
+/// A multiple of 4 because esp-storage's `READ_SIZE` is 4 and both the offset
+/// and the length must respect it. Big enough that a 256 KiB ring is 256 reads
+/// rather than thousands, small enough that one read is one short interrupt-off
+/// ROM window — the property the whole storage module is arranged around.
+const DUMP_CHUNK_LEN: usize = 1024;
 
 /// The one response body, shared by all [`WORKERS`] workers.
 ///
@@ -181,12 +269,57 @@ const NOT_ALLOWED_BODY: &str = "method not allowed; GET only\n";
 /// so the cost is a disabled-interrupt window around the lock bookkeeping.
 static BODY: Mutex<CriticalSectionRawMutex, [u8; BODY_LEN]> = Mutex::new([0; BODY_LEN]);
 
+/// Staging buffer for [`serve_history`]'s flash reads.
+///
+/// `align(4)` so esp-storage reads straight into it instead of bouncing through
+/// its hidden 4 KiB `FlashSectorBuffer` stack frame. Its own (much smaller)
+/// static rather than a slice of [`BODY`], because a `[u8; N]` static has no
+/// alignment guarantee at all and because a dump must not lock out `/metrics`.
+static DUMP_BUF: Mutex<CriticalSectionRawMutex, DumpBuf> = Mutex::new(DumpBuf([0; DUMP_CHUNK_LEN]));
+
+/// See [`DUMP_BUF`].
+#[repr(align(4))]
+struct DumpBuf([u8; DUMP_CHUNK_LEN]);
+
+/// Which rings a `/history.bin` request asked for.
+#[derive(Clone, Copy)]
+enum Selection {
+    /// No `ring=` parameter: every ring, in [`Ring::ALL`] order.
+    All,
+    /// One named ring.
+    One(Ring),
+    /// A `ring=` value that names nothing — a `400`, not a silent "all".
+    Unknown,
+}
+
+/// What a request resolved to, decided while the request headers are still
+/// borrowed and carried out afterwards.
+#[derive(Clone, Copy)]
+enum Route {
+    /// `/metrics` or `/`.
+    Metrics,
+    /// `/history.bin`: the rings to read (carried here so the response path has
+    /// no impossible `None` to handle), what was asked for, and whether the
+    /// request may have it.
+    History {
+        rings: Rings,
+        selection: Selection,
+        authorized: bool,
+    },
+    /// Anything else — including `/history.bin` on a build with no token, or
+    /// with no usable rings.
+    Unknown,
+}
+
 /// Serves the metrics endpoint on [`PORT`] forever.
 ///
 /// Runs independently of the BLE polling loop: it answers from the last
 /// published snapshot, whatever the machine or the Wi-Fi link are doing.
+///
+/// `rings` is [`crate::storage::init`]'s handle, used only by `/history.bin`;
+/// `None` (no usable `stats` partition) simply takes that route off the table.
 #[embassy_executor::task]
-pub async fn serve(stack: Stack<'static>) {
+pub async fn serve(stack: Stack<'static>, rings: Option<Rings>) {
     // `ConstStaticCell` rather than `StaticCell`: both are const-initialized,
     // so they live in .bss from the start instead of being built on the stack
     // and moved in. A cell rather than a bare `static` because neither type is
@@ -222,8 +355,15 @@ pub async fn serve(stack: Stack<'static>) {
 
         info!(
             "http: metrics endpoint listening on port {=u16}, IPv4 + IPv6 ({=usize} workers, \
-             {=usize} queued sockets)",
-            PORT, WORKERS, SOCKET_QUEUE
+             {=usize} queued sockets), history dump {}",
+            PORT,
+            WORKERS,
+            SOCKET_QUEUE,
+            if rings.is_some() && HISTORY_TOKEN.is_some() {
+                "enabled"
+            } else {
+                "disabled"
+            }
         );
 
         // `WithTimeout` on the acceptor is how the accepted sockets get their
@@ -233,7 +373,7 @@ pub async fn serve(stack: Stack<'static>) {
             .run_with_socket_queue::<_, _, SOCKET_QUEUE>(
                 Some(IDLE_TIMEOUT_MS),
                 WithTimeout::new(IO_TIMEOUT_MS, acceptor),
-                Metrics,
+                Routes { rings },
             )
             .await;
 
@@ -248,9 +388,12 @@ pub async fn serve(stack: Stack<'static>) {
 }
 
 /// The one and only route table (see the module docs).
-struct Metrics;
+struct Routes {
+    /// The history rings, for `/history.bin`.
+    rings: Option<Rings>,
+}
 
-impl Handler for Metrics {
+impl Handler for Routes {
     type Error<E>
         = HttpError<E>
     where
@@ -267,10 +410,11 @@ impl Handler for Metrics {
         crate::wdt::stamp_http();
 
         // Decided up front, and nothing borrowed from `conn` is kept: the
-        // response below needs `conn` mutably.
-        let (method, known_path) = {
+        // response below needs `conn` mutably. That includes the token
+        // comparison, which is the only thing that ever looks at a header.
+        let (method, route) = {
             let headers = conn.headers()?;
-            let path = headers.path.split('?').next().unwrap_or(headers.path);
+            let (path, query) = split_query(headers.path);
 
             info!(
                 "http[{}]: {} {}",
@@ -279,12 +423,56 @@ impl Handler for Metrics {
                 clamp_path(path)
             );
 
-            (headers.method, METRICS_PATHS.contains(&path))
+            // A missing token, or missing rings, means the route simply does
+            // not exist: a 404 rather than a 401, so a prober cannot tell a
+            // build with the dump compiled in from one without it.
+            let route = match (path, self.rings, HISTORY_TOKEN) {
+                (p, _, _) if METRICS_PATHS.contains(&p) => Route::Metrics,
+                (HISTORY_PATH, Some(rings), Some(token)) => Route::History {
+                    rings,
+                    selection: ring_param(query),
+                    authorized: bearer_matches(headers.headers.get("Authorization"), token),
+                },
+                _ => Route::Unknown,
+            };
+
+            (headers.method, route)
         };
 
-        match (known_path, method) {
-            (true, Method::Get) => serve_metrics(task_id, conn).await,
-            (true, _) => {
+        match (route, method) {
+            (Route::Metrics, Method::Get) => serve_metrics(task_id, conn).await,
+            // Checked before the method, so an unauthenticated `POST` learns
+            // nothing a `GET` would not.
+            (
+                Route::History {
+                    authorized: false, ..
+                },
+                _,
+            ) => {
+                warn!("http[{}]: history dump refused", Display2Format(&task_id));
+                respond(
+                    conn,
+                    401,
+                    "Unauthorized",
+                    &[("WWW-Authenticate", "Bearer")],
+                    UNAUTHORIZED_BODY,
+                )
+                .await
+            }
+            (
+                Route::History {
+                    selection: Selection::Unknown,
+                    ..
+                },
+                Method::Get,
+            ) => respond(conn, 400, "Bad Request", &[], BAD_RING_BODY).await,
+            (
+                Route::History {
+                    rings, selection, ..
+                },
+                Method::Get,
+            ) => serve_history(task_id, conn, rings, selection).await,
+            (Route::Metrics | Route::History { .. }, _) => {
                 respond(
                     conn,
                     405,
@@ -294,9 +482,60 @@ impl Handler for Metrics {
                 )
                 .await
             }
-            (false, _) => respond(conn, 404, "Not Found", &[], NOT_FOUND_BODY).await,
+            (Route::Unknown, _) => respond(conn, 404, "Not Found", &[], NOT_FOUND_BODY).await,
         }
     }
+}
+
+/// Splits a request target into its path and its raw query string.
+fn split_query(target: &str) -> (&str, Option<&str>) {
+    match target.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (target, None),
+    }
+}
+
+/// Reads `ring=` out of a query string.
+///
+/// A hand-rolled scan rather than a query parser: this is one optional
+/// parameter on one debugging endpoint, and percent-decoding cannot matter
+/// because the only accepted values are three ASCII words.
+fn ring_param(query: Option<&str>) -> Selection {
+    let Some(query) = query else {
+        return Selection::All;
+    };
+    let mut selection = Selection::All;
+    for pair in query.split('&') {
+        let Some(value) = pair.strip_prefix("ring=") else {
+            continue;
+        };
+        selection = match Ring::from_label(value) {
+            Some(ring) => Selection::One(ring),
+            None => Selection::Unknown,
+        };
+    }
+    selection
+}
+
+/// Whether an `Authorization` header carries exactly `Bearer <expected>`.
+///
+/// The comparison is constant-time in the token's *contents*: it walks every
+/// byte and accumulates differences instead of returning at the first mismatch,
+/// so a timing oracle cannot be used to guess the token one byte at a time. The
+/// token's *length* is not hidden — that is the standard trade, and the tokens
+/// this is used with are fixed-length random hex anyway.
+fn bearer_matches(header: Option<&str>, expected: &str) -> bool {
+    let Some(offered) = header.and_then(|value| value.strip_prefix("Bearer ")) else {
+        return false;
+    };
+    if offered.len() != expected.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in offered.bytes().zip(expected.bytes()) {
+        diff |= a ^ b;
+    }
+    diff == 0
 }
 
 /// Renders the snapshot into the shared [`BODY`] buffer and writes it out.
@@ -336,6 +575,103 @@ where
     );
 
     Ok(())
+}
+
+/// Streams the raw contents of the selected rings (see the module docs for the
+/// framing).
+///
+/// Nothing here parses a record: the point of this endpoint is to get the bytes
+/// off the device *before* trusting any decoder with them, so the only thing it
+/// knows about the rings is where they are and how long they are.
+async fn serve_history<T, const N: usize>(
+    task_id: impl Display + Copy,
+    conn: &mut Connection<'_, T, N>,
+    rings: Rings,
+    selection: Selection,
+) -> Result<(), HttpError<T::Error>>
+where
+    T: Read + Write + TcpSplit,
+{
+    let selected: &[Ring] = match selection {
+        Selection::All => &Ring::ALL,
+        // `Selection::Unknown` never reaches here: the caller answers it 400.
+        Selection::One(ref ring) => core::slice::from_ref(ring),
+        Selection::Unknown => &[],
+    };
+
+    let total: usize = selected
+        .iter()
+        .map(|ring| DUMP_HEADER_LEN + ring.size() as usize)
+        .sum();
+
+    let mut content_length: String<20> = String::new();
+    // Infallible: 20 digits is more than a `usize` on this chip can need.
+    let _ = write!(content_length, "{total}");
+
+    conn.initiate_response(
+        200,
+        Some("OK"),
+        &[
+            ("Content-Type", "application/octet-stream"),
+            ("Content-Length", &content_length),
+            ("Connection", "Close"),
+        ],
+    )
+    .await?;
+
+    // Held for the whole response, unlike the flash lock inside the loop: this
+    // buffer is only ever wanted by another dump, and two dumps at once would
+    // be two competing streams of interrupt-off reads anyway.
+    let mut chunk = DUMP_BUF.lock().await;
+
+    for &ring in selected {
+        conn.write_all(&dump_header(ring)).await?;
+
+        let mut at = 0;
+        while at < ring.size() {
+            let len = DUMP_CHUNK_LEN.min((ring.size() - at) as usize);
+            // One lock, one ROM read, one release — the per-operation locking
+            // the storage module is built for. A failure mid-body cannot be
+            // corrected (the Content-Length is already out), so the connection
+            // is dropped and the client sees a truncated body, which is the
+            // honest signal.
+            if let Err(e) = rings.read_region(ring, at, &mut chunk.0[..len]).await {
+                warn!(
+                    "http[{}]: {} dump failed at +0x{=u32:06x}: {}",
+                    Display2Format(&task_id),
+                    ring,
+                    at,
+                    e
+                );
+                return Err(HttpError::IncompleteBody);
+            }
+            conn.write_all(&chunk.0[..len]).await?;
+            at += len as u32;
+            // `YieldingAsync` yields after a write and between erased sectors,
+            // but *not* after a read, so a few hundred reads back to back would
+            // be one uninterruptible poll without this.
+            yield_now().await;
+        }
+    }
+
+    info!(
+        "http[{}]: 200, {=usize} bytes of raw history",
+        Display2Format(&task_id),
+        total
+    );
+
+    Ok(())
+}
+
+/// The 16-byte header preceding a ring's contents (see the module docs).
+fn dump_header(ring: Ring) -> [u8; DUMP_HEADER_LEN] {
+    let mut header = [0u8; DUMP_HEADER_LEN];
+    header[..4].copy_from_slice(&DUMP_MAGIC);
+    header[4] = ring as u8;
+    header[5] = storage::LAYOUT_VERSION;
+    header[8..12].copy_from_slice(&(storage::STATS_OFFSET + ring.offset()).to_le_bytes());
+    header[12..16].copy_from_slice(&ring.size().to_le_bytes());
+    header
 }
 
 /// Sends a short `text/plain` response with an explicit status.

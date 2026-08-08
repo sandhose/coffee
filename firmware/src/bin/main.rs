@@ -384,6 +384,45 @@ async fn main(spawner: Spawner) -> ! {
 
     spawner.spawn(firmware::wdt::feeder(mwdt0).expect("Failed to spawn the watchdog feeder task"));
 
+    // Flash: the partition table, the boot's slot identity, and the brew
+    // history's ring views (see `firmware::storage` and STATS.md).
+    //
+    // Deliberately here — after the watchdog feeder exists, before either radio
+    // does. Every flash ROM call masks *all* interrupts on the core, and a
+    // first boot after the `stats` partition appeared erases half a megabyte in
+    // ~30–45 ms windows; doing that while nothing is transmitting costs
+    // nobody anything. `peripherals.FLASH` is consumed here and only here,
+    // because `FlashStorage::new` panics if it is ever constructed twice.
+    //
+    // The handle it returns is a `Copy` reference to the three ring queues; it
+    // goes to the history task (which writes records) and to the HTTP server
+    // (which dumps raw bytes on `/history.bin`). A `None` here is not fatal by
+    // design: no `stats` partition means no history, nothing more — every
+    // consumer treats it as "storage is off" and carries on.
+    let rings = firmware::storage::init(peripherals.FLASH).await;
+
+    // Rebuild the brew aggregates from what is already on flash. Awaited rather
+    // than spawned, and here rather than in the history task, because
+    // everything below depends on it having finished:
+    //
+    // - it must precede `clock::init`, since the newest replayed record is the
+    //   floor a restored RTC anchor is checked against;
+    // - it must precede both radios, because it is thousands of interrupt-off
+    //   ROM reads and nothing should be transmitting through them;
+    // - it must follow the watchdog feeder spawn above, because it takes
+    //   seconds — it yields between items precisely so the feeder keeps
+    //   running (see `firmware::storage::Rings::replay`).
+    #[cfg(feature = "history")]
+    firmware::history::replay(rings).await;
+
+    // Wall-clock time. Here rather than next to the SNTP task spawn below,
+    // because this is also where a soft or watchdog reset gets its clock back
+    // — the RTC counter kept running while `Instant` restarted at zero — and
+    // that must happen before anything asks what time it is. A true power
+    // cycle finds no anchor and simply waits for the network (see
+    // `firmware::clock`).
+    firmware::clock::init(esp_hal::rtc_cntl::Rtc::new(peripherals.LPWR));
+
     let (wifi_controller, wifi_interfaces) =
         esp_radio::wifi::new(peripherals.WIFI, Default::default())
             .expect("Failed to initialize Wi-Fi controller");
@@ -403,12 +442,29 @@ async fn main(spawner: Spawner) -> ! {
     // One task for the whole HTTP server: `edge-http` multiplexes its acceptor
     // and worker futures internally (see `firmware::http`), so the old
     // one-task-per-listener spawn loop is gone.
-    spawner
-        .spawn(firmware::http::serve(net_stack).expect("Failed to spawn the metrics HTTP server"));
+    spawner.spawn(
+        firmware::http::serve(net_stack, rings).expect("Failed to spawn the metrics HTTP server"),
+    );
     spawner.spawn(log_address(net_stack).expect("Failed to spawn the address-logging task"));
     // Makes the board reachable as `coffee.local` on the same LAN, so the
     // metrics endpoint does not depend on knowing the DHCP address.
     spawner.spawn(firmware::mdns::respond(net_stack).expect("Failed to spawn the mDNS responder"));
+    // Keeps the wall clock set. Like the two above, it waits for the stack on
+    // its own; nothing here blocks on it having succeeded.
+    spawner.spawn(firmware::clock::sync(net_stack).expect("Failed to spawn the SNTP client task"));
+
+    // The RAM brew aggregates, and the records they imply. Needs neither radio,
+    // and never waits for one: it wakes on an accepted publish, on the UTC
+    // hour, and on a clock step. The aggregates it starts from are the ones
+    // `history::replay` rebuilt above.
+    #[cfg(feature = "history")]
+    spawner.spawn(firmware::history::run(rings).expect("Failed to spawn the history task"));
+
+    // Synthetic counter movements for developing away from the machine. Only
+    // publishes while the BLE session is down, and goes through the same
+    // `metrics::publish` seam the BLE loop does — see `firmware::sim`.
+    #[cfg(feature = "sim")]
+    spawner.spawn(firmware::sim::run().expect("Failed to spawn the synthetic publisher"));
 
     // -------------------------------------------------------------------
     // Status LED (WS2812 on GPIO8): a hand-rolled RMT driver, since
@@ -1118,6 +1174,11 @@ async fn main(spawner: Spawner) -> ! {
                                     // sanity window there can still turn them
                                     // down, in which case re-reading the same
                                     // blob would not help.
+                                    // `publish` signals the history task itself
+                                    // in its accepted branch (STATS.md, "Seam
+                                    // changes in metrics"), so there is nothing
+                                    // to remember to do here; what comes back
+                                    // is only whether the refresh counted.
                                     published = firmware::metrics::publish(
                                         jura::stats::counters(&data[..n]),
                                         about_info.or(peer.info).map(|info| {
@@ -1127,7 +1188,8 @@ async fn main(spawner: Spawner) -> ! {
                                             )
                                         }),
                                         Instant::now(),
-                                    );
+                                    )
+                                    .is_some();
                                     break;
                                 }
                                 Err(e) => warn!(

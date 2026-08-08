@@ -1,0 +1,1326 @@
+//! Prometheus text rendering of a [`Snapshot`].
+//!
+//! # Exposed metrics
+//!
+//! ```text
+//! jura_brews_total{code="0x02",product="espresso"}    counter
+//! jura_machine_total_counter                          counter, machine block 0
+//! jura_care_total{kind="descaling"}                   counter, maintenance ops
+//! jura_alert{alert="fill_water"}                      gauge, 1 = alert active
+//! jura_state{state="coffee_ready"}                    gauge, 1 = state active
+//! jura_ble_last_success_age_seconds                  gauge, data freshness
+//! jura_ble_rounds_total{result="ok"|"failed"}         counter, stats refreshes
+//! jura_stats_refreshes_total{trigger="event"}         counter, refreshes started
+//! jura_stats_rejected_total{reason="length"}          counter, discarded reads
+//! jura_ble_connected                                  gauge, 1 = session up
+//! jura_ble_disconnects_total                          counter, sessions ended
+//! jura_machine_info{article=..,machine=..,serial=..,address=..}  gauge, always 1
+//! jura_reset_info{reason=..}                          gauge, always 1
+//! jura_boot_count                                     counter, survives sw/watchdog resets
+//! jura_heap_bytes{state="used"|"total"}               gauge, allocator usage
+//! jura_flash_capacity_bytes                           gauge, flash size per the bootloader header
+//! jura_history_health                                 gauge, 0 disabled / 1 ok / 2 faulted
+//! jura_stats_pushes_total{ring="hourly"}              counter, records written to flash
+//! jura_stats_push_errors_total{reason="storage"}      counter, records that never landed
+//! jura_stats_items_replayed                           counter, records read back at boot
+//! jura_stats_items_corrupt                            counter, items replay could not decode
+//! jura_stats_replay_seconds                           gauge, what the boot replay cost
+//! jura_time_synced                                    gauge, 1 = the wall clock has been set
+//! jura_clock_last_sync_age_seconds                    gauge, only once ever synced
+//! jura_brews_today                                    gauge, current local day
+//! jura_brews_this_week                                gauge, current ISO week
+//! jura_brew_streak_days{kind="current"|"longest"}     gauge, consecutive local days
+//! jura_history_gap_hours_today                        gauge, hours today that overlap an outage
+//! jura_history_epoch_uncertain                        gauge, 1 = recent counts are not trustworthy
+//! jura_cups_since_care{kind="descaling"}              gauge, cups since that counter last moved
+//! ```
+//!
+//! # The derived history series
+//!
+//! The six series above the machine block come from
+//! [`crate::history::Summary`], not from the machine: they are the device's own
+//! windowing of the same counters Prometheus windows server-side. That
+//! duplication is the point — it is a free cross-check of the date math against
+//! a system that has no bugs of ours in it (STATS.md, "Display & dashboard").
+//! They follow the same honesty rules as everything else: a window the device
+//! cannot vouch for is **absent**, never zero, and
+//! `jura_history_gap_hours_today` is what says the counts next to it are lower
+//! bounds. The year heatmap deliberately does **not** go here — 8784 cells
+//! against an 8 KiB body buffer, whose failure mode is silent truncation.
+//!
+//! The boot/allocator/storage/clock block is device diagnostics rather than
+//! anything about the coffee machine, so unlike the machine-derived series
+//! above they are present from the very first scrape — all but
+//! `jura_clock_last_sync_age_seconds`, which has no honest value to report
+//! before the clock has ever been set and is therefore absent until it has.
+//! They do not come from the snapshot either — the firmware reads them off the
+//! chip and passes them in as [`Diagnostics`], which is what makes the whole
+//! exposition a pure function of its arguments (STATS.md, "The coffee-core
+//! crate").
+//!
+//! Machine identity lives only on `jura_machine_info` (the info-metric
+//! pattern): slicing any series above by machine is a PromQL join, e.g.
+//! `jura_brews_total * on(instance) group_left(machine, serial)
+//! jura_machine_info`. The cost is that a physical machine swap (loaner
+//! during repair) shows up as a counter reset on the existing series rather
+//! than starting a new one — accepted for label hygiene, since the ESP only
+//! ever talks to one machine at a time anyway.
+//!
+//! Everything that depends on having actually talked to the machine
+//! (`jura_brews_total`, `jura_machine_total_counter`,
+//! `jura_ble_last_success_age_seconds`, `jura_machine_info`) is omitted
+//! entirely until the first successful refresh: an absent series is honest,
+//! whereas a zero would look like a machine that has never brewed anything.
+//! The link-state series (`jura_ble_connected`, `jura_ble_disconnects_total`,
+//! `jura_ble_rounds_total`) describe the bridge rather than the machine, so
+//! they are always present — a 0 there is a real observation.
+//!
+//! # Stability
+//!
+//! The bytes below are a public interface: dashboards and alerting rules are
+//! written against them. Changing a metric name, a label name or a label value
+//! breaks queries silently, which is why the golden test in this module asserts
+//! the whole body rather than a checksum of it.
+
+use core::fmt::Write as _;
+
+use heapless::String;
+use jura_protocol as jura;
+
+use crate::clock::Uptime;
+use crate::history::Summary;
+use crate::record::Ring;
+use crate::snapshot::{Rejected, Snapshot, Trigger};
+
+/// Capacity of the sanitized product label buffer.
+pub const MAX_LABEL: usize = 40;
+
+/// Label value used for product codes this firmware has no name for. Part of
+/// the exposition's contract: it keeps `jura_brews_total`'s label set stable
+/// when a name is added later.
+pub const UNKNOWN_PRODUCT: &str = "unknown";
+
+/// Why a record never reached its ring, as the `reason` label of
+/// `jura_stats_push_errors_total`.
+///
+/// The firmware maps `sequential_storage`'s error enum (and its own encoder's)
+/// onto these; this crate owns the label vocabulary because the exposition
+/// format is its contract, and it does no flash I/O to produce it.
+///
+/// **On repairs.** STATS.md asks for a `jura_stats_flash_repairs_total`, and
+/// sequential-storage 8.0.1 does not make one possible: its `run_with_auto_repair!`
+/// catches the internal `Corrupted` error, re-erases the half-erased page and
+/// retries, so a *successful* repair is indistinguishable from a plain success
+/// at the API boundary. What is observable is the failure past that point —
+/// [`PushFailure::Corrupted`] means the library repaired and still could not
+/// proceed, which is the strictly worse event and the one worth alerting on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum PushFailure {
+    /// The record could not be encoded at all (a bug in the caller, not in the
+    /// flash): too many entries, a reserved product code, a buffer too small.
+    Encode,
+    /// The flash itself refused the operation — an `OutOfBounds` range check or
+    /// a failed ROM call. This is the one that trips
+    /// `jura_history_health` to 2 once it repeats.
+    Storage,
+    /// The ring had no room even after making room. Not expected: the rings are
+    /// pushed with overwrite-oldest semantics.
+    Full,
+    /// Corruption that survived the library's own repair pass (see the type
+    /// docs).
+    Corrupted,
+    /// The record does not fit one flash page and never will. A layout bug.
+    TooBig,
+    /// Anything else the storage layer can name but this endpoint does not
+    /// break out.
+    Other,
+}
+
+impl PushFailure {
+    /// Every reason, in the order [`PushFailure::index`] numbers them — which
+    /// is the index into [`Diagnostics::push_errors`]. Append only.
+    pub const ALL: [Self; 6] = [
+        Self::Encode,
+        Self::Storage,
+        Self::Full,
+        Self::Corrupted,
+        Self::TooBig,
+        Self::Other,
+    ];
+
+    /// Prometheus `reason` label value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Encode => "encode",
+            Self::Storage => "storage",
+            Self::Full => "full",
+            Self::Corrupted => "corrupted",
+            Self::TooBig => "too_big",
+            Self::Other => "other",
+        }
+    }
+
+    /// Position in [`PushFailure::ALL`].
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Encode => 0,
+            Self::Storage => 1,
+            Self::Full => 2,
+            Self::Corrupted => 3,
+            Self::TooBig => 4,
+            Self::Other => 5,
+        }
+    }
+}
+
+/// What the boot replay of the history rings cost and found.
+///
+/// Its own type because the three series stand or fall together: a build with
+/// no usable rings never replays anything, and rendering a zero there would
+/// claim an empty history rather than an absent one (STATS.md's "absent is not
+/// zero", applied to the device's own diagnostics).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Replay {
+    /// `jura_stats_items_replayed`: items that decoded into a record and were
+    /// folded back into the aggregates.
+    pub items: u32,
+    /// `jura_stats_items_corrupt`: items whose bytes were not a record this
+    /// decoder could read. Counted and skipped — a half-erased page can hand
+    /// back anything that passes an older cycle's CRC.
+    pub corrupt: u32,
+    /// `jura_stats_replay_seconds`, in milliseconds: how long the whole replay
+    /// took, from the first ring to the last. Milliseconds because the budget
+    /// it is measured against is seconds — a whole-second gauge would read 0
+    /// for everything that is fine and 1 for everything that is not.
+    pub millis: u32,
+}
+
+/// Everything on `/metrics` that does not come from the [`Snapshot`].
+///
+/// These are the impurities the rendering used to reach out and fetch for
+/// itself — the reset reason, the persistent boot count, the allocator's stats,
+/// the flash/history diagnostics and the current time. Passing them in is what
+/// makes [`render_into`] a pure function of its arguments, and therefore
+/// golden-testable (STATS.md, "The coffee-core crate").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Diagnostics {
+    /// `jura_reset_info{reason=..}`: why the board most recently came up, as a
+    /// `snake_case` label value.
+    ///
+    /// A plain string because the reason type (`esp_hal`'s `SocResetReason`) is
+    /// chip-specific and lives in the firmware, together with the mapping.
+    pub reset_reason: &'static str,
+    /// `jura_boot_count`: times this board has come up since the last full
+    /// power cycle.
+    pub boot_count: u32,
+    /// `jura_heap_bytes{state="used"}`.
+    pub heap_used: usize,
+    /// `jura_heap_bytes{state="total"}`.
+    pub heap_total: usize,
+    /// `jura_flash_capacity_bytes`: the SPI flash size as recorded in the
+    /// flashed bootloader header.
+    pub flash_capacity_bytes: usize,
+    /// `jura_history_health`: the on-flash history's usability, as the
+    /// discriminant of the firmware's `storage::Health` (0 disabled, 1 ok,
+    /// 2 faulted).
+    pub history_health: u8,
+    /// `jura_stats_pushes_total{ring=..}`: records written to each ring since
+    /// boot, indexed by [`Ring::index`].
+    ///
+    /// Always rendered, even on a build without the history feature, where it
+    /// is a flat row of zeroes — which is a real observation ("this firmware
+    /// stores nothing"), not a missing one.
+    pub ring_pushes: [u32; Ring::ALL.len()],
+    /// `jura_stats_push_errors_total{reason=..}`: records that never reached a
+    /// ring, indexed by [`PushFailure::index`].
+    pub push_errors: [u32; PushFailure::ALL.len()],
+    /// The boot replay's outcome, or `None` when no replay ran — this build has
+    /// no `history` feature, or [`Diagnostics::history_health`] never left 0.
+    /// See [`Replay`] for why the three series are absent together.
+    pub replay: Option<Replay>,
+    /// `jura_time_synced`: whether the firmware has a wall clock at all, i.e.
+    /// whether SNTP has landed (or a still-valid RTC anchor survived a soft
+    /// reset). Everything hour- and day-keyed in STATS.md waits on this, so a
+    /// board stuck at 0 explains a blank heatmap on its own.
+    pub time_synced: bool,
+    /// `jura_clock_last_sync_age_seconds`: seconds since the wall clock was
+    /// last set *from the network*, or `None` when it never has been.
+    ///
+    /// `None` renders as an absent series rather than a zero, for the usual
+    /// reason: a zero here would read as "just synced". Note this is not
+    /// simply the age of the current anchor — an anchor restored from RTC
+    /// memory after a soft reset keeps the age of the SNTP answer it descends
+    /// from, which is the number worth alerting on.
+    pub clock_last_sync_age_seconds: Option<u64>,
+    /// Now, for `jura_ble_last_success_age_seconds`. Uptime rather than
+    /// wall-clock time: the age is a difference of two monotonic readings, and
+    /// stays right across an SNTP step.
+    pub now: Uptime,
+}
+
+/// Formats `snapshot` into `out`. Write errors are the buffer running out of
+/// room, which [`BufWriter`] already latches, so they are ignored here.
+///
+/// `history` is the brew-history summary, or `None` on a build without the
+/// `history` feature (or before the history task has published its first one).
+/// A separate parameter rather than a [`Diagnostics`] field because it is not a
+/// diagnostic: it is data about the coffee, and it comes from a different
+/// static behind a different lock.
+pub fn render_into(
+    out: &mut BufWriter<'_>,
+    snapshot: &Snapshot,
+    history: Option<&Summary>,
+    diagnostics: &Diagnostics,
+) {
+    // Boot/allocator diagnostics: unlike everything below, these do not
+    // depend on ever having talked to the coffee machine, so they render
+    // unconditionally from the very first scrape.
+    let reason_label = diagnostics.reset_reason;
+    let _ = out.write_str(
+        "# HELP jura_reset_info The reason the board most recently came up; always 1.\n\
+         # TYPE jura_reset_info gauge\n",
+    );
+    let _ = writeln!(out, "jura_reset_info{{reason=\"{reason_label}\"}} 1");
+
+    let _ = out.write_str(
+        "# HELP jura_boot_count Times this board has come up since it was last fully \
+         power-cycled (persists across software/watchdog resets).\n\
+         # TYPE jura_boot_count counter\n",
+    );
+    let _ = writeln!(out, "jura_boot_count {}", diagnostics.boot_count);
+
+    let _ = out.write_str(
+        "# HELP jura_heap_bytes Heap usage across all allocator regions.\n\
+         # TYPE jura_heap_bytes gauge\n",
+    );
+    let _ = writeln!(
+        out,
+        "jura_heap_bytes{{state=\"used\"}} {}",
+        diagnostics.heap_used
+    );
+    let _ = writeln!(
+        out,
+        "jura_heap_bytes{{state=\"total\"}} {}",
+        diagnostics.heap_total
+    );
+
+    // Storage diagnostics, same reasoning: they describe the device, not the
+    // machine, so they render from the first scrape on.
+    //
+    // The capacity gauge exists because `esp_storage` takes the flash size
+    // from the *flashed bootloader header* rather than the chip, and
+    // bounds-checks every flash access against it: a 4 MB value on this 8 MB
+    // module silently puts the whole `stats` partition out of bounds. Alert on
+    // it being anything other than 8388608 (see `firmware::storage::init`).
+    let _ = out.write_str(
+        "# HELP jura_flash_capacity_bytes SPI flash size as recorded in the flashed bootloader \
+         header; every flash access is bounds-checked against it.\n\
+         # TYPE jura_flash_capacity_bytes gauge\n",
+    );
+    let _ = writeln!(
+        out,
+        "jura_flash_capacity_bytes {}",
+        diagnostics.flash_capacity_bytes
+    );
+
+    let _ = out.write_str(
+        "# HELP jura_history_health Whether the on-flash brew history is usable: 0 = disabled (no \
+         usable stats partition), 1 = ok, 2 = faulted (consecutive flash errors).\n\
+         # TYPE jura_history_health gauge\n",
+    );
+    let _ = writeln!(out, "jura_history_health {}", diagnostics.history_health);
+
+    // The write side of the rings. Always present, like the round counters
+    // below: a flat zero row is the useful observation that nothing is being
+    // stored, and it is the difference between "the history task is idle" and
+    // "the history task has been failing all day".
+    let _ = out.write_str(
+        "# HELP jura_stats_pushes_total Records written to the on-flash history rings since boot, \
+         by ring.\n\
+         # TYPE jura_stats_pushes_total counter\n",
+    );
+    for (ring, count) in Ring::ALL.iter().zip(diagnostics.ring_pushes) {
+        let _ = writeln!(
+            out,
+            "jura_stats_pushes_total{{ring=\"{}\"}} {count}",
+            ring.as_str()
+        );
+    }
+
+    // `reason="corrupted"` is as close to a repair counter as the storage layer
+    // can get: sequential-storage repairs a half-erased page silently and only
+    // reports the corruption it could *not* fix (see `PushFailure`).
+    let _ = out.write_str(
+        "# HELP jura_stats_push_errors_total Records that failed to reach a history ring, by \
+         reason; reason=\"corrupted\" is corruption that survived the storage layer's own repair \
+         pass.\n\
+         # TYPE jura_stats_push_errors_total counter\n",
+    );
+    for (reason, count) in PushFailure::ALL.iter().zip(diagnostics.push_errors) {
+        let _ = writeln!(
+            out,
+            "jura_stats_push_errors_total{{reason=\"{}\"}} {count}",
+            reason.as_str()
+        );
+    }
+
+    // The read side of the rings, from the one time anything reads them: the
+    // replay at boot. `items` against `pushes` is the round trip — records
+    // written last session against records read back this one — and `corrupt`
+    // is the only visible trace of the failure model's half-erased page, since
+    // sequential-storage repairs those silently (see `PushFailure`).
+    if let Some(replay) = diagnostics.replay {
+        let _ = out.write_str(
+            "# HELP jura_stats_items_replayed Records read back out of the history rings at boot \
+             and folded into the aggregates.\n\
+             # TYPE jura_stats_items_replayed counter\n",
+        );
+        let _ = writeln!(out, "jura_stats_items_replayed {}", replay.items);
+
+        let _ = out.write_str(
+            "# HELP jura_stats_items_corrupt Stored items the boot replay could not decode into a \
+             record, and skipped.\n\
+             # TYPE jura_stats_items_corrupt counter\n",
+        );
+        let _ = writeln!(out, "jura_stats_items_corrupt {}", replay.corrupt);
+
+        // Written out by hand rather than through a float: this crate is
+        // `no_std` on a chip with no FPU, and three fixed decimals is exactly
+        // the resolution the stored value has.
+        let _ = out.write_str(
+            "# HELP jura_stats_replay_seconds Seconds the boot replay of the history rings took.\n\
+             # TYPE jura_stats_replay_seconds gauge\n",
+        );
+        let _ = writeln!(
+            out,
+            "jura_stats_replay_seconds {}.{:03}",
+            replay.millis / 1000,
+            replay.millis % 1000
+        );
+    }
+
+    // Clock diagnostics. `jura_time_synced` is always present — a 0 is a real
+    // observation ("no wall clock yet"), and it is the first thing to look at
+    // when the hour-keyed history stops moving. The age below it is not, since
+    // there is no honest number to print before the first sync.
+    let _ = out.write_str(
+        "# HELP jura_time_synced Whether the wall clock has been set, from SNTP or from an RTC \
+         anchor that survived a soft reset; 1 = the device knows the time.\n\
+         # TYPE jura_time_synced gauge\n",
+    );
+    let _ = writeln!(out, "jura_time_synced {}", u8::from(diagnostics.time_synced));
+
+    if let Some(age) = diagnostics.clock_last_sync_age_seconds {
+        let _ = out.write_str(
+            "# HELP jura_clock_last_sync_age_seconds Seconds since the wall clock was last set \
+             from the network.\n\
+             # TYPE jura_clock_last_sync_age_seconds gauge\n",
+        );
+        let _ = writeln!(out, "jura_clock_last_sync_age_seconds {age}");
+    }
+
+    // The device's own windowing of the counters. Cheap on purpose: a handful
+    // of scalars out of a ~200-byte `Summary`, no heatmap (see the module
+    // docs). Each window is absent rather than zero when the device cannot
+    // vouch for it — before the clock is set there is no "today" to report,
+    // and a 0 would read as a day nobody made coffee.
+    if let Some(history) = history {
+        if let Some(today) = history.today {
+            let _ = out.write_str(
+                "# HELP jura_brews_today Brews so far in the current local day, as counted on the \
+                 device.\n\
+                 # TYPE jura_brews_today gauge\n",
+            );
+            let _ = writeln!(out, "jura_brews_today {today}");
+        }
+
+        if let Some(week) = history.this_week {
+            let _ = out.write_str(
+                "# HELP jura_brews_this_week Brews so far in the current ISO week (local, \
+                 Monday-based).\n\
+                 # TYPE jura_brews_this_week gauge\n",
+            );
+            let _ = writeln!(out, "jura_brews_this_week {week}");
+        }
+
+        let _ = out.write_str(
+            "# HELP jura_brew_streak_days Consecutive local days with at least one brew: the run \
+             ending today, and the longest ever seen.\n\
+             # TYPE jura_brew_streak_days gauge\n",
+        );
+        let _ = writeln!(
+            out,
+            "jura_brew_streak_days{{kind=\"current\"}} {}",
+            history.current_streak
+        );
+        let _ = writeln!(
+            out,
+            "jura_brew_streak_days{{kind=\"longest\"}} {}",
+            history.longest_streak
+        );
+
+        // The honesty gauge for the two windows above: while it is non-zero
+        // they are lower bounds, because some of today was not observed. A
+        // gap is not a quiet hour.
+        let _ = out.write_str(
+            "# HELP jura_history_gap_hours_today Hours of the current local day that overlap an \
+             outage; the brew windows above are lower bounds while this is non-zero.\n\
+             # TYPE jura_history_gap_hours_today gauge\n",
+        );
+        let _ = writeln!(
+            out,
+            "jura_history_gap_hours_today {}",
+            history.gap_hours_today
+        );
+
+        let _ = out.write_str(
+            "# HELP jura_history_epoch_uncertain Whether the counters discontinued today (machine \
+             swapped or reset) or a bucket was refused as implausible; 1 = the recent windows are \
+             not trustworthy.\n\
+             # TYPE jura_history_epoch_uncertain gauge\n",
+        );
+        let _ = writeln!(
+            out,
+            "jura_history_epoch_uncertain {}",
+            u8::from(history.epoch_uncertain)
+        );
+
+        // Absent per kind until that counter has been *seen* to move: the
+        // difference is measured from a machine total, and there is none
+        // before the first movement.
+        if history.cups_since_care.iter().any(Option::is_some) {
+            let _ = out.write_str(
+                "# HELP jura_cups_since_care Cups brewed since each maintenance counter last \
+                 moved.\n\
+                 # TYPE jura_cups_since_care gauge\n",
+            );
+            for (kind, cups) in jura::stats::MAINTENANCE_KINDS
+                .iter()
+                .zip(history.cups_since_care)
+            {
+                if let Some(cups) = cups {
+                    let _ = writeln!(out, "jura_cups_since_care{{kind=\"{kind}\"}} {cups}");
+                }
+            }
+        }
+    }
+
+    // Machine identity is rendered only on jura_machine_info, not on every
+    // series below (see the module doc's rationale) — that's the info-metric
+    // pattern, and it keeps these series' label sets stable across a machine
+    // swap.
+
+    // Anything derived from an actual read stays absent until there has been
+    // one; a fabricated zero would be indistinguishable from a real reading.
+    if let Some(last_success) = snapshot.last_success {
+        let _ = out.write_str(
+            "# HELP jura_brews_total Lifetime brew counter per product, as reported by the machine.\n\
+             # TYPE jura_brews_total counter\n",
+        );
+        for &(code, count) in snapshot.counters.iter() {
+            let _ = writeln!(
+                out,
+                "jura_brews_total{{code=\"0x{code:02x}\",product=\"{}\"}} {count}",
+                product_label(code).as_str()
+            );
+        }
+
+        if let Some(total) = snapshot.total {
+            let _ = out.write_str(
+                "# HELP jura_machine_total_counter Lifetime total counter reported by the machine \
+                 (statistics block 0).\n\
+                 # TYPE jura_machine_total_counter counter\n",
+            );
+            let _ = writeln!(out, "jura_machine_total_counter {total}");
+        }
+
+        let _ = out.write_str(
+            "# HELP jura_ble_last_success_age_seconds Seconds since the last successful BLE \
+             counter refresh.\n\
+             # TYPE jura_ble_last_success_age_seconds gauge\n",
+        );
+        let _ = writeln!(
+            out,
+            "jura_ble_last_success_age_seconds {}",
+            age_seconds(diagnostics.now, last_success)
+        );
+    }
+
+    if let Some(care) = snapshot.care {
+        let _ = out.write_str(
+            "# HELP jura_care_total Maintenance operations counter, as reported by the machine.\n\
+             # TYPE jura_care_total counter\n",
+        );
+        for (kind, count) in jura::stats::MAINTENANCE_KINDS.iter().zip(care) {
+            let _ = writeln!(out, "jura_care_total{{kind=\"{kind}\"}} {count}");
+        }
+    }
+
+    if let Some(alerts) = snapshot.alerts {
+        // The status bitfield splits into two families by the machine XML's
+        // alert type: `jura_alert` for things a human should fix (block =
+        // machine refuses to brew, info = advisory) and `jura_state` for
+        // transient machine activity (heating up, ready screen, rinsing, ...).
+        // Every *named* bit is rendered on every scrape, whether set or not: a
+        // series that only exists while active has no 0 to transition from,
+        // which breaks both alerting rules and graphs. Bits the EF562 table
+        // does not name are rendered (as alerts) only while set, so nothing
+        // the machine reports is silently dropped.
+        let _ = out.write_str(
+            "# HELP jura_alert Machine alert reported by the machine; 1 = active.\n\
+             # TYPE jura_alert gauge\n",
+        );
+        for bit in 0..u64::BITS as u8 {
+            let active = alerts & (1 << bit) != 0;
+            match jura::status::alert_ef562(bit) {
+                Some((name, kind)) if kind != jura::status::AlertKind::State => {
+                    let _ = writeln!(out, "jura_alert{{alert=\"{name}\"}} {}", u8::from(active));
+                }
+                None if active => {
+                    let _ = writeln!(out, "jura_alert{{alert=\"bit_{bit:02}\"}} 1");
+                }
+                _ => {}
+            }
+        }
+
+        let _ = out.write_str(
+            "# HELP jura_state Transient machine state reported by the machine; 1 = active.\n\
+             # TYPE jura_state gauge\n",
+        );
+        for bit in 0..u64::BITS as u8 {
+            if let Some((name, jura::status::AlertKind::State)) = jura::status::alert_ef562(bit) {
+                let _ = writeln!(
+                    out,
+                    "jura_state{{state=\"{name}\"}} {}",
+                    u8::from(alerts & (1 << bit) != 0)
+                );
+            }
+        }
+    }
+
+    let _ = out.write_str(
+        "# HELP jura_ble_rounds_total BLE statistics refreshes by outcome since boot.\n\
+         # TYPE jura_ble_rounds_total counter\n",
+    );
+    let _ = writeln!(
+        out,
+        "jura_ble_rounds_total{{result=\"ok\"}} {}",
+        snapshot.rounds_ok
+    );
+    let _ = writeln!(
+        out,
+        "jura_ble_rounds_total{{result=\"failed\"}} {}",
+        snapshot.rounds_failed
+    );
+
+    // Also always present: with the refresh cadence driven by the alert
+    // bitfield, `trigger="event"` standing still while people keep brewing is
+    // the signature of a trigger that stopped firing.
+    let _ = out.write_str(
+        "# HELP jura_stats_refreshes_total Statistics refreshes started, by what scheduled them.\n\
+         # TYPE jura_stats_refreshes_total counter\n",
+    );
+    for (trigger, count) in Trigger::ALL.iter().zip(snapshot.refreshes) {
+        let _ = writeln!(
+            out,
+            "jura_stats_refreshes_total{{trigger=\"{}\"}} {count}",
+            trigger.as_str()
+        );
+    }
+
+    // Always present, like the round counters: a flat 0 here is the useful
+    // observation that the dongle is answering the right query, and a rising
+    // `length` series is the signature of the stale-response hazard.
+    let _ = out.write_str(
+        "# HELP jura_stats_rejected_total Statistics reads discarded before publishing, by \
+         reason.\n\
+         # TYPE jura_stats_rejected_total counter\n",
+    );
+    for (reason, count) in Rejected::ALL.iter().zip(snapshot.rejected) {
+        let _ = writeln!(
+            out,
+            "jura_stats_rejected_total{{reason=\"{}\"}} {count}",
+            reason.as_str()
+        );
+    }
+
+    // Link state, not machine data: rendered from boot on, so a scrape can
+    // always tell "the bridge is not connected" apart from "no data yet".
+    let _ = out.write_str(
+        "# HELP jura_ble_connected Whether the BLE session to the machine's dongle is currently \
+         established.\n\
+         # TYPE jura_ble_connected gauge\n",
+    );
+    let _ = writeln!(out, "jura_ble_connected {}", u8::from(snapshot.connected));
+
+    let _ = out.write_str(
+        "# HELP jura_ble_disconnects_total BLE sessions that ended since boot.\n\
+         # TYPE jura_ble_disconnects_total counter\n",
+    );
+    let _ = writeln!(out, "jura_ble_disconnects_total {}", snapshot.disconnects);
+
+    if let Some(machine) = snapshot.machine {
+        // BLE addresses go over the air little-endian, which is the byte
+        // order `MachineId::addr` is stored in (see its doc comment); reverse
+        // it here to match the conventional big-endian colon-separated form
+        // that BLE scanners (nRF Connect, jura.py/bleak) display.
+        let mut address: String<17> = String::new();
+        for (i, byte) in machine.addr.iter().rev().enumerate() {
+            if i > 0 {
+                let _ = address.push(':');
+            }
+            let _ = write!(address, "{byte:02x}");
+        }
+
+        let _ = out.write_str(
+            "# HELP jura_machine_info Machine identity reported by the dongle; always 1.\n\
+             # TYPE jura_machine_info gauge\n",
+        );
+        let _ = writeln!(
+            out,
+            "jura_machine_info{{article=\"{}\",machine=\"{}\",serial=\"{}\",address=\"{}\"}} 1",
+            machine.article,
+            machine.machine,
+            machine.serial,
+            address.as_str()
+        );
+    }
+}
+
+/// Whole seconds between two monotonic readings, floored.
+///
+/// Saturating rather than signed: `last_success` is stamped by the same clock
+/// `now` is read from, so `now` being the older of the two is a bug elsewhere,
+/// and a 0 in the freshness gauge is the least misleading way to render it.
+fn age_seconds(now: Uptime, last_success: Uptime) -> u64 {
+    now.as_millis().saturating_sub(last_success.as_millis()) / 1000
+}
+
+/// Product name for `code`, lowercased and snake_cased for use as a label
+/// value: runs of non-alphanumeric ASCII collapse into a single `_`, and
+/// leading/trailing separators are dropped. `"Hotwater Portion (Green tea)"`
+/// becomes `"hotwater_portion_green_tea"`.
+///
+/// Codes with no known name render as [`UNKNOWN_PRODUCT`], so a label is always
+/// present and the series stays stable if a name is added later.
+pub fn product_label(code: u8) -> String<MAX_LABEL> {
+    let mut label = String::new();
+
+    let Some(name) = jura::stats::product_name_ef562(code) else {
+        // Cannot overflow: UNKNOWN_PRODUCT is far shorter than MAX_LABEL.
+        let _ = label.push_str(UNKNOWN_PRODUCT);
+        return label;
+    };
+
+    for c in name.chars() {
+        let c = if c.is_ascii_alphanumeric() {
+            c.to_ascii_lowercase()
+        } else {
+            '_'
+        };
+        // Collapse separator runs and skip a leading one.
+        if c == '_' && (label.is_empty() || label.ends_with('_')) {
+            continue;
+        }
+        if label.push(c).is_err() {
+            break;
+        }
+    }
+    while label.ends_with('_') {
+        label.pop();
+    }
+
+    label
+}
+
+/// A [`core::fmt::Write`] sink over a byte buffer that stops at capacity
+/// instead of panicking, latching the fact that it did.
+pub struct BufWriter<'a> {
+    buf: &'a mut [u8],
+    /// Bytes written so far.
+    len: usize,
+    /// Set once a write did not fit.
+    overflowed: bool,
+}
+
+impl<'a> BufWriter<'a> {
+    /// Wraps a buffer, to be written from its start.
+    pub fn new(buf: &'a mut [u8]) -> Self {
+        Self {
+            buf,
+            len: 0,
+            overflowed: false,
+        }
+    }
+
+    /// Bytes written so far, truncated tail included.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether nothing has been written yet.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Whether a write did not fit, i.e. whether [`BufWriter::finish`] will
+    /// drop a tail. The caller is expected to log this: a truncated exposition
+    /// is a buffer that needs growing, not a transient error.
+    pub fn overflowed(&self) -> bool {
+        self.overflowed
+    }
+
+    /// Number of bytes to serve.
+    ///
+    /// A truncated body is cut back to the last complete line: `write!` emits a
+    /// line in several fragments, so stopping wherever capacity ran out would
+    /// leave a partial sample that no Prometheus parser accepts. Dropping the
+    /// tail keeps the body a valid (if incomplete) exposition.
+    pub fn finish(self) -> usize {
+        if !self.overflowed {
+            return self.len;
+        }
+        self.buf[..self.len]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |i| i + 1)
+    }
+}
+
+impl core::fmt::Write for BufWriter<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let bytes = s.as_bytes();
+        // All-or-nothing, so the buffer never ends mid-UTF-8-sequence.
+        if bytes.len() > self.buf.len() - self.len {
+            self.overflowed = true;
+            return Err(core::fmt::Error);
+        }
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::{Candidate, MachineId};
+
+    /// `firmware::http::BODY_LEN`, mirrored so this crate can assert against
+    /// it without depending on the firmware. Keep the two in step.
+    const BODY_LEN: usize = 12_288;
+
+    /// The diagnostics half of the golden body.
+    fn diagnostics() -> Diagnostics {
+        Diagnostics {
+            reset_reason: "core_usb_uart",
+            boot_count: 7,
+            heap_used: 32_768,
+            heap_total: 131_072,
+            flash_capacity_bytes: 8_388_608,
+            history_health: 1,
+            ring_pushes: [26, 2, 9],
+            push_errors: [0, 1, 0, 0, 0, 0],
+            replay: Some(Replay {
+                items: 4218,
+                corrupt: 2,
+                millis: 1_407,
+            }),
+            time_synced: true,
+            clock_last_sync_age_seconds: Some(1800),
+            now: Uptime::from_secs(3600),
+        }
+    }
+
+    /// A snapshot with every optional field set, published 42 s before
+    /// [`diagnostics`]'s `now`.
+    fn full() -> Snapshot {
+        let mut snapshot = Snapshot::new();
+        let counters = [(0u8, 1234u32), (0x01, 12), (0x02, 400), (0x2c, 3)];
+        assert!(
+            snapshot
+                .publish(
+                    Candidate::from_counters(counters.iter().copied()),
+                    Some(MachineId {
+                        article: 15154,
+                        machine: 3,
+                        serial: 4242,
+                        addr: [0x66, 0x55, 0x44, 0x33, 0x22, 0x11],
+                    }),
+                    Uptime::from_secs(3558),
+                )
+                .accepted
+        );
+        snapshot.care = Some([1, 2, 3, 4, 5, 6]);
+        // bit 1 fill_water (block), bit 13 coffee_ready (state), bit 63 unnamed.
+        snapshot.alerts = Some((1 << 1) | (1 << 13) | (1 << 63));
+        snapshot.rounds_ok = 11;
+        snapshot.rounds_failed = 2;
+        snapshot.connected = true;
+        snapshot.disconnects = 1;
+        snapshot.rejected = [3, 1, 0];
+        snapshot.refreshes = [1, 8, 5];
+        snapshot
+    }
+
+    /// A history summary with every window populated.
+    fn history() -> Summary {
+        Summary {
+            today: Some(6),
+            yesterday: Some(9),
+            this_week: Some(31),
+            current_streak: 4,
+            longest_streak: 12,
+            gap_hours_today: 2,
+            epoch_uncertain: false,
+            // "cleaning" and "descaling" have been seen to move; the rest have
+            // not, and must not render a fabricated 0.
+            cups_since_care: [Some(140), None, Some(1204), None, None, None],
+            care_counts: [71, 25, 29, 0, 2718, 0],
+            ..Summary::new()
+        }
+    }
+
+    /// Renders into a buffer big enough that nothing is truncated.
+    fn render(snapshot: &Snapshot, diagnostics: &Diagnostics) -> std::string::String {
+        render_with(snapshot, Some(&history()), diagnostics)
+    }
+
+    fn render_with(
+        snapshot: &Snapshot,
+        summary: Option<&Summary>,
+        diagnostics: &Diagnostics,
+    ) -> std::string::String {
+        let mut buf = [0u8; BODY_LEN];
+        let mut out = BufWriter::new(&mut buf);
+        render_into(&mut out, snapshot, summary, diagnostics);
+        assert!(!out.overflowed(), "grow the test buffer");
+        let len = out.finish();
+        core::str::from_utf8(&buf[..len]).unwrap().into()
+    }
+
+    /// The whole exposition, byte for byte.
+    ///
+    /// Prometheus scrapes this device and dashboards are written against these
+    /// names; the golden body is the tripwire for changing one by accident. If
+    /// this test fails and the change is deliberate, the dashboards need
+    /// updating too.
+    #[test]
+    fn golden_body() {
+        let expected = "\
+# HELP jura_reset_info The reason the board most recently came up; always 1.
+# TYPE jura_reset_info gauge
+jura_reset_info{reason=\"core_usb_uart\"} 1
+# HELP jura_boot_count Times this board has come up since it was last fully power-cycled (persists across software/watchdog resets).
+# TYPE jura_boot_count counter
+jura_boot_count 7
+# HELP jura_heap_bytes Heap usage across all allocator regions.
+# TYPE jura_heap_bytes gauge
+jura_heap_bytes{state=\"used\"} 32768
+jura_heap_bytes{state=\"total\"} 131072
+# HELP jura_flash_capacity_bytes SPI flash size as recorded in the flashed bootloader header; every flash access is bounds-checked against it.
+# TYPE jura_flash_capacity_bytes gauge
+jura_flash_capacity_bytes 8388608
+# HELP jura_history_health Whether the on-flash brew history is usable: 0 = disabled (no usable stats partition), 1 = ok, 2 = faulted (consecutive flash errors).
+# TYPE jura_history_health gauge
+jura_history_health 1
+# HELP jura_stats_pushes_total Records written to the on-flash history rings since boot, by ring.
+# TYPE jura_stats_pushes_total counter
+jura_stats_pushes_total{ring=\"hourly\"} 26
+jura_stats_pushes_total{ring=\"baseline\"} 2
+jura_stats_pushes_total{ring=\"events\"} 9
+# HELP jura_stats_push_errors_total Records that failed to reach a history ring, by reason; reason=\"corrupted\" is corruption that survived the storage layer's own repair pass.
+# TYPE jura_stats_push_errors_total counter
+jura_stats_push_errors_total{reason=\"encode\"} 0
+jura_stats_push_errors_total{reason=\"storage\"} 1
+jura_stats_push_errors_total{reason=\"full\"} 0
+jura_stats_push_errors_total{reason=\"corrupted\"} 0
+jura_stats_push_errors_total{reason=\"too_big\"} 0
+jura_stats_push_errors_total{reason=\"other\"} 0
+# HELP jura_stats_items_replayed Records read back out of the history rings at boot and folded into the aggregates.
+# TYPE jura_stats_items_replayed counter
+jura_stats_items_replayed 4218
+# HELP jura_stats_items_corrupt Stored items the boot replay could not decode into a record, and skipped.
+# TYPE jura_stats_items_corrupt counter
+jura_stats_items_corrupt 2
+# HELP jura_stats_replay_seconds Seconds the boot replay of the history rings took.
+# TYPE jura_stats_replay_seconds gauge
+jura_stats_replay_seconds 1.407
+# HELP jura_time_synced Whether the wall clock has been set, from SNTP or from an RTC anchor that survived a soft reset; 1 = the device knows the time.
+# TYPE jura_time_synced gauge
+jura_time_synced 1
+# HELP jura_clock_last_sync_age_seconds Seconds since the wall clock was last set from the network.
+# TYPE jura_clock_last_sync_age_seconds gauge
+jura_clock_last_sync_age_seconds 1800
+# HELP jura_brews_today Brews so far in the current local day, as counted on the device.
+# TYPE jura_brews_today gauge
+jura_brews_today 6
+# HELP jura_brews_this_week Brews so far in the current ISO week (local, Monday-based).
+# TYPE jura_brews_this_week gauge
+jura_brews_this_week 31
+# HELP jura_brew_streak_days Consecutive local days with at least one brew: the run ending today, and the longest ever seen.
+# TYPE jura_brew_streak_days gauge
+jura_brew_streak_days{kind=\"current\"} 4
+jura_brew_streak_days{kind=\"longest\"} 12
+# HELP jura_history_gap_hours_today Hours of the current local day that overlap an outage; the brew windows above are lower bounds while this is non-zero.
+# TYPE jura_history_gap_hours_today gauge
+jura_history_gap_hours_today 2
+# HELP jura_history_epoch_uncertain Whether the counters discontinued today (machine swapped or reset) or a bucket was refused as implausible; 1 = the recent windows are not trustworthy.
+# TYPE jura_history_epoch_uncertain gauge
+jura_history_epoch_uncertain 0
+# HELP jura_cups_since_care Cups brewed since each maintenance counter last moved.
+# TYPE jura_cups_since_care gauge
+jura_cups_since_care{kind=\"cleaning\"} 140
+jura_cups_since_care{kind=\"descaling\"} 1204
+# HELP jura_brews_total Lifetime brew counter per product, as reported by the machine.
+# TYPE jura_brews_total counter
+jura_brews_total{code=\"0x01\",product=\"ristretto\"} 12
+jura_brews_total{code=\"0x02\",product=\"espresso\"} 400
+jura_brews_total{code=\"0x2c\",product=\"unknown\"} 3
+# HELP jura_machine_total_counter Lifetime total counter reported by the machine (statistics block 0).
+# TYPE jura_machine_total_counter counter
+jura_machine_total_counter 1234
+# HELP jura_ble_last_success_age_seconds Seconds since the last successful BLE counter refresh.
+# TYPE jura_ble_last_success_age_seconds gauge
+jura_ble_last_success_age_seconds 42
+";
+        let body = render(&full(), &diagnostics());
+        assert!(
+            body.starts_with(expected),
+            "unexpected head of the exposition:\n{body}"
+        );
+
+        let expected = "\
+# HELP jura_ble_rounds_total BLE statistics refreshes by outcome since boot.
+# TYPE jura_ble_rounds_total counter
+jura_ble_rounds_total{result=\"ok\"} 11
+jura_ble_rounds_total{result=\"failed\"} 2
+# HELP jura_stats_refreshes_total Statistics refreshes started, by what scheduled them.
+# TYPE jura_stats_refreshes_total counter
+jura_stats_refreshes_total{trigger=\"initial\"} 1
+jura_stats_refreshes_total{trigger=\"interval\"} 8
+jura_stats_refreshes_total{trigger=\"event\"} 5
+# HELP jura_stats_rejected_total Statistics reads discarded before publishing, by reason.
+# TYPE jura_stats_rejected_total counter
+jura_stats_rejected_total{reason=\"length\"} 3
+jura_stats_rejected_total{reason=\"timeout\"} 1
+jura_stats_rejected_total{reason=\"sanity\"} 0
+# HELP jura_ble_connected Whether the BLE session to the machine's dongle is currently established.
+# TYPE jura_ble_connected gauge
+jura_ble_connected 1
+# HELP jura_ble_disconnects_total BLE sessions that ended since boot.
+# TYPE jura_ble_disconnects_total counter
+jura_ble_disconnects_total 1
+# HELP jura_machine_info Machine identity reported by the dongle; always 1.
+# TYPE jura_machine_info gauge
+jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:22:33:44:55:66\"} 1
+";
+        assert!(
+            body.ends_with(expected),
+            "unexpected tail of the exposition:\n{body}"
+        );
+
+        // Care and alerts sit between the two halves. Every maintenance kind is
+        // rendered, in the protocol's order.
+        assert!(body.contains(
+            "# HELP jura_care_total Maintenance operations counter, as reported by the machine.\n\
+             # TYPE jura_care_total counter\n\
+             jura_care_total{kind=\"cleaning\"} 1\n"
+        ));
+        for (i, kind) in jura::stats::MAINTENANCE_KINDS.iter().enumerate() {
+            let line = std::format!("jura_care_total{{kind=\"{kind}\"}} {}\n", i + 1);
+            assert!(body.contains(&line), "missing {line}");
+        }
+    }
+
+    /// The alert bitfield's three cases, all visible in one body: a named
+    /// non-state bit (set), a named state bit (on `jura_state`, not
+    /// `jura_alert`), a named bit that is *clear* (still rendered, as 0), and an
+    /// unnamed bit that is set (rendered under a `bit_NN` label).
+    #[test]
+    fn alert_families() {
+        let body = render(&full(), &diagnostics());
+
+        assert!(body.contains("jura_alert{alert=\"fill_water\"} 1\n"));
+        assert!(body.contains("jura_alert{alert=\"insert_tray\"} 0\n"));
+        assert!(body.contains("jura_alert{alert=\"bit_63\"} 1\n"));
+        assert!(body.contains("jura_state{state=\"coffee_ready\"} 1\n"));
+        // A state bit never appears as an alert, and vice versa.
+        assert!(!body.contains("jura_alert{alert=\"coffee_ready\"}"));
+        assert!(!body.contains("jura_state{state=\"fill_water\"}"));
+        // Unnamed bits that are clear are not rendered at all.
+        assert!(!body.contains("bit_62"));
+    }
+
+    /// A fresh boot: the diagnostics render, everything that needs a successful
+    /// read does not. Not one machine-derived series may show a fabricated
+    /// zero.
+    #[test]
+    fn empty_snapshot_omits_machine_series() {
+        let body = render_with(&Snapshot::new(), None, &diagnostics());
+
+        for absent in [
+            "jura_brews_total",
+            "jura_machine_total_counter",
+            "jura_ble_last_success_age_seconds",
+            "jura_care_total",
+            "jura_alert",
+            "jura_state",
+            "jura_machine_info",
+            // No history yet: the whole derived block is absent, not zero.
+            "jura_brews_today",
+            "jura_brews_this_week",
+            "jura_brew_streak_days",
+            "jura_cups_since_care",
+        ] {
+            assert!(!body.contains(absent), "{absent} must be absent");
+        }
+        for present in [
+            "jura_reset_info{reason=\"core_usb_uart\"} 1\n",
+            "jura_boot_count 7\n",
+            "jura_heap_bytes{state=\"used\"} 32768\n",
+            "jura_flash_capacity_bytes 8388608\n",
+            "jura_history_health 1\n",
+            "jura_time_synced 1\n",
+            "jura_ble_rounds_total{result=\"ok\"} 0\n",
+            "jura_ble_connected 0\n",
+            "jura_ble_disconnects_total 0\n",
+            "jura_stats_rejected_total{reason=\"sanity\"} 0\n",
+        ] {
+            assert!(body.contains(present), "{present} must be present");
+        }
+    }
+
+    /// A build with no usable rings never replays anything, so the three replay
+    /// series are absent rather than a row of zeroes claiming an empty history.
+    /// The sub-second gauge is written by hand, so its formatting is asserted
+    /// at both ends of the range.
+    #[test]
+    fn replay_series_are_absent_without_a_replay() {
+        let mut without = diagnostics();
+        without.replay = None;
+        let body = render(&full(), &without);
+        for absent in [
+            "jura_stats_items_replayed",
+            "jura_stats_items_corrupt",
+            "jura_stats_replay_seconds",
+        ] {
+            assert!(!body.contains(absent), "{absent} must be absent");
+        }
+
+        for (millis, expected) in [
+            (0u32, "jura_stats_replay_seconds 0.000\n"),
+            (7, "jura_stats_replay_seconds 0.007\n"),
+            (940, "jura_stats_replay_seconds 0.940\n"),
+            (12_050, "jura_stats_replay_seconds 12.050\n"),
+        ] {
+            let mut timed = diagnostics();
+            timed.replay = Some(Replay {
+                millis,
+                ..Replay::default()
+            });
+            let body = render(&full(), &timed);
+            assert!(body.contains(expected), "{millis} ms rendered wrong:\n{body}");
+        }
+    }
+
+    /// Before the first sync there is a `jura_time_synced 0` to alert on, and
+    /// no age series at all — a 0 there would read as "just synced", which is
+    /// the exact opposite of the truth.
+    #[test]
+    fn clock_series_before_the_first_sync() {
+        let mut diagnostics = diagnostics();
+        diagnostics.time_synced = false;
+        diagnostics.clock_last_sync_age_seconds = None;
+
+        let body = render(&full(), &diagnostics);
+        assert!(body.contains("jura_time_synced 0\n"));
+        assert!(!body.contains("jura_clock_last_sync_age_seconds"));
+    }
+
+    /// The freshness gauge floors, never rounds up, and never goes backwards
+    /// even if the caller hands over an older `now` than the stamp.
+    #[test]
+    fn freshness_gauge_floors() {
+        assert_eq!(age_seconds(Uptime::from_millis(1999), Uptime::ZERO), 1);
+        assert_eq!(age_seconds(Uptime::from_millis(2000), Uptime::ZERO), 2);
+        assert_eq!(
+            age_seconds(Uptime::from_millis(2400), Uptime::from_millis(1500)),
+            0
+        );
+        assert_eq!(age_seconds(Uptime::ZERO, Uptime::from_secs(5)), 0);
+
+        let mut diagnostics = diagnostics();
+        diagnostics.now = Uptime::from_millis(3_558_000 + 90_500);
+        let body = render(&full(), &diagnostics);
+        assert!(body.contains("jura_ble_last_success_age_seconds 90\n"));
+    }
+
+    #[test]
+    fn labels_are_snake_case() {
+        assert_eq!(product_label(0x02).as_str(), "espresso");
+        // Spaces, parentheses and other punctuation collapse into single
+        // underscores, and no label ends on one.
+        assert_eq!(product_label(0x2d).as_str(), "hotwater_portion_green_tea");
+        assert_eq!(product_label(0x11).as_str(), "2_ristretti");
+        for code in 0..=u8::MAX {
+            let label = product_label(code);
+            assert!(!label.is_empty(), "code 0x{code:02x} has no label");
+            assert!(!label.starts_with('_') && !label.ends_with('_'));
+            assert!(!label.contains("__"));
+            assert!(
+                label
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                "code 0x{code:02x} renders as {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_codes_still_get_a_label() {
+        // 0x00 is the machine total, never a product; 0xff is simply unnamed.
+        assert_eq!(product_label(0x00).as_str(), UNKNOWN_PRODUCT);
+        assert_eq!(product_label(0xff).as_str(), UNKNOWN_PRODUCT);
+        assert!(
+            (0..=u8::MAX)
+                .filter(|&c| jura::stats::product_name_ef562(c).is_none())
+                .all(|c| product_label(c).as_str() == UNKNOWN_PRODUCT)
+        );
+    }
+
+    /// A truncated body must still parse, which means it must end on a newline
+    /// and lose the incomplete line rather than half of it.
+    ///
+    /// Note what truncation is *not*: a prefix. Writes are all-or-nothing, so
+    /// once one fragment has been turned away a later, shorter one can still
+    /// fit — the body loses whole lines out of the middle rather than only off
+    /// the end. Every line it does contain is a real line, which is all a
+    /// Prometheus parser needs, and the warning the firmware logs is what says
+    /// to grow the buffer.
+    #[test]
+    fn truncation_cuts_back_to_a_whole_line() {
+        let whole = render(&full(), &diagnostics());
+
+        for size in [1, 64, 200, 1000, whole.len() - 1] {
+            let mut buf = std::vec![0u8; size];
+            let mut out = BufWriter::new(&mut buf);
+            render_into(&mut out, &full(), Some(&history()), &diagnostics());
+            assert!(out.overflowed(), "{size} bytes should not have been enough");
+            let len = out.finish();
+            let body = core::str::from_utf8(&buf[..len]).unwrap();
+            assert!(body.is_empty() || body.ends_with('\n'));
+            for line in body.lines() {
+                assert!(
+                    whole.lines().any(|l| l == line),
+                    "{size} bytes produced a line that is not in the full body: {line}"
+                );
+            }
+        }
+
+        // Exactly enough is not a truncation.
+        let mut buf = std::vec![0u8; whole.len()];
+        let mut out = BufWriter::new(&mut buf);
+        render_into(&mut out, &full(), Some(&history()), &diagnostics());
+        assert!(!out.overflowed());
+        assert_eq!(out.finish(), whole.len());
+    }
+
+    /// The body has to fit `firmware::http::BODY_LEN`, and the failure mode of
+    /// not fitting is a *silently* truncated exposition. The derived history
+    /// series are the newest thing competing for that budget, so their cost is
+    /// measured here rather than hoped for — the numbers this prints are what
+    /// `BODY_LEN`'s comment quotes.
+    #[test]
+    fn the_body_fits_the_firmware_buffer() {
+        let with = render(&full(), &diagnostics());
+        let without = render_with(&full(), None, &diagnostics());
+
+        assert!(
+            with.len() < BODY_LEN,
+            "the exposition no longer fits the body buffer: {} bytes",
+            with.len()
+        );
+        // Most of that is HELP text, which is worth its bytes on an endpoint
+        // nobody has a schema for; the samples themselves are ~250 B.
+        assert!(
+            with.len() - without.len() < 1280,
+            "the history block costs {} bytes",
+            with.len() - without.len()
+        );
+        std::println!(
+            "exposition: {} bytes, {} of them history",
+            with.len(),
+            with.len() - without.len()
+        );
+
+        // The fixture only sets three products; the real machine sets ~20 and
+        // the blob has room for 63. That is the case the buffer actually has
+        // to survive, so it is the case the test measures.
+        let counters: std::vec::Vec<(u8, u32)> = core::iter::once((0u8, 20_000u32))
+            .chain((1..=24u8).map(|code| (code, 1000 + u32::from(code))))
+            .collect();
+        let mut busy = Snapshot::new();
+        assert!(
+            busy.publish(
+                Candidate::from_counters(counters.into_iter()),
+                full().machine,
+                Uptime::from_secs(3558)
+            )
+            .accepted
+        );
+        busy.care = Some([1, 2, 3, 4, 5, 6]);
+        busy.alerts = Some((1 << 1) | (1 << 13) | (1 << 63));
+        let body = render(&busy, &diagnostics());
+        std::println!("exposition with 24 products: {} bytes", body.len());
+        assert!(
+            body.len() < BODY_LEN,
+            "24 products no longer fit the body buffer: {} bytes",
+            body.len()
+        );
+    }
+
+    /// The windows the device cannot vouch for are absent, exactly like the
+    /// machine series: before the clock is set there is no "today", and a 0
+    /// would read as a day nobody made coffee.
+    #[test]
+    fn unknown_history_windows_are_absent() {
+        let summary = Summary {
+            today: None,
+            this_week: None,
+            gap_hours_today: 7,
+            epoch_uncertain: true,
+            cups_since_care: [None; 6],
+            ..history()
+        };
+        let body = render_with(&full(), Some(&summary), &diagnostics());
+
+        assert!(!body.contains("jura_brews_today"));
+        assert!(!body.contains("jura_brews_this_week"));
+        assert!(!body.contains("jura_cups_since_care"));
+        // ... while the honesty gauges are always there: a 0 in either is a
+        // real observation, and their whole job is to be alertable.
+        assert!(body.contains("jura_history_gap_hours_today 7\n"));
+        assert!(body.contains("jura_history_epoch_uncertain 1\n"));
+        assert!(body.contains("jura_brew_streak_days{kind=\"current\"} 4\n"));
+    }
+
+    #[test]
+    fn buf_writer_reports_its_length() {
+        let mut buf = [0u8; 8];
+        let mut out = BufWriter::new(&mut buf);
+        assert!(out.is_empty());
+        assert_eq!(out.write_str("abc"), Ok(()));
+        assert_eq!(out.len(), 3);
+        assert!(!out.is_empty());
+        // All-or-nothing: the 6-byte write does not fit in the 5 left, and
+        // nothing of it lands.
+        assert!(out.write_str("abcdef").is_err());
+        assert_eq!(out.len(), 3);
+        assert!(out.overflowed());
+        // No newline was ever written, so there is no whole line to serve.
+        assert_eq!(out.finish(), 0);
+    }
+}

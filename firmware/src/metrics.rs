@@ -1,4 +1,12 @@
-//! Shared counter snapshot and its Prometheus text rendering.
+//! Firmware side of the counter snapshot and its Prometheus rendering.
+//!
+//! The data model, the sanity window and the exposition format itself live in
+//! [`coffee_core::snapshot`] and [`coffee_core::render`], where they are host-
+//! testable. What stays here is everything that cannot leave the target: the
+//! shared statics, the critical sections, the RTC-fast boot counter and the
+//! chip-specific reset-reason mapping. The `Instant` → `Uptime` conversion at
+//! the seam is [`crate::clock::uptime`], shared rather than duplicated: there
+//! must be exactly one definition of what an uptime is.
 //!
 //! The BLE polling loop in `src/bin/main.rs` owns the data; the HTTP server in
 //! [`crate::http`] only reads it. The two live on the same executor but in
@@ -10,317 +18,83 @@
 //! Critical sections are kept as short as possible: [`render`] clones the
 //! snapshot out (a bit over half a kilobyte) and formats it with interrupts
 //! enabled again, rather than formatting a few kilobytes of text with
-//! interrupts masked.
+//! interrupts masked. For the same reason [`publish`] parses its counters into
+//! a [`Candidate`] *before* taking the lock.
 //!
-//! # Exposed metrics
+//! # The publish seam
 //!
-//! ```text
-//! jura_brews_total{code="0x02",product="espresso"}    counter
-//! jura_machine_total_counter                          counter, machine block 0
-//! jura_care_total{kind="descaling"}                   counter, maintenance ops
-//! jura_alert{alert="fill_water"}                      gauge, 1 = alert active
-//! jura_state{state="coffee_ready"}                    gauge, 1 = state active
-//! jura_ble_last_success_age_seconds                  gauge, data freshness
-//! jura_ble_rounds_total{result="ok"|"failed"}         counter, stats refreshes
-//! jura_stats_refreshes_total{trigger="event"}         counter, refreshes started
-//! jura_stats_rejected_total{reason="length"}          counter, discarded reads
-//! jura_ble_connected                                  gauge, 1 = session up
-//! jura_ble_disconnects_total                          counter, sessions ended
-//! jura_machine_info{article=..,machine=..,serial=..,address=..}  gauge, always 1
-//! jura_reset_info{reason=..}                          gauge, always 1
-//! jura_boot_count                                     counter, survives sw/watchdog resets
-//! jura_heap_bytes{state="used"|"total"}               gauge, allocator usage
-//! ```
+//! [`publish`] does three things, and the second and third are the reason
+//! STATS.md puts them here rather than in the 1265-line `main.rs`:
 //!
-//! The last three are boot/allocator diagnostics rather than anything about
-//! the coffee machine, so unlike the machine-derived series above they are
-//! always present, from the very first scrape.
+//! 1. It runs the sanity window, as it always did.
+//! 2. It classifies an accepted candidate as [`Accepted::Normal`] or
+//!    [`Accepted::Discontinuity`] — the escape hatch firing *is* the
+//!    machine-swap case, and a consumer that re-baselines needs to know.
+//! 3. It bumps [`PUBLISHED`] itself, in its accepted branch. Signalling from
+//!    the call site would be one more "remember to do this" invariant in the
+//!    BLE loop, and it would not survive REFACTOR.md's planned extraction of
+//!    that call site.
 //!
-//! Machine identity lives only on `jura_machine_info` (the info-metric
-//! pattern): slicing any series above by machine is a PromQL join, e.g.
-//! `jura_brews_total * on(instance) group_left(machine, serial)
-//! jura_machine_info`. The cost is that a physical machine swap (loaner
-//! during repair) shows up as a counter reset on the existing series rather
-//! than starting a new one — accepted for label hygiene, since the ESP only
-//! ever talks to one machine at a time anyway.
+//! The watch carries `{generation, accepted}` rather than a bare notification,
+//! so a consumer that wakes late can tell "the publish I was told about" from
+//! "three newer ones landed while I was busy" — which is what makes folding a
+//! publish into an aggregate idempotent by construction.
 //!
-//! Everything that depends on having actually talked to the machine
-//! (`jura_brews_total`, `jura_machine_total_counter`,
-//! `jura_ble_last_success_age_seconds`, `jura_machine_info`) is omitted
-//! entirely until the first successful refresh: an absent series is honest,
-//! whereas a zero would look like a machine that has never brewed anything.
-//! The link-state series (`jura_ble_connected`, `jura_ble_disconnects_total`,
-//! `jura_ble_rounds_total`) describe the bridge rather than the machine, so
-//! they are always present — a 0 there is a real observation.
+//! See [`coffee_core::render`] for the list of exposed metrics and the rules
+//! about which of them are always present.
 
 use core::cell::RefCell;
-use core::fmt::Write as _;
 
+use coffee_core::render::{BufWriter, Diagnostics, render_into};
+use coffee_core::snapshot::Candidate;
 use critical_section::Mutex;
 use defmt::warn;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::watch::{Receiver, Watch};
 use embassy_time::Instant;
 use esp_hal::rtc_cntl::{SocResetReason, reset_reason};
 use esp_hal::system::Cpu;
-use heapless::{String, Vec};
-use jura_protocol as jura;
 use portable_atomic::{AtomicU32, Ordering};
 
-/// How many per-product counters a snapshot can hold. Product codes are `u8`
-/// and the observed EF562 blob has far fewer set slots than this.
-pub const MAX_COUNTERS: usize = 64;
+use crate::clock::{self, uptime};
+use crate::storage;
 
-/// Capacity of the sanitized product label buffer.
-const MAX_LABEL: usize = 40;
-
-/// Label value used for product codes this firmware has no name for.
-const UNKNOWN_PRODUCT: &str = "unknown";
-
-/// Largest plausible increase of a single product counter between two
-/// refreshes. A minute of brewing cannot move a counter by hundreds, so a
-/// bigger jump is a misparsed blob rather than a busy morning.
-const MAX_COUNTER_JUMP: u32 = 500;
-
-/// How many snapshots in a row [`publish`] may reject before it gives up and
-/// takes the next one regardless. Without this, a genuine discontinuity — the
-/// machine swapped for a loaner, or its counters reset — would wedge the
-/// metrics on the old machine's values forever.
-const MAX_CONSECUTIVE_REJECTS: u32 = 3;
-
-/// Why a statistics read was thrown away instead of published.
-///
-/// Exposed as `jura_stats_rejected_total{reason=..}`: the dongle answers a new
-/// query with the previous one's response often enough that the discard rate
-/// is worth watching.
-/// The discriminants index [`Snapshot::rejected`], so they are spelled out.
-#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
-pub enum Rejected {
-    /// The decoded blob does not have the shape of the query that was sent —
-    /// typically the other query's response arriving one command late. Named
-    /// `length` on the wire for continuity: the check used to be a length
-    /// comparison, before the machine turned out to answer both queries with
-    /// the same fixed-size buffer (see `jura::stats::classify`).
-    Length = 0,
-    /// The command characteristic never reported completion in time.
-    Timeout = 1,
-    /// The counters parsed, but moved in a way a coffee machine cannot.
-    Sanity = 2,
-}
-
-impl Rejected {
-    /// Every reason, in [`Snapshot::rejected`] order.
-    const ALL: [Self; 3] = [Self::Length, Self::Timeout, Self::Sanity];
-
-    /// Prometheus label value.
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Length => "length",
-            Self::Timeout => "timeout",
-            Self::Sanity => "sanity",
-        }
-    }
-}
-
-/// What put a statistics refresh on the session's schedule.
-///
-/// Exposed as `jura_stats_refreshes_total{trigger=..}`, counted when the
-/// refresh *starts*: the point is to see the alert-driven refreshes firing
-/// (and how much of the traffic they are), which
-/// `jura_ble_rounds_total{result=..}` — an outcome, and one that also covers
-/// attempts that never reached a session — cannot show.
-/// The discriminants index [`Snapshot::refreshes`], so they are spelled out.
-#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
-pub enum Trigger {
-    /// The first lifetime / maintenance query of a session, run as soon as the
-    /// link is up.
-    Initial = 0,
-    /// The background cadence (`BACKGROUND_STATS_INTERVAL`, or the
-    /// maintenance fallback that rides on it).
-    Interval = 1,
-    /// An alert-bitfield edge said the counters just moved (see
-    /// [`jura::status::BREW_EVENT_BITS`] / [`jura::status::CARE_EVENT_BITS`]).
-    Event = 2,
-}
-
-impl Trigger {
-    /// Every trigger, in [`Snapshot::refreshes`] order.
-    const ALL: [Self; 3] = [Self::Initial, Self::Interval, Self::Event];
-
-    /// Prometheus label value.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Initial => "initial",
-            Self::Interval => "interval",
-            Self::Event => "event",
-        }
-    }
-}
-
-/// Machine identity, as reported by the advertisement's manufacturer data or
-/// the About characteristic, plus the dongle's BLE address.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct MachineId {
-    /// JURA article number (15154 = X6 / EF562 family).
-    pub article: u16,
-    /// Machine number.
-    pub machine: u16,
-    /// Serial number.
-    pub serial: u16,
-    /// The dongle's BLE (MAC) address, in the wire (little-endian) byte order
-    /// as `main.rs` reads it off `BdAddr`. [`render_into`] reverses it back
-    /// to the conventional big-endian display order when formatting.
-    pub addr: [u8; 6],
-}
-
-impl MachineId {
-    /// Builds a [`MachineId`] from a decoded [`jura::MachineInfo`] and the
-    /// dongle's BLE address.
-    ///
-    /// A plain constructor rather than `From<jura::MachineInfo>`: the address
-    /// is not part of `MachineInfo`, so there is no lossless conversion from
-    /// the info alone.
-    pub fn new(info: jura::MachineInfo, addr: [u8; 6]) -> Self {
-        Self {
-            article: info.article_number,
-            machine: info.machine_number,
-            serial: info.serial_number,
-            addr,
-        }
-    }
-}
-
-/// Everything `/metrics` can report about the machine and the BLE link.
-#[derive(Clone)]
-pub struct Snapshot {
-    /// The machine's own total counter (statistics block 0).
-    pub total: Option<u32>,
-    /// Per-product lifetime counters as `(product code, count)`, block 0
-    /// excluded. Ordered by product code, as the machine reports them.
-    pub counters: Vec<(u8, u32), MAX_COUNTERS>,
-    /// Maintenance counters in [`jura::stats::MAINTENANCE_KINDS`] order;
-    /// `None` until the first successful maintenance read.
-    pub care: Option<[u16; 6]>,
-    /// Machine alert bitfield (bit `i` = alert `i` of
-    /// [`jura::status::alert_ef562`]); `None` until the first successful status
-    /// read.
-    pub alerts: Option<u64>,
-    /// Machine identity, once an advertisement or About read provided it.
-    pub machine: Option<MachineId>,
-    /// When the counters were last refreshed; `None` until the first success.
-    pub last_success: Option<Instant>,
-    /// Statistics refreshes that completed.
-    pub rounds_ok: u32,
-    /// Statistics refreshes that never happened or failed (no dongle, connect
-    /// error, session died before its first refresh, ...).
-    pub rounds_failed: u32,
-    /// Whether the BLE session to the dongle is currently established.
-    pub connected: bool,
-    /// BLE sessions that ended since boot (link drop, GATT error, ...).
-    pub disconnects: u32,
-    /// Statistics reads discarded, indexed as
-    /// `[Length, Timeout, Sanity]` (see [`Rejected`]).
-    pub rejected: [u32; 3],
-    /// Statistics refreshes started, indexed as
-    /// `[Initial, Interval, Event]` (see [`Trigger`]).
-    pub refreshes: [u32; 3],
-    /// Consecutive [`publish`] calls turned away by the sanity window; reset
-    /// on any accepted snapshot. See [`MAX_CONSECUTIVE_REJECTS`].
-    sanity_rejects: u32,
-}
-
-impl Snapshot {
-    /// An empty snapshot: nothing polled yet, no session, no rounds counted.
-    const fn new() -> Self {
-        Self {
-            total: None,
-            counters: Vec::new(),
-            care: None,
-            alerts: None,
-            machine: None,
-            last_success: None,
-            rounds_ok: 0,
-            rounds_failed: 0,
-            connected: false,
-            disconnects: 0,
-            rejected: [0; 3],
-            refreshes: [0; 3],
-            sanity_rejects: 0,
-        }
-    }
-}
-
-impl Default for Snapshot {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub use coffee_core::snapshot::{Accepted, MAX_COUNTERS, MachineId, Rejected, Snapshot, Trigger};
 
 static SNAPSHOT: Mutex<RefCell<Snapshot>> = Mutex::new(RefCell::new(Snapshot::new()));
 
-/// A counter movement no coffee machine can produce, i.e. evidence that the
-/// blob behind a candidate snapshot was not what it claimed to be.
-struct Anomaly {
-    /// What is wrong, as a log fragment ("went backwards", ...).
-    what: &'static str,
-    /// Product code it was seen on (0 = the machine's total block).
-    code: u8,
-    prev: u32,
-    now: u32,
+/// Tracked receiver slots on [`PUBLISHED`]: one for the history task, one for
+/// the display task of a later step, one spare.
+const PUBLISHED_SLOTS: usize = 3;
+
+/// Every accepted publish, in order.
+///
+/// A [`Watch`] rather than a `Signal` because the payload matters: see the
+/// module docs on the generation counter.
+static PUBLISHED: Watch<CriticalSectionRawMutex, Published, PUBLISHED_SLOTS> = Watch::new();
+
+/// Accepted publishes since boot. Bumped inside [`publish`]'s accepted branch
+/// and nowhere else, so it counts exactly the events [`PUBLISHED`] carries.
+///
+/// `Relaxed` throughout: there is one writer (the BLE loop, or the `sim`
+/// publisher when no machine is in range), and readers only ever compare it
+/// with a value that came out of the same watch.
+static GENERATION: AtomicU32 = AtomicU32::new(0);
+
+/// What [`PUBLISHED`] carries.
+#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
+pub struct Published {
+    /// Accepted publishes since boot, this one included. Monotonic.
+    pub generation: u32,
+    /// Whether the new counters are comparable with the previous ones.
+    pub accepted: Accepted,
 }
 
-/// Checks a candidate snapshot against what is already published.
-///
-/// Defence in depth behind the length validation in
-/// [`jura_protocol::stats`]: a blob of the right *shape* that still decodes to
-/// the wrong thing (a future firmware revision reordering blocks, a partial
-/// read that happens to land on a block boundary) shows up here, because
-/// lifetime counters only ever climb, and slowly.
-fn anomaly(snapshot: &Snapshot, total: Option<u32>, fresh: &[(u8, u32)]) -> Option<Anomaly> {
-    // Nothing to compare against yet: the first reading is the baseline.
-    snapshot.last_success?;
-
-    let moved = |code: u8, prev: u32, now: u32| {
-        if now < prev {
-            Some(Anomaly {
-                what: "went backwards",
-                code,
-                prev,
-                now,
-            })
-        } else if now - prev > MAX_COUNTER_JUMP {
-            Some(Anomaly {
-                what: "jumped",
-                code,
-                prev,
-                now,
-            })
-        } else {
-            None
-        }
-    };
-
-    if let (Some(prev), Some(now)) = (snapshot.total, total)
-        && let Some(anomaly) = moved(0, prev, now)
-    {
-        return Some(anomaly);
-    }
-
-    for &(code, prev) in snapshot.counters.iter() {
-        // A product the machine reported before cannot stop existing: an
-        // unset slot stays unset once it has been written.
-        let Some(&(_, now)) = fresh.iter().find(|&&(c, _)| c == code) else {
-            return Some(Anomaly {
-                what: "disappeared",
-                code,
-                prev,
-                now: 0,
-            });
-        };
-        if let Some(anomaly) = moved(code, prev, now) {
-            return Some(anomaly);
-        }
-    }
-
-    None
+/// Subscribes to accepted publishes. `None` once [`PUBLISHED_SLOTS`] receivers
+/// exist.
+pub fn published()
+-> Option<Receiver<'static, CriticalSectionRawMutex, Published, PUBLISHED_SLOTS>> {
+    PUBLISHED.receiver()
 }
 
 /// Replaces the stored counters with a freshly read set and marks the data as
@@ -333,62 +107,41 @@ fn anomaly(snapshot: &Snapshot, total: Option<u32>, fresh: &[(u8, u32)]) -> Opti
 /// growing the snapshot.
 ///
 /// A rejected snapshot leaves every published value untouched and counts one
-/// `jura_stats_rejected_total{reason="sanity"}`; see [`anomaly`] and
-/// [`MAX_CONSECUTIVE_REJECTS`].
+/// `jura_stats_rejected_total{reason="sanity"}`; see
+/// [`coffee_core::snapshot::anomaly`] and
+/// [`coffee_core::snapshot::MAX_CONSECUTIVE_REJECTS`].
 ///
 /// `machine` only overwrites the stored identity when it is `Some`, so a round
 /// that could not read it keeps whatever an earlier round learned.
 ///
 /// This does not touch the round counters; call [`record_round`] for those.
+///
+/// Returns `None` if the candidate was turned away, otherwise how it relates to
+/// the previous counters — and, in that case, signals [`PUBLISHED`] before
+/// returning. See the module docs.
 #[must_use = "a rejected snapshot must not be counted as a successful refresh"]
-pub fn publish<I>(counters: I, machine: Option<MachineId>, at: Instant) -> bool
+pub fn publish<I>(counters: I, machine: Option<MachineId>, at: Instant) -> Option<Accepted>
 where
     I: Iterator<Item = (u8, u32)>,
 {
     // Built outside the critical section: the iterator is the caller's parser
     // running over a 192-byte blob, which has no business holding interrupts.
-    let mut total = None;
-    let mut fresh: Vec<(u8, u32), MAX_COUNTERS> = Vec::new();
-    let mut dropped = 0u32;
-    for (code, count) in counters {
-        if code == 0 {
-            total = Some(count);
-        } else if fresh.push((code, count)).is_err() {
-            dropped += 1;
-        }
-    }
-    if dropped > 0 {
+    let candidate = Candidate::from_counters(counters);
+    if candidate.dropped > 0 {
         warn!(
             "metrics: dropped {=u32} counters, snapshot holds at most {}",
-            dropped, MAX_COUNTERS
+            candidate.dropped, MAX_COUNTERS
         );
     }
 
-    let (anomaly, accepted) = critical_section::with(|cs| {
-        let mut snapshot = SNAPSHOT.borrow_ref_mut(cs);
-        let anomaly = anomaly(&snapshot, total, &fresh);
-
-        // The escape hatch: once the window has turned down this many
-        // snapshots in a row, believe the machine rather than the window.
-        if anomaly.is_some() && snapshot.sanity_rejects < MAX_CONSECUTIVE_REJECTS {
-            snapshot.sanity_rejects += 1;
-            let slot = Rejected::Sanity as usize;
-            snapshot.rejected[slot] = snapshot.rejected[slot].saturating_add(1);
-            return (anomaly, false);
-        }
-
-        snapshot.sanity_rejects = 0;
-        snapshot.total = total;
-        snapshot.counters = fresh;
-        if machine.is_some() {
-            snapshot.machine = machine;
-        }
-        snapshot.last_success = Some(at);
-        (anomaly, true)
+    let verdict = critical_section::with(|cs| {
+        SNAPSHOT
+            .borrow_ref_mut(cs)
+            .publish(candidate, machine, uptime(at))
     });
 
-    if let Some(a) = anomaly {
-        if accepted {
+    if let Some(a) = verdict.anomaly {
+        if verdict.accepted {
             warn!(
                 "metrics: counter 0x{=u8:02x} {} ({=u32} -> {=u32}) for the {}th time, taking it \
                  (machine reset or swapped?)",
@@ -396,7 +149,7 @@ where
                 a.what,
                 a.prev,
                 a.now,
-                MAX_CONSECUTIVE_REJECTS + 1
+                coffee_core::snapshot::MAX_CONSECUTIVE_REJECTS + 1
             );
         } else {
             warn!(
@@ -406,7 +159,17 @@ where
             );
         }
     }
-    accepted
+
+    // The signal goes out from here, not from the call site: the accept/reject
+    // decision already lives in this function, and every consumer downstream
+    // wants exactly the events it makes.
+    let accepted = verdict.outcome()?;
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    PUBLISHED.sender().send(Published {
+        generation,
+        accepted,
+    });
+    Some(accepted)
 }
 
 /// Stores freshly read maintenance counters.
@@ -422,11 +185,7 @@ pub fn publish_care(values: [u16; 6]) {
 
 /// Counts one statistics read thrown away before it reached the snapshot.
 pub fn record_rejected(reason: Rejected) {
-    critical_section::with(|cs| {
-        let mut snapshot = SNAPSHOT.borrow_ref_mut(cs);
-        let slot = reason as usize;
-        snapshot.rejected[slot] = snapshot.rejected[slot].saturating_add(1);
-    });
+    critical_section::with(|cs| SNAPSHOT.borrow_ref_mut(cs).record_rejected(reason));
 }
 
 /// Counts one statistics refresh as it starts, by what scheduled it.
@@ -435,11 +194,7 @@ pub fn record_rejected(reason: Rejected) {
 /// `jura_ble_rounds_total{result=..}` (or `jura_stats_rejected_total`) to see
 /// how the event-triggered refreshes fare against the background ones.
 pub fn record_refresh(trigger: Trigger) {
-    critical_section::with(|cs| {
-        let mut snapshot = SNAPSHOT.borrow_ref_mut(cs);
-        let slot = trigger as usize;
-        snapshot.refreshes[slot] = snapshot.refreshes[slot].saturating_add(1);
-    });
+    critical_section::with(|cs| SNAPSHOT.borrow_ref_mut(cs).record_refresh(trigger));
 }
 
 /// Stores a freshly read alert bitmask (see
@@ -461,14 +216,7 @@ pub fn publish_alerts(mask: u64) {
 /// an attempt produced no refresh at all (no dongle found, connect or GATT
 /// setup failure, or a session that died before its first refresh).
 pub fn record_round(ok: bool) {
-    critical_section::with(|cs| {
-        let mut snapshot = SNAPSHOT.borrow_ref_mut(cs);
-        if ok {
-            snapshot.rounds_ok = snapshot.rounds_ok.saturating_add(1);
-        } else {
-            snapshot.rounds_failed = snapshot.rounds_failed.saturating_add(1);
-        }
-    });
+    critical_section::with(|cs| SNAPSHOT.borrow_ref_mut(cs).record_round(ok));
 }
 
 /// Records whether the BLE session to the dongle is currently established.
@@ -478,18 +226,23 @@ pub fn record_round(ok: bool) {
 /// that held for an hour and then dropped counts one disconnect and no failed
 /// refresh.
 pub fn set_connected(connected: bool) {
-    critical_section::with(|cs| {
-        let mut snapshot = SNAPSHOT.borrow_ref_mut(cs);
-        if snapshot.connected && !connected {
-            snapshot.disconnects = snapshot.disconnects.saturating_add(1);
-        }
-        snapshot.connected = connected;
-    });
+    critical_section::with(|cs| SNAPSHOT.borrow_ref_mut(cs).set_connected(connected));
 }
 
 /// Returns a copy of the current snapshot.
 pub fn snapshot() -> Snapshot {
     critical_section::with(|cs| SNAPSHOT.borrow_ref(cs).clone())
+}
+
+/// Accepted publishes since boot (see [`GENERATION`]).
+pub fn generation() -> u32 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
+/// The persistent boot counter's current value, for the `boot_id` field of the
+/// history's records.
+pub fn boot_count() -> u32 {
+    BOOT_COUNT.load(Ordering::Relaxed)
 }
 
 /// How many times this board has come up. Lives in RTC-fast memory with the
@@ -539,6 +292,9 @@ pub fn record_boot() -> u32 {
 /// chip-specific (this match covers exactly the esp32c6 set); a label rather
 /// than `{:?}` because Prometheus label values want `snake_case`, not
 /// `PascalCase`.
+///
+/// This is why [`Diagnostics::reset_reason`] is a plain string: the type is an
+/// esp-hal one, so the mapping cannot live in the core crate.
 fn reset_reason_label(reason: SocResetReason) -> &'static str {
     use SocResetReason::*;
     match reason {
@@ -563,6 +319,42 @@ fn reset_reason_label(reason: SocResetReason) -> &'static str {
     }
 }
 
+/// Why the board came up, as the raw code the record format's `0x05` section
+/// carries — or `None` if the chip reported a reason this esp-hal build does not
+/// name.
+///
+/// The discriminants of [`SocResetReason`] *are* the numbering, and they are the
+/// chip's own (`ChipPowerOn` = 0x01, `CoreMwdt0` = 0x07, `CoreUsbUart` = 0x15,
+/// …, all inside a `u8`), which is what makes them worth storing rather than the
+/// label next door: a record written today stays readable by a decoder built
+/// against a different esp-hal, and `RESEARCH.md`-style forensics can compare it
+/// with anything else that quotes ESP-IDF's `RESET_REASON`.
+pub fn reset_reason_code() -> Option<u8> {
+    reset_reason(Cpu::ProCpu).map(|reason| reason as u8)
+}
+
+/// Everything on `/metrics` that is read off the chip rather than out of the
+/// snapshot, gathered so that the rendering itself stays pure.
+fn diagnostics() -> Diagnostics {
+    let heap = esp_alloc::HEAP.stats();
+    Diagnostics {
+        reset_reason: reset_reason(Cpu::ProCpu)
+            .map(reset_reason_label)
+            .unwrap_or("unknown"),
+        boot_count: BOOT_COUNT.load(Ordering::Relaxed),
+        heap_used: heap.current_usage,
+        heap_total: heap.size,
+        flash_capacity_bytes: storage::capacity(),
+        history_health: storage::health() as u8,
+        ring_pushes: storage::pushes(),
+        push_errors: storage::push_errors(),
+        replay: storage::replay(),
+        time_synced: clock::is_synced(),
+        clock_last_sync_age_seconds: clock::last_sync_age_secs(),
+        now: clock::now_uptime(),
+    }
+}
+
 /// Renders the current snapshot as Prometheus text format v0.0.4 into `buf`,
 /// returning how many bytes were written.
 ///
@@ -570,321 +362,23 @@ fn reset_reason_label(reason: SocResetReason) -> &'static str {
 /// [`crate::http`] for the buffer this is called with.
 pub fn render(buf: &mut [u8]) -> usize {
     let snapshot = snapshot();
-    let mut out = BufWriter::new(buf);
-    render_into(&mut out, &snapshot);
+    let diagnostics = diagnostics();
+    // Cloned out of its own critical section, ~200 bytes of it — which is the
+    // entire reason `Summary` exists separately from the ~17 KiB aggregate it
+    // is derived from (STATS.md's ownership table).
+    #[cfg(feature = "history")]
+    let summary = crate::history::summary();
+    #[cfg(not(feature = "history"))]
+    let summary: Option<coffee_core::history::Summary> = None;
 
-    if out.overflowed {
+    let mut out = BufWriter::new(buf);
+    render_into(&mut out, &snapshot, summary.as_ref(), &diagnostics);
+
+    if out.overflowed() {
         warn!(
             "metrics: response truncated at {} bytes, grow the body buffer",
-            out.len
+            out.len()
         );
     }
     out.finish()
-}
-
-/// Formats `snapshot` into `out`. Write errors are the buffer running out of
-/// room, which [`BufWriter`] already latches, so they are ignored here.
-fn render_into(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
-    // Boot/allocator diagnostics: unlike everything below, these do not
-    // depend on ever having talked to the coffee machine, so they render
-    // unconditionally from the very first scrape.
-    let reason_label = reset_reason(Cpu::ProCpu)
-        .map(reset_reason_label)
-        .unwrap_or("unknown");
-    let _ = out.write_str(
-        "# HELP jura_reset_info The reason the board most recently came up; always 1.\n\
-         # TYPE jura_reset_info gauge\n",
-    );
-    let _ = writeln!(out, "jura_reset_info{{reason=\"{reason_label}\"}} 1");
-
-    let _ = out.write_str(
-        "# HELP jura_boot_count Times this board has come up since it was last fully \
-         power-cycled (persists across software/watchdog resets).\n\
-         # TYPE jura_boot_count counter\n",
-    );
-    let _ = writeln!(
-        out,
-        "jura_boot_count {}",
-        BOOT_COUNT.load(Ordering::Relaxed)
-    );
-
-    let heap = esp_alloc::HEAP.stats();
-    let _ = out.write_str(
-        "# HELP jura_heap_bytes Heap usage across all allocator regions.\n\
-         # TYPE jura_heap_bytes gauge\n",
-    );
-    let _ = writeln!(
-        out,
-        "jura_heap_bytes{{state=\"used\"}} {}",
-        heap.current_usage
-    );
-    let _ = writeln!(out, "jura_heap_bytes{{state=\"total\"}} {}", heap.size);
-
-    // Machine identity is rendered only on jura_machine_info, not on every
-    // series below (see the module doc's rationale) — that's the info-metric
-    // pattern, and it keeps these series' label sets stable across a machine
-    // swap.
-
-    // Anything derived from an actual read stays absent until there has been
-    // one; a fabricated zero would be indistinguishable from a real reading.
-    if let Some(last_success) = snapshot.last_success {
-        let _ = out.write_str(
-            "# HELP jura_brews_total Lifetime brew counter per product, as reported by the machine.\n\
-             # TYPE jura_brews_total counter\n",
-        );
-        for &(code, count) in snapshot.counters.iter() {
-            let _ = writeln!(
-                out,
-                "jura_brews_total{{code=\"0x{code:02x}\",product=\"{}\"}} {count}",
-                product_label(code).as_str()
-            );
-        }
-
-        if let Some(total) = snapshot.total {
-            let _ = out.write_str(
-                "# HELP jura_machine_total_counter Lifetime total counter reported by the machine \
-                 (statistics block 0).\n\
-                 # TYPE jura_machine_total_counter counter\n",
-            );
-            let _ = writeln!(out, "jura_machine_total_counter {total}");
-        }
-
-        let _ = out.write_str(
-            "# HELP jura_ble_last_success_age_seconds Seconds since the last successful BLE \
-             counter refresh.\n\
-             # TYPE jura_ble_last_success_age_seconds gauge\n",
-        );
-        let _ = writeln!(
-            out,
-            "jura_ble_last_success_age_seconds {}",
-            last_success.elapsed().as_secs()
-        );
-    }
-
-    if let Some(care) = snapshot.care {
-        let _ = out.write_str(
-            "# HELP jura_care_total Maintenance operations counter, as reported by the machine.\n\
-             # TYPE jura_care_total counter\n",
-        );
-        for (kind, count) in jura::stats::MAINTENANCE_KINDS.iter().zip(care) {
-            let _ = writeln!(out, "jura_care_total{{kind=\"{kind}\"}} {count}");
-        }
-    }
-
-    if let Some(alerts) = snapshot.alerts {
-        // The status bitfield splits into two families by the machine XML's
-        // alert type: `jura_alert` for things a human should fix (block =
-        // machine refuses to brew, info = advisory) and `jura_state` for
-        // transient machine activity (heating up, ready screen, rinsing, ...).
-        // Every *named* bit is rendered on every scrape, whether set or not: a
-        // series that only exists while active has no 0 to transition from,
-        // which breaks both alerting rules and graphs. Bits the EF562 table
-        // does not name are rendered (as alerts) only while set, so nothing
-        // the machine reports is silently dropped.
-        let _ = out.write_str(
-            "# HELP jura_alert Machine alert reported by the machine; 1 = active.\n\
-             # TYPE jura_alert gauge\n",
-        );
-        for bit in 0..u64::BITS as u8 {
-            let active = alerts & (1 << bit) != 0;
-            match jura::status::alert_ef562(bit) {
-                Some((name, kind)) if kind != jura::status::AlertKind::State => {
-                    let _ = writeln!(out, "jura_alert{{alert=\"{name}\"}} {}", u8::from(active));
-                }
-                None if active => {
-                    let _ = writeln!(out, "jura_alert{{alert=\"bit_{bit:02}\"}} 1");
-                }
-                _ => {}
-            }
-        }
-
-        let _ = out.write_str(
-            "# HELP jura_state Transient machine state reported by the machine; 1 = active.\n\
-             # TYPE jura_state gauge\n",
-        );
-        for bit in 0..u64::BITS as u8 {
-            if let Some((name, jura::status::AlertKind::State)) = jura::status::alert_ef562(bit) {
-                let _ = writeln!(
-                    out,
-                    "jura_state{{state=\"{name}\"}} {}",
-                    u8::from(alerts & (1 << bit) != 0)
-                );
-            }
-        }
-    }
-
-    let _ = out.write_str(
-        "# HELP jura_ble_rounds_total BLE statistics refreshes by outcome since boot.\n\
-         # TYPE jura_ble_rounds_total counter\n",
-    );
-    let _ = writeln!(
-        out,
-        "jura_ble_rounds_total{{result=\"ok\"}} {}",
-        snapshot.rounds_ok
-    );
-    let _ = writeln!(
-        out,
-        "jura_ble_rounds_total{{result=\"failed\"}} {}",
-        snapshot.rounds_failed
-    );
-
-    // Also always present: with the refresh cadence driven by the alert
-    // bitfield, `trigger="event"` standing still while people keep brewing is
-    // the signature of a trigger that stopped firing.
-    let _ = out.write_str(
-        "# HELP jura_stats_refreshes_total Statistics refreshes started, by what scheduled them.\n\
-         # TYPE jura_stats_refreshes_total counter\n",
-    );
-    for (trigger, count) in Trigger::ALL.iter().zip(snapshot.refreshes) {
-        let _ = writeln!(
-            out,
-            "jura_stats_refreshes_total{{trigger=\"{}\"}} {count}",
-            trigger.as_str()
-        );
-    }
-
-    // Always present, like the round counters: a flat 0 here is the useful
-    // observation that the dongle is answering the right query, and a rising
-    // `length` series is the signature of the stale-response hazard.
-    let _ = out.write_str(
-        "# HELP jura_stats_rejected_total Statistics reads discarded before publishing, by \
-         reason.\n\
-         # TYPE jura_stats_rejected_total counter\n",
-    );
-    for (reason, count) in Rejected::ALL.iter().zip(snapshot.rejected) {
-        let _ = writeln!(
-            out,
-            "jura_stats_rejected_total{{reason=\"{}\"}} {count}",
-            reason.as_str()
-        );
-    }
-
-    // Link state, not machine data: rendered from boot on, so a scrape can
-    // always tell "the bridge is not connected" apart from "no data yet".
-    let _ = out.write_str(
-        "# HELP jura_ble_connected Whether the BLE session to the machine's dongle is currently \
-         established.\n\
-         # TYPE jura_ble_connected gauge\n",
-    );
-    let _ = writeln!(out, "jura_ble_connected {}", u8::from(snapshot.connected));
-
-    let _ = out.write_str(
-        "# HELP jura_ble_disconnects_total BLE sessions that ended since boot.\n\
-         # TYPE jura_ble_disconnects_total counter\n",
-    );
-    let _ = writeln!(out, "jura_ble_disconnects_total {}", snapshot.disconnects);
-
-    if let Some(machine) = snapshot.machine {
-        // BLE addresses go over the air little-endian, which is the byte
-        // order `MachineId::addr` is stored in (see its doc comment); reverse
-        // it here to match the conventional big-endian colon-separated form
-        // that BLE scanners (nRF Connect, jura.py/bleak) display.
-        let mut address: String<17> = String::new();
-        for (i, byte) in machine.addr.iter().rev().enumerate() {
-            if i > 0 {
-                let _ = address.push(':');
-            }
-            let _ = write!(address, "{byte:02x}");
-        }
-
-        let _ = out.write_str(
-            "# HELP jura_machine_info Machine identity reported by the dongle; always 1.\n\
-             # TYPE jura_machine_info gauge\n",
-        );
-        let _ = writeln!(
-            out,
-            "jura_machine_info{{article=\"{}\",machine=\"{}\",serial=\"{}\",address=\"{}\"}} 1",
-            machine.article,
-            machine.machine,
-            machine.serial,
-            address.as_str()
-        );
-    }
-}
-
-/// Product name for `code`, lowercased and snake_cased for use as a label
-/// value: runs of non-alphanumeric ASCII collapse into a single `_`, and
-/// leading/trailing separators are dropped. `"Hotwater Portion (Green tea)"`
-/// becomes `"hotwater_portion_green_tea"`.
-///
-/// Codes with no known name render as [`UNKNOWN_PRODUCT`], so a label is always
-/// present and the series stays stable if a name is added later.
-fn product_label(code: u8) -> String<MAX_LABEL> {
-    let mut label = String::new();
-
-    let Some(name) = jura::stats::product_name_ef562(code) else {
-        // Cannot overflow: UNKNOWN_PRODUCT is far shorter than MAX_LABEL.
-        let _ = label.push_str(UNKNOWN_PRODUCT);
-        return label;
-    };
-
-    for c in name.chars() {
-        let c = if c.is_ascii_alphanumeric() {
-            c.to_ascii_lowercase()
-        } else {
-            '_'
-        };
-        // Collapse separator runs and skip a leading one.
-        if c == '_' && (label.is_empty() || label.ends_with('_')) {
-            continue;
-        }
-        if label.push(c).is_err() {
-            break;
-        }
-    }
-    while label.ends_with('_') {
-        label.pop();
-    }
-
-    label
-}
-
-/// A [`core::fmt::Write`] sink over a byte buffer that stops at capacity
-/// instead of panicking, latching the fact that it did.
-struct BufWriter<'a> {
-    buf: &'a mut [u8],
-    /// Bytes written so far.
-    len: usize,
-    /// Set once a write did not fit.
-    overflowed: bool,
-}
-
-impl<'a> BufWriter<'a> {
-    fn new(buf: &'a mut [u8]) -> Self {
-        Self {
-            buf,
-            len: 0,
-            overflowed: false,
-        }
-    }
-
-    /// Number of bytes to serve.
-    ///
-    /// A truncated body is cut back to the last complete line: `write!` emits a
-    /// line in several fragments, so stopping wherever capacity ran out would
-    /// leave a partial sample that no Prometheus parser accepts. Dropping the
-    /// tail keeps the body a valid (if incomplete) exposition.
-    fn finish(self) -> usize {
-        if !self.overflowed {
-            return self.len;
-        }
-        self.buf[..self.len]
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(0, |i| i + 1)
-    }
-}
-
-impl core::fmt::Write for BufWriter<'_> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let bytes = s.as_bytes();
-        // All-or-nothing, so the buffer never ends mid-UTF-8-sequence.
-        if bytes.len() > self.buf.len() - self.len {
-            self.overflowed = true;
-            return Err(core::fmt::Error);
-        }
-        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
-        Ok(())
-    }
 }

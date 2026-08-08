@@ -1,5 +1,5 @@
 [workspace]
-members  = ["firmware", "jura-protocol"]
+members  = ["coffee-core", "firmware", "jura-protocol"]
 resolver = "3"
 
 # Profiles live at the workspace root (cargo ignores them in member manifests).

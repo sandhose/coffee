@@ -78,10 +78,14 @@
 //! - The DHCPv4 random seed is derived from [`esp_hal::rng::Rng`], which is a decent HWRNG on
 //!   the C6 but not a CSPRNG; fine for smoltcp's local-port/DHCP-transaction-id randomization,
 //!   not something to rely on for anything security-sensitive.
-//! - `embassy-net`'s own `"dns"` Cargo feature is *not* enabled (only `dhcpv4`, `tcp`, `udp`,
-//!   `medium-ethernet`), so [`embassy_net::Stack::dns_query`] is unavailable. Enable it (or
-//!   resolve the HTTP endpoint's hostname another way / hardcode its IP) before implementing
-//!   the counter-push HTTP client.
+//! - `embassy-net`'s `"dns"` Cargo feature used to be deliberately off, which is why the
+//!   `edge-nal-embassy` dependency in `firmware/Cargo.toml` is still spelled out feature by
+//!   feature: nothing pulled in for mDNS or HTTP could switch DNS on behind our back. It is
+//!   on now, as a deliberate decision rather than a side effect — [`crate::clock`] resolves
+//!   `pool.ntp.org` for SNTP, and STATS.md weighs that against hardcoding an NTP address and
+//!   takes the feature. So [`embassy_net::Stack::dns_query`] is available (and costs a socket
+//!   slot, see [`SOCKET_COUNT`]); a future counter-push HTTP client can resolve its endpoint
+//!   by name too.
 //! - Power-save is left at whatever `esp_radio::wifi::new` defaults to
 //!   (`PowerSaveMode::None`). Since this firmware runs Wi-Fi + BLE concurrently (`coex`
 //!   feature), enabling `PowerSaveMode::Minimum` via `controller.set_power_saving(..)` before
@@ -145,6 +149,12 @@ use alloc::string::String;
 ///   when the worker is done, and `embassy-net`'s `Drop` removes the socket from the `SocketSet`
 ///   outright (no lingering TIME-WAIT slot), so "owned" and "holding a slot" coincide.
 /// - 1 for the mDNS responder's UDP socket ([`crate::mdns::respond`]).
+/// - 1 for the DNS resolver. Not ours to create or skip: `embassy_net::new` adds a
+///   `dns::Socket` to the `SocketSet` unconditionally when the `dns` feature is on, and that
+///   feature is on so [`crate::clock`] can resolve `pool.ntp.org` (see `firmware/Cargo.toml`).
+/// - 1 for the SNTP client's UDP socket ([`crate::clock::sync`]). Held only for the seconds a
+///   query takes — `embassy-net`'s `Drop` removes it from the `SocketSet` outright — but the
+///   pool has to cover the peak, and a query can overlap an mDNS answer and a scrape.
 /// - 1 spare for application use (e.g. the HTTP client that will eventually push
 ///   coffee-machine counters).
 ///
@@ -152,7 +162,7 @@ use alloc::string::String;
 /// solicitations and advertisements are ICMPv6, dispatched by the interface itself), not a
 /// socket like the DHCPv4 client is, and the metrics listener serves both families from the
 /// same wildcard-bound sockets (see [`crate::http`]).
-const SOCKET_COUNT: usize = 1 + crate::http::SOCKET_QUEUE + 1 + 1;
+const SOCKET_COUNT: usize = 1 + crate::http::SOCKET_QUEUE + 1 + 1 + 1 + 1;
 
 /// The name this board goes by on the network.
 ///

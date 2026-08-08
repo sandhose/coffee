@@ -1,0 +1,4206 @@
+//! The brew-history state machine: RAM aggregates in, records out.
+//!
+//! [`History`] is pure. It has no clock, no flash and no tasks: the firmware's
+//! `history` task awaits a publish or an hour tick, calls one method here, and
+//! pushes whatever records come back. Every edge case STATS.md argues about —
+//! outages, reboots, epoch breaks, both DST days, an unset clock, out-of-order
+//! replay — is therefore a host test that runs in milliseconds instead of an
+//! assertion in markdown.
+//!
+//! # The one idea
+//!
+//! The machine keeps the ground truth (absolute lifetime counters); this module
+//! only ever remembers **what those counters were at known instants**. Every
+//! window is a difference of two baselines, which is what makes the whole thing
+//! self-healing: a missed hour widens an interval instead of losing brews, and
+//! no record can double-count.
+//!
+//! # Honesty rules (binding, from STATS.md)
+//!
+//! * **Absent is not zero.** A day slot the rolling year has not written this
+//!   epoch reads as "no data" ([`Detail::daily`] returns `None`), never as 0.
+//! * **A gap is not a quiet hour.** Every heatmap cell carries a bit saying
+//!   whether the interval behind it was actually observed. A quiet but
+//!   connected hour has the bit clear and a count of 0; an hour nobody watched
+//!   has the bit set. Displays must hatch the second, not draw a zero.
+//! * **Cross-boundary deltas land in the later bucket.** Counters are read
+//!   every few minutes, so a delta spans an interval; it is credited to the
+//!   bucket containing the *end* of that interval — exclusively, see
+//!   [`credit_instant`] — and the whole span is marked as a gap when it was
+//!   wider than [`MAX_OBSERVATION_GAP_SECS`].
+//! * **Baselines are seeded, never zeroed.** The first publish of a session
+//!   only records where the counters are; it credits nothing and emits no
+//!   events. A zero baseline would turn a lifetime counter into one fabricated
+//!   morning.
+//! * **An implausible delta is refused, not clamped.** Past
+//!   [`MAX_PLAUSIBLE_BUCKET_BREWS`] the bucket is marked unknown and
+//!   [`Summary::epoch_uncertain`] is set — "epoch reset, no reliable count"
+//!   rather than a fabricated spike (STATS.md, "Failure model": the machine
+//!   swapped *back* is the case naive clamping gets wrong).
+//! * **Unclocked data is counted, not dated.** Before the first SNTP sync
+//!   nothing can be put in a calendar bucket, so brews land in
+//!   [`Summary::unclocked_brews`] and the hourly record is stamped with uptime
+//!   (`TIME_VALID = 0`) — same code path, different stamp.
+//!
+//! # UTC in, local at read time
+//!
+//! The year heatmap is keyed by **UTC** hour, exactly as STATS.md specifies, so
+//! that stored history reinterprets correctly if the DST rule ever changes; the
+//! local projection happens in the renderer. Everything a *person* names —
+//! today, this week, a streak, the busiest day, the typical week — is keyed by
+//! **local** date instead, because those windows have no meaning in UTC. That
+//! split is the reason [`Detail`] carries two epoch-tag arrays.
+//!
+//! # What this module deliberately does not do
+//!
+//! It never touches flash. [`History::on_publish`] and [`History::on_boundary`]
+//! *return* the records that should be written; whether anyone writes them is
+//! the caller's business (STATS.md's step 4 discards them, step 5 pushes them).
+
+use heapless::Vec;
+
+use crate::clock::Uptime;
+use crate::record::{
+    Baseline, CARE_KINDS, Event, Flags, HourlyDelta, MAX_PRODUCTS, Prefix, ProductCount,
+    ProductDelta, Record, RecordView, Ring, Stamp, TOTAL_CODE, care_code, care_kind, is_care_code,
+};
+use crate::snapshot::{Accepted, Snapshot};
+use crate::time::{
+    self, HEATMAP_DAYS, SECS_PER_HOUR, civil_from_days, day_of_year, local_day_number,
+    local_day_start,
+};
+
+/// Hours in a heatmap row. A local day can be 23 or 25 hours long; the heatmap
+/// is UTC-keyed precisely so that its rows are always 24.
+pub const HOURS_PER_DAY: usize = 24;
+
+/// Cells in the year heatmap.
+pub const HEATMAP_CELLS: usize = HEATMAP_DAYS * HOURS_PER_DAY;
+
+/// Bytes in the gap bitmap: one bit per heatmap cell.
+pub const GAP_BITMAP_BYTES: usize = HEATMAP_CELLS.div_ceil(8);
+
+/// Days in a week, and rows in the typical-week aggregate.
+pub const DAYS_PER_WEEK: usize = 7;
+
+/// Recent hourly windows kept for live per-product queries. 26 rather than 24
+/// so "the last full day" is always covered even when the newest window is
+/// still filling and the oldest is about to roll off.
+pub const RECENT_HOURS: usize = 26;
+
+/// Recent daily baselines kept for live per-product queries.
+pub const RECENT_DAYS: usize = 8;
+
+/// Product slots the *recent-window* aggregates carry.
+///
+/// A deviation from [`MAX_PRODUCTS`], and a deliberate one: records on flash are
+/// sized for all 63 blocks because they outlive the firmware, but these windows
+/// are RAM garnish and 63 slots in 34 windows would cost ~2.8 KiB more than the
+/// budget. The observed machine sets ~20. Overflow is *counted*
+/// ([`CounterSet::dropped`]), never silent.
+pub const WINDOW_PRODUCTS: usize = 32;
+
+/// Entries in the "last few coffees" ticker.
+pub const TICKER_LEN: usize = 8;
+
+/// Event records one publish may produce, care events included. A publish
+/// covers one refresh interval; more than this many distinct products *and*
+/// maintenance counters moving in it means something other than people making
+/// coffee.
+pub const MAX_EVENTS_PER_PUBLISH: usize = 8;
+
+/// Boots whose [`Flags::ANCHOR`] record replay can hold at once.
+///
+/// An anchor is only useful to records from its own boot, and only records
+/// written *before* that boot's first sync are undatable at all — so this only
+/// has to cover the recent boots that spent time without a clock. Eight is
+/// several days of the pathological case (boot, write, never sync, reboot).
+pub const MAX_REPLAY_ANCHORS: usize = 8;
+
+/// Undatable records replay holds while it waits for their boot's anchor.
+///
+/// The anchor lives in the baseline ring and the records it dates mostly live
+/// in the other two, so some buffering is unavoidable whatever order the rings
+/// are read in. Bounded because a device that never syncs would otherwise ask
+/// for a week of records in RAM; what does not fit is counted as unclocked
+/// rather than dropped silently (STATS.md: "counted, shown as *unclocked recent
+/// data*"). Thirty-two of them is a day and a bit of hourly records from a boot
+/// that spent the whole time without a network, at ~512 bytes.
+pub const MAX_PENDING_REPLAY: usize = 32;
+
+/// Records replay remembers for duplicate suppression.
+///
+/// A window rather than a set: a full one would need a key per stored record
+/// (~17,000 of them). What actually produces duplicates is local — a re-read of
+/// the same page, or a half-erased page handing back items the iteration has
+/// just walked past — so a window of the last few dozen keys catches them at a
+/// fixed ~380 bytes. Anything beyond it is a *stale* record rather than a
+/// duplicate, and stale records are bucketed by their own (old) timestamp,
+/// where the heatmap's epoch tags roll them off.
+pub const REPLAY_MEMO: usize = 32;
+
+/// Seconds between two [`Flags::BOOT`] baseline records.
+///
+/// STATS.md's rate limit: OTA development reboots the device dozens of times a
+/// day, and a full baseline record is the most expensive thing this design
+/// writes. The limit holds *across* reboots because the newest BOOT record seen
+/// during replay is what it is measured from.
+pub const BOOT_RECORD_INTERVAL_SECS: i64 = 3600;
+
+/// How far back one counter reading is taken to vouch for.
+///
+/// The background refresh cadence is 300 s, so three missed refreshes is the
+/// point at which an interval stops being "the normal sampling jitter" and
+/// starts being an outage: the delta is still credited (the counters are
+/// absolute, so it cannot be wrong), but every cell it spans is marked as a gap
+/// so nothing renders it as a precise hour.
+pub const MAX_OBSERVATION_GAP_SECS: i64 = 900;
+
+/// How far before a delta's timestamp its bucket is looked up.
+///
+/// The unit of the whole design is an **interval**, never an instant: a reading
+/// at `T` describes `(previous reading, T]`, and an hourly record stamped at the
+/// tick `T` describes the hour that just ended, `[T − 1 h, T)`. Reading that
+/// interval's end as exclusive is what makes the two agree — see
+/// [`credit_instant`], which is the only place either path is allowed to turn a
+/// timestamp into a bucket.
+///
+/// One second, because record stamps have minute resolution: any positive value
+/// below a minute picks the same bucket.
+pub const CREDIT_EPSILON_SECS: i64 = 1;
+
+/// Which maintenance kinds this build turns into ticker events, in
+/// `jura_protocol::stats::MAINTENANCE_KINDS` order.
+///
+/// A deviation from "every care counter that moves", and a deliberate one. The
+/// two rinses are machine-initiated and move constantly — the EF562M capture
+/// shows 2718 `coffee_rinse`es against 5638 brews — so emitting them would
+/// evict real coffees from an eight-entry "last few coffees" ticker several
+/// times a day. What is left is exactly the maintenance a *person* performs,
+/// which is what STATS.md asks the ticker to be able to show ("descale/clean can
+/// appear in the ticker").
+///
+/// This is an emission policy, not a format decision: all six codes stay
+/// reserved and decodable (see [`crate::record::CARE_CODE_BASE`]), so flipping
+/// an entry here is a one-line change that no stored record has to survive.
+pub const CARE_KIND_IS_EVENT: [bool; CARE_KINDS] = [
+    true,  // cleaning
+    true,  // filter_change
+    true,  // descaling
+    false, // cappuccino_rinse — automatic
+    false, // coffee_rinse — automatic, moves with roughly every other brew
+    true,  // cappuccino_clean
+];
+
+/// The instant that stands for a delta interval **ending** at `stamp`.
+///
+/// The one rule both the live path and replay bucket by, and the reason they
+/// cannot drift apart again: a publish at `s ∈ (T − 1 h, T]` and the hourly
+/// record stamped `T` that carries it both resolve into the hour
+/// `[T − 1 h, T)`, so replaying the very records aggregation emitted rebuilds
+/// the same heatmap (STATS.md: "credited to the bucket containing the later
+/// record's timestamp", with the interval's end read as exclusive).
+///
+/// The exclusivity is only observable when a timestamp lands exactly on a bucket
+/// edge, and there it is the honest answer: a tick at midnight closes the day
+/// that just ended, it does not open the next one with an hour of coffee.
+pub const fn credit_instant(stamp: i64) -> i64 {
+    stamp - CREDIT_EPSILON_SECS
+}
+
+/// Brews above which a single bucket is refused as implausible.
+///
+/// A machine that brews continuously manages roughly one cup a minute, so 120
+/// in one hour is already twice anything real. This is STATS.md's plausibility
+/// ceiling: the guard that catches a machine swapped *back* in, whose returning
+/// lifetime counter would otherwise dump years of coffee into one afternoon.
+pub const MAX_PLAUSIBLE_BUCKET_BREWS: u32 = 120;
+
+// ---------------------------------------------------------------------------
+// Small containers
+// ---------------------------------------------------------------------------
+
+/// A fixed-capacity ring of `T`, oldest entry dropped when it wraps.
+///
+/// Hand-rolled rather than `heapless::Deque` for one reason: [`History::new`]
+/// must be `const`, so that the firmware can put a ~17 KiB aggregate straight
+/// into `.bss` instead of building it on a task's stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Recent<T: Copy, const N: usize> {
+    items: [T; N],
+    len: u8,
+    next: u8,
+}
+
+impl<T: Copy, const N: usize> Recent<T, N> {
+    /// An empty ring. `fill` is never observable; it only initialises the
+    /// backing array.
+    pub const fn new(fill: T) -> Self {
+        Self {
+            items: [fill; N],
+            len: 0,
+            next: 0,
+        }
+    }
+
+    /// Appends, dropping the oldest entry once the ring is full.
+    pub fn push(&mut self, item: T) {
+        self.items[self.next as usize] = item;
+        self.next = (self.next + 1) % N as u8;
+        if (self.len as usize) < N {
+            self.len += 1;
+        }
+    }
+
+    /// Entries held.
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Whether nothing has been pushed yet.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Oldest first.
+    pub fn iter(&self) -> impl Iterator<Item = &T> + '_ {
+        let start = (self.next as usize + N - self.len as usize) % N;
+        (0..self.len as usize).map(move |i| &self.items[(start + i) % N])
+    }
+
+    /// The most recently pushed entry.
+    pub fn newest(&self) -> Option<&T> {
+        if self.len == 0 {
+            return None;
+        }
+        Some(&self.items[(self.next as usize + N - 1) % N])
+    }
+}
+
+/// Absolute per-product counters, packed into parallel arrays.
+///
+/// `[(u8, u32); N]` would cost 8 bytes an entry to alignment; this costs 5.
+/// At 34 stored windows that is the difference between fitting the aggregate
+/// budget and not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CounterSet<const N: usize> {
+    counts: [u32; N],
+    codes: [u8; N],
+    len: u8,
+    dropped: u8,
+}
+
+impl<const N: usize> CounterSet<N> {
+    /// An empty set.
+    pub const fn new() -> Self {
+        Self {
+            counts: [0; N],
+            codes: [0; N],
+            len: 0,
+            dropped: 0,
+        }
+    }
+
+    /// Entries held.
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Whether nothing is stored.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Entries that did not fit in `N` slots. Never silent: a display that
+    /// cares can say so.
+    pub fn dropped(&self) -> u8 {
+        self.dropped
+    }
+
+    /// The stored count for `code`, or `None` if this set has never seen it.
+    ///
+    /// `None` is load-bearing: a product with no baseline yet must not be
+    /// differenced against zero.
+    pub fn get(&self, code: u8) -> Option<u32> {
+        self.iter().find(|&(c, _)| c == code).map(|(_, v)| v)
+    }
+
+    /// Inserts or replaces `code`'s count.
+    pub fn set(&mut self, code: u8, count: u32) {
+        for i in 0..self.len as usize {
+            if self.codes[i] == code {
+                self.counts[i] = count;
+                return;
+            }
+        }
+        if (self.len as usize) < N {
+            self.codes[self.len as usize] = code;
+            self.counts[self.len as usize] = count;
+            self.len += 1;
+        } else {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+    }
+
+    /// Every `(code, count)`, in insertion order.
+    pub fn iter(&self) -> impl Iterator<Item = (u8, u32)> + '_ {
+        (0..self.len as usize).map(move |i| (self.codes[i], self.counts[i]))
+    }
+
+    /// Forgets everything, including the drop count.
+    pub fn clear(&mut self) {
+        self.len = 0;
+        self.dropped = 0;
+    }
+
+    /// Replaces the contents with a snapshot's per-product counters.
+    pub fn replace_from(&mut self, counters: &[(u8, u32)]) {
+        self.clear();
+        for &(code, count) in counters {
+            self.set(code, count);
+        }
+    }
+}
+
+impl<const N: usize> Default for CounterSet<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Per-product movement over an interval, packed like [`CounterSet`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeltaSet<const N: usize> {
+    codes: [u8; N],
+    deltas: [u8; N],
+    len: u8,
+    dropped: u8,
+}
+
+impl<const N: usize> DeltaSet<N> {
+    /// An empty set.
+    pub const fn new() -> Self {
+        Self {
+            codes: [0; N],
+            deltas: [0; N],
+            len: 0,
+            dropped: 0,
+        }
+    }
+
+    /// Entries held.
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Whether nothing moved.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Entries that did not fit in `N` slots.
+    pub fn dropped(&self) -> u8 {
+        self.dropped
+    }
+
+    /// Adds `delta` to `code`, saturating at 255 (the record format's width).
+    pub fn add(&mut self, code: u8, delta: u32) {
+        let delta = u8::try_from(delta).unwrap_or(u8::MAX);
+        for i in 0..self.len as usize {
+            if self.codes[i] == code {
+                self.deltas[i] = self.deltas[i].saturating_add(delta);
+                return;
+            }
+        }
+        if (self.len as usize) < N {
+            self.codes[self.len as usize] = code;
+            self.deltas[self.len as usize] = delta;
+            self.len += 1;
+        } else {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+    }
+
+    /// Every `(code, delta)`, in first-seen order.
+    pub fn iter(&self) -> impl Iterator<Item = (u8, u8)> + '_ {
+        (0..self.len as usize).map(move |i| (self.codes[i], self.deltas[i]))
+    }
+
+    /// Forgets everything.
+    pub fn clear(&mut self) {
+        self.len = 0;
+        self.dropped = 0;
+    }
+}
+
+impl<const N: usize> Default for DeltaSet<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Time context
+// ---------------------------------------------------------------------------
+
+/// What the device believes about "now" when it calls into [`History`].
+///
+/// Uptime is always available; unix time only once SNTP (or a restored RTC
+/// anchor) has landed. Carrying both rather than one is what lets the same code
+/// path serve the pre-sync case — see STATS.md, "Records before first sync are
+/// kept, not dropped".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Now {
+    /// Monotonic uptime, always known.
+    pub uptime: Uptime,
+    /// Wall-clock seconds, or `None` before the clock has ever been set.
+    pub unix: Option<i64>,
+}
+
+impl Now {
+    /// A moment with a wall clock behind it.
+    pub const fn synced(unix: i64, uptime: Uptime) -> Self {
+        Self {
+            uptime,
+            unix: Some(unix),
+        }
+    }
+
+    /// A moment before the first sync.
+    pub const fn unsynced(uptime: Uptime) -> Self {
+        Self {
+            uptime,
+            unix: None,
+        }
+    }
+
+    /// The record stamp for this moment: unix minutes when the clock is set,
+    /// uptime minutes (`TIME_VALID` clear) when it is not.
+    pub const fn stamp(self) -> Stamp {
+        match self.unix {
+            Some(unix) if unix >= 0 => Stamp::Unix((unix / 60) as u32),
+            _ => Stamp::from_uptime(self.uptime),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Aggregate pieces
+// ---------------------------------------------------------------------------
+
+/// One entry of the "last few coffees" ticker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct TickerEntry {
+    /// When it was seen. `None` means the clock was not set yet, so the entry
+    /// is real but undatable — renderers show it as "recent", not as a time.
+    pub at_unix: Option<i64>,
+    /// Uptime at which it was seen, always known.
+    pub uptime: Uptime,
+    /// Product code (or, later, a care code — see
+    /// [`crate::record::CARE_CODE_BASE`]).
+    pub code: u8,
+    /// Cups. Above 1 the entry is a catch-up, not a single brew.
+    pub delta: u8,
+    /// Whether the timestamp is fuzzy: a catch-up entry, covering a wider
+    /// interval than one refresh. Renderers show "~14:32", not "14:32".
+    pub approx: bool,
+}
+
+impl TickerEntry {
+    /// The zero value the ticker ring is initialised with.
+    const EMPTY: Self = Self {
+        at_unix: None,
+        uptime: Uptime::ZERO,
+        code: 0,
+        delta: 0,
+        approx: false,
+    };
+}
+
+/// One hour of live per-product detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HourWindow {
+    /// Start of the interval this window covers, or `None` if it was collected
+    /// before the clock was set.
+    pub start_unix: Option<i64>,
+    /// The machine's total counter at the end of the interval.
+    pub total: u32,
+    /// Brews in the interval.
+    pub brews: u16,
+    /// Whether the interval was wider than one hour, or contained an outage.
+    pub approx: bool,
+    /// Which products moved.
+    pub deltas: DeltaSet<WINDOW_PRODUCTS>,
+}
+
+impl HourWindow {
+    const EMPTY: Self = Self {
+        start_unix: None,
+        total: 0,
+        brews: 0,
+        approx: false,
+        deltas: DeltaSet::new(),
+    };
+}
+
+/// One local day's absolute baseline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DayWindow {
+    /// The local day this baseline was taken at the start of, as a day count
+    /// since 1970-01-01 (see [`crate::time::local_day_number`]).
+    ///
+    /// Deliberately **not** [`credit_instant`]-shifted, and the difference is
+    /// not an oversight: a baseline is an *anchor*, an absolute reading at one
+    /// instant, where a delta is an interval. A window of days is a difference
+    /// of two of these, so tagging each with the day it opens is what makes
+    /// `day(d+1).total − day(d).total` read as "day `d`". Both the live path
+    /// and replay tag it from the record's own stamp, so the two cannot drift.
+    pub local_day: i64,
+    /// The machine's total counter at that instant.
+    pub total: u32,
+    /// Absolute per-product counters at that instant.
+    pub counters: CounterSet<WINDOW_PRODUCTS>,
+}
+
+impl DayWindow {
+    const EMPTY: Self = Self {
+        local_day: 0,
+        total: 0,
+        counters: CounterSet::new(),
+    };
+}
+
+/// What is known about one maintenance kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct CareState {
+    /// The machine's counter for this kind, as last read.
+    pub count: u16,
+    /// Whether the counter has been seen to *move* since boot; the fields below
+    /// mean nothing until it has.
+    pub moved: bool,
+    /// The machine's total counter when this kind last moved — the number
+    /// "cups since the last descale" is measured from.
+    pub total_then: u32,
+    /// When it last moved, or `None` if the clock was not set then.
+    pub at_unix: Option<i64>,
+}
+
+impl CareState {
+    const EMPTY: Self = Self {
+        count: 0,
+        moved: false,
+        total_then: 0,
+        at_unix: None,
+    };
+}
+
+/// Personality-per-byte: the scalars a display puts in one line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Records {
+    /// Brews on the busiest local day seen, and which day that was (a day count
+    /// since 1970-01-01). `None` until a day has had a brew.
+    pub busiest_day: Option<(i64, u16)>,
+    /// The most recent local day with at least one brew.
+    pub last_active_day: Option<i64>,
+    /// Consecutive local days ending at [`Records::last_active_day`]. Read
+    /// through [`Summary::current_streak`], which knows what day it is and can
+    /// therefore tell a live streak from a broken one.
+    pub streak: u16,
+    /// The longest run ever seen.
+    pub longest_streak: u16,
+}
+
+// ---------------------------------------------------------------------------
+// Detail: the ~17 KiB aggregate
+// ---------------------------------------------------------------------------
+
+/// Everything a display or dashboard can ask about, built incrementally.
+///
+/// Lives behind an async mutex in the firmware (STATS.md's ownership table):
+/// far too big to clone out of a critical section, so `render` gets the small
+/// [`Summary`] instead and only the display task ever looks in here.
+///
+/// Deliberately not `Copy`: at ~16 KiB an implicit copy is a stack overflow,
+/// and there is exactly one of these on the device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detail {
+    /// Brews per **UTC** hour, saturating at 255, keyed by day-of-year.
+    heatmap: [[u8; HOURS_PER_DAY]; HEATMAP_DAYS],
+    /// One bit per heatmap cell; set = the interval behind the cell **was**
+    /// fully observed, so its count is a measurement rather than a lower bound.
+    ///
+    /// Stored the positive way round on purpose, even though every reader wants
+    /// the negation ([`Detail::is_gap`]): it makes the zero value of the whole
+    /// aggregate mean "nothing is known", which is both the honest default and
+    /// what puts these ~17 KiB in `.bss` rather than `.data` — no flash image,
+    /// no boot-time memcpy.
+    observed: [u8; GAP_BITMAP_BYTES],
+    /// UTC year each heatmap row was last written for, so January does not
+    /// render last year's December as live data.
+    heat_epoch: [u16; HEATMAP_DAYS],
+    /// Brews per **local** day, keyed by local day-of-year.
+    daily: [u16; HEATMAP_DAYS],
+    /// Local year each [`Detail::daily`] slot was last written for.
+    daily_epoch: [u16; HEATMAP_DAYS],
+    /// Local weekday (0 = Monday) × local hour, summed over every week seen.
+    typical: [[u16; HOURS_PER_DAY]; DAYS_PER_WEEK],
+    /// Distinct ISO weeks contributing to [`Detail::typical`].
+    weeks_seen: u16,
+    /// The last [`RECENT_HOURS`] hourly windows.
+    recent_hours: Recent<HourWindow, RECENT_HOURS>,
+    /// The last [`RECENT_DAYS`] daily baselines.
+    recent_days: Recent<DayWindow, RECENT_DAYS>,
+    /// The last [`TICKER_LEN`] brews.
+    ticker: Recent<TickerEntry, TICKER_LEN>,
+    /// Maintenance state, in [`jura_protocol::stats::MAINTENANCE_KINDS`] order.
+    care: [CareState; CARE_KINDS],
+    /// Streaks and records.
+    records: Records,
+    /// Brews counted before the clock was ever set: real, but not datable, so
+    /// they are in no bucket. Rendered as "unclocked recent data".
+    unclocked_brews: u32,
+    /// Buckets refused for exceeding [`MAX_PLAUSIBLE_BUCKET_BREWS`].
+    implausible_buckets: u32,
+    /// Counter discontinuities seen (machine swapped or reset).
+    epoch_breaks: u32,
+}
+
+impl Detail {
+    /// An aggregate that knows nothing. `const` so the firmware can put it in
+    /// `.bss` rather than build 17 KiB on a stack.
+    pub const fn new() -> Self {
+        Self {
+            heatmap: [[0; HOURS_PER_DAY]; HEATMAP_DAYS],
+            // Every cell starts unknown: nothing has been observed, and the
+            // opposite default would claim a year of measured zeroes.
+            observed: [0; GAP_BITMAP_BYTES],
+            heat_epoch: [0; HEATMAP_DAYS],
+            daily: [0; HEATMAP_DAYS],
+            daily_epoch: [0; HEATMAP_DAYS],
+            typical: [[0; HOURS_PER_DAY]; DAYS_PER_WEEK],
+            weeks_seen: 0,
+            recent_hours: Recent::new(HourWindow::EMPTY),
+            recent_days: Recent::new(DayWindow::EMPTY),
+            ticker: Recent::new(TickerEntry::EMPTY),
+            care: [CareState::EMPTY; CARE_KINDS],
+            records: Records {
+                busiest_day: None,
+                last_active_day: None,
+                streak: 0,
+                longest_streak: 0,
+            },
+            unclocked_brews: 0,
+            implausible_buckets: 0,
+            epoch_breaks: 0,
+        }
+    }
+
+    // -- heatmap ------------------------------------------------------------
+
+    /// Brews in a UTC heatmap cell, or `None` if the row belongs to an epoch
+    /// the rolling year has already passed (absent, not zero).
+    pub fn heatmap_cell(&self, day_index: usize, hour: usize, now_unix: i64) -> Option<u8> {
+        if day_index >= HEATMAP_DAYS || hour >= HOURS_PER_DAY {
+            return None;
+        }
+        let slot = time::DaySlot {
+            index: day_index as u16,
+            epoch: self.heat_epoch[day_index],
+        };
+        if !time::slot_is_live(slot, time::heatmap_slot(now_unix)) {
+            return None;
+        }
+        Some(self.heatmap[day_index][hour])
+    }
+
+    /// Whether a heatmap cell's interval contains unobserved time.
+    ///
+    /// A `true` here is what a renderer must hatch rather than draw: a gap is
+    /// not a quiet hour.
+    pub fn is_gap(&self, day_index: usize, hour: usize) -> bool {
+        if day_index >= HEATMAP_DAYS || hour >= HOURS_PER_DAY {
+            return true;
+        }
+        let bit = day_index * HOURS_PER_DAY + hour;
+        self.observed[bit / 8] & (1 << (bit % 8)) == 0
+    }
+
+    /// Brews on a local day, or `None` if that day is outside the rolling year
+    /// (absent, not zero).
+    pub fn daily(&self, local_day: i64) -> Option<u16> {
+        let (index, epoch) = daily_slot(local_day);
+        (self.daily_epoch[index] == epoch).then(|| self.daily[index])
+    }
+
+    /// The typical-week aggregate: brews summed over every week seen, by local
+    /// weekday (0 = Monday) and local hour.
+    pub fn typical(&self, weekday: usize, hour: usize) -> u16 {
+        if weekday >= DAYS_PER_WEEK || hour >= HOURS_PER_DAY {
+            return 0;
+        }
+        self.typical[weekday][hour]
+    }
+
+    /// Distinct ISO weeks behind [`Detail::typical`].
+    pub fn weeks_seen(&self) -> u16 {
+        self.weeks_seen
+    }
+
+    /// The local hour with the most brews across the typical week, and how
+    /// many. `None` while nothing has been recorded.
+    pub fn peak_hour(&self) -> Option<(u8, u16)> {
+        let mut best: Option<(u8, u16)> = None;
+        for hour in 0..HOURS_PER_DAY {
+            let sum: u16 = (0..DAYS_PER_WEEK)
+                .map(|d| self.typical[d][hour])
+                .fold(0u16, |a, b| a.saturating_add(b));
+            if sum > 0 && best.is_none_or(|(_, b)| sum > b) {
+                best = Some((hour as u8, sum));
+            }
+        }
+        best
+    }
+
+    /// The last few brews, oldest first.
+    pub fn ticker(&self) -> impl Iterator<Item = &TickerEntry> + '_ {
+        self.ticker.iter()
+    }
+
+    /// The recent hourly windows, oldest first.
+    pub fn recent_hours(&self) -> impl Iterator<Item = &HourWindow> + '_ {
+        self.recent_hours.iter()
+    }
+
+    /// The recent daily baselines, oldest first.
+    pub fn recent_days(&self) -> impl Iterator<Item = &DayWindow> + '_ {
+        self.recent_days.iter()
+    }
+
+    /// Maintenance state, in wire order.
+    pub fn care(&self) -> &[CareState; CARE_KINDS] {
+        &self.care
+    }
+
+    /// Streaks and records.
+    pub fn records(&self) -> Records {
+        self.records
+    }
+
+    /// Brews counted while the clock was unset, and therefore in no bucket.
+    pub fn unclocked_brews(&self) -> u32 {
+        self.unclocked_brews
+    }
+
+    /// Buckets refused as implausible (see [`MAX_PLAUSIBLE_BUCKET_BREWS`]).
+    pub fn implausible_buckets(&self) -> u32 {
+        self.implausible_buckets
+    }
+
+    /// Counter discontinuities seen.
+    pub fn epoch_breaks(&self) -> u32 {
+        self.epoch_breaks
+    }
+
+    // -- mutation -----------------------------------------------------------
+
+    /// Rolls a heatmap row over to a new epoch: the year has come round, so the
+    /// old day's counts are gone and its hours are unknown again.
+    ///
+    /// Returns whether the row now belongs to `slot`'s epoch, i.e. whether the
+    /// caller may write to it. Rows only ever roll **forward**: a row already
+    /// written for a later year is left alone, so a stale record — a CRC-valid
+    /// item a half-erased page kept from the ring's previous cycle, or a clock
+    /// that stepped backwards — cannot wipe a live day and put year-old counts
+    /// in its place (STATS.md, "Failure model").
+    fn touch_heat_row(&mut self, slot: time::DaySlot) -> bool {
+        let index = slot.index as usize;
+        if self.heat_epoch[index] == slot.epoch {
+            return true;
+        }
+        if self.heat_epoch[index] > slot.epoch {
+            return false;
+        }
+        self.heat_epoch[index] = slot.epoch;
+        self.heatmap[index] = [0; HOURS_PER_DAY];
+        for hour in 0..HOURS_PER_DAY {
+            self.set_gap(index, hour, true);
+        }
+        true
+    }
+
+    /// The daily-totals slot for a local day, rolled over if the year has come
+    /// round — or `None` if the slot already holds a later year's total (see
+    /// [`Detail::touch_heat_row`] for why that is refused rather than
+    /// overwritten).
+    fn touch_daily_slot(&mut self, local_day: i64) -> Option<usize> {
+        let (index, epoch) = daily_slot(local_day);
+        if self.daily_epoch[index] > epoch {
+            return None;
+        }
+        if self.daily_epoch[index] != epoch {
+            self.daily_epoch[index] = epoch;
+            self.daily[index] = 0;
+        }
+        Some(index)
+    }
+
+    fn set_gap(&mut self, day_index: usize, hour: usize, gap: bool) {
+        let bit = day_index * HOURS_PER_DAY + hour;
+        let (byte, mask) = (bit / 8, 1u8 << (bit % 8));
+        if gap {
+            self.observed[byte] &= !mask;
+        } else {
+            self.observed[byte] |= mask;
+        }
+    }
+
+    /// Marks the cell containing `unix` as unobserved.
+    fn mark_gap_at(&mut self, unix: i64) {
+        let slot = time::heatmap_slot(unix);
+        if !self.touch_heat_row(slot) {
+            return;
+        }
+        let hour = time::utc(unix).hour as usize;
+        self.set_gap(slot.index as usize, hour, true);
+    }
+
+    /// Marks every UTC hour cell from `from` to `to` inclusive as unobserved.
+    fn mark_gap_range(&mut self, from: i64, to: i64) {
+        let mut hour = from - time::mod_floor(from, SECS_PER_HOUR);
+        let last = to - time::mod_floor(to, SECS_PER_HOUR);
+        // A gap longer than the whole ring erases the ring, no more.
+        let mut budget = HEATMAP_CELLS;
+        while hour <= last && budget > 0 {
+            self.mark_gap_at(hour);
+            hour += SECS_PER_HOUR;
+            budget -= 1;
+        }
+    }
+}
+
+impl Default for Detail {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `(index, epoch)` of a local day in the rolling-year daily totals.
+fn daily_slot(local_day: i64) -> (usize, u16) {
+    let (year, month, day) = civil_from_days(local_day);
+    ((day_of_year(year, month, day) - 1) as usize, year as u16)
+}
+
+// ---------------------------------------------------------------------------
+// Summary: the ~200-byte cross-critical-section product
+// ---------------------------------------------------------------------------
+
+/// The small, `Copy` view of the history, sized to be cloned out of a critical
+/// section.
+///
+/// `metrics::render` is a plain `fn` called from the HTTP handler, so whatever
+/// it reads has to come out from behind a `critical_section::Mutex` — which
+/// rules out the 17 KiB [`Detail`] and is the entire reason this type exists
+/// (STATS.md, "Ownership / communication topology").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Summary {
+    /// Brews so far in the current local day, or `None` when the clock is not
+    /// set (there is no "today" without one).
+    pub today: Option<u16>,
+    /// Brews in the previous local day, `None` if that day is not in the ring.
+    pub yesterday: Option<u16>,
+    /// Brews so far in the current ISO week (Monday-based, local).
+    pub this_week: Option<u16>,
+    /// The machine's lifetime total, as last read.
+    pub machine_total: Option<u32>,
+    /// Whether the BLE session to the dongle is up. Straight from the snapshot:
+    /// "no machine in range" is a normal screen, not an error one.
+    pub connected: bool,
+    /// When the counters were last refreshed. The renderer turns this into an
+    /// age against its own `now`, so the value does not go stale in here.
+    pub last_success: Option<Uptime>,
+    /// Whether the device knows what time it is.
+    pub time_synced: bool,
+    /// Wall-clock seconds this summary was built at.
+    pub now_unix: Option<i64>,
+    /// Consecutive local days with at least one brew, ending today or
+    /// yesterday. Zero once the run is broken.
+    pub current_streak: u16,
+    /// The longest run ever seen.
+    pub longest_streak: u16,
+    /// Brews on the busiest local day, with the day (a day count since
+    /// 1970-01-01).
+    pub busiest_day: Option<(i64, u16)>,
+    /// The local hour of the typical week's peak, and its total.
+    pub peak_hour: Option<(u8, u16)>,
+    /// Hours of the current local day whose interval was fully observed.
+    pub observed_hours_today: u8,
+    /// Hours of the current local day that overlap an outage. A display must
+    /// not present [`Summary::today`] as exact while this is non-zero.
+    pub gap_hours_today: u8,
+    /// Whether something happened that makes the recent counts unreliable — a
+    /// counter discontinuity, or a bucket refused as implausible. Cleared at
+    /// the next local midnight.
+    pub epoch_uncertain: bool,
+    /// Brews counted before the clock was ever set, and therefore in no bucket.
+    pub unclocked_brews: u32,
+    /// Cups brewed since each maintenance kind last moved, or `None` where it
+    /// has not been seen to move.
+    pub cups_since_care: [Option<u32>; CARE_KINDS],
+    /// The machine's maintenance counters, as last read.
+    pub care_counts: [u16; CARE_KINDS],
+    /// Publishes folded in since boot. Lets a consumer tell "the publish I was
+    /// told about" from "three newer ones landed".
+    pub generation: u32,
+}
+
+impl Summary {
+    /// The summary of a history that has seen nothing.
+    pub const fn new() -> Self {
+        Self {
+            today: None,
+            yesterday: None,
+            this_week: None,
+            machine_total: None,
+            connected: false,
+            last_success: None,
+            time_synced: false,
+            now_unix: None,
+            current_streak: 0,
+            longest_streak: 0,
+            busiest_day: None,
+            peak_hour: None,
+            observed_hours_today: 0,
+            gap_hours_today: 0,
+            epoch_uncertain: false,
+            unclocked_brews: 0,
+            cups_since_care: [None; CARE_KINDS],
+            care_counts: [0; CARE_KINDS],
+            generation: 0,
+        }
+    }
+}
+
+impl Default for Summary {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Batch: records to write
+// ---------------------------------------------------------------------------
+
+/// An hourly record waiting to be encoded, owning its delta list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingHourly {
+    prefix: Prefix,
+    deltas: Vec<ProductDelta, MAX_PRODUCTS>,
+}
+
+/// A baseline record waiting to be encoded, owning its counter list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingBaseline {
+    prefix: Prefix,
+    counters: Vec<ProductCount, MAX_PRODUCTS>,
+    care: Option<[u16; CARE_KINDS]>,
+    machine_serial: Option<u16>,
+    /// Why the chip restarted, on [`Flags::BOOT`] records.
+    reset_reason: Option<u8>,
+}
+
+/// The anchor record waiting to be encoded.
+///
+/// Its own shape rather than a second [`PendingBaseline`] because it carries no
+/// counters at all — sixteen bytes against half a kilobyte, and a [`Batch`] is
+/// returned by value onto the history task's stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingAnchor {
+    prefix: Prefix,
+    /// The unix minute the prefix's uptime stamp maps to.
+    unix_minute: u32,
+}
+
+/// The records one [`History`] step wants written.
+///
+/// Owned, because a state machine cannot hand back references into itself. The
+/// borrowed [`Record`] values the firmware encodes are produced on demand by
+/// [`Batch::records`].
+///
+/// STATS.md's step 4 builds these and throws them away — that is the point: the
+/// shape is settled before any flash is touched, so step 5 is pure wiring.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Batch {
+    hourly: Option<PendingHourly>,
+    anchor: Option<PendingAnchor>,
+    baseline: Option<PendingBaseline>,
+    events: Vec<Event, MAX_EVENTS_PER_PUBLISH>,
+}
+
+impl Batch {
+    /// An empty batch.
+    pub const fn new() -> Self {
+        Self {
+            hourly: None,
+            anchor: None,
+            baseline: None,
+            events: Vec::new(),
+        }
+    }
+
+    /// Records in the batch.
+    pub fn len(&self) -> usize {
+        usize::from(self.hourly.is_some())
+            + usize::from(self.anchor.is_some())
+            + usize::from(self.baseline.is_some())
+            + self.events.len()
+    }
+
+    /// Whether nothing needs writing.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Every record, paired with the ring it belongs in.
+    ///
+    /// Order is hourly, then the baseline ring's records (the anchor first, so
+    /// that a ring which loses its tail keeps the record that dates the rest),
+    /// then events — the order a replay would rather see them in, though nothing
+    /// depends on it: every record carries its own absolute total, so no reader
+    /// trusts a sequence.
+    pub fn records(&self) -> impl Iterator<Item = (Ring, Record<'_>)> + '_ {
+        self.hourly
+            .iter()
+            .map(|h| {
+                (
+                    Ring::Hourly,
+                    Record::Hourly(HourlyDelta {
+                        prefix: h.prefix,
+                        deltas: &h.deltas,
+                    }),
+                )
+            })
+            .chain(self.anchor.iter().map(|a| {
+                (
+                    Ring::Baseline,
+                    Record::Baseline(Baseline {
+                        prefix: a.prefix,
+                        counters: &[],
+                        care: None,
+                        machine_serial: None,
+                        reset_reason: None,
+                        anchor_unix_minute: Some(a.unix_minute),
+                    }),
+                )
+            }))
+            .chain(self.baseline.iter().map(|b| {
+                (
+                    Ring::Baseline,
+                    Record::Baseline(Baseline {
+                        prefix: b.prefix,
+                        counters: &b.counters,
+                        care: b.care,
+                        machine_serial: b.machine_serial,
+                        reset_reason: b.reset_reason,
+                        anchor_unix_minute: None,
+                    }),
+                )
+            }))
+            .chain(
+                self.events
+                    .iter()
+                    .map(|e| (Ring::Events, Record::Event(*e))),
+            )
+    }
+
+    /// The event records only — the ticker's half of the batch.
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The state machine
+// ---------------------------------------------------------------------------
+
+/// What the hour bucket has accumulated since the last hourly record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Bucket {
+    /// Whether anything was published into it. STATS.md's invariant: an hourly
+    /// record is written only when there is genuinely fresh data, so a
+    /// quiet-but-connected hour writes a real zero-delta record and an hour
+    /// with the bridge down writes nothing at all.
+    fresh: bool,
+    /// Whether the interval it covers is wider than one hour or contains a gap.
+    approx: bool,
+    /// Start of the interval, when the clock was set.
+    start_unix: Option<i64>,
+    /// Brews in the interval.
+    brews: u32,
+    /// Which products moved.
+    deltas: DeltaSet<WINDOW_PRODUCTS>,
+}
+
+impl Bucket {
+    const EMPTY: Self = Self {
+        fresh: false,
+        approx: false,
+        start_unix: None,
+        brews: 0,
+        deltas: DeltaSet::new(),
+    };
+
+    fn reset(&mut self, start_unix: Option<i64>) {
+        *self = Self {
+            start_unix,
+            ..Self::EMPTY
+        };
+    }
+}
+
+/// The brew-history state machine.
+///
+/// One instance per device. The firmware's `history` task owns it behind an
+/// async mutex and calls three methods: [`History::on_publish`] when the BLE
+/// loop published counters, [`History::on_boundary`] on every UTC hour tick,
+/// and [`History::summary`] to republish the small view.
+///
+/// Not `Copy`, for [`Detail`]'s reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct History {
+    /// Truncated persistent boot counter, stamped into every record.
+    boot_id: u16,
+    /// The aggregate.
+    detail: Detail,
+    /// The machine's total counter at the last folded-in publish; `None` until
+    /// the baseline has been seeded.
+    live_total: Option<u32>,
+    /// Per-product counters at the last folded-in publish — the event-diff
+    /// baseline, seeded from the snapshot and *never* from zero.
+    live_counters: CounterSet<MAX_PRODUCTS>,
+    /// Whether [`History::live_counters`] holds a real reading.
+    seeded: bool,
+    /// Maintenance counters at the last folded-in publish.
+    live_care: Option<[u16; CARE_KINDS]>,
+    /// The machine's serial, for the records' forensics section.
+    machine_serial: Option<u16>,
+    /// When the last publish landed, in each clock.
+    last_publish_unix: Option<i64>,
+    last_publish_uptime: Option<Uptime>,
+    /// Start of the current run of continuous coverage. A cell is only cleared
+    /// of its gap bit once coverage reaches back to the cell's own start —
+    /// otherwise a session that began at 09:07 would claim to have watched
+    /// 09:00.
+    covered_from: Option<i64>,
+    /// The bucket the next hourly record will describe.
+    bucket: Bucket,
+    /// The ISO week the typical-week aggregate last counted.
+    last_iso_week: Option<(i32, u8)>,
+    /// Set by a discontinuity or an implausible bucket, cleared at local
+    /// midnight; surfaces as [`Summary::epoch_uncertain`].
+    epoch_uncertain: bool,
+    /// Publishes folded in since boot.
+    generation: u32,
+    /// Records replay has already folded in, for duplicate suppression (see
+    /// [`REPLAY_MEMO`]).
+    replayed: Recent<ReplayKey, REPLAY_MEMO>,
+    /// `(boot_id, uptime) -> unix` mappings collected from the anchor records,
+    /// which is what dates the records written before a boot's first sync.
+    anchors: [Option<BootAnchor>; MAX_REPLAY_ANCHORS],
+    /// Round-robin insertion point in [`History::anchors`].
+    next_anchor: u8,
+    /// Undatable records waiting for their boot's anchor to turn up.
+    pending: Vec<Deferred, MAX_PENDING_REPLAY>,
+    /// Newest wall-clock instant any replayed record was stamped with — a hard
+    /// monotonic lower bound on "now", available before the network is.
+    newest_record_unix: Option<i64>,
+    /// When the newest [`Flags::BOOT`] baseline was written, from replay and
+    /// then from this boot's own. What the once-an-hour rate limit is measured
+    /// from, which is why it has to survive the reboot in the ring.
+    last_boot_unix: Option<i64>,
+}
+
+/// One boot's `(uptime, unix)` mapping, as an anchor record carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BootAnchor {
+    /// The boot whose stamps this dates.
+    boot_id: u16,
+    /// The anchor record's own uptime stamp, in minutes.
+    uptime_minutes: u32,
+    /// The unix minute that uptime was.
+    unix_minute: u32,
+}
+
+/// A record replay could not date yet, reduced to what the aggregates need.
+///
+/// Deliberately not the record: a baseline's counter list is up to 63 entries,
+/// and holding [`MAX_PENDING_REPLAY`] of those would cost more RAM than the
+/// whole aggregate. What survives here is what a *dated* record would have
+/// contributed — brews for the buckets, one entry for the ticker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Deferred {
+    /// The boot whose anchor would date it.
+    boot_id: u16,
+    /// The prefix's stamp: minutes of uptime, since `TIME_VALID` was clear.
+    uptime_minutes: u32,
+    /// Which ring it came from. Hourly records carry brews, events carry one
+    /// ticker entry; baselines are never deferred (see [`History::defer`]).
+    ring: Ring,
+    /// Hourly: brews in the record. Events: the entry's delta.
+    count: u16,
+    /// Events: the product code.
+    code: u8,
+    /// Whether the record's interval was fuzzy.
+    approx: bool,
+}
+
+/// What makes a replayed record the same record as another one.
+///
+/// `total` is in the key because it is absolute: two records from the same boot
+/// stamped in the same minute with the same lifetime counter cannot describe
+/// two different things.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReplayKey {
+    /// The prefix's `time` field, whatever it means.
+    time: u32,
+    /// The prefix's absolute total.
+    total: u32,
+    /// The prefix's boot id — what tells two boots' uptime stamps apart.
+    boot_id: u16,
+    /// [`Ring::index`], since hourly and event records are byte-identical.
+    ring: u8,
+}
+
+impl ReplayKey {
+    /// The value the memo ring is initialised with; never matches a real
+    /// record, whose ring index is always below [`Ring::ALL`]'s length.
+    const EMPTY: Self = Self {
+        time: 0,
+        total: 0,
+        boot_id: 0,
+        ring: u8::MAX,
+    };
+}
+
+impl History {
+    /// A history that knows nothing.
+    ///
+    /// `const` on purpose: the firmware const-initialises this into `.bss`
+    /// rather than building ~17 KiB on a task's stack. Set the boot id with
+    /// [`History::set_boot_id`] once it is known.
+    pub const fn new() -> Self {
+        Self {
+            boot_id: 0,
+            detail: Detail::new(),
+            live_total: None,
+            live_counters: CounterSet::new(),
+            seeded: false,
+            live_care: None,
+            machine_serial: None,
+            last_publish_unix: None,
+            last_publish_uptime: None,
+            covered_from: None,
+            bucket: Bucket::EMPTY,
+            last_iso_week: None,
+            epoch_uncertain: false,
+            generation: 0,
+            replayed: Recent::new(ReplayKey::EMPTY),
+            anchors: [None; MAX_REPLAY_ANCHORS],
+            next_anchor: 0,
+            pending: Vec::new(),
+            newest_record_unix: None,
+            last_boot_unix: None,
+        }
+    }
+
+    /// Stamps every record this history produces with the persistent boot
+    /// counter, so unsynced records can be tied to their anchor later.
+    pub fn set_boot_id(&mut self, boot_id: u16) {
+        self.boot_id = boot_id;
+    }
+
+    /// The big aggregate, for the display and the dashboard.
+    pub fn detail(&self) -> &Detail {
+        &self.detail
+    }
+
+    /// Publishes folded in since boot.
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    // -- publish ------------------------------------------------------------
+
+    /// Folds a published snapshot into the aggregates.
+    ///
+    /// `outcome` comes from `Snapshot::publish`'s verdict (see
+    /// [`crate::snapshot::Verdict::outcome`]): [`Accepted::Normal`] means the
+    /// counters are comparable with the previous ones,
+    /// [`Accepted::Discontinuity`] means the machine was swapped or reset and
+    /// nothing may be differenced across the break.
+    ///
+    /// Returns the records that should be written. Nothing here writes them.
+    pub fn on_publish(&mut self, now: Now, snapshot: &Snapshot, outcome: Accepted) -> Batch {
+        let mut batch = Batch::new();
+        self.generation = self.generation.saturating_add(1);
+        // Computed before anything is folded in, because it reads the *previous*
+        // reading's timestamps — and needed by both halves of the diff, the care
+        // counters included.
+        let widened = self.observation_gap(now);
+        // Care movements follow the same rules the product ones do — nothing
+        // differenced across a discontinuity, no events from the first publish
+        // of a session — so `outcome` goes in and [`History::fold_care`] draws
+        // both lines in one place.
+        self.fold_care(now, snapshot, widened, outcome, &mut batch);
+
+        if outcome == Accepted::Discontinuity {
+            // Re-baseline silently. No events: differencing across the break
+            // would produce ~20 ticker entries with underflowed deltas.
+            self.detail.epoch_breaks = self.detail.epoch_breaks.saturating_add(1);
+            self.epoch_uncertain = true;
+            if let Some(unix) = now.unix {
+                self.detail.mark_gap_at(unix);
+                self.covered_from = Some(unix);
+            }
+            batch.baseline = Some(self.baseline_record(now, snapshot, Flags::EPOCH_BREAK));
+            // Whatever the open bucket holds was measured on the machine that
+            // just went away, and its record will carry the new machine's
+            // total: real data, but not something to present precisely. There
+            // *was* fresh data, though, so the hour still gets its record.
+            self.bucket.fresh = true;
+            self.bucket.approx = true;
+            self.rebaseline(now, snapshot);
+            return batch;
+        }
+
+        if !self.seeded {
+            // The first reading of a session establishes where the counters
+            // are. It credits nothing (there is nothing to difference against)
+            // and its hour is only partly observed, so it is a gap.
+            if let Some(unix) = now.unix {
+                self.detail.mark_gap_at(unix);
+                self.covered_from = Some(unix);
+            }
+            self.rebaseline(now, snapshot);
+            self.bucket.reset(now.unix);
+            self.bucket.fresh = true;
+            return batch;
+        }
+
+        let brews = self.brews_since_baseline(snapshot);
+
+        if brews > MAX_PLAUSIBLE_BUCKET_BREWS {
+            // "Epoch reset, no reliable count" — honesty over fabrication.
+            self.detail.implausible_buckets = self.detail.implausible_buckets.saturating_add(1);
+            self.epoch_uncertain = true;
+            if let Some(unix) = now.unix {
+                // The refused *interval* is what is unknown, so it is hatched
+                // where its delta would have been credited.
+                self.detail.mark_gap_at(self.bucket_instant(unix));
+                self.covered_from = Some(unix);
+            }
+            self.rebaseline(now, snapshot);
+            self.bucket.fresh = true;
+            self.bucket.approx = true;
+            return batch;
+        }
+
+        // Coverage first, while `last_publish_unix` still points at the
+        // previous reading.
+        self.cover(now, widened);
+
+        // The per-product half. Products with no baseline yet are seeded, not
+        // differenced.
+        for &(code, count) in snapshot.counters.iter() {
+            // A machine that reports a counter in the reserved range is
+            // reporting garbage, and it must not reach the ticker: an entry with
+            // a care code there would read as a descale that never happened.
+            // The bucket drops it too — no record could carry it (the codec
+            // refuses reserved codes outside the event ring).
+            if code == TOTAL_CODE || is_care_code(code) {
+                continue;
+            }
+            let Some(previous) = self.live_counters.get(code) else {
+                continue;
+            };
+            let delta = count.saturating_sub(previous);
+            if delta == 0 {
+                continue;
+            }
+            self.bucket.deltas.add(code, delta);
+            self.push_event(now, snapshot, &mut batch, code, delta, widened);
+        }
+
+        if brews > 0 {
+            match now.unix {
+                Some(unix) => self.credit(self.bucket_instant(unix), brews),
+                // Real, but undatable: counted where it cannot lie about when.
+                None => {
+                    self.detail.unclocked_brews =
+                        self.detail.unclocked_brews.saturating_add(brews);
+                }
+            }
+        }
+
+        self.bucket.brews = self.bucket.brews.saturating_add(brews);
+        self.bucket.fresh = true;
+        self.bucket.approx |= widened;
+        if self.bucket.start_unix.is_none() {
+            self.bucket.start_unix = now.unix;
+        }
+
+        self.rebaseline(now, snapshot);
+        batch
+    }
+
+    /// Folds an hour tick in, and the daily boundary when the tick is local
+    /// midnight.
+    ///
+    /// Called on every UTC hour mark once the clock is set, and every 3600 s of
+    /// uptime before that — the same code path, a different stamp.
+    ///
+    /// STATS.md's step-4 shape returns `Option<Record>`; a midnight tick
+    /// genuinely produces two records (the hour's delta and the day's
+    /// baseline), so this returns the same [`Batch`] [`History::on_publish`]
+    /// does rather than forcing the caller to call twice.
+    pub fn on_boundary(&mut self, now: Now, snapshot: &Snapshot) -> Batch {
+        let mut batch = Batch::new();
+
+        // Only genuinely fresh data produces an hourly record. That is what
+        // keeps "nobody brewed for 8 h" (zero-delta records) distinguishable
+        // from "the bridge was down for 8 h" (no records) from the ring alone.
+        if self.bucket.fresh {
+            let mut deltas: Vec<ProductDelta, MAX_PRODUCTS> = Vec::new();
+            for (code, delta) in self.bucket.deltas.iter() {
+                if code == 0 || is_care_code(code) {
+                    continue;
+                }
+                let _ = deltas.push(ProductDelta::new(code, delta));
+            }
+            let mut prefix = Prefix::new(
+                now.stamp(),
+                self.boot_id,
+                snapshot.total.or(self.live_total).unwrap_or(0),
+            );
+            if self.bucket.approx {
+                prefix.flags = prefix.flags.with(Flags::APPROX);
+            }
+            batch.hourly = Some(PendingHourly { prefix, deltas });
+
+            self.detail.recent_hours.push(HourWindow {
+                start_unix: self.bucket.start_unix,
+                total: snapshot.total.or(self.live_total).unwrap_or(0),
+                brews: u16::try_from(self.bucket.brews).unwrap_or(u16::MAX),
+                approx: self.bucket.approx,
+                deltas: self.bucket.deltas,
+            });
+        }
+        self.bucket.reset(now.unix);
+
+        let Some(unix) = now.unix else {
+            return batch;
+        };
+
+        // The daily boundary, classified from a tick that was *scheduled* in
+        // UTC — never the other way round (STATS.md, "Schedule in UTC,
+        // always"). A late tick still counts, which is why the test is
+        // "local hour-of-day is 0" rather than "exactly 00:00:00".
+        if time::is_local_midnight(unix) {
+            batch.baseline = Some(self.baseline_record(now, snapshot, Flags::NONE));
+            let mut counters = CounterSet::<WINDOW_PRODUCTS>::new();
+            for &(code, count) in snapshot.counters.iter() {
+                counters.set(code, count);
+            }
+            self.detail.recent_days.push(DayWindow {
+                local_day: local_day_number(unix),
+                total: snapshot.total.or(self.live_total).unwrap_or(0),
+                counters,
+            });
+            // The day that just started has had no brews *and we watched it
+            // start*, so its slot is a measured zero rather than "no data".
+            let _ = self.detail.touch_daily_slot(local_day_number(unix));
+            // Whatever made the counts unreliable belonged to the day that just
+            // ended; the new one starts clean.
+            self.epoch_uncertain = false;
+
+            let (year, month, day) = civil_from_days(local_day_number(unix));
+            let week = time::iso_week(year, month, day);
+            if self.last_iso_week != Some(week) {
+                self.last_iso_week = Some(week);
+                self.detail.weeks_seen = self.detail.weeks_seen.saturating_add(1);
+            }
+        }
+
+        batch
+    }
+
+    // -- replay -------------------------------------------------------------
+
+    /// Folds a decoded record back into the aggregates.
+    ///
+    /// The ring is a parameter because hourly and event records are
+    /// byte-identical by design: what tells them apart is where they were
+    /// stored, not what they contain.
+    ///
+    /// Replay must tolerate out-of-order, duplicate and stale records: a
+    /// half-erased page can hand back CRC-valid items from a previous ring
+    /// cycle, and a corrupted page-state map can rotate the iteration start. So
+    /// nothing here treats the input as a sequence — every record is bucketed
+    /// strictly by its own timestamp, and a record already folded in is skipped
+    /// (see [`REPLAY_MEMO`]).
+    ///
+    /// # Records written before their boot's first sync
+    ///
+    /// Those carry `(boot_id, uptime_minutes)` instead of wall-clock time
+    /// (`TIME_VALID` clear). They are not dropped: an [`Flags::ANCHOR`] record
+    /// from the same boot maps that pair onto unix time, and a record that
+    /// arrives before its anchor is held ([`MAX_PENDING_REPLAY`]) until one
+    /// does. What is still undated when [`History::finish_replay`] runs is
+    /// counted as [`Detail::unclocked_brews`] — real, but in no bucket.
+    pub fn replay_record(&mut self, ring: Ring, view: RecordView<'_>) {
+        let prefix = *view.prefix();
+
+        // An anchor record is not history, it is the key that dates history:
+        // its prefix stamp is an uptime and its section says what unix minute
+        // that uptime was.
+        if prefix.flags.contains(Flags::ANCHOR)
+            && !prefix.time_valid()
+            && let Some(minute) = view.anchor_unix_minute()
+        {
+            self.register_anchor(prefix.boot_id, prefix.time, minute);
+            return;
+        }
+
+        if self.replay_duplicate(ring, &prefix) {
+            return;
+        }
+
+        let unix = match self.replay_unix(&prefix) {
+            Some(unix) => unix,
+            None => return self.defer(ring, &prefix, view),
+        };
+        self.note_newest(unix);
+        self.apply_replayed(ring, unix, &prefix, view);
+    }
+
+    /// Folds a whole ring's worth of records in.
+    pub fn replay<'a, I>(&mut self, records: I)
+    where
+        I: IntoIterator<Item = (Ring, RecordView<'a>)>,
+    {
+        for (ring, view) in records {
+            self.replay_record(ring, view);
+        }
+    }
+
+    /// Seeds the live baselines from the current snapshot once replay is done.
+    ///
+    /// Also settles the undatable records: whatever is still waiting for an
+    /// anchor belongs to a boot that never got one (power lost before the first
+    /// sync), so its brews are counted as [`Detail::unclocked_brews`] and its
+    /// ticker entries keep an unknown time rather than a fabricated one.
+    ///
+    /// The live baseline is seeded **never from zero** (STATS.md, "The history
+    /// task", step 2): a zero baseline turns the first publish after boot into
+    /// one fabricated event per product, each the size of the machine's
+    /// lifetime.
+    pub fn finish_replay(&mut self, now: Now, snapshot: &Snapshot) {
+        for entry in core::mem::take(&mut self.pending) {
+            match entry.ring {
+                Ring::Hourly => {
+                    self.detail.unclocked_brews = self
+                        .detail
+                        .unclocked_brews
+                        .saturating_add(u32::from(entry.count));
+                }
+                Ring::Events => self.detail.ticker.push(entry.ticker(None)),
+                Ring::Baseline => {}
+            }
+        }
+
+        if snapshot.last_success.is_some() {
+            self.rebaseline(now, snapshot);
+        }
+        self.bucket.reset(now.unix);
+    }
+
+    /// Newest wall-clock minute any replayed record was stamped with.
+    ///
+    /// The rings are a hard monotonic lower bound on "now" and — unlike the
+    /// network — they are available at boot, so this is what the firmware feeds
+    /// its clock as a floor below which a sync answer is refused (STATS.md,
+    /// "Prerequisite: wall-clock time").
+    pub fn newest_record_unix_minute(&self) -> Option<u32> {
+        let unix = self.newest_record_unix?;
+        u32::try_from(unix / 60).ok()
+    }
+
+    /// The records to write once this boot first learns what time it is.
+    ///
+    /// Two of them, and this is the only place either is produced:
+    ///
+    /// 1. The [`Flags::ANCHOR`] record, mapping this boot's
+    ///    `(boot_id, uptime_minutes)` stamps onto wall-clock time — which is
+    ///    what lets the next replay date every record written before this
+    ///    moment.
+    /// 2. A [`Flags::BOOT`] baseline, rate-limited to one per
+    ///    [`BOOT_RECORD_INTERVAL_SECS`] **across reboots**: the limit is
+    ///    measured from the newest BOOT record replay found in the ring, so a
+    ///    development session that reboots twenty times in an hour writes one.
+    ///
+    /// `reset_reason` is the chip's own code (record section `0x05`); it comes
+    /// from the firmware because the type is a chip-specific one.
+    ///
+    /// Call once per boot, on the first sync. Returns an empty batch if the
+    /// clock is still unset, since neither record means anything without one.
+    pub fn on_clock_sync(
+        &mut self,
+        now: Now,
+        snapshot: &Snapshot,
+        reset_reason: Option<u8>,
+    ) -> Batch {
+        let mut batch = Batch::new();
+        let Some(unix) = now.unix else {
+            return batch;
+        };
+        let Some(minute) = u32::try_from(unix / 60).ok().filter(|_| unix >= 0) else {
+            return batch;
+        };
+
+        let total = snapshot.total.or(self.live_total).unwrap_or(0);
+        let uptime_minutes = now.uptime.as_minutes_u32();
+        let mut prefix = Prefix::new(Stamp::Uptime(uptime_minutes), self.boot_id, total);
+        prefix.flags = prefix.flags.with(Flags::ANCHOR);
+        batch.anchor = Some(PendingAnchor {
+            prefix,
+            unix_minute: minute,
+        });
+        // Remembered here too, so that a record this boot wrote before the sync
+        // and a replay in the *same* session would date the same way.
+        self.register_anchor(self.boot_id, uptime_minutes, minute);
+
+        if self
+            .last_boot_unix
+            .is_none_or(|last| unix.saturating_sub(last) >= BOOT_RECORD_INTERVAL_SECS)
+        {
+            let mut record = self.baseline_record(now, snapshot, Flags::BOOT);
+            record.reset_reason = reset_reason;
+            batch.baseline = Some(record);
+            self.last_boot_unix = Some(unix);
+        }
+
+        batch
+    }
+
+    // -- replay internals ---------------------------------------------------
+
+    /// Learns one boot's `(uptime, unix)` mapping and dates everything that was
+    /// waiting for it.
+    fn register_anchor(&mut self, boot_id: u16, uptime_minutes: u32, unix_minute: u32) {
+        let anchor = BootAnchor {
+            boot_id,
+            uptime_minutes,
+            unix_minute,
+        };
+        // One anchor per boot: a later one supersedes the earlier one (its
+        // uptime is higher, so it dates strictly more records).
+        let slot = self
+            .anchors
+            .iter()
+            .position(|a| a.is_some_and(|a| a.boot_id == boot_id))
+            .unwrap_or(self.next_anchor as usize);
+        self.anchors[slot] = Some(anchor);
+        if slot == self.next_anchor as usize {
+            self.next_anchor = (self.next_anchor + 1) % MAX_REPLAY_ANCHORS as u8;
+        }
+
+        for entry in core::mem::take(&mut self.pending) {
+            match self.dated(entry.boot_id, entry.uptime_minutes) {
+                Some(unix) => {
+                    self.note_newest(unix);
+                    self.apply_deferred(entry, unix);
+                }
+                // Still waiting; the push cannot fail, the vector was full at
+                // most and every retained entry came out of it.
+                None => {
+                    let _ = self.pending.push(entry);
+                }
+            }
+        }
+    }
+
+    /// The wall-clock instant a replayed record describes, if it has one.
+    fn replay_unix(&self, prefix: &Prefix) -> Option<i64> {
+        if prefix.time_valid() {
+            return Some(i64::from(prefix.time) * 60);
+        }
+        self.dated(prefix.boot_id, prefix.time)
+    }
+
+    /// Dates an uptime stamp through the anchor of its own boot.
+    ///
+    /// Refuses a stamp *later* than the anchor's own: everything a boot writes
+    /// after its first sync carries wall-clock time, so an uptime stamp past
+    /// the anchor is a truncated-`boot_id` collision between two boots rather
+    /// than a record this anchor may speak for.
+    fn dated(&self, boot_id: u16, uptime_minutes: u32) -> Option<i64> {
+        let anchor = self
+            .anchors
+            .iter()
+            .flatten()
+            .find(|a| a.boot_id == boot_id)?;
+        if uptime_minutes > anchor.uptime_minutes {
+            return None;
+        }
+        let minute = i64::from(anchor.unix_minute) - i64::from(anchor.uptime_minutes)
+            + i64::from(uptime_minutes);
+        (minute > 0).then_some(minute * 60)
+    }
+
+    /// Holds a record that has no anchor yet, reduced to what a dated one would
+    /// have contributed.
+    fn defer(&mut self, ring: Ring, prefix: &Prefix, view: RecordView<'_>) {
+        match ring {
+            Ring::Hourly => {
+                let brews: u32 = view.product_deltas().map(|d| u32::from(d.delta)).sum();
+                self.push_deferred(Deferred {
+                    boot_id: prefix.boot_id,
+                    uptime_minutes: prefix.time,
+                    ring,
+                    count: u16::try_from(brews).unwrap_or(u16::MAX),
+                    code: 0,
+                    approx: prefix.flags.contains(Flags::APPROX),
+                });
+            }
+            Ring::Events => {
+                for delta in view.product_deltas() {
+                    self.push_deferred(Deferred {
+                        boot_id: prefix.boot_id,
+                        uptime_minutes: prefix.time,
+                        ring,
+                        count: u16::from(delta.delta),
+                        code: delta.code,
+                        approx: prefix.flags.contains(Flags::APPROX),
+                    });
+                }
+            }
+            // A baseline is far too big to hold, and its dated half (the daily
+            // window, the epoch break's gap) is the half that needs a clock.
+            // The rest of it does not, so it is kept rather than lost.
+            Ring::Baseline => self.restore_machine_state(view),
+        }
+    }
+
+    /// Queues a deferred record, counting what does not fit rather than
+    /// dropping it silently.
+    fn push_deferred(&mut self, entry: Deferred) {
+        if self.pending.push(entry).is_ok() {
+            return;
+        }
+        if entry.ring == Ring::Hourly {
+            self.detail.unclocked_brews = self
+                .detail
+                .unclocked_brews
+                .saturating_add(u32::from(entry.count));
+        }
+    }
+
+    /// Folds a record in that only became datable when its anchor turned up.
+    fn apply_deferred(&mut self, entry: Deferred, unix: i64) {
+        match entry.ring {
+            Ring::Hourly => self.credit_hour(unix, u32::from(entry.count), entry.approx),
+            Ring::Events => self.detail.ticker.push(entry.ticker(Some(unix))),
+            Ring::Baseline => {}
+        }
+    }
+
+    /// Folds a dated record into the aggregates.
+    fn apply_replayed(&mut self, ring: Ring, unix: i64, prefix: &Prefix, view: RecordView<'_>) {
+        match ring {
+            Ring::Hourly => {
+                let brews: u32 = view.product_deltas().map(|d| u32::from(d.delta)).sum();
+                self.credit_hour(unix, brews, prefix.flags.contains(Flags::APPROX));
+            }
+            Ring::Baseline => {
+                if prefix.flags.contains(Flags::EPOCH_BREAK) {
+                    self.detail.epoch_breaks = self.detail.epoch_breaks.saturating_add(1);
+                    self.detail.mark_gap_at(unix);
+                }
+                // What the once-an-hour rate limit on the next boot record is
+                // measured from — the whole reason the limit survives a reboot.
+                if prefix.flags.contains(Flags::BOOT) {
+                    self.last_boot_unix = Some(self.last_boot_unix.map_or(unix, |l| l.max(unix)));
+                }
+                self.restore_machine_state(view);
+                let mut counters = CounterSet::<WINDOW_PRODUCTS>::new();
+                for c in view.absolute_counters() {
+                    counters.set(c.code, c.count);
+                }
+                if !counters.is_empty() {
+                    self.detail.recent_days.push(DayWindow {
+                        local_day: local_day_number(unix),
+                        total: prefix.total,
+                        counters,
+                    });
+                }
+            }
+            Ring::Events => {
+                for delta in view.product_deltas() {
+                    self.detail.ticker.push(TickerEntry {
+                        at_unix: Some(unix),
+                        uptime: Uptime::ZERO,
+                        code: delta.code,
+                        delta: delta.delta,
+                        approx: prefix.flags.contains(Flags::APPROX),
+                    });
+                    // A care event dates the maintenance it records, and its
+                    // prefix carries the absolute total at that instant — which
+                    // is exactly what "cups since the last descale" is a
+                    // difference of, and the only way that number survives a
+                    // reboot. Newest wins: replay sees records in no order.
+                    if let Some(kind) = care_kind(delta.code) {
+                        let state = &mut self.detail.care[kind];
+                        if state.at_unix.is_none_or(|seen| unix >= seen) {
+                            state.moved = true;
+                            state.total_then = prefix.total;
+                            state.at_unix = Some(unix);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The parts of a baseline record that need no clock: the machine's
+    /// identity and its maintenance counters.
+    fn restore_machine_state(&mut self, view: RecordView<'_>) {
+        if let Some(serial) = view.machine_serial() {
+            self.machine_serial = Some(serial);
+        }
+        if let Some(care) = view.care() {
+            for (state, count) in self.detail.care.iter_mut().zip(care) {
+                state.count = count;
+            }
+            self.live_care = Some(care);
+        }
+    }
+
+    /// Credits one hourly record's brews to the hour it covers.
+    ///
+    /// A record stamped at the tick `T` describes the hour that just **ended**,
+    /// not the one starting at `T` — the live path put those brews in
+    /// `[T − 1 h, T)` as they arrived, so replay has to find them there too (see
+    /// [`credit_instant`]; this is the deviation the step-6 review flagged).
+    ///
+    /// An hourly record vouches for the hour it covers: it was written because
+    /// there was genuinely fresh data in it (STATS.md's invariant about
+    /// zero-delta records), so the cell stops being a gap unless the record
+    /// itself is flagged `APPROX`.
+    fn credit_hour(&mut self, stamp: i64, brews: u32, approx: bool) {
+        let at = credit_instant(stamp);
+        if brews > MAX_PLAUSIBLE_BUCKET_BREWS {
+            // "Epoch reset, no reliable count" — the same refusal the live path
+            // makes, for the same reason.
+            self.detail.implausible_buckets = self.detail.implausible_buckets.saturating_add(1);
+            self.detail.mark_gap_at(at);
+            return;
+        }
+        let slot = time::heatmap_slot(at);
+        if !self.detail.touch_heat_row(slot) {
+            return;
+        }
+        let hour = time::utc(at).hour as usize;
+        self.detail.set_gap(slot.index as usize, hour, approx);
+        self.credit(at, brews);
+    }
+
+    /// Raises the monotonic lower bound on "now" that replay hands the clock.
+    fn note_newest(&mut self, unix: i64) {
+        self.newest_record_unix = Some(self.newest_record_unix.map_or(unix, |n| n.max(unix)));
+    }
+
+    // -- read ---------------------------------------------------------------
+
+    /// Builds the small cross-critical-section view.
+    ///
+    /// `snapshot` is only read for the link state and the machine total: "no
+    /// machine in range" is a first-class mode, so the summary always carries
+    /// enough to render it.
+    pub fn summary(&self, now: Now, snapshot: &Snapshot) -> Summary {
+        let mut summary = Summary {
+            machine_total: snapshot.total.or(self.live_total),
+            connected: snapshot.connected,
+            last_success: snapshot.last_success,
+            time_synced: now.unix.is_some(),
+            now_unix: now.unix,
+            longest_streak: self.detail.records.longest_streak,
+            busiest_day: self.detail.records.busiest_day,
+            peak_hour: self.detail.peak_hour(),
+            epoch_uncertain: self.epoch_uncertain,
+            unclocked_brews: self.detail.unclocked_brews,
+            care_counts: self.detail.care.map(|c| c.count),
+            generation: self.generation,
+            ..Summary::new()
+        };
+
+        let total = snapshot.total.or(self.live_total);
+        for (slot, state) in summary.cups_since_care.iter_mut().zip(&self.detail.care) {
+            *slot = match (state.moved, total) {
+                (true, Some(total)) => Some(total.saturating_sub(state.total_then)),
+                _ => None,
+            };
+        }
+
+        let Some(unix) = now.unix else {
+            return summary;
+        };
+
+        let today = local_day_number(unix);
+        summary.today = self.detail.daily(today);
+        summary.yesterday = self.detail.daily(today - 1);
+
+        // ISO weeks are Monday-based, so the window is "this many days back".
+        let (year, month, day) = civil_from_days(today);
+        let weekday = i64::from(time::weekday(year, month, day)); // 1 = Monday
+        let mut week = 0u16;
+        let mut any = false;
+        for day in (today - weekday + 1)..=today {
+            if let Some(count) = self.detail.daily(day) {
+                week = week.saturating_add(count);
+                any = true;
+            }
+        }
+        summary.this_week = any.then_some(week);
+
+        // A streak is only alive if it reaches today or yesterday; otherwise it
+        // was broken by days nothing was ever written for.
+        summary.current_streak = match self.detail.records.last_active_day {
+            Some(last) if last >= today - 1 => self.detail.records.streak,
+            _ => 0,
+        };
+
+        // Honesty about the day being reported: walk the local day's real UTC
+        // hour marks, which is 23, 24 or 25 of them depending on DST.
+        let start = local_day_start(unix);
+        let mut t = start;
+        while t <= unix && t - start < 26 * SECS_PER_HOUR {
+            let slot = time::heatmap_slot(t);
+            let hour = time::utc(t).hour as usize;
+            if self.detail.is_gap(slot.index as usize, hour) {
+                summary.gap_hours_today = summary.gap_hours_today.saturating_add(1);
+            } else {
+                summary.observed_hours_today = summary.observed_hours_today.saturating_add(1);
+            }
+            t += SECS_PER_HOUR;
+        }
+
+        summary
+    }
+
+    // -- internals ----------------------------------------------------------
+
+    /// Whether the interval since the last publish is wider than one reading is
+    /// taken to vouch for.
+    fn observation_gap(&self, now: Now) -> bool {
+        match (self.last_publish_unix, now.unix) {
+            (Some(previous), Some(unix)) => unix - previous > MAX_OBSERVATION_GAP_SECS,
+            _ => match (self.last_publish_uptime, now.uptime) {
+                (Some(previous), uptime) => {
+                    uptime.as_secs().saturating_sub(previous.as_secs()) as i64
+                        > MAX_OBSERVATION_GAP_SECS
+                }
+                _ => true,
+            },
+        }
+    }
+
+    /// Records what this reading did and did not observe.
+    ///
+    /// The cell a reading speaks for is the one its *interval* ended in — the
+    /// same [`credit_instant`] rule its brews follow, so a reading and the
+    /// delta it carries can never end up hatching one hour and counting in
+    /// another.
+    fn cover(&mut self, now: Now, widened: bool) {
+        let Some(unix) = now.unix else {
+            return;
+        };
+        let at = self.bucket_instant(unix);
+        match (self.last_publish_unix, widened) {
+            // Continuous coverage. The cell is only *fully* observed if the run
+            // reaches back to its start; until then its elapsed part contains
+            // time nobody watched, and it stays hatched.
+            (Some(_), false) => {
+                let slot = time::heatmap_slot(at);
+                self.detail.touch_heat_row(slot);
+                let hour = time::utc(at).hour as usize;
+                let cell_start = at - time::mod_floor(at, SECS_PER_HOUR);
+                let whole = self.covered_from.is_some_and(|from| from <= cell_start);
+                self.detail.set_gap(slot.index as usize, hour, !whole);
+            }
+            // An outage: the delta is still right (the counters are absolute),
+            // but nobody knows when inside the span it happened, so every cell
+            // it touches — including this one and the one the last reading was
+            // in — is marked unknown, and a fresh coverage run starts here.
+            (Some(previous), true) => {
+                self.detail.mark_gap_range(previous, at);
+                self.covered_from = Some(unix);
+            }
+            // First reading after a clock arrival: nothing before it is known.
+            (None, _) => {
+                self.detail.mark_gap_at(unix);
+                self.covered_from = Some(unix);
+            }
+        }
+    }
+
+    /// Brews since the live baseline, from the machine total where it exists
+    /// and from the per-product sum where it does not.
+    fn brews_since_baseline(&self, snapshot: &Snapshot) -> u32 {
+        if let (Some(previous), Some(total)) = (self.live_total, snapshot.total) {
+            return total.saturating_sub(previous);
+        }
+        snapshot
+            .counters
+            .iter()
+            .filter_map(|&(code, count)| {
+                self.live_counters
+                    .get(code)
+                    .map(|previous| count.saturating_sub(previous))
+            })
+            .fold(0u32, |a, b| a.saturating_add(b))
+    }
+
+    /// The bucket instant for a delta observed at `unix`.
+    ///
+    /// [`credit_instant`], clamped to the start of the interval the open bucket
+    /// describes. The clamp only ever binds for a publish landing exactly on an
+    /// hour tick that was processed first: those brews are already in the *next*
+    /// bucket, whose record will be stamped an hour later, so crediting them to
+    /// the hour that just ended would put them one hour away from where a replay
+    /// of that record finds them. A one-second race inside a 300 s sampling
+    /// cadence, resolved in favour of the two paths agreeing — which is the
+    /// property the round-trip test locks.
+    fn bucket_instant(&self, unix: i64) -> i64 {
+        match self.bucket.start_unix {
+            Some(start) => credit_instant(unix).max(start),
+            None => credit_instant(unix),
+        }
+    }
+
+    /// Appends one ticker entry and its event record.
+    ///
+    /// The single place a movement becomes something a person sees, so that a
+    /// brew and a descale cannot drift apart in how they are flagged: `APPROX`
+    /// means "the timestamp is fuzzy", which is true both when the interval was
+    /// widened and when the delta caught up more than one operation.
+    fn push_event(
+        &mut self,
+        now: Now,
+        snapshot: &Snapshot,
+        batch: &mut Batch,
+        code: u8,
+        delta: u32,
+        widened: bool,
+    ) {
+        let approx = widened || delta > 1;
+        let delta = u8::try_from(delta).unwrap_or(u8::MAX);
+        self.detail.ticker.push(TickerEntry {
+            at_unix: now.unix,
+            uptime: now.uptime,
+            code,
+            delta,
+            approx,
+        });
+        let mut event = Event::new(
+            now.stamp(),
+            self.boot_id,
+            snapshot.total.or(self.live_total).unwrap_or(0),
+            ProductDelta::new(code, delta),
+        );
+        if approx {
+            event = event.approx();
+        }
+        let _ = batch.events.push(event);
+    }
+
+    /// Credits `brews` to the bucket containing `at`.
+    ///
+    /// `at` is always a [`credit_instant`], never a raw timestamp: the caller
+    /// has already resolved the interval its delta covers into the bucket that
+    /// interval ended in. Both callers — the live publish path and replay —
+    /// arrive here through that one rule, which is what keeps a live heatmap and
+    /// a replayed one the same heatmap.
+    fn credit(&mut self, at: i64, brews: u32) {
+        if brews == 0 {
+            return;
+        }
+        let slot = time::heatmap_slot(at);
+        // A row that already holds a later year is not this record's to write.
+        if !self.detail.touch_heat_row(slot) {
+            return;
+        }
+        let hour = time::utc(at).hour as usize;
+        let cell = &mut self.detail.heatmap[slot.index as usize][hour];
+        *cell = cell.saturating_add(u8::try_from(brews).unwrap_or(u8::MAX));
+
+        let local = time::local(at);
+        let local_day = local_day_number(at);
+        let Some(index) = self.detail.touch_daily_slot(local_day) else {
+            return;
+        };
+        let day_total = self.detail.daily[index].saturating_add(
+            u16::try_from(brews).unwrap_or(u16::MAX),
+        );
+        self.detail.daily[index] = day_total;
+
+        let weekday = usize::from(local.weekday() - 1);
+        let typical = &mut self.detail.typical[weekday][local.hour as usize];
+        *typical = typical.saturating_add(u16::try_from(brews).unwrap_or(u16::MAX));
+
+        // Records and streaks, both in local days.
+        if self
+            .detail
+            .records
+            .busiest_day
+            .is_none_or(|(_, best)| day_total > best)
+        {
+            self.detail.records.busiest_day = Some((local_day, day_total));
+        }
+        match self.detail.records.last_active_day {
+            Some(last) if last == local_day => {}
+            Some(last) if last + 1 == local_day => {
+                self.detail.records.streak = self.detail.records.streak.saturating_add(1);
+                self.detail.records.last_active_day = Some(local_day);
+            }
+            _ => {
+                self.detail.records.streak = 1;
+                self.detail.records.last_active_day = Some(local_day);
+            }
+        }
+        self.detail.records.longest_streak = self
+            .detail
+            .records
+            .longest_streak
+            .max(self.detail.records.streak);
+
+        if self.last_iso_week.is_none() {
+            let (year, month, day) = civil_from_days(local_day);
+            self.last_iso_week = Some(time::iso_week(year, month, day));
+            self.detail.weeks_seen = self.detail.weeks_seen.max(1);
+        }
+    }
+
+    /// Diffs the maintenance counters, remembers where each kind last moved, and
+    /// turns the movements a person made into ticker events.
+    ///
+    /// Two rules, and they are not the same rule:
+    ///
+    /// * Across a [`Accepted::Discontinuity`] nothing is *comparable* — the new
+    ///   numbers belong to another machine — so the counters are stored and
+    ///   nothing is concluded from the difference.
+    /// * On the first publish of a session there is no interval anybody watched,
+    ///   so no **event** is emitted (STATS.md: "no events at all from the first
+    ///   publish of a session"). The state does follow the counter there: a
+    ///   descale performed while the bridge was down is real, and "cups since
+    ///   the last descale" would otherwise measure from the wrong place until
+    ///   the next one — months, for a descale.
+    fn fold_care(
+        &mut self,
+        now: Now,
+        snapshot: &Snapshot,
+        widened: bool,
+        outcome: Accepted,
+        batch: &mut Batch,
+    ) {
+        let Some(care) = snapshot.care else {
+            return;
+        };
+        let comparable = outcome == Accepted::Normal;
+        let events = comparable && self.seeded;
+        let previous = self.live_care;
+        // Written before the loop: `push_event` reads the live total, and a care
+        // event's absolute total is what "cups since the last descale" is
+        // measured from after the next reboot.
+        self.live_care = Some(care);
+
+        for (i, &count) in care.iter().enumerate() {
+            let state = &mut self.detail.care[i];
+            state.count = count;
+            let Some(previous) = previous.map(|p| p[i]).filter(|_| comparable) else {
+                continue;
+            };
+            // Saturating, so a counter that went *backwards* is not a
+            // maintenance operation either — it is a number from somewhere else.
+            let delta = u32::from(count.saturating_sub(previous));
+            if delta == 0 {
+                continue;
+            }
+            state.moved = true;
+            state.total_then = snapshot.total.unwrap_or(state.total_then);
+            state.at_unix = now.unix;
+
+            if !events || !CARE_KIND_IS_EVENT[i] {
+                // The countdown still moves; only the ticker line is withheld.
+                continue;
+            }
+            // Unwrap-free: `i` indexes an array of exactly CARE_KINDS entries.
+            if let Some(code) = care_code(i) {
+                self.push_event(now, snapshot, batch, code, delta, widened);
+            }
+        }
+    }
+
+    /// Replaces the live baselines with the snapshot's counters.
+    fn rebaseline(&mut self, now: Now, snapshot: &Snapshot) {
+        self.live_total = snapshot.total.or(self.live_total);
+        self.live_counters.replace_from(&snapshot.counters);
+        self.seeded = true;
+        self.last_publish_unix = now.unix;
+        self.last_publish_uptime = Some(now.uptime);
+        if let Some(machine) = snapshot.machine {
+            self.machine_serial = Some(machine.serial);
+        }
+    }
+
+    /// A full baseline record from the current snapshot.
+    fn baseline_record(&self, now: Now, snapshot: &Snapshot, extra: Flags) -> PendingBaseline {
+        let mut counters: Vec<ProductCount, MAX_PRODUCTS> = Vec::new();
+        for &(code, count) in snapshot.counters.iter() {
+            if code == 0 || is_care_code(code) {
+                continue;
+            }
+            let _ = counters.push(ProductCount::new(code, count));
+        }
+        let mut prefix = Prefix::new(
+            now.stamp(),
+            self.boot_id,
+            snapshot.total.or(self.live_total).unwrap_or(0),
+        );
+        prefix.flags = prefix.flags.with(extra);
+        PendingBaseline {
+            prefix,
+            counters,
+            care: snapshot.care,
+            machine_serial: snapshot.machine.map(|m| m.serial).or(self.machine_serial),
+            reset_reason: None,
+        }
+    }
+
+    /// Whether this record has already been folded in, and remembers it if not.
+    ///
+    /// A sliding window of the last [`REPLAY_MEMO`] records rather than a set of
+    /// all of them: see that constant for why a window is the right shape, and
+    /// what it deliberately does not catch.
+    fn replay_duplicate(&mut self, ring: Ring, prefix: &Prefix) -> bool {
+        let key = ReplayKey {
+            time: prefix.time,
+            total: prefix.total,
+            boot_id: prefix.boot_id,
+            ring: ring.index() as u8,
+        };
+        if self.replayed.iter().any(|&seen| seen == key) {
+            return true;
+        }
+        self.replayed.push(key);
+        false
+    }
+}
+
+impl Deferred {
+    /// The ticker entry this record stands for, dated or not.
+    fn ticker(&self, at_unix: Option<i64>) -> TickerEntry {
+        TickerEntry {
+            at_unix,
+            // The stamp is all that survived the record, and it is minutes of
+            // *that* boot's uptime — not comparable with this boot's clock, so
+            // it is not pretended to be.
+            uptime: Uptime::ZERO,
+            code: self.code,
+            delta: u8::try_from(self.count).unwrap_or(u8::MAX),
+            approx: self.approx,
+        }
+    }
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::{RecordView, VERSION};
+    use crate::snapshot::{Candidate, MachineId};
+    use crate::time::{SECS_PER_DAY, is_local_midnight, next_utc_hour_boundary, unix_from_civil};
+
+    /// Product codes the fake machine sets, matching the EF562 capture.
+    const RISTRETTO: u8 = 0x01;
+    const ESPRESSO: u8 = 0x02;
+    const COFFEE: u8 = 0x03;
+
+    /// The machine's total at the start of every scenario.
+    const START_TOTAL: u32 = 5638;
+
+    /// A UTC instant, for readability in the scenarios below.
+    const fn utc_at(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> i64 {
+        unix_from_civil(year, month, day, hour, minute, 0)
+    }
+
+    /// The machine's lifetime counters, as the BLE loop would read them.
+    #[derive(Clone)]
+    struct Machine {
+        total: u32,
+        counters: std::vec::Vec<(u8, u32)>,
+        care: [u16; CARE_KINDS],
+    }
+
+    impl Machine {
+        fn new() -> Self {
+            Self {
+                total: START_TOTAL,
+                counters: std::vec![(RISTRETTO, 4037), (ESPRESSO, 1082), (COFFEE, 519)],
+                care: [71, 25, 29, 0, 2718, 0],
+            }
+        }
+
+        fn brew(&mut self, code: u8) {
+            self.total += 1;
+            for slot in &mut self.counters {
+                if slot.0 == code {
+                    slot.1 += 1;
+                    return;
+                }
+            }
+            self.counters.push((code, 1));
+        }
+
+        /// What `jura::stats::counters` would yield: block 0 then the products.
+        fn blob(&self) -> std::vec::Vec<(u8, u32)> {
+            let mut pairs = std::vec![(0u8, self.total)];
+            pairs.extend(self.counters.iter().copied());
+            pairs
+        }
+    }
+
+    /// The firmware's seam, in miniature: a snapshot, a history, and the rule
+    /// that only an *accepted* publish reaches the history.
+    struct Bridge {
+        boot_unix: i64,
+        now: i64,
+        synced: bool,
+        machine: Machine,
+        snapshot: Snapshot,
+        history: History,
+        /// Hourly records `on_boundary` asked for, newest last.
+        hourly: std::vec::Vec<(Prefix, std::vec::Vec<ProductDelta>)>,
+        /// Baseline records `on_boundary` / `on_publish` asked for.
+        baselines: std::vec::Vec<Prefix>,
+        /// Event records, newest last.
+        events: std::vec::Vec<Event>,
+        /// Publishes the snapshot turned away.
+        rejected: u32,
+    }
+
+    impl Bridge {
+        fn new(start: i64) -> Self {
+            let mut snapshot = Snapshot::new();
+            snapshot.set_connected(true);
+            let mut history = History::new();
+            history.set_boot_id(0x0123);
+            Self {
+                boot_unix: start,
+                now: start,
+                synced: true,
+                machine: Machine::new(),
+                snapshot,
+                history,
+                hourly: std::vec::Vec::new(),
+                baselines: std::vec::Vec::new(),
+                events: std::vec::Vec::new(),
+                rejected: 0,
+            }
+        }
+
+        /// The same bridge, but with no wall clock at all.
+        fn unsynced() -> Self {
+            let mut bridge = Self::new(0);
+            bridge.synced = false;
+            bridge
+        }
+
+        fn at(&self) -> Now {
+            let uptime = Uptime::from_secs((self.now - self.boot_unix).max(0) as u64);
+            if self.synced {
+                Now::synced(self.now, uptime)
+            } else {
+                Now::unsynced(uptime)
+            }
+        }
+
+        fn record(&mut self, batch: Batch) {
+            for (ring, record) in batch.records() {
+                match (ring, record) {
+                    (Ring::Hourly, Record::Hourly(h)) => {
+                        self.hourly.push((h.prefix, h.deltas.to_vec()));
+                    }
+                    (Ring::Baseline, Record::Baseline(b)) => self.baselines.push(b.prefix),
+                    (Ring::Events, Record::Event(e)) => self.events.push(e),
+                    other => panic!("record in the wrong ring: {other:?}"),
+                }
+            }
+        }
+
+        /// One BLE refresh: the counters go through the real sanity window, and
+        /// only an accepted verdict reaches the history — exactly the seam
+        /// `metrics::publish` implements.
+        fn refresh(&mut self) {
+            let candidate = Candidate::from_counters(self.machine.blob().into_iter());
+            let machine = MachineId {
+                article: 15154,
+                machine: 1,
+                serial: 4242,
+                addr: [1, 2, 3, 4, 5, 6],
+            };
+            let uptime = self.at().uptime;
+            let verdict = self.snapshot.publish(candidate, Some(machine), uptime);
+            self.snapshot.care = Some(self.machine.care);
+            match verdict.outcome() {
+                Some(outcome) => {
+                    let at = self.at();
+                    let batch = self.history.on_publish(at, &self.snapshot, outcome);
+                    self.record(batch);
+                }
+                None => self.rejected += 1,
+            }
+        }
+
+        /// Moves time forward by `secs`, firing an hour tick on every boundary
+        /// crossed — UTC hour marks when synced, uptime hours when not.
+        fn advance(&mut self, secs: i64) {
+            let target = self.now + secs;
+            loop {
+                let next = if self.synced {
+                    next_utc_hour_boundary(self.now)
+                } else {
+                    // Pre-sync the grid is uptime, not the calendar.
+                    let uptime = self.now - self.boot_unix;
+                    self.now + (SECS_PER_HOUR - uptime.rem_euclid(SECS_PER_HOUR))
+                };
+                if next > target {
+                    break;
+                }
+                self.now = next;
+                let at = self.at();
+                let batch = self.history.on_boundary(at, &self.snapshot);
+                self.record(batch);
+            }
+            self.now = target;
+        }
+
+        /// The background cadence: a refresh every 300 s until `until`.
+        fn poll_until(&mut self, until: i64) {
+            while self.now < until {
+                let step = (until - self.now).min(300);
+                self.advance(step);
+                self.refresh();
+            }
+        }
+
+        /// Time passes with the bridge down: hour ticks still fire, nothing is
+        /// published.
+        fn offline_until(&mut self, until: i64) {
+            self.advance(until - self.now);
+        }
+
+        fn summary(&self) -> Summary {
+            self.history.summary(self.at(), &self.snapshot)
+        }
+
+        fn cell(&self, unix: i64) -> Option<u8> {
+            let slot = time::heatmap_slot(unix);
+            self.history.detail().heatmap_cell(
+                slot.index as usize,
+                time::utc(unix).hour as usize,
+                self.now,
+            )
+        }
+
+        fn gap(&self, unix: i64) -> bool {
+            let slot = time::heatmap_slot(unix);
+            self.history
+                .detail()
+                .is_gap(slot.index as usize, time::utc(unix).hour as usize)
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Budget
+    // -----------------------------------------------------------------------
+
+    /// STATS.md budgets ~18 KiB for the RAM aggregates. This is the tripwire
+    /// for that budget creeping: a wider window or a fatter entry has to be a
+    /// decision, not an accident.
+    #[test]
+    fn the_aggregate_stays_inside_its_budget() {
+        let detail = core::mem::size_of::<Detail>();
+        let history = core::mem::size_of::<History>();
+        let summary = core::mem::size_of::<Summary>();
+
+        assert_eq!(detail, 16_808, "Detail grew; is that deliberate?");
+        // ~900 B above the aggregate itself is replay scaffolding — the
+        // duplicate-suppression window, the boot anchors and the deferred
+        // records — all of it fixed-size and all of it dead once
+        // `finish_replay` has run. Kept in the same struct rather than handed
+        // in per call because the firmware has exactly one of these, in `.bss`.
+        assert_eq!(history, 18_256, "History grew; is that deliberate?");
+        assert!(history <= 18 * 1024, "over STATS.md's ~18 KiB budget");
+
+        // The Summary crosses a critical section on every republish and is
+        // cloned out of one on every scrape, so it is the size that actually
+        // costs interrupt latency.
+        assert_eq!(summary, 160);
+        assert!(summary <= 200, "STATS.md sizes the Summary at ~200 B");
+
+        // The batch is returned by value from every step, so it lands on the
+        // history task's stack.
+        assert!(core::mem::size_of::<Batch>() <= 1024);
+
+        // The const initialiser has to be all-zero, or the linker puts these
+        // ~17 KiB in `.data`: 17 KiB of flash image and a memcpy before `main`,
+        // for a value that means "nothing is known yet". Measured on the
+        // firmware: `b` (bss) with this, `d` (data) without.
+        let fresh = Detail::new();
+        assert!(fresh.observed.iter().all(|&b| b == 0));
+        assert!(fresh.heat_epoch.iter().all(|&e| e == 0));
+        assert!(fresh.daily_epoch.iter().all(|&e| e == 0));
+        assert!(fresh.heatmap.iter().flatten().all(|&c| c == 0));
+    }
+
+    // -----------------------------------------------------------------------
+    // A scripted office day
+    // -----------------------------------------------------------------------
+
+    /// Monday 2026-02-02, CET (UTC+1): eight coffees between 08:00 and 17:00
+    /// local, seen through the 300 s background cadence.
+    #[test]
+    fn an_office_day() {
+        // Local midnight is 23:00 UTC the day before; start the bridge there so
+        // the whole local day is covered.
+        let midnight = utc_at(2026, 2, 1, 23, 0);
+        assert!(is_local_midnight(midnight));
+        let mut bridge = Bridge::new(midnight);
+        bridge.refresh(); // seeds the baseline, credits nothing
+
+        // (local hour, local minute, product)
+        let script = [
+            (8u8, 17u8, ESPRESSO),
+            (8, 22, COFFEE),
+            (9, 7, ESPRESSO),
+            (10, 33, RISTRETTO),
+            (12, 47, COFFEE),
+            (13, 2, ESPRESSO),
+            (15, 23, ESPRESSO),
+            (16, 12, COFFEE),
+        ];
+        for (hour, minute, code) in script {
+            // Local = UTC+1 in February.
+            let brewed_at = utc_at(2026, 2, 2, hour - 1, minute);
+            bridge.poll_until(brewed_at);
+            bridge.machine.brew(code);
+        }
+        // Through to a minute before the end of the local day.
+        bridge.poll_until(midnight + SECS_PER_DAY - 60);
+
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(8));
+        assert_eq!(summary.this_week, Some(8), "Monday: the week is one day");
+        assert_eq!(summary.machine_total, Some(START_TOTAL + 8));
+        assert!(summary.connected);
+        assert!(summary.time_synced);
+        assert_eq!(summary.current_streak, 1);
+        assert_eq!(summary.busiest_day, Some((local_day_number(midnight + 1), 8)));
+        assert!(!summary.epoch_uncertain);
+        assert_eq!(summary.unclocked_brews, 0);
+
+        // The heatmap is UTC-keyed: 08:17 and 08:22 local are both 07:xx UTC.
+        assert_eq!(bridge.cell(utc_at(2026, 2, 2, 7, 0)), Some(2));
+        assert_eq!(bridge.cell(utc_at(2026, 2, 2, 8, 0)), Some(1));
+        assert_eq!(bridge.cell(utc_at(2026, 2, 2, 9, 0)), Some(1));
+        assert_eq!(bridge.cell(utc_at(2026, 2, 2, 11, 0)), Some(1));
+        assert_eq!(bridge.cell(utc_at(2026, 2, 2, 12, 0)), Some(1));
+        assert_eq!(bridge.cell(utc_at(2026, 2, 2, 14, 0)), Some(1));
+        assert_eq!(bridge.cell(utc_at(2026, 2, 2, 15, 0)), Some(1));
+        // A quiet hour is a real, measured zero — not a gap.
+        assert_eq!(bridge.cell(utc_at(2026, 2, 2, 10, 0)), Some(0));
+        assert!(!bridge.gap(utc_at(2026, 2, 2, 10, 0)));
+
+        // The session started exactly on the hour and never missed a refresh,
+        // so every hour of the day is a measurement rather than a guess.
+        assert!(!bridge.gap(midnight));
+        assert_eq!(summary.gap_hours_today, 0);
+        assert_eq!(summary.observed_hours_today, 24);
+
+        // The typical week has the day in it, keyed by *local* weekday/hour.
+        {
+            let detail = bridge.history.detail();
+            assert_eq!(detail.typical(0, 8), 2, "Monday 08:00 local");
+            assert_eq!(detail.typical(0, 13), 1);
+            assert_eq!(detail.peak_hour(), Some((8, 2)));
+            assert_eq!(detail.weeks_seen(), 1);
+        }
+
+        // Every hour with fresh data produced exactly one hourly record; the
+        // daily baseline waits for the *next* local midnight.
+        assert_eq!(bridge.hourly.len(), 23);
+        assert!(bridge.baselines.is_empty());
+        bridge.poll_until(midnight + SECS_PER_DAY + 60);
+        assert_eq!(bridge.hourly.len(), 24);
+        assert_eq!(bridge.baselines.len(), 1);
+        assert_eq!(bridge.summary().yesterday, Some(8));
+        assert_eq!(
+            bridge.summary().today,
+            Some(0),
+            "a day whose start was watched is a measured zero"
+        );
+        assert!(bridge.baselines[0].flags.contains(Flags::TIME_VALID));
+        assert!(!bridge.baselines[0].flags.contains(Flags::EPOCH_BREAK));
+        assert_eq!(bridge.baselines[0].total, START_TOTAL + 8);
+        assert_eq!(bridge.baselines[0].version, VERSION);
+        assert_eq!(bridge.baselines[0].boot_id, 0x0123);
+
+        // ... and eight single-cup events, none of them flagged approximate.
+        assert_eq!(bridge.events.len(), 8);
+        assert!(
+            bridge
+                .events
+                .iter()
+                .all(|e| e.entry.delta == 1 && !e.prefix.flags.contains(Flags::APPROX))
+        );
+        assert_eq!(
+            bridge
+                .events
+                .iter()
+                .filter(|e| e.entry.code == ESPRESSO)
+                .count(),
+            4
+        );
+
+        // The ticker holds the last eight, oldest first.
+        let ticker: std::vec::Vec<_> = bridge.history.detail().ticker().copied().collect();
+        assert_eq!(ticker.len(), TICKER_LEN);
+        assert_eq!(ticker.last().unwrap().code, COFFEE);
+        assert!(ticker.iter().all(|t| !t.approx && t.delta == 1));
+        assert!(ticker.windows(2).all(|w| w[0].at_unix <= w[1].at_unix));
+    }
+
+    /// The first publish of a session establishes the baseline and nothing
+    /// else. Differencing a lifetime counter against zero would fabricate five
+    /// thousand coffees in one hour, and the plausibility ceiling would then
+    /// have to clean up after it.
+    #[test]
+    fn the_first_publish_seeds_rather_than_counts() {
+        // Seven minutes past the hour: the hour is only partly seen, which is
+        // exactly the case a cleared gap bit would lie about.
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 9, 7));
+        bridge.refresh();
+
+        let summary = bridge.summary();
+        assert_eq!(summary.today, None, "absent, not zero");
+        assert_eq!(bridge.cell(utc_at(2026, 2, 2, 9, 0)), Some(0));
+        assert!(bridge.gap(utc_at(2026, 2, 2, 9, 0)), "the hour is only partly seen");
+        assert!(bridge.events.is_empty());
+        assert_eq!(bridge.history.detail().implausible_buckets(), 0);
+        assert_eq!(bridge.history.generation(), 1);
+
+        // The second refresh is the first that can count anything.
+        bridge.machine.brew(ESPRESSO);
+        bridge.advance(300);
+        bridge.refresh();
+        assert_eq!(bridge.summary().today, Some(1));
+        assert_eq!(bridge.events.len(), 1);
+        // ... and the hour stays hatched, because its first seven minutes
+        // still were not watched.
+        assert!(bridge.gap(utc_at(2026, 2, 2, 9, 0)));
+        assert!(!bridge.gap(utc_at(2026, 2, 2, 10, 0)) || bridge.summary().today == Some(1));
+    }
+
+    // -----------------------------------------------------------------------
+    // Gaps
+    // -----------------------------------------------------------------------
+
+    /// The bridge goes away for three hours while four coffees are made. The
+    /// count must survive (absolute counters), the *timing* must not be
+    /// invented, and every hour the outage touched must be marked unknown.
+    #[test]
+    fn an_outage_widens_the_bucket_and_marks_the_gap() {
+        let midnight = utc_at(2026, 2, 1, 23, 0);
+        let mut bridge = Bridge::new(midnight);
+        bridge.poll_until(utc_at(2026, 2, 2, 7, 30));
+
+        // Bridge down 07:30 -> 10:30 UTC; four coffees happen meanwhile.
+        for _ in 0..4 {
+            bridge.machine.brew(ESPRESSO);
+        }
+        bridge.offline_until(utc_at(2026, 2, 2, 10, 30));
+        bridge.refresh();
+
+        // The delta lands whole, in the bucket of the *later* reading.
+        assert_eq!(bridge.summary().today, Some(4));
+        assert_eq!(bridge.cell(utc_at(2026, 2, 2, 10, 0)), Some(4));
+        assert_eq!(bridge.cell(utc_at(2026, 2, 2, 8, 0)), Some(0));
+
+        // Every hour the outage spanned is unknown, including both ends: the
+        // 07:00 hour's tail and the 10:00 hour's head were not watched either.
+        for hour in 7..=10 {
+            assert!(
+                bridge.gap(utc_at(2026, 2, 2, hour, 0)),
+                "{hour}:00 should be a gap"
+            );
+        }
+        assert!(!bridge.gap(utc_at(2026, 2, 2, 6, 0)));
+
+        // Twelve hour marks have passed today. Four of them are the outage;
+        // the fifth is the hour the session started five minutes into, whose
+        // first five minutes nobody watched either.
+        let summary = bridge.summary();
+        assert_eq!(summary.gap_hours_today, 5);
+        assert_eq!(summary.observed_hours_today, 7);
+
+        // The events are catch-ups, so their timestamps are hedged.
+        assert_eq!(bridge.events.len(), 1);
+        assert_eq!(bridge.events[0].entry.delta, 4);
+        assert!(bridge.events[0].prefix.flags.contains(Flags::APPROX));
+        let last = *bridge.history.detail().ticker().last().unwrap();
+        assert!(last.approx && last.delta == 4);
+
+        // The hourly records for 08 and 09 were never written — there was no
+        // fresh data in them — and the one that closes 10:00 is flagged wide.
+        let hours_before = bridge.hourly.len();
+        bridge.advance(utc_at(2026, 2, 2, 11, 0) - bridge.now);
+        assert_eq!(bridge.hourly.len(), hours_before + 1);
+        let (prefix, deltas) = bridge.hourly.last().unwrap();
+        assert!(prefix.flags.contains(Flags::APPROX));
+        assert_eq!(deltas, &std::vec![ProductDelta::new(ESPRESSO, 4)]);
+        assert_eq!(
+            bridge
+                .hourly
+                .iter()
+                .filter(|(p, _)| p.flags.contains(Flags::APPROX))
+                .count(),
+            1
+        );
+    }
+
+    /// The invariant STATS.md calls the design's best accident: from the ring
+    /// alone, "nobody brewed for three hours" and "the bridge was down for
+    /// three hours" must be different things.
+    #[test]
+    fn a_quiet_hour_and_a_missing_hour_are_different() {
+        let midnight = utc_at(2026, 2, 1, 23, 0);
+
+        // Quiet: connected the whole time, nothing brewed.
+        let mut quiet = Bridge::new(midnight);
+        quiet.poll_until(utc_at(2026, 2, 2, 4, 0));
+        let quiet_hours = quiet.hourly.len();
+        assert!(quiet_hours >= 4);
+        assert!(
+            quiet
+                .hourly
+                .iter()
+                .all(|(_, deltas)| deltas.is_empty()),
+            "a quiet hour writes a real zero-delta record"
+        );
+        assert_eq!(quiet.cell(utc_at(2026, 2, 2, 2, 0)), Some(0));
+        assert!(!quiet.gap(utc_at(2026, 2, 2, 2, 0)));
+
+        // Down: no publishes at all in the same window.
+        let mut down = Bridge::new(midnight);
+        down.refresh();
+        down.offline_until(utc_at(2026, 2, 2, 4, 0));
+        assert_eq!(down.hourly.len(), 1, "only the hour the seed landed in");
+        assert!(down.hourly[0].1.is_empty());
+        assert!(down.gap(utc_at(2026, 2, 2, 2, 0)));
+        assert_eq!(down.summary().today, None);
+        assert!(down.summary().gap_hours_today >= 4);
+    }
+
+    // -----------------------------------------------------------------------
+    // Daylight saving
+    // -----------------------------------------------------------------------
+
+    /// Spring forward: the local day is 23 hours long and local 02:00 never
+    /// happens, so nothing may be credited to it.
+    #[test]
+    fn the_23_hour_day() {
+        let midnight = utc_at(2025, 3, 29, 23, 0); // 2025-03-30 00:00 CET
+        assert!(is_local_midnight(midnight));
+        let mut bridge = Bridge::new(midnight);
+        bridge.poll_until(utc_at(2025, 3, 30, 8, 0));
+        bridge.machine.brew(ESPRESSO); // 10:00 CEST
+        bridge.poll_until(midnight + 23 * SECS_PER_HOUR - 60);
+
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(1));
+        // 23 hour marks between the two local midnights — the day is short,
+        // not partly missing. Only the hour the session started inside is
+        // hatched.
+        assert_eq!(
+            summary.observed_hours_today + summary.gap_hours_today,
+            23,
+            "a 23-hour day has 23 hours in it"
+        );
+        assert_eq!(summary.gap_hours_today, 1);
+        assert_eq!(bridge.history.detail().typical(6, 2), 0, "Sunday 02:00 local");
+        assert_eq!(bridge.history.detail().typical(6, 10), 1);
+
+        // The next local midnight is exactly 23 h later, and the day rolls.
+        assert!(is_local_midnight(midnight + 23 * SECS_PER_HOUR));
+        assert_eq!(
+            local_day_number(midnight + 23 * SECS_PER_HOUR),
+            local_day_number(midnight) + 1
+        );
+        assert!(bridge.baselines.is_empty());
+        bridge.poll_until(midnight + 23 * SECS_PER_HOUR + 60);
+        assert_eq!(bridge.baselines.len(), 1, "one daily baseline, not two");
+        assert_eq!(bridge.summary().yesterday, Some(1));
+    }
+
+    /// Fall back: the local day is 25 hours long and local 02:00 happens twice,
+    /// so two UTC hours sum into one local cell.
+    #[test]
+    fn the_25_hour_day() {
+        let midnight = utc_at(2025, 10, 25, 22, 0); // 2025-10-26 00:00 CEST
+        assert!(is_local_midnight(midnight));
+        let mut bridge = Bridge::new(midnight);
+
+        // One coffee in each of the two local 02:00 hours (00:xx and 01:xx UTC).
+        bridge.poll_until(utc_at(2025, 10, 26, 0, 30));
+        bridge.machine.brew(ESPRESSO);
+        bridge.poll_until(utc_at(2025, 10, 26, 1, 30));
+        bridge.machine.brew(COFFEE);
+        bridge.poll_until(midnight + 25 * SECS_PER_HOUR - 60);
+
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(2));
+        assert_eq!(
+            summary.observed_hours_today + summary.gap_hours_today,
+            25,
+            "a 25-hour day has 25 hours in it"
+        );
+        assert_eq!(summary.gap_hours_today, 1);
+        // Both land in the same *local* cell, which is the point.
+        assert_eq!(bridge.history.detail().typical(6, 2), 2);
+        // ... while the UTC heatmap keeps them apart, which is why records
+        // store UTC.
+        assert_eq!(bridge.cell(utc_at(2025, 10, 26, 0, 0)), Some(1));
+        assert_eq!(bridge.cell(utc_at(2025, 10, 26, 1, 0)), Some(1));
+
+        assert!(is_local_midnight(midnight + 25 * SECS_PER_HOUR));
+        assert!(bridge.baselines.is_empty());
+        bridge.poll_until(midnight + 25 * SECS_PER_HOUR + 60);
+        assert_eq!(bridge.baselines.len(), 1, "one daily baseline, not two");
+        assert_eq!(bridge.summary().yesterday, Some(2));
+    }
+
+    // -----------------------------------------------------------------------
+    // Epoch breaks and implausible movement
+    // -----------------------------------------------------------------------
+
+    /// The machine is swapped for a loaner. The sanity window turns the new
+    /// counters down three times and then gives in — which is exactly the
+    /// discontinuity signal. The history must re-baseline silently: one
+    /// EPOCH_BREAK record, no ticker entries, no fabricated brews.
+    #[test]
+    fn a_machine_swap_rebaselines_without_garbage() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.poll_until(utc_at(2026, 2, 2, 9, 0));
+        let events_before = bridge.events.len();
+
+        // A loaner: much lower counters, a different serial — and its own
+        // maintenance history, higher on three kinds than the machine that just
+        // left. Differencing *those* across the break would put three descales
+        // and a filter change in the ticker that nobody performed.
+        bridge.machine.total = 12;
+        bridge.machine.counters = std::vec![(RISTRETTO, 4), (ESPRESSO, 8), (COFFEE, 0)];
+        bridge.machine.care = [80, 31, 40, 0, 2718, 0];
+
+        for _ in 0..4 {
+            bridge.advance(300);
+            bridge.refresh();
+        }
+        assert_eq!(bridge.rejected, 3, "three rejects, then the escape hatch");
+        assert_eq!(bridge.events.len(), events_before, "no events across a break");
+        assert_eq!(
+            bridge.summary().care_counts,
+            [80, 31, 40, 0, 2718, 0],
+            "the counters still follow the machine that is actually there"
+        );
+        assert!(
+            bridge.summary().cups_since_care.iter().all(Option::is_none),
+            "a counter that changed with the machine has not been seen to move"
+        );
+        assert_eq!(bridge.history.detail().epoch_breaks(), 1);
+
+        let epoch_break = bridge
+            .baselines
+            .iter()
+            .filter(|p| p.flags.contains(Flags::EPOCH_BREAK))
+            .count();
+        assert_eq!(epoch_break, 1);
+        assert!(bridge.summary().epoch_uncertain);
+        assert!(bridge.gap(utc_at(2026, 2, 2, 9, 0)));
+
+        // The new machine's counters are now the baseline, so the next brew is
+        // one coffee and not minus five thousand.
+        bridge.machine.brew(ESPRESSO);
+        bridge.advance(300);
+        bridge.refresh();
+        assert_eq!(bridge.events.len(), events_before + 1);
+        assert_eq!(bridge.events.last().unwrap().entry.delta, 1);
+        assert_eq!(bridge.summary().machine_total, Some(13));
+
+        // The flag clears at the next local midnight: the unreliability
+        // belonged to the day it happened in.
+        bridge.poll_until(utc_at(2026, 2, 2, 23, 30));
+        assert!(!bridge.summary().epoch_uncertain);
+    }
+
+    /// A jump that the sanity window lets through (under `MAX_COUNTER_JUMP`)
+    /// but that no hour of coffee can explain: the machine came *back* from
+    /// repair with its own lifetime counter. Clamping would attribute a year to
+    /// one afternoon, so the bucket is refused instead.
+    #[test]
+    fn an_implausible_bucket_is_refused_not_clamped() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.poll_until(utc_at(2026, 2, 2, 9, 0));
+        let before = bridge.summary().today;
+
+        bridge.machine.total += 400;
+        for slot in &mut bridge.machine.counters {
+            if slot.0 == ESPRESSO {
+                slot.1 += 400;
+            }
+        }
+        bridge.advance(300);
+        bridge.refresh();
+
+        assert_eq!(bridge.rejected, 0, "the sanity window allows a 400 jump");
+        assert_eq!(bridge.history.detail().implausible_buckets(), 1);
+        assert_eq!(bridge.summary().today, before, "nothing was credited");
+        assert!(bridge.summary().epoch_uncertain);
+        assert!(bridge.gap(utc_at(2026, 2, 2, 9, 0)));
+        assert!(bridge.events.is_empty());
+
+        // ... and the baseline moved on, so ordinary counting resumes.
+        bridge.machine.brew(ESPRESSO);
+        bridge.advance(300);
+        bridge.refresh();
+        assert_eq!(bridge.summary().today, Some(before.unwrap_or(0) + 1));
+    }
+
+    // -----------------------------------------------------------------------
+    // Streaks and weekly windows
+    // -----------------------------------------------------------------------
+
+    /// A streak is consecutive *local* days with at least one brew, and it is
+    /// only alive while it reaches today or yesterday.
+    #[test]
+    fn streaks_count_local_days_and_die_when_broken() {
+        // Thursday 2026-01-01 00:00 local = 2025-12-31 23:00 UTC.
+        let midnight = utc_at(2025, 12, 31, 23, 0);
+        assert!(is_local_midnight(midnight));
+        let mut bridge = Bridge::new(midnight);
+
+        // Three active days, one idle day, one active day.
+        for (day, active) in [(0, true), (1, true), (2, true), (3, false), (4, true)] {
+            let day_start = midnight + day * SECS_PER_DAY;
+            bridge.poll_until(day_start + 9 * SECS_PER_HOUR);
+            if active {
+                bridge.machine.brew(ESPRESSO);
+            }
+            bridge.poll_until(day_start + SECS_PER_DAY);
+        }
+
+        let summary = bridge.summary();
+        assert_eq!(summary.longest_streak, 3);
+        assert_eq!(summary.current_streak, 1, "the idle day broke the run");
+        assert_eq!(summary.busiest_day, Some((local_day_number(midnight), 1)));
+        assert_eq!(bridge.history.detail().daily(local_day_number(midnight) + 3), Some(0));
+        assert_eq!(
+            bridge.history.detail().daily(local_day_number(midnight) - 1),
+            None,
+            "a day the ring never wrote is absent, not zero"
+        );
+
+        // Let two more idle days pass: the streak is not merely stale, it is
+        // over, and `summary` is what knows that.
+        bridge.poll_until(midnight + 7 * SECS_PER_DAY);
+        assert_eq!(bridge.summary().current_streak, 0);
+        assert_eq!(bridge.summary().longest_streak, 3);
+    }
+
+    /// The weekly window is the ISO week (Monday-based) of the *local* date, so
+    /// it resets on Monday morning and not on Sunday's.
+    #[test]
+    fn the_weekly_window_is_the_iso_week() {
+        // Saturday 2026-02-07 00:00 local.
+        let saturday = utc_at(2026, 2, 6, 23, 0);
+        assert!(is_local_midnight(saturday));
+        let mut bridge = Bridge::new(saturday);
+
+        for day in 0..3i64 {
+            // Saturday, Sunday, Monday
+            let day_start = saturday + day * SECS_PER_DAY;
+            bridge.poll_until(day_start + 9 * SECS_PER_HOUR);
+            bridge.machine.brew(ESPRESSO);
+            bridge.machine.brew(COFFEE);
+            bridge.poll_until(day_start + SECS_PER_DAY - 60);
+
+            let summary = bridge.summary();
+            assert_eq!(summary.today, Some(2));
+            match day {
+                // Saturday and Sunday belong to the same ISO week, so the
+                // window grows across the calendar weekend.
+                0 => assert_eq!(summary.this_week, Some(2)),
+                1 => assert_eq!(summary.this_week, Some(4)),
+                // Monday restarts it, which is the whole point of ISO weeks.
+                _ => {
+                    assert_eq!(summary.this_week, Some(2));
+                    assert_eq!(summary.yesterday, Some(2));
+                }
+            }
+            bridge.poll_until(day_start + SECS_PER_DAY);
+        }
+        assert_eq!(bridge.history.detail().weeks_seen(), 2);
+    }
+
+    // -----------------------------------------------------------------------
+    // Before the clock is set
+    // -----------------------------------------------------------------------
+
+    /// A week of Wi-Fi downtime must not mean a blank display. Brews are
+    /// counted, records are stamped with uptime (`TIME_VALID` clear), and
+    /// nothing is put in a calendar bucket it cannot honestly claim.
+    #[test]
+    fn unsynced_counts_without_dating() {
+        let mut bridge = Bridge::unsynced();
+        bridge.refresh();
+        for _ in 0..3 {
+            bridge.advance(300);
+            bridge.machine.brew(ESPRESSO);
+            bridge.refresh();
+        }
+        bridge.advance(3 * SECS_PER_HOUR);
+
+        let summary = bridge.summary();
+        assert!(!summary.time_synced);
+        assert_eq!(summary.now_unix, None);
+        assert_eq!(summary.today, None, "there is no 'today' without a clock");
+        assert_eq!(summary.this_week, None);
+        assert_eq!(summary.unclocked_brews, 3);
+        assert_eq!(summary.gap_hours_today, 0);
+        assert_eq!(summary.machine_total, Some(START_TOTAL + 3));
+
+        // The hourly records are real, and they are stamped with uptime.
+        assert!(!bridge.hourly.is_empty());
+        let (prefix, deltas) = &bridge.hourly[0];
+        assert!(!prefix.time_valid());
+        assert!(matches!(prefix.stamp(), Stamp::Uptime(_)));
+        assert_eq!(deltas, &std::vec![ProductDelta::new(ESPRESSO, 3)]);
+        assert_eq!(prefix.boot_id, 0x0123);
+        // No daily baseline: local midnight is not a thing you can classify
+        // without a clock.
+        assert!(bridge.baselines.is_empty());
+
+        // The events too — same code path, different stamp.
+        assert_eq!(bridge.events.len(), 3);
+        assert!(bridge.events.iter().all(|e| !e.prefix.time_valid()));
+
+        // Nothing landed in the heatmap.
+        assert!(
+            bridge
+                .history
+                .detail()
+                .recent_hours()
+                .all(|w| w.start_unix.is_none())
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Ticker
+    // -----------------------------------------------------------------------
+
+    /// A catch-up entry — more than one cup between two readings, or a reading
+    /// after a wide interval — is flagged approximate so the ticker can render
+    /// "~14:32" instead of a falsely precise time.
+    #[test]
+    fn the_ticker_hedges_catch_ups() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh();
+
+        // One cup between two ordinary readings: exact.
+        bridge.advance(300);
+        bridge.machine.brew(ESPRESSO);
+        bridge.refresh();
+
+        // Two cups between two ordinary readings: a catch-up.
+        bridge.advance(300);
+        bridge.machine.brew(COFFEE);
+        bridge.machine.brew(COFFEE);
+        bridge.refresh();
+
+        // One cup, but seen after a wide interval: also a catch-up, because the
+        // *time* is uncertain even though the count is not.
+        bridge.advance(MAX_OBSERVATION_GAP_SECS + 60);
+        bridge.machine.brew(RISTRETTO);
+        bridge.refresh();
+
+        let ticker: std::vec::Vec<_> = bridge.history.detail().ticker().copied().collect();
+        assert_eq!(ticker.len(), 3);
+        assert_eq!((ticker[0].code, ticker[0].delta, ticker[0].approx), (ESPRESSO, 1, false));
+        assert_eq!((ticker[1].code, ticker[1].delta, ticker[1].approx), (COFFEE, 2, true));
+        assert_eq!((ticker[2].code, ticker[2].delta, ticker[2].approx), (RISTRETTO, 1, true));
+
+        // The event records agree with the ticker, entry for entry.
+        assert_eq!(bridge.events.len(), 3);
+        for (event, entry) in bridge.events.iter().zip(&ticker) {
+            assert_eq!(event.entry.code, entry.code);
+            assert_eq!(event.entry.delta, entry.delta);
+            assert_eq!(event.prefix.flags.contains(Flags::APPROX), entry.approx);
+        }
+
+        // The ring keeps the newest TICKER_LEN and drops the rest.
+        for _ in 0..TICKER_LEN + 2 {
+            bridge.advance(300);
+            bridge.machine.brew(ESPRESSO);
+            bridge.refresh();
+        }
+        let ticker: std::vec::Vec<_> = bridge.history.detail().ticker().copied().collect();
+        assert_eq!(ticker.len(), TICKER_LEN);
+        assert!(ticker.iter().all(|t| t.code == ESPRESSO));
+    }
+
+    // -----------------------------------------------------------------------
+    // Care
+    // -----------------------------------------------------------------------
+
+    /// "Cups since the last descale" is a difference of two absolute totals, so
+    /// it needs the care counter to have been *seen to move* — and says nothing
+    /// rather than zero until it has.
+    #[test]
+    fn care_countdowns_measure_from_where_the_counter_moved() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh();
+        assert_eq!(bridge.summary().cups_since_care[2], None);
+        assert_eq!(bridge.summary().care_counts, [71, 25, 29, 0, 2718, 0]);
+
+        for _ in 0..3 {
+            bridge.advance(300);
+            bridge.machine.brew(ESPRESSO);
+            bridge.refresh();
+        }
+        // Somebody descales.
+        bridge.machine.care[2] += 1;
+        bridge.advance(300);
+        bridge.refresh();
+        assert_eq!(bridge.summary().cups_since_care[2], Some(0));
+        assert_eq!(bridge.summary().care_counts[2], 30);
+
+        for _ in 0..5 {
+            bridge.advance(300);
+            bridge.machine.brew(COFFEE);
+            bridge.refresh();
+        }
+        assert_eq!(bridge.summary().cups_since_care[2], Some(5));
+        // The kinds that never moved still say nothing.
+        assert_eq!(bridge.summary().cups_since_care[0], None);
+    }
+
+    /// Maintenance a *person* performed joins the ticker under its reserved
+    /// code — and the automatic rinses do not, or they would evict the coffees
+    /// from an eight-entry "last few coffees" ring several times a day.
+    #[test]
+    fn care_movements_become_ticker_events() {
+        let descaling = care_code(2).unwrap();
+        let rinse = care_code(4).unwrap();
+
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh(); // seeds; the first publish of a session emits nothing
+        bridge.advance(300);
+        bridge.machine.brew(ESPRESSO);
+        bridge.refresh();
+        assert_eq!(bridge.events.len(), 1);
+
+        // Somebody descales.
+        bridge.advance(300);
+        bridge.machine.care[2] += 1;
+        bridge.refresh();
+
+        let entry = *bridge.history.detail().ticker().last().unwrap();
+        assert_eq!((entry.code, entry.delta, entry.approx), (descaling, 1, false));
+        assert_eq!(care_kind(entry.code), Some(2));
+        assert_eq!(bridge.events.len(), 2);
+        let event = *bridge.events.last().unwrap();
+        assert_eq!(event.entry, ProductDelta::new(descaling, 1));
+        assert!(!event.prefix.flags.contains(Flags::APPROX));
+        assert_eq!(
+            event.prefix.total,
+            START_TOTAL + 1,
+            "the absolute total is what the countdown is measured from"
+        );
+
+        // It encodes and decodes: the reserved range is legal in the event ring,
+        // and only there.
+        let mut buf = [0u8; crate::record::MAX_LEN];
+        let used = Record::Event(event).encode(&mut buf).unwrap();
+        let view = RecordView::decode(&buf[..used]).unwrap();
+        assert_eq!(
+            view.product_deltas().collect::<std::vec::Vec<_>>(),
+            std::vec![ProductDelta::new(descaling, 1)]
+        );
+        // ... whereas the hourly record closing the same hour carries no trace
+        // of it: care codes would collide with a product slot there.
+        bridge.advance(utc_at(2026, 2, 2, 9, 0) - bridge.now);
+        let (_, deltas) = bridge.hourly.last().unwrap();
+        assert!(deltas.iter().all(|d| !is_care_code(d.code)));
+
+        // The automatic rinse moves and produces nothing at all ...
+        let events = bridge.events.len();
+        let ticker: std::vec::Vec<_> = bridge.history.detail().ticker().copied().collect();
+        bridge.advance(300);
+        bridge.machine.care[4] += 1;
+        bridge.refresh();
+        assert_eq!(bridge.events.len(), events, "rinses stay out of the ring");
+        assert_eq!(
+            bridge.history.detail().ticker().copied().collect::<std::vec::Vec<_>>(),
+            ticker
+        );
+        assert!(!CARE_KIND_IS_EVENT[4] && care_code(4) == Some(rinse));
+        // ... but the state still follows it, so the countdown stays right.
+        assert_eq!(bridge.summary().care_counts[4], 2719);
+        assert_eq!(bridge.summary().cups_since_care[4], Some(0));
+    }
+
+    /// A care counter that moved more than once, or moved while nobody was
+    /// watching, is a catch-up exactly like a product counter is: the count is
+    /// certain, the time is not.
+    #[test]
+    fn care_events_hedge_catch_ups() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.refresh();
+
+        // Two cleaning cycles between two ordinary readings.
+        bridge.advance(300);
+        bridge.machine.care[0] += 2;
+        bridge.refresh();
+        let entry = *bridge.history.detail().ticker().last().unwrap();
+        assert_eq!(
+            (entry.code, entry.delta, entry.approx),
+            (care_code(0).unwrap(), 2, true)
+        );
+        assert!(bridge.events.last().unwrap().prefix.flags.contains(Flags::APPROX));
+
+        // One filter change, but seen after a wide interval: the count is
+        // certain, the timestamp is not.
+        bridge.advance(MAX_OBSERVATION_GAP_SECS + 60);
+        bridge.machine.care[1] += 1;
+        bridge.refresh();
+        let entry = *bridge.history.detail().ticker().last().unwrap();
+        assert_eq!(
+            (entry.code, entry.delta, entry.approx),
+            (care_code(1).unwrap(), 1, true)
+        );
+        assert!(bridge.events.last().unwrap().prefix.flags.contains(Flags::APPROX));
+    }
+
+    /// A care event replays into both halves of what it is for: the ticker line,
+    /// and the "cups since the last descale" countdown — which is otherwise
+    /// blank from every reboot until the counter happens to move again, possibly
+    /// months later.
+    #[test]
+    fn care_events_replay_into_the_ticker_and_the_countdown() {
+        let descaling = care_code(2).unwrap();
+        let unix = utc_at(2026, 2, 2, 6, 0);
+        let mut history = History::new();
+
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Event::new(
+                Stamp::Unix((unix / 60) as u32),
+                1,
+                START_TOTAL,
+                ProductDelta::new(descaling, 1),
+            )
+            .encode(b)
+            .unwrap()
+        });
+        history.replay_record(Ring::Events, view);
+
+        let entry = *history.detail().ticker().next().unwrap();
+        assert_eq!(
+            (entry.code, entry.delta, entry.at_unix),
+            (descaling, 1, Some(unix))
+        );
+        assert!(history.detail().care()[2].moved);
+        assert_eq!(history.detail().care()[2].at_unix, Some(unix));
+
+        // "Cups since" is then a difference of two absolute totals, one of them
+        // out of the replayed record's prefix.
+        let mut snapshot = Snapshot::new();
+        snapshot.total = Some(START_TOTAL + 40);
+        let summary = history.summary(Now::synced(unix + SECS_PER_HOUR, Uptime::ZERO), &snapshot);
+        assert_eq!(summary.cups_since_care[2], Some(40));
+        assert_eq!(summary.cups_since_care[0], None, "absent, not zero");
+
+        // Replay sees records in no order, so an *older* care event must not
+        // overwrite what a newer one established.
+        let older = unix - 7 * SECS_PER_DAY;
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Event::new(
+                Stamp::Unix((older / 60) as u32),
+                1,
+                START_TOTAL - 300,
+                ProductDelta::new(descaling, 1),
+            )
+            .encode(b)
+            .unwrap()
+        });
+        history.replay_record(Ring::Events, view);
+        assert_eq!(history.detail().care()[2].at_unix, Some(unix));
+        assert_eq!(
+            history
+                .summary(Now::synced(unix + SECS_PER_HOUR, Uptime::ZERO), &snapshot)
+                .cups_since_care[2],
+            Some(40)
+        );
+        // ... and it is still a ticker line, since it did happen.
+        assert_eq!(history.detail().ticker().count(), 2);
+    }
+
+    // -----------------------------------------------------------------------
+    // Round trip: live aggregation against a replay of its own records
+    // -----------------------------------------------------------------------
+
+    /// Replays hourly records through the codec, exactly as they would come back
+    /// off flash.
+    fn replay_hourly(records: &[(Prefix, std::vec::Vec<ProductDelta>)]) -> History {
+        let mut history = History::new();
+        for (prefix, deltas) in records {
+            let mut buf = [0u8; crate::record::MAX_LEN];
+            let record = HourlyDelta {
+                prefix: *prefix,
+                deltas: deltas.as_slice(),
+            };
+            let used = record.encode(&mut buf).unwrap();
+            history.replay_record(Ring::Hourly, RecordView::decode(&buf[..used]).unwrap());
+        }
+        history
+    }
+
+    /// Asserts two aggregates agree about every UTC hour cell in `[from, to)`,
+    /// and returns how many brews that range holds — so a caller can prove the
+    /// comparison was not two empty heatmaps agreeing with each other.
+    fn assert_same_hours(live: &Detail, replayed: &Detail, from: i64, to: i64, now: i64) -> u32 {
+        let mut counted = 0;
+        let mut hour = from;
+        while hour < to {
+            let slot = time::heatmap_slot(hour);
+            let (index, of_day) = (slot.index as usize, time::utc(hour).hour as usize);
+            let cell = live.heatmap_cell(index, of_day, now);
+            assert_eq!(
+                cell,
+                replayed.heatmap_cell(index, of_day, now),
+                "{of_day}:00 UTC differs between the live and the replayed heatmap"
+            );
+            counted += u32::from(cell.unwrap_or(0));
+            hour += SECS_PER_HOUR;
+        }
+        counted
+    }
+
+    /// The invariant the whole bucket convention exists for: aggregating live
+    /// and replaying the very records that aggregation emitted must produce the
+    /// same heatmap and the same daily totals.
+    ///
+    /// This is the test that locks it. Each half looks perfectly self-consistent
+    /// on its own — which is exactly how the two of them came to disagree by an
+    /// hour (a record is stamped at the tick `T` that closed it and describes
+    /// `[T − 1 h, T)`, while the live path credited each publish as it arrived),
+    /// and the disagreement is invisible until the device reboots and the
+    /// heatmap shifts sideways.
+    #[test]
+    fn live_aggregation_and_a_replay_of_its_own_records_agree() {
+        let midnight = utc_at(2026, 2, 1, 23, 0);
+        let mut bridge = Bridge::new(midnight);
+        // Seeded exactly on an hour mark, so the 300 s cadence puts publishes
+        // exactly on hour marks too — the sharpest case for an exclusive
+        // interval end, where a publish is one second from the other bucket.
+        bridge.refresh();
+
+        for (hour, minute, code) in [
+            (7u8, 17u8, ESPRESSO),
+            (7, 22, COFFEE),
+            // Brewed exactly on the hour, and again at the very end of one: the
+            // reading that catches them lands in the next hour, and both paths
+            // have to agree on that answer rather than on the true one.
+            (8, 0, ESPRESSO),
+            (10, 59, RISTRETTO),
+            (15, 30, COFFEE),
+        ] {
+            bridge.poll_until(utc_at(2026, 2, 2, hour, minute));
+            bridge.machine.brew(code);
+        }
+        // Up to a clean hour mark, so every bucket the brews landed in has been
+        // closed and written out.
+        let end = utc_at(2026, 2, 2, 20, 0);
+        bridge.poll_until(end);
+
+        let replayed = replay_hourly(&bridge.hourly);
+        let day = local_day_number(midnight);
+        let counted = assert_same_hours(bridge.history.detail(), replayed.detail(), midnight, end, end);
+        assert_eq!(counted, 5, "otherwise this compares two empty heatmaps");
+        assert_eq!(bridge.history.detail().daily(day), Some(5));
+        assert_eq!(replayed.detail().daily(day), Some(5));
+
+        // The local projections follow, since they are the same credit.
+        for weekday in 0..DAYS_PER_WEEK {
+            for hour in 0..HOURS_PER_DAY {
+                assert_eq!(
+                    bridge.history.detail().typical(weekday, hour),
+                    replayed.detail().typical(weekday, hour),
+                    "typical week differs at {weekday}/{hour}"
+                );
+            }
+        }
+        assert_eq!(
+            bridge.history.detail().records().busiest_day,
+            replayed.detail().records().busiest_day
+        );
+
+        // An uninterrupted run also agrees about *coverage*: every hour had a
+        // record, none of them approximate, and the live path watched all of
+        // them end to end.
+        let mut hour = midnight;
+        while hour < end {
+            let slot = time::heatmap_slot(hour);
+            let (index, of_day) = (slot.index as usize, time::utc(hour).hour as usize);
+            assert!(!bridge.history.detail().is_gap(index, of_day));
+            assert!(!replayed.detail().is_gap(index, of_day));
+            hour += SECS_PER_HOUR;
+        }
+
+        // Now the same question across an outage, where one record carries a
+        // delta that spans hours nobody watched.
+        bridge.poll_until(utc_at(2026, 2, 2, 20, 30));
+        for _ in 0..3 {
+            bridge.machine.brew(ESPRESSO);
+        }
+        bridge.offline_until(utc_at(2026, 2, 2, 21, 40));
+        let end = utc_at(2026, 2, 2, 22, 0);
+        bridge.poll_until(end);
+
+        let replayed = replay_hourly(&bridge.hourly);
+        let counted = assert_same_hours(bridge.history.detail(), replayed.detail(), midnight, end, end);
+        assert_eq!(counted, 8);
+        assert_eq!(bridge.history.detail().daily(day), Some(8));
+        assert_eq!(replayed.detail().daily(day), Some(8));
+        // The catch-up landed in the hour the reading that caught it ended in,
+        // on both sides — not in the hour its record was stamped in.
+        assert_eq!(bridge.cell(utc_at(2026, 2, 2, 21, 0)), Some(3));
+
+        // The gap bitmap is deliberately *not* compared here, and cannot be: the
+        // record closing 20:00 was written at 21:00, before anyone could know
+        // the link had gone at 20:30, and no later record can retroactively
+        // hatch that hour. Replay is allowed to be more optimistic about
+        // coverage than the live path — never to disagree about counts.
+        assert!(bridge.gap(utc_at(2026, 2, 2, 20, 0)));
+        assert!(!replayed.detail().is_gap(
+            time::heatmap_slot(utc_at(2026, 2, 2, 20, 0)).index as usize,
+            20
+        ));
+        // The hour the outage ended in is hedged on both sides, though: its
+        // record carries APPROX, which is what that flag is for.
+        assert!(bridge.gap(utc_at(2026, 2, 2, 21, 0)));
+        assert!(replayed.detail().is_gap(
+            time::heatmap_slot(utc_at(2026, 2, 2, 21, 0)).index as usize,
+            21
+        ));
+    }
+
+    /// The same exclusive end, one boundary up: a record stamped at local
+    /// midnight covers the day that **ended** there, and the cup it carries must
+    /// stay on that day after a reboot.
+    ///
+    /// The day boundary is where getting this wrong is visible to a person: a
+    /// late-evening cup would show up under "today" at 00:00 sharp, and jump
+    /// back to "yesterday" at the next boot.
+    #[test]
+    fn a_record_stamped_at_local_midnight_covers_the_day_that_ended() {
+        let midnight = utc_at(2026, 2, 1, 23, 0); // 2026-02-02 00:00 CET
+        let next = midnight + SECS_PER_DAY;
+        assert!(is_local_midnight(next));
+
+        let mut bridge = Bridge::new(midnight);
+        bridge.refresh();
+        bridge.poll_until(next - 300);
+        bridge.machine.brew(ESPRESSO); // 23:55 local
+        bridge.advance(180);
+        bridge.refresh(); // seen at 23:58 local, before the tick
+        // ... and the tick that closes the day writes the record that carries
+        // it, stamped at the boundary it did not reach into.
+        bridge.advance(120);
+
+        let (prefix, deltas) = bridge.hourly.last().unwrap();
+        assert_eq!(prefix.stamp(), Stamp::Unix((next / 60) as u32));
+        assert_eq!(deltas, &std::vec![ProductDelta::new(ESPRESSO, 1)]);
+        assert_eq!(bridge.baselines.len(), 1, "the daily baseline, at the tick");
+
+        let ended = local_day_number(midnight);
+        assert_eq!(bridge.history.detail().daily(ended), Some(1));
+        assert_eq!(
+            bridge.history.detail().daily(ended + 1),
+            Some(0),
+            "the day that just started is a measured zero, not a cup"
+        );
+        assert_eq!(bridge.summary().today, Some(0));
+        assert_eq!(bridge.summary().yesterday, Some(1));
+
+        let replayed = replay_hourly(&bridge.hourly);
+        assert_eq!(replayed.detail().daily(ended), Some(1));
+        assert_eq!(
+            replayed.detail().daily(ended + 1),
+            None,
+            "nothing was ever written for the new day, so it is absent"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Replay
+    // -----------------------------------------------------------------------
+
+    /// Encodes and re-decodes a record, as replay would see it off flash.
+    fn round_trip<T>(buf: &mut [u8; 512], record: T) -> RecordView<'_>
+    where
+        T: FnOnce(&mut [u8; 512]) -> usize,
+    {
+        let used = record(buf);
+        RecordView::decode(&buf[..used]).unwrap()
+    }
+
+    /// Replay rebuilds the aggregates from records alone — and must survive the
+    /// order they come back in, since a half-erased page can rotate the
+    /// iteration start and hand back stale duplicates.
+    ///
+    /// The records are stamped at the hour tick that closed them and describe
+    /// the hour that just **ended** ([`credit_instant`]), so each lands one cell
+    /// to the left of its stamp — where the live path had already put those
+    /// brews as they arrived.
+    #[test]
+    fn replay_is_order_and_duplicate_tolerant() {
+        // (stamp, brews, the hour the record covers)
+        let hours = [
+            (utc_at(2026, 2, 2, 7, 0), 2u8, utc_at(2026, 2, 2, 6, 0)),
+            (utc_at(2026, 2, 2, 8, 0), 1, utc_at(2026, 2, 2, 7, 0)),
+            (utc_at(2026, 2, 2, 9, 0), 3, utc_at(2026, 2, 2, 8, 0)),
+        ];
+
+        let mut forwards = History::new();
+        let mut backwards = History::new();
+        for (order, history) in [(0usize, &mut forwards), (1, &mut backwards)] {
+            let mut hours = hours.to_vec();
+            if order == 1 {
+                hours.reverse();
+            }
+            for (unix, brews, _) in hours {
+                let mut buf = [0u8; 512];
+                let deltas = [ProductDelta::new(ESPRESSO, brews)];
+                let view = round_trip(&mut buf, |b| {
+                    HourlyDelta::new(
+                        Stamp::Unix((unix / 60) as u32),
+                        1,
+                        START_TOTAL,
+                        &deltas,
+                    )
+                    .encode(b)
+                    .unwrap()
+                });
+                // Twice each: adjacent duplicates are what a re-read produces.
+                history.replay_record(Ring::Hourly, view);
+                history.replay_record(Ring::Hourly, view);
+            }
+        }
+
+        let now = utc_at(2026, 2, 2, 12, 0);
+        for history in [&forwards, &backwards] {
+            let detail = history.detail();
+            for (stamp, brews, covers) in hours {
+                let slot = time::heatmap_slot(covers);
+                assert_eq!(
+                    detail.heatmap_cell(slot.index as usize, time::utc(covers).hour as usize, now),
+                    Some(brews),
+                    "no double counting, whatever the order"
+                );
+                assert!(!detail.is_gap(slot.index as usize, time::utc(covers).hour as usize));
+                // ... and nothing landed in the hour the record was *stamped*
+                // in: that hour had not happened yet when it was written.
+                let stamped = time::heatmap_slot(stamp);
+                assert_ne!(
+                    detail.heatmap_cell(stamped.index as usize, time::utc(stamp).hour as usize, now),
+                    Some(brews),
+                    "the delta belongs to the hour that ended at the stamp"
+                );
+            }
+            assert_eq!(detail.daily(local_day_number(now)), Some(6));
+            // The hours no record covered are still unknown, not zero.
+            assert!(detail.is_gap(
+                time::heatmap_slot(utc_at(2026, 2, 2, 11, 0)).index as usize,
+                11
+            ));
+        }
+        assert_eq!(forwards.detail().daily(local_day_number(now)), backwards.detail().daily(local_day_number(now)));
+
+        // An APPROX hourly record still counts, but keeps its hour hedged.
+        let unix = utc_at(2026, 2, 3, 6, 0);
+        let covers = utc_at(2026, 2, 3, 5, 0);
+        let mut buf = [0u8; 512];
+        let deltas = [ProductDelta::new(COFFEE, 4)];
+        let view = round_trip(&mut buf, |b| {
+            HourlyDelta::new(Stamp::Unix((unix / 60) as u32), 1, START_TOTAL, &deltas)
+                .approx()
+                .encode(b)
+                .unwrap()
+        });
+        forwards.replay_record(Ring::Hourly, view);
+        let slot = time::heatmap_slot(covers);
+        assert_eq!(forwards.detail().heatmap_cell(slot.index as usize, 5, unix), Some(4));
+        assert!(forwards.detail().is_gap(slot.index as usize, 5));
+    }
+
+    /// Replay ignores what it cannot date and refuses what it cannot believe.
+    #[test]
+    fn replay_refuses_undatable_and_implausible_records() {
+        let mut history = History::new();
+        let now = utc_at(2026, 2, 2, 12, 0);
+
+        // Stamped with uptime and no anchor yet: real, but in no bucket.
+        let mut buf = [0u8; 512];
+        let deltas = [ProductDelta::new(ESPRESSO, 3)];
+        let view = round_trip(&mut buf, |b| {
+            HourlyDelta::new(Stamp::Uptime(42), 1, START_TOTAL, &deltas)
+                .encode(b)
+                .unwrap()
+        });
+        history.replay_record(Ring::Hourly, view);
+        assert_eq!(history.detail().daily(local_day_number(now)), None);
+
+        // A record claiming half a thousand coffees in one hour.
+        let unix = utc_at(2026, 2, 2, 9, 0);
+        let mut buf = [0u8; 512];
+        let deltas = [
+            ProductDelta::new(ESPRESSO, 200),
+            ProductDelta::new(COFFEE, 200),
+        ];
+        let view = round_trip(&mut buf, |b| {
+            HourlyDelta::new(Stamp::Unix((unix / 60) as u32), 1, START_TOTAL, &deltas)
+                .encode(b)
+                .unwrap()
+        });
+        history.replay_record(Ring::Hourly, view);
+        assert_eq!(history.detail().implausible_buckets(), 1);
+        assert_eq!(history.detail().daily(local_day_number(now)), None);
+        assert!(history.detail().is_gap(time::heatmap_slot(unix).index as usize, 9));
+    }
+
+    /// Baseline and event records restore the per-product windows, the care
+    /// state and the ticker; an EPOCH_BREAK marks its hour unknown.
+    #[test]
+    fn replay_restores_baselines_events_and_care() {
+        let mut history = History::new();
+        let unix = utc_at(2026, 2, 2, 6, 0);
+        let counters = [
+            ProductCount::new(RISTRETTO, 4037),
+            ProductCount::new(ESPRESSO, 1082),
+        ];
+
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Baseline::new(Stamp::Unix((unix / 60) as u32), 1, START_TOTAL, &counters)
+                .with_care([71, 25, 29, 0, 2718, 0])
+                .with_machine_serial(4242)
+                .encode(b)
+                .unwrap()
+        });
+        history.replay_record(Ring::Baseline, view);
+
+        let day = history.detail().recent_days().next().copied().unwrap();
+        assert_eq!(day.total, START_TOTAL);
+        assert_eq!(day.counters.get(ESPRESSO), Some(1082));
+        assert_eq!(day.counters.get(COFFEE), None);
+        assert_eq!(day.local_day, local_day_number(unix));
+        assert_eq!(history.detail().care()[4].count, 2718);
+
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Event::new(
+                Stamp::Unix((unix / 60) as u32),
+                1,
+                START_TOTAL,
+                ProductDelta::new(ESPRESSO, 2),
+            )
+            .approx()
+            .encode(b)
+            .unwrap()
+        });
+        history.replay_record(Ring::Events, view);
+        let entry = *history.detail().ticker().next().unwrap();
+        assert_eq!((entry.code, entry.delta, entry.approx), (ESPRESSO, 2, true));
+        assert_eq!(entry.at_unix, Some(unix));
+
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Baseline::new(Stamp::Unix((unix / 60) as u32), 1, 12, &[])
+                .epoch_break()
+                .encode(b)
+                .unwrap()
+        });
+        history.replay_record(Ring::Baseline, view);
+        assert_eq!(history.detail().epoch_breaks(), 1);
+        assert!(history.detail().is_gap(time::heatmap_slot(unix).index as usize, 6));
+    }
+
+    /// After replay the live baseline comes from the current snapshot, never
+    /// from zero — otherwise the first publish of the session is one giant
+    /// fabricated event per product.
+    #[test]
+    fn finishing_replay_seeds_from_the_snapshot() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        // Pretend the BLE loop got a reading in before the history task ran.
+        let candidate = Candidate::from_counters(bridge.machine.blob().into_iter());
+        assert!(
+            bridge
+                .snapshot
+                .publish(candidate, None, Uptime::from_secs(1))
+                .accepted
+        );
+        let at = bridge.at();
+        bridge.history.finish_replay(at, &bridge.snapshot);
+
+        bridge.machine.brew(ESPRESSO);
+        bridge.advance(300);
+        bridge.refresh();
+
+        assert_eq!(bridge.events.len(), 1, "one event, not one per product");
+        assert_eq!(bridge.events[0].entry.delta, 1);
+        assert_eq!(bridge.summary().today, Some(1));
+        assert_eq!(bridge.history.detail().implausible_buckets(), 0);
+    }
+
+    /// An hourly record stamped with uptime, as a boot with no clock writes it.
+    fn unsynced_hourly(buf: &mut [u8; 512], boot: u16, minute: u32, brews: u8) -> RecordView<'_> {
+        let deltas = [ProductDelta::new(ESPRESSO, brews)];
+        round_trip(buf, |b| {
+            HourlyDelta::new(Stamp::Uptime(minute), boot, START_TOTAL, &deltas)
+                .encode(b)
+                .unwrap()
+        })
+    }
+
+    /// STATS.md's "Records before first sync are kept, not dropped": a week of
+    /// Wi-Fi downtime must not mean a blank heatmap, so the records written
+    /// without a clock are dated retroactively by the one anchor record.
+    #[test]
+    fn an_anchor_dates_the_records_written_before_the_first_sync() {
+        // The sync landed 180 minutes into that boot, at 09:00 UTC — so uptime
+        // minute 60 was 07:00 and 120 was 08:00, and those records describe the
+        // hours that ended there (06:00 and 07:00 — see `credit_instant`).
+        let synced_at = utc_at(2026, 2, 2, 9, 0);
+        let boot = 7u16;
+        let mut history = History::new();
+
+        for (minute, brews) in [(60u32, 2u8), (120, 3)] {
+            let mut buf = [0u8; 512];
+            let view = unsynced_hourly(&mut buf, boot, minute, brews);
+            history.replay_record(Ring::Hourly, view);
+        }
+        // Nothing is datable yet, and nothing has been thrown away either.
+        assert_eq!(history.detail().daily(local_day_number(synced_at)), None);
+        assert_eq!(history.detail().unclocked_brews(), 0);
+        assert_eq!(history.newest_record_unix_minute(), None);
+
+        // ... until the anchor turns up, which is a baseline-ring record.
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Baseline::anchor(boot, 180, START_TOTAL, (synced_at / 60) as u32)
+                .encode(b)
+                .unwrap()
+        });
+        history.replay_record(Ring::Baseline, view);
+
+        for (hour, brews) in [(6usize, 2u8), (7, 3)] {
+            let unix = utc_at(2026, 2, 2, hour as u8, 0);
+            let slot = time::heatmap_slot(unix);
+            assert_eq!(
+                history
+                    .detail()
+                    .heatmap_cell(slot.index as usize, hour, synced_at),
+                Some(brews),
+                "the record covering {hour}:00 should have been dated by the anchor"
+            );
+            assert!(!history.detail().is_gap(slot.index as usize, hour));
+        }
+        assert_eq!(history.detail().daily(local_day_number(synced_at)), Some(5));
+        assert_eq!(history.detail().unclocked_brews(), 0);
+        assert_eq!(
+            history.newest_record_unix_minute(),
+            Some((utc_at(2026, 2, 2, 8, 0) / 60) as u32),
+        );
+
+        // A record that turns up *after* its anchor is dated on the spot.
+        let mut buf = [0u8; 512];
+        let view = unsynced_hourly(&mut buf, boot, 30, 1);
+        history.replay_record(Ring::Hourly, view);
+        assert_eq!(history.detail().daily(local_day_number(synced_at)), Some(6));
+
+        // ... but one stamped *later* than the anchor is not: everything a boot
+        // writes after its first sync carries wall-clock time, so this is a
+        // truncated-boot_id collision, not a record this anchor speaks for.
+        let mut buf = [0u8; 512];
+        let view = unsynced_hourly(&mut buf, boot, 240, 9);
+        history.replay_record(Ring::Hourly, view);
+        history.finish_replay(Now::synced(synced_at, Uptime::ZERO), &Snapshot::new());
+        assert_eq!(history.detail().daily(local_day_number(synced_at)), Some(6));
+        assert_eq!(history.detail().unclocked_brews(), 9);
+    }
+
+    /// A boot that lost power before it ever synced leaves records nothing can
+    /// date. They are counted — "unclocked recent data" — and kept out of every
+    /// time bucket, rather than dropped or dated by guesswork.
+    #[test]
+    fn records_from_a_boot_that_never_synced_are_counted_not_dated() {
+        let mut history = History::new();
+        let boot = 11u16;
+
+        for (minute, brews) in [(60u32, 2u8), (120, 3)] {
+            let mut buf = [0u8; 512];
+            let view = unsynced_hourly(&mut buf, boot, minute, brews);
+            history.replay_record(Ring::Hourly, view);
+        }
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Event::new(
+                Stamp::Uptime(90),
+                boot,
+                START_TOTAL,
+                ProductDelta::new(COFFEE, 1),
+            )
+            .encode(b)
+            .unwrap()
+        });
+        history.replay_record(Ring::Events, view);
+
+        // Another boot's anchor must not be borrowed for this one's records.
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Baseline::anchor(boot + 1, 180, START_TOTAL, 29_000_000)
+                .encode(b)
+                .unwrap()
+        });
+        history.replay_record(Ring::Baseline, view);
+
+        let now = utc_at(2026, 2, 2, 12, 0);
+        history.finish_replay(Now::synced(now, Uptime::ZERO), &Snapshot::new());
+
+        assert_eq!(history.detail().unclocked_brews(), 5);
+        assert_eq!(history.detail().daily(local_day_number(now)), None);
+        assert_eq!(history.summary(Now::synced(now, Uptime::ZERO), &Snapshot::new()).unclocked_brews, 5);
+        // The ticker still shows the brew, as a real entry with no time on it.
+        let entry = *history.detail().ticker().next().unwrap();
+        assert_eq!((entry.code, entry.delta, entry.at_unix), (COFFEE, 1, None));
+    }
+
+    /// The buffer that holds undatable records is bounded, so a device that ran
+    /// for days without a network overflows it. What does not fit is *counted*,
+    /// never silently dropped.
+    #[test]
+    fn undatable_records_past_the_buffer_are_still_counted() {
+        let mut history = History::new();
+        let boot = 3u16;
+        let overflow = 8;
+        for minute in 0..(MAX_PENDING_REPLAY + overflow) as u32 {
+            let mut buf = [0u8; 512];
+            let view = unsynced_hourly(&mut buf, boot, minute, 1);
+            history.replay_record(Ring::Hourly, view);
+        }
+        // The overflow is counted immediately ...
+        assert_eq!(history.detail().unclocked_brews(), overflow as u32);
+
+        // ... and the rest is dated once the anchor arrives, so nothing is both
+        // counted as unclocked and credited to an hour.
+        let synced_at = utc_at(2026, 2, 2, 12, 0);
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Baseline::anchor(boot, 1000, START_TOTAL, (synced_at / 60) as u32)
+                .encode(b)
+                .unwrap()
+        });
+        history.replay_record(Ring::Baseline, view);
+        history.finish_replay(Now::synced(synced_at, Uptime::ZERO), &Snapshot::new());
+        assert_eq!(history.detail().unclocked_brews(), overflow as u32);
+    }
+
+    /// The failure model's worst read: the page-state map was corrupted, so
+    /// iteration starts in the middle of the ring, and the page at the seam
+    /// still holds CRC-valid items from the *previous* cycle. Every record must
+    /// land in its own bucket exactly once, and the year-old ones must not
+    /// erase a live day on their way past.
+    #[test]
+    fn a_rotated_ring_with_stale_items_does_not_double_count() {
+        let hours: std::vec::Vec<(i64, u8)> = (6..18u8)
+            .map(|hour| (utc_at(2026, 2, 2, hour, 0), hour - 5))
+            .collect();
+
+        // Rotated: the ring hands back the second half first. The seam then
+        // repeats a handful of items it has already produced (a re-read of a
+        // partially erased page) and mixes in three from the previous cycle —
+        // a year old, i.e. landing on exactly the rows the live records use.
+        let mut order: std::vec::Vec<(i64, u8)> = hours[5..].to_vec();
+        order.extend_from_slice(&hours[3..8]);
+        order.extend(
+            hours[6..9]
+                .iter()
+                .map(|&(unix, brews)| (unix - 365 * SECS_PER_DAY, brews.saturating_mul(3))),
+        );
+        order.extend_from_slice(&hours[..5]);
+
+        let mut history = History::new();
+        for (unix, brews) in order {
+            let mut buf = [0u8; 512];
+            let deltas = [ProductDelta::new(ESPRESSO, brews)];
+            let view = round_trip(&mut buf, |b| {
+                HourlyDelta::new(Stamp::Unix((unix / 60) as u32), 1, START_TOTAL, &deltas)
+                    .encode(b)
+                    .unwrap()
+            });
+            history.replay_record(Ring::Hourly, view);
+        }
+
+        let now = utc_at(2026, 2, 2, 20, 0);
+        let detail = history.detail();
+        for &(unix, brews) in &hours {
+            // Each record covers the hour that ended at its stamp.
+            let covers = unix - SECS_PER_HOUR;
+            let slot = time::heatmap_slot(covers);
+            let hour = time::utc(covers).hour as usize;
+            assert_eq!(
+                detail.heatmap_cell(slot.index as usize, hour, now),
+                Some(brews),
+                "{hour}:00 was counted more than once",
+            );
+        }
+        let expected: u16 = hours.iter().map(|&(_, brews)| u16::from(brews)).sum();
+        assert_eq!(detail.daily(local_day_number(now)), Some(expected));
+        // The stale records landed on the same rows a year earlier, and the
+        // rows refused to roll backwards — otherwise they would have wiped the
+        // live day and put last year's coffee in its place.
+        let stale = hours[6].0 - 365 * SECS_PER_DAY;
+        assert_eq!(
+            time::heatmap_slot(stale).index,
+            time::heatmap_slot(hours[6].0).index
+        );
+        assert_eq!(detail.daily(local_day_number(stale)), None);
+    }
+
+    /// The first sync of a boot writes exactly two records: the anchor that
+    /// dates everything written before it, and a BOOT baseline — the latter
+    /// rate-limited to one an hour *across reboots*, which only works because
+    /// replay found the previous one in the ring.
+    #[test]
+    fn the_first_sync_writes_an_anchor_and_a_rate_limited_boot_record() {
+        let now = utc_at(2026, 2, 2, 9, 0);
+        let mut bridge = Bridge::new(now);
+        bridge.refresh();
+        let at = Now::synced(now, Uptime::from_secs(180 * 60));
+
+        let batch = bridge
+            .history
+            .on_clock_sync(at, &bridge.snapshot, Some(0x15));
+        assert_eq!(batch.len(), 2);
+
+        let mut records = batch.records();
+        let (ring, anchor) = records.next().unwrap();
+        assert_eq!(ring, Ring::Baseline);
+        assert!(anchor.prefix().flags.contains(Flags::ANCHOR));
+        assert!(!anchor.prefix().time_valid(), "the stamp is this boot's uptime");
+        assert_eq!(anchor.prefix().stamp(), Stamp::Uptime(180));
+
+        let (_, boot) = records.next().unwrap();
+        assert!(boot.prefix().flags.contains(Flags::BOOT));
+        assert!(boot.prefix().time_valid());
+
+        // Both encode, and the anchor round-trips into something that dates a
+        // record from this boot.
+        let mut buf = [0u8; crate::record::MAX_LEN];
+        let used = anchor.encode(&mut buf).unwrap();
+        let view = RecordView::decode(&buf[..used]).unwrap();
+        assert_eq!(view.anchor_unix_minute(), Some((now / 60) as u32));
+        let used = boot.encode(&mut buf).unwrap();
+        assert_eq!(
+            RecordView::decode(&buf[..used]).unwrap().reset_reason(),
+            Some(0x15)
+        );
+
+        // A second sync in the same hour writes the anchor again but no boot
+        // record: OTA development reboots dozens of times a day.
+        let later = Now::synced(now + 1800, Uptime::from_secs(210 * 60));
+        let batch = bridge.history.on_clock_sync(later, &bridge.snapshot, None);
+        assert_eq!(batch.len(), 1);
+        assert!(batch.records().all(|(_, r)| r.prefix().flags.contains(Flags::ANCHOR)));
+
+        // An hour on, it writes one again.
+        let later = Now::synced(now + 3600, Uptime::from_secs(240 * 60));
+        assert_eq!(
+            bridge
+                .history
+                .on_clock_sync(later, &bridge.snapshot, None)
+                .len(),
+            2
+        );
+    }
+
+    /// The rate limit is seeded from flash, not from this boot: a BOOT record
+    /// replayed out of the ring is what stops the next reboot writing another.
+    #[test]
+    fn a_replayed_boot_record_holds_the_rate_limit_across_reboots() {
+        let written_at = utc_at(2026, 2, 2, 8, 30);
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 9, 0));
+        bridge.refresh();
+
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Baseline::new(Stamp::Unix((written_at / 60) as u32), 4, START_TOTAL, &[])
+                .boot(0x01)
+                .encode(b)
+                .unwrap()
+        });
+        bridge.history.replay_record(Ring::Baseline, view);
+
+        // 30 minutes after the replayed one: too soon for another.
+        let at = Now::synced(utc_at(2026, 2, 2, 9, 0), Uptime::from_secs(60));
+        let batch = bridge.history.on_clock_sync(at, &bridge.snapshot, Some(3));
+        assert_eq!(batch.len(), 1, "only the anchor, the boot record is rate-limited");
+
+        // The floor the clock gets is the newest record the rings held.
+        assert_eq!(
+            bridge.history.newest_record_unix_minute(),
+            Some((written_at / 60) as u32)
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Small pieces
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn packed_sets_hold_and_count_what_does_not_fit() {
+        let mut counters = CounterSet::<2>::new();
+        counters.set(1, 10);
+        counters.set(2, 20);
+        counters.set(1, 11);
+        assert_eq!(counters.get(1), Some(11));
+        assert_eq!(counters.len(), 2);
+        counters.set(3, 30);
+        assert_eq!(counters.get(3), None);
+        assert_eq!(counters.dropped(), 1, "overflow is counted, never silent");
+
+        let mut deltas = DeltaSet::<2>::new();
+        deltas.add(1, 200);
+        deltas.add(1, 200);
+        assert_eq!(deltas.iter().collect::<std::vec::Vec<_>>(), std::vec![(1, 255)]);
+        deltas.add(2, u32::from(u8::MAX) + 5);
+        assert_eq!(deltas.iter().collect::<std::vec::Vec<_>>(), std::vec![(1, 255), (2, 255)]);
+        deltas.add(3, 1);
+        assert_eq!(deltas.dropped(), 1);
+    }
+
+    #[test]
+    fn the_recent_ring_drops_the_oldest() {
+        let mut ring = Recent::<u8, 3>::new(0);
+        assert!(ring.is_empty() && ring.newest().is_none());
+        for i in 1..=5u8 {
+            ring.push(i);
+        }
+        assert_eq!(ring.len(), 3);
+        assert_eq!(ring.iter().copied().collect::<std::vec::Vec<_>>(), std::vec![3, 4, 5]);
+        assert_eq!(ring.newest(), Some(&5));
+    }
+
+    /// The record stamp follows the clock, not the caller: `TIME_VALID` is
+    /// derived, and a `Now` without a clock produces uptime minutes.
+    #[test]
+    fn now_stamps_records_by_what_the_clock_knows() {
+        let unix = utc_at(2026, 2, 2, 9, 30);
+        let synced = Now::synced(unix, Uptime::from_secs(600));
+        assert_eq!(synced.stamp(), Stamp::Unix((unix / 60) as u32));
+        assert!(synced.stamp().is_unix());
+
+        let unsynced = Now::unsynced(Uptime::from_secs(3660));
+        assert_eq!(unsynced.stamp(), Stamp::Uptime(61));
+        assert!(!unsynced.stamp().is_unix());
+    }
+
+    /// The batch is what the firmware encodes, so every record in it must
+    /// survive the codec — including the reserved-code rules, which an
+    /// unfiltered counter list would trip.
+    #[test]
+    fn every_record_a_batch_produces_encodes() {
+        let midnight = utc_at(2026, 2, 1, 23, 0);
+        let mut bridge = Bridge::new(midnight);
+        // A blob with a care-range code in it: garbage the machine should never
+        // send, which must not be able to make a record unencodable.
+        bridge.machine.counters.push((0x81, 3));
+        bridge.poll_until(utc_at(2026, 2, 2, 0, 30));
+        bridge.machine.brew(ESPRESSO);
+
+        let at = bridge.at();
+        let outcome = {
+            let candidate = Candidate::from_counters(bridge.machine.blob().into_iter());
+            let uptime = at.uptime;
+            bridge
+                .snapshot
+                .publish(candidate, None, uptime)
+                .outcome()
+                .unwrap()
+        };
+        let publish = bridge.history.on_publish(at, &bridge.snapshot, outcome);
+        let boundary = bridge.history.on_boundary(at, &bridge.snapshot);
+
+        assert!(!publish.is_empty() && !boundary.is_empty());
+        let mut buf = [0u8; crate::record::MAX_LEN];
+        for batch in [&publish, &boundary] {
+            assert_eq!(batch.len(), batch.records().count());
+            for (ring, record) in batch.records() {
+                assert_eq!(ring, record.ring());
+                record.encode(&mut buf).expect("a batch record must encode");
+            }
+        }
+        assert_eq!(publish.events().len(), 1);
+        // The garbage counter reaches nothing a person sees either: an entry
+        // under 0x81 would render as a filter change that never happened.
+        assert!(
+            bridge
+                .history
+                .detail()
+                .ticker()
+                .all(|entry| !is_care_code(entry.code))
+        );
+    }
+}

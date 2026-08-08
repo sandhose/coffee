@@ -1,0 +1,30 @@
+# Partition table for the 8 MB flash on the ESP32-C6 devkit. Two equal app
+# slots for OTA plus one data partition for the local brew history (see OTA.md
+# and STATS.md). The table itself lives at 0x8000 — the default offset
+# esp-bootloader-esp-idf compiles in — so there is deliberately no offset line
+# for it here.
+#
+# Sharp edges baked into these numbers:
+#
+# - `otadata` must be exactly 0x2000; `Ota::new` rejects any other size.
+# - No `factory` slot: espflash then targets the first *app* partition, so a
+#   plain `cargo run` over USB always lands in `ota_0`.
+# - `ota_0`/`ota_1` are 2 MiB each against a ~0.93 MiB release image — the
+#   slack is free here and unreachable later, because growing a slot means
+#   moving `stats` and losing every stored record.
+# - `stats` is 2 MiB of data partition, subdivided *in firmware* (a ring is
+#   just a flash range — see `firmware::storage`). Its subtype is `undefined`,
+#   which is exactly why the runner must never use espflash's
+#   `--erase-data-parts undefined`: that flag would wipe the history.
+# - espflash does **not** erase a newly appearing partition's range on
+#   repartition, so `stats` initially holds whatever app-image bytes used to
+#   live at 0x410000. `firmware::storage`'s per-ring identity sector is what
+#   turns that garbage into a clean, explicitly erased ring.
+#
+# Name,   Type, SubType,   Offset,   Size,     Flags
+nvs,      data, nvs,       0x9000,   0x4000,
+otadata,  data, ota,       0xd000,   0x2000,
+phy_init, data, phy,       0xf000,   0x1000,
+ota_0,    app,  ota_0,     0x10000,  0x200000,
+ota_1,    app,  ota_1,     0x210000, 0x200000,
+stats,    data, undefined, 0x410000, 0x200000,

@@ -1,5 +1,16 @@
 [target.riscv32imac-unknown-none-elf]
-runner = "espflash flash --monitor --chip esp32c6 --log-format defmt"
+# `--erase-parts otadata` is load-bearing, not hygiene: a USB flash writes the
+# image into the *first* app partition (ota_0, since the table has no `factory`
+# slot), but leaves otadata alone. If otadata still selects ota_1 from an
+# earlier OTA, the bootloader dutifully boots the old image and `cargo run`
+# appears to do nothing at all. Erasing otadata resets the selection to slot 0.
+#
+# Deliberately *not* `--erase-data-parts undefined`: the `stats` partition's
+# subtype is `undefined` (see ../../partitions.csv), so that flag would erase a
+# year of brew history on every flash. Erase by label only.
+#
+# Flash size and partition table come from ../../espflash.toml.
+runner = "espflash flash --monitor --chip esp32c6 --log-format defmt --erase-parts otadata"
 
 [env]
 DEFMT_LOG="info"

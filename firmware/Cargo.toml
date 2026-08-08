@@ -14,6 +14,19 @@ path  = "./src/bin/main.rs"
 test  = false
 bench = false
 
+[features]
+default = ["history"]
+# The RAM brew aggregates and the task that maintains them (STATS.md, "The
+# history task"). Default on; it exists as a feature purely so a suspected
+# interaction with the radios or (from step 5 on) with flash can be bisected by
+# build flag rather than by editing code. With it off, `/metrics` simply loses
+# the derived history series and keeps everything else.
+history = []
+# A synthetic publisher that fabricates counter movements whenever no machine is
+# in range, through the real `metrics::publish` seam (see `sim`). Off by
+# default: it makes `/metrics` report coffee nobody drank.
+sim = []
+
 [dependencies]
 esp-hal = { version = "~1.1.2", features = ["defmt", "esp32c6", "unstable"] }
 
@@ -28,12 +41,59 @@ esp-rtos = { version = "0.3.0", features = [
 defmt                  = "1.1.1"
 esp-bootloader-esp-idf = { version = "0.5.0", features = ["defmt", "esp32c6"] }
 
+# Raw SPI-flash access (`FlashStorage`) for the `storage` module: the partition
+# table parse at boot and, later, the history rings and OTA slot writes. Brings
+# no new transitive deps — esp-sync and esp-rom-sys are already in the lock via
+# esp-hal.
+esp-storage = { version = "0.9.0", features = ["defmt", "esp32c6"] }
+# Already in the tree via esp-hal; promoted to a direct dependency because
+# `storage` names three of its types: `BlockingAsync` (sync `embedded-storage`
+# -> async traits), `YieldingAsync` (a `yield_now()` after every flash op, which
+# is what keeps the executor breathing during a long erase/replay) and
+# `flash::partition::Partition` (a range-checked, per-op-locking view onto the
+# one shared `FlashStorage`). None of the three is feature-gated; `defmt` only
+# adds `Format` for `partition::Error`.
+embassy-embedded-hal = { version = "0.6.0", features = ["defmt"] }
+# The `embedded-storage` trait families themselves, needed in scope to *call*
+# the flash traits (`Storage` for the partition-table reader, and the async
+# `ReadNorFlash`/`NorFlash` for the `Partition` views). Both versions are the
+# ones embassy-embedded-hal 0.6 and esp-storage 0.9 already resolve to, so
+# naming them here cannot fork the tree.
+embedded-storage       = "0.3.1"
+embedded-storage-async = "0.4.1"
+# The ring on top of each `Partition` view: CRC'd, power-fail-tolerant,
+# wear-levelling FIFO queues (see `storage::rings` and STATS.md's "Storage
+# stack"). Verified at add-time against the 8.0.1 sources:
+#
+# - The defmt integration really is spelled `defmt` (it pins defmt ^1.0.1, i.e.
+#   our 1.1.1 line) and only derives `Format` for the public error/cache types.
+# - `arrayvec`, `heapless`, `heapless-09`, `alloc`, `postcard` and
+#   `shared-ram-ring` are all optional and all off: they exist for the `map`
+#   API's value types, which we do not use. So this pulls in exactly one crate
+#   and no second `heapless` version.
+# - `embedded-storage-async` 0.4.1 is its only mandatory dependency, and it is
+#   the version already in the lock file.
+# - Only plain `NorFlash` is needed. `MultiwriteNorFlash` is required for
+#   `pop`/`erase_data` alone, and the rings are never popped — they are read by
+#   iteration and recycled by overwrite.
+sequential-storage = { version = "8.0.1", features = ["defmt"] }
+
 embassy-net = { version = "0.9.1", features = [
   "defmt",
   "dhcpv4",
   # DHCP option 12 (the `hostname` field of `DhcpConfig`) is behind its own
   # feature because it costs a fixed 32-byte buffer in `StackResources`.
   "dhcpv4-hostname",
+  # `Stack::dns_query`, needed to resolve `pool.ntp.org` for the SNTP client
+  # (see `clock`). A deliberate reversal of an earlier decision — the comment
+  # on `edge-nal-embassy` below used to celebrate that nothing could turn this
+  # on behind our back, and that is still the point: it is on because *we*
+  # asked for it, for one hostname. STATS.md weighs it against hardcoding an
+  # NTP IP and takes the feature. It costs a socket slot (embassy-net adds a
+  # `dns::Socket` to the `SocketSet` when this is on — see `net::SOCKET_COUNT`)
+  # and `MAX_QUERIES` (4) query slots in `StackResources`. It also enables
+  # smoltcp's `proto-dns`/`socket-dns`, which were already on.
+  "dns",
   "medium-ethernet",
   # `Stack::join_multicast_group`, which the mDNS responder needs to hear
   # 224.0.0.251.
@@ -100,6 +160,20 @@ smoltcp = { version = "0.13.1", default-features = false, features = [
   # doesn't answer pings.
   "auto-icmp-echo-reply",
   "defmt",
+  # DNS table sizes, both of which default to *one* and are both too tight for
+  # `Stack::dns_query`'s use in `clock`:
+  #
+  # - `dns-max-result-count` (default 1) bounds the `Vec` `dns_query` returns.
+  #   `pool.ntp.org` answers with four A records on purpose (the pool rotates
+  #   them), and the SNTP task tries the next address when one does not answer
+  #   — at 1 there would be nothing to rotate to.
+  # - `dns-max-server-count` (default 1) bounds the resolver list embassy-net
+  #   installs from the DHCP lease. `DhcpConfig` carries up to 3, and
+  #   `apply_static_config` *warns and truncates* past this, on every lease
+  #   apply. 3 is the real maximum here: SLAAC contributes no resolvers (only
+  #   a static `ConfigV6` could), so the two families cannot exceed it.
+  "dns-max-result-count-4",
+  "dns-max-server-count-3",
   "iface-max-addr-count-3",
   "iface-max-multicast-group-count-8",
   "iface-max-route-count-4",
@@ -123,13 +197,50 @@ smoltcp = { version = "0.13.1", default-features = false, features = [
 trouble-host = { version = "0.6.0", features = ["defmt", "gatt", "scan"] }
 
 embassy-futures = "0.1.2"
-jura-protocol   = { path = "../jura-protocol", features = ["defmt"] }
+
+# SNTP, i.e. the firmware's only source of wall-clock time (see `clock` and
+# STATS.md's "Prerequisite: wall-clock time"). Three crates rather than one
+# because the family versions its runtime adapters separately, and the numbers
+# are *not* aligned — `sntpc-time-embassy` 0.6 is the match for `sntpc` 0.11,
+# not a typo:
+#
+# - `sntpc` 0.11: the protocol itself, `no_std` and async-first.
+# - `sntpc-net-embassy` 0.11: the `NtpUdpSocket` impl over
+#   `embassy_net::udp::UdpSocket`. Pins `embassy-net >=0.9, <0.10` — our line.
+#   It also asks embassy-net for `medium-ip`, which is additive (the medium is
+#   picked at runtime from the driver's capabilities, and ours is Ethernet).
+# - `sntpc-time-embassy` 0.6: the `NtpTimestampGenerator` over
+#   `embassy_time::Instant`. Pins `embassy-time >=0.5, <0.6` — also ours.
+#
+# The `ipv6` feature of the socket adapter is **not optional for us**: its
+# `IpEndpoint` -> `SocketAddr` conversion only matches embassy-net's
+# `IpAddress::Ipv6` variant behind that feature, and our dual-stack build has
+# `embassy-net/proto-ipv6` on — so without it the adapter fails to compile on a
+# non-exhaustive match. It only re-enables `embassy-net/proto-ipv6`.
+#
+# `sntpc`'s defmt feature also switches on `chrono/defmt`, which (no `?`) pulls
+# `chrono` itself in with default features off. Nothing in our code path
+# references it, so it costs a compilation unit and no flash.
+sntpc              = { version = "0.11.0", features = ["defmt"] }
+sntpc-net-embassy  = { version = "0.11.0", features = ["defmt", "ipv6"] }
+sntpc-time-embassy = "0.6.0"
+
+jura-protocol = { path = "../jura-protocol", features = ["defmt"] }
+# The host-tested half of this firmware: the counter snapshot and its sanity
+# window, the Prometheus exposition, civil-time math, the record codec. Pure
+# `core` on purpose — this crate cannot host-test anything (`[lib] test =
+# false`), so anything with an edge case worth arguing about lives there and is
+# reached through a thin adapter here (see `metrics`).
+coffee-core = { path = "../coffee-core", features = ["defmt"] }
 
 # mDNS responder (`coffee.local`) and the `/metrics` HTTP server, both from the
 # edge-net project. `edge-nal` is the trait layer, `edge-nal-embassy` the
 # embassy-net implementation of it; only the pieces our stack actually has are
 # enabled, so pulling these in cannot silently turn on embassy-net's
-# `dns`/`icmp` features behind our back.
+# `dns`/`icmp` features behind our back. That is still the rule and still the
+# reason these feature lists are spelled out — but note that `dns` *is* on
+# now: we turned it on ourselves, for `pool.ntp.org` (see `embassy-net` above
+# and `clock`). Deliberately, in one place, is the whole distinction.
 #
 # edge-http 0.8 is the line that matches: it wants edge-nal ^0.7 and
 # embassy-sync ^0.8, same as edge-mdns 0.8. (0.7 is on edge-nal ^0.6 /

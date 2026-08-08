@@ -1,0 +1,26 @@
+//! Host-testable core of the coffee bridge.
+//!
+//! Pure `core` — no embassy, no esp-hal, no alloc. The firmware crate cannot
+//! host-test anything (`[lib] test = false`, target pinned to riscv32 with
+//! build-std), so everything with an edge case worth arguing about lives here
+//! instead: the counter snapshot and its sanity window, the Prometheus
+//! exposition, civil-time math, the on-flash record codec, and the clock-offset
+//! conversion between monotonic uptime and unix time.
+//!
+//! The firmware keeps what genuinely cannot move: the statics, the critical
+//! sections and the timers. It converts `embassy_time::Instant` into
+//! [`clock::Uptime`] at that seam and hands the parts of `/metrics` that are
+//! read off the chip in as [`render::Diagnostics`].
+//!
+//! Design reference: STATS.md at the repository root. Where this crate makes a
+//! choice STATS.md left open, the doc comment says so.
+
+#![cfg_attr(not(test), no_std)]
+#![warn(missing_docs)]
+
+pub mod clock;
+pub mod history;
+pub mod record;
+pub mod render;
+pub mod snapshot;
+pub mod time;

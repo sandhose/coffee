@@ -1,8 +1,14 @@
 #![no_std]
+pub mod clock;
+#[cfg(feature = "history")]
+pub mod history;
 pub mod http;
 pub mod led;
 pub mod mdns;
 pub mod metrics;
 pub mod net;
+#[cfg(feature = "sim")]
+pub mod sim;
 pub mod status;
+pub mod storage;
 pub mod wdt;
