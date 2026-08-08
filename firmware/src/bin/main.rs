@@ -7,179 +7,21 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
-use core::cell::{Cell, RefCell};
-
-use bt_hci::controller::ExternalController;
-use defmt::{info, warn};
+use defmt::info;
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either, Either3, select, select3};
-use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::rmt::{Rmt, TxChannelConfig, TxChannelCreator};
-use esp_hal::system::software_reset;
 use esp_hal::timer::timg::TimerGroup;
 use esp_println as _;
 use esp_radio::ble::controller::BleConnector;
-use firmware::ble::{MAX_SERVICES, Peer, log_machine_info};
-use jura_protocol as jura;
-use trouble_host::prelude::*;
+use firmware::ble::BleController;
 
 extern crate alloc;
-
-const CONNECTIONS_MAX: usize = 1;
-const L2CAP_CHANNELS_MAX: usize = 1;
-
-/// Give up on a connection attempt if the dongle does not advertise within
-/// this window.
-const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
-/// Scan duty cycle. trouble's `ScanConfig::default()` is `window == interval`
-/// — the receiver on 100% of the time — and under coex that starves Wi-Fi
-/// outright for the whole `SCAN_TIMEOUT`: measured on the C6, /metrics
-/// scrapes went from ~36 ms to 1–12 s (TCP SYN retransmits) whenever the
-/// machine was out of range and the scan loop was running. The classic BLE
-/// background-scan pairing (112.5 ms window every 1.28 s ≈ 9% duty) leaves
-/// Wi-Fi its airtime; the dongle advertises far more often than once per
-/// interval, so discovery still lands in the first window or two.
-const SCAN_INTERVAL: Duration = Duration::from_micros(1_280_000);
-/// See [`SCAN_INTERVAL`].
-const SCAN_WINDOW: Duration = Duration::from_micros(112_500);
-/// After a first matching report, how long to wait for a second one that may
-/// carry the other half of the data (name vs. manufacturer data).
-const MERGE_WINDOW: Duration = Duration::from_millis(800);
-/// How long to wait for the connection to be established.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// Idle time before reconnecting after a session ended. BLE connection
-/// establishment to the dongle fails transiently (HCI 0x3E) often enough that
-/// reconnecting instantly would mostly produce failed attempts, and the dongle
-/// wants a moment to notice it is alone again.
-const RETRY_INTERVAL: Duration = Duration::from_secs(10);
-/// The ATT MTU exchange inside `GattClient::new` never resolves if the link
-/// dies underneath it, so it gets its own timeout.
-const GATT_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
-
-// Advertising data types we look at while scanning.
-const AD_SHORTENED_NAME: u8 = 0x08;
-const AD_COMPLETE_NAME: u8 = 0x09;
-const AD_MANUFACTURER_DATA: u8 = 0xFF;
 
 // This creates a default app-descriptor required by the esp-idf bootloader.
 // For more information see: <https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html#application-description>
 esp_bootloader_esp_idf::esp_app_desc!();
-
-/// Collects matching advertisement reports for the application loop.
-///
-/// `EventHandler` callbacks are invoked synchronously from the host's rx
-/// runner, so this only latches data; the application polls [`Self::peek`].
-struct AdvSink {
-    peer: RefCell<Option<Peer>>,
-}
-
-impl AdvSink {
-    const fn new() -> Self {
-        Self {
-            peer: RefCell::new(None),
-        }
-    }
-
-    fn clear(&self) {
-        *self.peer.borrow_mut() = None;
-    }
-
-    fn peek(&self) -> Option<Peer> {
-        *self.peer.borrow()
-    }
-
-    fn consider(&self, kind: AddrKind, addr: BdAddr, data: &[u8]) {
-        let mut name_match = false;
-        let mut mfg_match = false;
-        let mut info = None;
-
-        let mut rest = data;
-        while rest.len() >= 2 {
-            let len = rest[0] as usize;
-            if len == 0 || len + 1 > rest.len() {
-                break;
-            }
-            let ad_type = rest[1];
-            let payload = &rest[2..1 + len];
-            match ad_type {
-                AD_SHORTENED_NAME | AD_COMPLETE_NAME => {
-                    if let Ok(name) = core::str::from_utf8(payload)
-                        && name.starts_with(jura::ADV_NAME_PREFIX)
-                    {
-                        name_match = true;
-                    }
-                }
-                AD_MANUFACTURER_DATA if payload.len() >= 2 => {
-                    let company = u16::from_le_bytes([payload[0], payload[1]]);
-                    if company == jura::MANUFACTURER_ID {
-                        mfg_match = true;
-                        info = jura::MachineInfo::parse(&payload[2..]);
-                        if info.is_none() {
-                            warn!(
-                                "[scan] manufacturer data too short ({} bytes): {=[u8]:02x}",
-                                payload.len() - 2,
-                                &payload[2..]
-                            );
-                        }
-                    }
-                }
-                _ => {}
-            }
-            rest = &rest[1 + len..];
-        }
-
-        if !(name_match || mfg_match) {
-            return;
-        }
-
-        let mut slot = self.peer.borrow_mut();
-        match slot.as_mut() {
-            // Name and manufacturer data can arrive in separate reports
-            // (advertisement vs. scan response); merge them.
-            Some(existing) if existing.addr == addr => {
-                if existing.info.is_none() && info.is_some() {
-                    existing.info = info;
-                    if let Some(i) = info {
-                        log_machine_info("scan", &i);
-                    }
-                }
-            }
-            Some(_) => {}
-            None => {
-                info!(
-                    "[scan] found dongle at {:?} (name match {}, mfg match {})",
-                    addr, name_match, mfg_match
-                );
-                if let Some(i) = info {
-                    log_machine_info("scan", &i);
-                }
-                *slot = Some(Peer { kind, addr, info });
-            }
-        }
-    }
-}
-
-impl EventHandler for AdvSink {
-    fn on_adv_reports(&self, reports: LeAdvReportsIter) {
-        for report in reports {
-            match report {
-                Ok(r) => self.consider(r.addr_kind, r.addr, r.data),
-                Err(_) => warn!("[scan] malformed advertising report"),
-            }
-        }
-    }
-
-    fn on_ext_adv_reports(&self, reports: LeExtAdvReportsIter) {
-        for report in reports {
-            match report {
-                Ok(r) => self.consider(r.addr_kind, r.addr, r.data),
-                Err(_) => warn!("[scan] malformed extended advertising report"),
-            }
-        }
-    }
-}
 
 /// Logs the DHCP-acquired address once Wi-Fi comes up.
 ///
@@ -190,6 +32,12 @@ async fn log_address(stack: embassy_net::Stack<'static>) {
     firmware::net::wait_for_ip(&stack).await;
 }
 
+// Still needed after the BLE stack moved into `firmware::ble`'s statics, which
+// REFACTOR.md expected to be the whole story: measured with the threshold
+// bisected, `main`'s frame is 8–12 KiB with the BLE bring-up removed entirely.
+// What is left is the awaited boot sequence itself — storage, OTA, config, the
+// Wi-Fi bring-up — whose futures are inlined into this one. Whoever removes
+// this next should measure again rather than assume.
 #[allow(
     clippy::large_stack_frames,
     reason = "it's not unusual to allocate larger buffers etc. in main"
@@ -461,247 +309,21 @@ async fn main(spawner: Spawner) -> ! {
     // find more examples https://github.com/embassy-rs/trouble/tree/main/examples/esp32
     let transport = BleConnector::new(peripherals.BT, Default::default())
         .expect("Failed to initialize the BLE controller/transport");
-    let ble_controller = ExternalController::<_, 1>::new(transport);
-    let mut resources: HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX> =
-        HostResources::new();
-    let stack = trouble_host::new(ble_controller, &mut resources);
-    let Host {
-        central,
-        mut runner,
-        ..
-    } = stack.build();
+    // The host's resources, its stack and the runner driving it all live in
+    // `firmware::ble` from here on — in statics, and in a task of their own —
+    // rather than in this frame. That is what lets the application loop below
+    // be a task too, instead of a future stitched onto `main` by a `select`:
+    // a task's arguments have to be `'static`, and these used to be locals.
+    let (stack, central, sink) = firmware::ble::start(BleController::new(transport), spawner);
+    spawner.spawn(
+        firmware::ble::app::run(stack, central, sink)
+            .expect("Failed to spawn the BLE application task"),
+    );
 
-    let sink = AdvSink::new();
-    let sink = &sink;
-
-    let app = async {
-        let mut central = central;
-
-        loop {
-            // ---------------------------------------------------------------
-            // 1. Scan.
-            // ---------------------------------------------------------------
-            firmware::status::set(firmware::status::SystemStatus::Scanning);
-            sink.clear();
-            let mut scanner = Scanner::new(central);
-            let scan_result = match scanner
-                .scan(&ScanConfig {
-                    // Active: the name and the manufacturer data arrive in
-                    // separate reports, and the scan *response* carries half
-                    // of them.
-                    active: true,
-                    interval: SCAN_INTERVAL,
-                    window: SCAN_WINDOW,
-                    ..Default::default()
-                })
-                .await
-            {
-                Ok(session) => {
-                    let deadline = Instant::now() + SCAN_TIMEOUT;
-                    let mut found = None;
-                    // The local name and the manufacturer data may arrive in
-                    // separate reports (advertisement vs. scan response), so
-                    // once we have a match give the other report a moment to
-                    // land before committing.
-                    let mut first_seen: Option<Instant> = None;
-                    while Instant::now() < deadline {
-                        if let Some(peer) = sink.peek() {
-                            let settled = match first_seen {
-                                None => {
-                                    first_seen = Some(Instant::now());
-                                    false
-                                }
-                                Some(t) => t.elapsed() >= MERGE_WINDOW,
-                            };
-                            if peer.info.is_some() || settled {
-                                found = Some(peer);
-                                break;
-                            }
-                        }
-                        // A scan can legitimately run for the whole
-                        // `SCAN_TIMEOUT`; stamp the watchdog heartbeat here
-                        // too rather than relying solely on the main session
-                        // wake point below, which this loop hasn't reached
-                        // yet.
-                        firmware::wdt::stamp_ble();
-                        Timer::after(Duration::from_millis(100)).await;
-                    }
-                    drop(session);
-                    found
-                }
-                Err(e) => {
-                    warn!("[scan] could not start scanning: {:?}", e);
-                    None
-                }
-            };
-            central = scanner.into_inner();
-
-            let Some(peer) = scan_result else {
-                warn!("[scan] no BlueFrog dongle seen, retrying later");
-                firmware::status::set(firmware::status::SystemStatus::NoDongle);
-                firmware::metrics::record_round(false);
-                Timer::after(RETRY_INTERVAL).await;
-                continue;
-            };
-
-            // ---------------------------------------------------------------
-            // 2. Connect.
-            // ---------------------------------------------------------------
-            firmware::status::set(firmware::status::SystemStatus::Connecting);
-            let addr = peer.addr;
-            let accept_list = [(peer.kind, &addr)];
-            let connect_config = ConnectConfig {
-                // trouble's default is 80 ms, which makes the discovery +
-                // handshake round trips slow enough to matter against the
-                // dongle's ~20 s unattended-connection timeout.
-                connect_params: RequestedConnParams {
-                    // Not too aggressive: the BlueFrog is an old BLE module
-                    // and establishment already fails transiently (0x3E) at
-                    // 15 ms.
-                    min_connection_interval: Duration::from_millis(30),
-                    max_connection_interval: Duration::from_millis(50),
-                    max_latency: 0,
-                    min_event_length: Duration::from_secs(0),
-                    max_event_length: Duration::from_secs(0),
-                    supervision_timeout: Duration::from_secs(5),
-                },
-                scan_config: ScanConfig {
-                    active: true,
-                    filter_accept_list: &accept_list,
-                    ..Default::default()
-                },
-            };
-
-            let conn = match with_timeout(CONNECT_TIMEOUT, central.connect(&connect_config)).await {
-                Ok(Ok(conn)) => conn,
-                Ok(Err(e)) => {
-                    warn!("[ble] connect failed: {:?}", e);
-                    firmware::metrics::record_round(false);
-                    Timer::after(RETRY_INTERVAL).await;
-                    continue;
-                }
-                Err(_) => {
-                    warn!("[ble] connect timed out");
-                    firmware::metrics::record_round(false);
-                    Timer::after(RETRY_INTERVAL).await;
-                    continue;
-                }
-            };
-            info!("[ble] connected to {:?}", conn.peer_address());
-
-            // The GATT client exchanges the ATT MTU on construction, asking
-            // for the packet pool's MTU (251 - 4 = 247 by default). The
-            // exchange never resolves if the link dies underneath it, hence
-            // the timeout.
-            let client = match with_timeout(
-                GATT_SETUP_TIMEOUT,
-                GattClient::<_, _, MAX_SERVICES>::new(&stack, &conn),
-            )
-            .await
-            {
-                Ok(Ok(client)) => client,
-                Ok(Err(e)) => {
-                    warn!("[gatt] client setup failed: {:?}", e);
-                    conn.disconnect();
-                    firmware::metrics::record_round(false);
-                    Timer::after(RETRY_INTERVAL).await;
-                    continue;
-                }
-                Err(_) => {
-                    warn!("[gatt] client setup timed out (link died during MTU exchange?)");
-                    conn.disconnect();
-                    firmware::metrics::record_round(false);
-                    Timer::after(RETRY_INTERVAL).await;
-                    continue;
-                }
-            };
-            info!("[gatt] negotiated att mtu = {=u16}", conn.att_mtu());
-
-            firmware::status::set(firmware::status::SystemStatus::Connected);
-            firmware::metrics::set_connected(true);
-
-            // Statistics refreshes this session completed. A session that dies
-            // before its first one counts as a failed refresh; one that ran
-            // for a while and then dropped only counts as a disconnect.
-            // `Cell` because the session future below borrows it while it runs.
-            let refreshes = Cell::new(0u32);
-
-            let session = async {
-                // Discovery, the first heartbeat and About; then the loop that
-                // keeps the alerts and the counters fresh until the link goes.
-                // Only errors that end a session escape it — see
-                // `firmware::ble::session`.
-                match firmware::ble::session::Session::open(&client, peer).await? {
-                    Some(mut session) => session.run(&refreshes).await,
-                    // No codec key from either the advertisement or About:
-                    // also the only place naming the session's output type,
-                    // since `run` above never returns `Ok`.
-                    None => Ok::<(), BleHostError<_>>(()),
-                }
-            };
-
-            // If the dongle drops us mid-handshake, an outstanding ATT request
-            // would never get its response, so watch the link instead of
-            // waiting forever. A persistent session has no overall budget: it
-            // ends when the link, the GATT client or a request does.
-            let link_watch = async {
-                while conn.is_connected() {
-                    Timer::after(Duration::from_millis(200)).await;
-                }
-            };
-
-            match select3(client.task(), session, link_watch).await {
-                Either3::First(Err(e)) => warn!("[gatt] client task ended: {:?}", e),
-                Either3::First(Ok(())) => warn!("[gatt] client task ended"),
-                Either3::Second(Err(e)) => warn!("[ble] session failed: {:?}", e),
-                Either3::Second(Ok(())) => warn!("[ble] session gave up"),
-                Either3::Third(()) => warn!("[ble] link dropped"),
-            }
-
-            info!(
-                "[ble] session ended after {=u32} statistics refresh(es)",
-                refreshes.get()
-            );
-            // Only a session that never got as far as its counters counts as a
-            // failed refresh; the drop itself is counted by `set_connected`.
-            if refreshes.get() == 0 {
-                firmware::metrics::record_round(false);
-            }
-            firmware::metrics::set_connected(false);
-            // Back to `Scanning` immediately rather than waiting out
-            // `RETRY_INTERVAL` showing a stale `Connected`; the top of the
-            // next iteration will set it again regardless.
-            firmware::status::set(firmware::status::SystemStatus::Scanning);
-
-            // No goodbye write: a session only ends on error or link loss, so
-            // the link is usually gone already and the write would only add a
-            // timeout to the teardown.
-            conn.disconnect();
-            drop(client);
-            // Give the host a moment to process the disconnect before the
-            // connection slot is released.
-            Timer::after(Duration::from_millis(500)).await;
-            drop(conn);
-
-            Timer::after(RETRY_INTERVAL).await;
-        }
-    };
-
-    match select(runner.run_with_handler(sink), app).await {
-        Either::First(Err(e)) => warn!("[host] runner stopped: {:?}", e),
-        Either::First(Ok(())) => warn!("[host] runner stopped"),
-        Either::Second(()) => warn!("[app] application loop stopped"),
+    // Every part of this firmware is a task now, and the main macro wants a
+    // `!`: park forever instead of returning. The BLE host's own death is
+    // handled by its supervisor (see `firmware::ble::start`), not here.
+    loop {
+        core::future::pending::<()>().await;
     }
-
-    // Getting here means the BLE host runner or the application loop itself
-    // died outright — not a single session dropping, which the loop above
-    // already retries forever on its own. Nothing is left driving BLE (the
-    // GATT client, scanner and connection are all gone with it), so rather
-    // than parking forever with a wedged-but-still-HTTP-serving board (the
-    // old behavior), reboot: with the watchdog armed this turns a silent,
-    // permanent BLE outage into a bounded one.
-    firmware::status::set(firmware::status::SystemStatus::BleDown);
-    warn!("[ble] host stack died, rebooting in 5 s");
-    Timer::after(Duration::from_secs(5)).await;
-    software_reset();
 }
