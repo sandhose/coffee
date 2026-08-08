@@ -1,3 +1,8 @@
+> **Archived.** Never implemented — the plain-LAN "rung 1" path this document
+> describes below as the escape hatch is what actually shipped (see
+> README.md and OTA.md for the co-working LAN setup that runs today). Kept
+> as a design exploration record.
+
 # The tailnet-node rabbit hole — working notes
 
 Goal: make the coffee-counter **ESP32-C6 join the tailnet directly** as a

@@ -1,9 +1,9 @@
-# E-paper stats display (STATS.md step 8, display half)
+# E-paper stats display (docs/archive/STATS.md step 8, display half)
 
 Design for the Waveshare 3.7″ e-paper task: what the screen shows, where
 the data comes from, and when the glass refreshes. Builds on the imported
 `epd3in7` driver and `epd-ui` widget kit (see `drivers/`, `epd-ui/`), the
-pin map in WIRING.md, and the read API STATS.md already reserved seams
+pin map in WIRING.md, and the read API docs/archive/STATS.md already reserved seams
 for (`history::SUMMARY`/`DETAIL`, the `PUBLISHED` watch's display slot,
 `clock`'s receiver slot).
 
@@ -57,7 +57,7 @@ gates rendering, so a publish that changes nothing visible costs nothing.
   `weeks_seen`, today's weekday highlighted, M T W T F S S captions,
   peak-hour callout), then a 24-slim-bar "today by hour" row from the
   heatmap's today row — gap hours draw as hollow stubs (gap ≠ zero, the
-  STATS.md rule made visible).
+  docs/archive/STATS.md rule made visible).
 - **Bottom band**: ticker line, newest first, from `Detail::ticker()` —
   `product_name_ef562`, "×N" for catch-up deltas, "~" prefix when
   `approx`; care events by `MAINTENANCE_KINDS` name. Below/beside it the
@@ -87,7 +87,7 @@ held anywhere near an SPI transfer; render works from the copy.
 `metrics::snapshot()` supplies link state + alerts; `clock::now_unix()`
 + coffee-core's civil-time math supply local date/weekday/HH:MM.
 
-## Refresh policy (STATS.md's plan, concretised)
+## Refresh policy (docs/archive/STATS.md's plan, concretised)
 
 The task selects on `PUBLISHED.changed()`, the clock receiver, and a
 deadline timer:

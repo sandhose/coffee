@@ -90,11 +90,11 @@ const STATS_STAGGER: Duration = Duration::from_secs(15);
 const MAINTENANCE_FALLBACK_EVERY: u32 = 4;
 /// How long after connecting before status reads are trusted enough to
 /// publish: the dongle serves a stale alert snapshot for the first seconds of
-/// a session (truth observed at t+7 s on the EF562M, see RESEARCH.md).
+/// a session (truth observed at t+7 s on the EF562M, see docs/archive/RESEARCH.md).
 const STATUS_TRUST_AFTER: Duration = Duration::from_secs(10);
 /// Settle time between writing the statistics query and the first read-back.
 ///
-/// The EF562M takes ~5 s to answer (RESEARCH.md); at the old 1.2 s every first
+/// The EF562M takes ~5 s to answer (docs/archive/RESEARCH.md); at the old 1.2 s every first
 /// read-back still showed the *previous* command's completion marker, which is
 /// how the maintenance response ended up being parsed as lifetime counters.
 const STATS_SETTLE: Duration = Duration::from_millis(4000);
@@ -657,7 +657,7 @@ where
         }
         // The dongle serves a stale snapshot right after a connection is
         // established (observed on the EF562M: all-zeros at t+0 s with three
-        // alerts physically active, truth at t+7 s — see RESEARCH.md).
+        // alerts physically active, truth at t+7 s — see docs/archive/RESEARCH.md).
         // Publishing it would clear real alerts for a scrape, so early reads
         // are logged but the previous session's values stay published.
         if self.session_start.elapsed() < STATUS_TRUST_AFTER {
@@ -837,7 +837,7 @@ where
                 // query's mode selector it would make an exact,
                 // race-free ready condition; no public source says
                 // it does, so it is only logged here until a
-                // capture settles it (see RESEARCH.md).
+                // capture settles it (see docs/archive/RESEARCH.md).
                 if n > 2 {
                     debug!(
                         "[{}] completion byte2=0x{=u8:02x}, query mode 0x{=u8:02x}",
@@ -936,7 +936,7 @@ where
                         // down, in which case re-reading the same
                         // blob would not help.
                         // `publish` signals the history task itself
-                        // in its accepted branch (STATS.md, "Seam
+                        // in its accepted branch (docs/archive/STATS.md, "Seam
                         // changes in metrics"), so there is nothing
                         // to remember to do here; what comes back
                         // is only whether the refresh counted.

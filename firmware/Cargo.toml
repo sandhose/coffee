@@ -15,22 +15,7 @@ test  = false
 bench = false
 
 [features]
-default = ["history", "display"]
-# The RAM brew aggregates and the task that maintains them (STATS.md, "The
-# history task"). Default on; it exists as a feature purely so a suspected
-# interaction with the radios or (from step 5 on) with flash can be bisected by
-# build flag rather than by editing code. With it off, `/metrics` simply loses
-# the derived history series and keeps everything else.
-history = []
-# The e-paper stats display: the SPI2 bus, the panel driver and the task that
-# renders DISPLAY.md's screen onto it. Default on, and off in exactly the same
-# bisecting spirit as `history` — it is the only tenant of SPI2 and of a 16.8
-# KiB heap-resident framebuffer, so "does the problem survive with the panel
-# out of the picture?" should be a build flag rather than an edit.
-#
-# Requires `history`: every number on the screen comes out of the aggregates,
-# and there is no honest screen without them.
-display = ["history"]
+default = []
 # A synthetic publisher that fabricates counter movements whenever no machine is
 # in range, through the real `metrics::publish` seam (see `sim`). Off by
 # default: it makes `/metrics` report coffee nobody drank.
@@ -77,7 +62,7 @@ embassy-embedded-hal = { version = "0.6.0", features = ["defmt"] }
 embedded-storage       = "0.3.1"
 embedded-storage-async = "0.4.1"
 # The ring on top of each `Partition` view: CRC'd, power-fail-tolerant,
-# wear-levelling FIFO queues (see `storage::rings` and STATS.md's "Storage
+# wear-levelling FIFO queues (see `storage::rings` and docs/archive/STATS.md's "Storage
 # stack"). Verified at add-time against the 8.0.1 sources:
 #
 # - The defmt integration really is spelled `defmt` (it pins defmt ^1.0.1, i.e.
@@ -105,7 +90,7 @@ embassy-net = { version = "0.9.1", features = [
   # (see `clock`). A deliberate reversal of an earlier decision — the comment
   # on `edge-nal-embassy` below used to celebrate that nothing could turn this
   # on behind our back, and that is still the point: it is on because *we*
-  # asked for it, for one hostname. STATS.md weighs it against hardcoding an
+  # asked for it, for one hostname. docs/archive/STATS.md weighs it against hardcoding an
   # NTP IP and takes the feature. It costs a socket slot (embassy-net adds a
   # `dns::Socket` to the `SocketSet` when this is on — see `net::SOCKET_COUNT`)
   # and `MAX_QUERIES` (4) query slots in `StackResources`. It also enables
@@ -213,7 +198,7 @@ trouble-host = { version = "0.6.0", features = ["defmt", "gatt", "scan"] }
 embassy-futures = "0.1.2"
 
 # SNTP, i.e. the firmware's only source of wall-clock time (see `clock` and
-# STATS.md's "Prerequisite: wall-clock time"). Three crates rather than one
+# docs/archive/STATS.md's "Prerequisite: wall-clock time"). Three crates rather than one
 # because the family versions its runtime adapters separately, and the numbers
 # are *not* aligned — `sntpc-time-embassy` 0.6 is the match for `sntpc` 0.11,
 # not a typo:

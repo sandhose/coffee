@@ -2,9 +2,10 @@
 //!
 //! DISPLAY.md is the design; this module is that design with the numbers
 //! filled in. It owns one task, which owns the panel and a single 16.8 KiB
-//! [`BwFrame`], and it reads the rest of the firmware through the seams STATS.md
-//! already reserved for it: [`crate::history`]'s two statics, [`crate::metrics`]'s
-//! publish watch, [`crate::clock`]'s receiver, and [`crate::net::rssi_dbm`].
+//! [`BwFrame`], and it reads the rest of the firmware through the seams
+//! docs/archive/STATS.md already reserved for it: [`crate::history`]'s two
+//! statics, [`crate::metrics`]'s publish watch, [`crate::clock`]'s receiver,
+//! and [`crate::net::rssi_dbm`].
 //! It writes nothing anywhere.
 //!
 //! # One pass over the data, then no locks at all
@@ -163,7 +164,7 @@ fn badge_worthy(mask: u64) -> u64 {
 
 /// What one hour of today turned out to be.
 ///
-/// Three states, not two, because STATS.md's central honesty rule is that a
+/// Three states, not two, because docs/archive/STATS.md's central honesty rule is that a
 /// gap is not a zero: an hour nobody watched and an hour in which nobody brewed
 /// are different facts and the screen draws them differently (see
 /// [`screen`]).

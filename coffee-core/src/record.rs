@@ -46,7 +46,7 @@
 //! [`RecordView::decode`] validates the whole section chain before returning,
 //! so iteration cannot fail halfway and no accessor can panic on a truncated or
 //! corrupt record. Replay feeds this arbitrary bytes: a half-erased flash page
-//! can hand back CRC-valid items from a previous ring cycle (STATS.md, "Failure
+//! can hand back CRC-valid items from a previous ring cycle (docs/archive/STATS.md, "Failure
 //! model"), and a decoder that panics there takes the whole device down.
 
 use crate::clock::Uptime;
@@ -68,7 +68,7 @@ pub const CARE_KINDS: usize = 6;
 /// is the machine total (which lives in the prefix), leaving 63.
 ///
 /// The machine this was developed against only sets ~20 of them, but that is an
-/// observation, not a bound — buffers are sized for all 63 (STATS.md,
+/// observation, not a bound — buffers are sized for all 63 (docs/archive/STATS.md,
 /// "Partition layout").
 pub const MAX_PRODUCTS: usize = 63;
 
@@ -80,7 +80,7 @@ pub const TOTAL_CODE: u8 = 0x00;
 ///
 /// EF562 product codes top out at 0x3F, so the top half of the code space is
 /// free. Reserving it means descale/clean entries join the event ticker without
-/// a format change (STATS.md, "Record formats").
+/// a format change (docs/archive/STATS.md, "Record formats").
 ///
 /// # The mapping
 ///
@@ -144,7 +144,7 @@ pub const DELTA_ENTRY_LEN: usize = 2;
 /// Absolute-counter entries that fit in one section: the length byte caps a
 /// payload at 255, and 51 × 5 = 255 exactly.
 ///
-/// Resolves a tension in STATS.md, which specifies a `u8` section length *and*
+/// Resolves a tension in docs/archive/STATS.md, which specifies a `u8` section length *and*
 /// worst-case sizing for 63 products (63 × 5 = 315 > 255). The counters section
 /// is therefore allowed to **repeat**, and a decoder concatenates the entries of
 /// every `0x02` section it sees — see [`RecordView::absolute_counters`].
@@ -162,7 +162,7 @@ pub const HOURLY_MAX_LEN: usize = PREFIX_LEN + SECTION_HEADER_LEN + MAX_PRODUCTS
 /// every optional section at once.
 ///
 /// This is the number the `#[repr(align(4))]` record buffers are sized from —
-/// STATS.md's "~360 B worst" estimate.
+/// docs/archive/STATS.md's "~360 B worst" estimate.
 pub const BASELINE_MAX_LEN: usize = PREFIX_LEN
     + counter_sections(MAX_PRODUCTS) * SECTION_HEADER_LEN
     + MAX_PRODUCTS * COUNTER_ENTRY_LEN
@@ -539,7 +539,7 @@ impl Prefix {
 ///
 /// The delta section is written even when nothing moved, as an empty section.
 /// That is the difference between "connected, nobody brewed" and "no
-/// per-product information", and STATS.md makes distinguishing quiet hours from
+/// per-product information", and docs/archive/STATS.md makes distinguishing quiet hours from
 /// outages a binding invariant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HourlyDelta<'a> {
@@ -1275,7 +1275,7 @@ mod tests {
 
         assert_eq!(MAX_LEN, BASELINE_MAX_LEN);
         const { assert!(MAX_LEN >= HOURLY_MAX_LEN && MAX_LEN >= EVENT_MAX_LEN) };
-        // Typical sizes, for the flash-capacity arithmetic in STATS.md.
+        // Typical sizes, for the flash-capacity arithmetic in docs/archive/STATS.md.
         assert_eq!(GOLDEN_HOURLY.len(), 18);
         assert_eq!(GOLDEN_EVENT.len(), 16);
     }

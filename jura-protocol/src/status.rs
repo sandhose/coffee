@@ -105,7 +105,7 @@ pub fn alert_ef562(bit: u8) -> Option<(&'static str, AlertKind)> {
 /// - bit 31 `enjoy_product`: the "enjoy your product" state the machine enters
 ///   at the end of a dispense — the primary signal.
 /// - bit 13 `coffee_ready`: the ready screen. It *clears* while brewing (see
-///   RESEARCH.md), so its re-appearance marks a completed coffee product.
+///   docs/archive/RESEARCH.md), so its re-appearance marks a completed coffee product.
 /// - bit 46 `steam_ready`: the same for the steam side, whose hot-water and
 ///   milk products have counters of their own.
 ///

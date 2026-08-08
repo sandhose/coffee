@@ -81,7 +81,7 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(firmware::wdt::feeder().expect("Failed to spawn the watchdog feeder task"));
 
     // Flash: the partition table, the boot's slot identity, and the brew
-    // history's ring views (see `firmware::storage` and STATS.md).
+    // history's ring views (see `firmware::storage` and docs/archive/STATS.md).
     //
     // Deliberately here — after the watchdog feeder exists, before either radio
     // does. Every flash ROM call masks *all* interrupts on the core, and a
@@ -90,11 +90,11 @@ async fn main(spawner: Spawner) -> ! {
     // nobody anything. `peripherals.FLASH` is consumed here and only here,
     // because `FlashStorage::new` panics if it is ever constructed twice.
     //
-    // The handle it returns is a `Copy` reference to the three ring queues; it
-    // goes to the history task (which writes records) and to the HTTP server
-    // (which dumps raw bytes on `/history.bin`). A `None` here is not fatal by
-    // design: no `stats` partition means no history, nothing more — every
-    // consumer treats it as "storage is off" and carries on.
+    // The handle it returns is a `Copy` reference to the three ring queues,
+    // and goes to the history task, which is the only consumer now. A `None`
+    // here is not fatal by design: no `stats` partition means no history,
+    // nothing more — every consumer treats it as "storage is off" and carries
+    // on.
     let flash = firmware::storage::init(peripherals.FLASH).await;
     let rings = flash.rings;
 
@@ -108,8 +108,8 @@ async fn main(spawner: Spawner) -> ! {
     // uses; it is what verifies an uploaded image against its own digest.
     let updater = firmware::ota::init(flash.slots, peripherals.SHA).await;
 
-    // Runtime configuration: the hostname, the Wi-Fi credentials and the two
-    // bearer tokens, read off the `nvs` partition and merged over the values
+    // Runtime configuration: the hostname, the Wi-Fi credentials and the
+    // bearer token, read off the `nvs` partition and merged over the values
     // this image was compiled with (see `firmware::config` and CONFIG.md).
     //
     // Here because of what is on either side of it: `storage::init` above is
@@ -131,7 +131,6 @@ async fn main(spawner: Spawner) -> ! {
     // - it must follow the watchdog feeder spawn above, because it takes
     //   seconds — it yields between items precisely so the feeder keeps
     //   running (see `firmware::storage::Rings::replay`).
-    #[cfg(feature = "history")]
     firmware::history::replay(rings).await;
 
     // Wall-clock time. Here rather than next to the SNTP task spawn below,
@@ -162,7 +161,7 @@ async fn main(spawner: Spawner) -> ! {
     // and worker futures internally (see `firmware::http`), so the old
     // one-task-per-listener spawn loop is gone.
     spawner.spawn(
-        firmware::http::serve(net_stack, rings, updater, config)
+        firmware::http::serve(net_stack, updater, config)
             .expect("Failed to spawn the metrics HTTP server"),
     );
     spawner.spawn(log_address(net_stack).expect("Failed to spawn the address-logging task"));
@@ -193,7 +192,6 @@ async fn main(spawner: Spawner) -> ! {
     // and never waits for one: it wakes on an accepted publish, on the UTC
     // hour, and on a clock step. The aggregates it starts from are the ones
     // `history::replay` rebuilt above.
-    #[cfg(feature = "history")]
     spawner.spawn(firmware::history::run(rings).expect("Failed to spawn the history task"));
 
     // Synthetic counter movements for developing away from the machine. Only
@@ -238,7 +236,6 @@ async fn main(spawner: Spawner) -> ! {
     // display task is not on the watchdog's list either: a wedged panel must
     // not reboot a board whose actual job is the BLE bridge.
     // -------------------------------------------------------------------
-    #[cfg(feature = "display")]
     {
         use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
         use embassy_sync::mutex::Mutex;

@@ -1,8 +1,8 @@
-//! The runtime configuration store: five strings on flash that used to be
+//! The runtime configuration store: four strings on flash that used to be
 //! baked into the image, read once at boot and settable over HTTP.
 //!
 //! This is CONFIG.md. The point of it is a **generic OTA-able image**: the
-//! hostname, the Wi-Fi credentials and the two bearer tokens are per-board
+//! hostname, the Wi-Fi credentials and the bearer token are per-board
 //! facts, and as compile-time `option_env!` values they made every board's
 //! firmware a different binary — reconfiguring one meant a rebuild and, for a
 //! changed `OTA_TOKEN`, a rebuild you could only install over USB. With them on
@@ -16,7 +16,7 @@
 //!   Values (one fixed slot per key, in .bss)  <-- overridden per key by
 //!            |                                    whatever the map holds
 //!            v
-//!   net::hostname(), net::WifiConfig, http's two tokens
+//!   net::hostname(), net::WifiConfig, http's bearer token
 //! ```
 //!
 //! # Where it lives, and why `nvs`
@@ -87,7 +87,7 @@
 //!
 //! # Secrets
 //!
-//! Three of the five keys are secrets ([`Key::secret`]). Nothing in this module
+//! Two of the four keys are secrets ([`Key::secret`]). Nothing in this module
 //! derives `Debug` or [`defmt::Format`] for anything that holds a value, no log
 //! line here ever formats one (the [`Key`] is logged, never what was stored),
 //! and [`describe`] — what `GET /config` returns — prints `(set)`/`(unset)` for
@@ -160,19 +160,16 @@ pub enum Key {
     WifiPassword = 2,
     /// Bearer token for `/update`, `/update/revert`, `/config` and `/reboot`.
     OtaToken = 3,
-    /// Bearer token for `/history.bin`.
-    HistoryToken = 4,
 }
 
 impl Key {
     /// Every key, in discriminant order. Also the order [`describe`] lists
     /// them in.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::Hostname,
         Self::WifiSsid,
         Self::WifiPassword,
         Self::OtaToken,
-        Self::HistoryToken,
     ];
 
     /// Index into the per-key arrays in [`Values`], i.e. the discriminant.
@@ -192,7 +189,6 @@ impl Key {
             Self::WifiSsid => "wifi_ssid",
             Self::WifiPassword => "wifi_password",
             Self::OtaToken => "ota_token",
-            Self::HistoryToken => "history_token",
         }
     }
 
@@ -209,21 +205,18 @@ impl Key {
     /// - `wifi_ssid`: 32, the 802.11 SSID maximum.
     /// - `wifi_password`: 64, the WPA2-Personal passphrase maximum (a 64-char
     ///   hex PSK included).
-    /// - the tokens: 64, comfortably past the 32 hex characters `ota.sh`
+    /// - `ota_token`: 64, comfortably past the 32 hex characters `ota.sh`
     ///   suggests generating.
     pub const fn max_len(self) -> usize {
         match self {
             Self::Hostname | Self::WifiSsid => 32,
-            Self::WifiPassword | Self::OtaToken | Self::HistoryToken => MAX_VALUE_LEN,
+            Self::WifiPassword | Self::OtaToken => MAX_VALUE_LEN,
         }
     }
 
     /// Whether the value must never be printed back out. See the module docs.
     pub const fn secret(self) -> bool {
-        matches!(
-            self,
-            Self::WifiPassword | Self::OtaToken | Self::HistoryToken
-        )
+        matches!(self, Self::WifiPassword | Self::OtaToken)
     }
 
     /// What this key is worth when flash has nothing for it.
@@ -243,11 +236,10 @@ impl Key {
                 Some(password) => password,
                 None => PLACEHOLDER_CREDENTIAL,
             }),
-            // No placeholder for either token: `None` is what takes the guarded
+            // No placeholder for the token: `None` is what takes the guarded
             // routes off the table entirely, which is the only safe default for
-            // a flash dump and for remote code execution (see `crate::http`).
+            // remote code execution (see `crate::http`).
             Self::OtaToken => option_env!("OTA_TOKEN"),
-            Self::HistoryToken => option_env!("HISTORY_TOKEN"),
         }
     }
 }
@@ -279,7 +271,7 @@ pub enum Source {
     /// The compile-time fallback: an `option_env!` value, or
     /// [`DEFAULT_HOSTNAME`] / [`PLACEHOLDER_CREDENTIAL`].
     Baked,
-    /// Neither — only reachable for the two tokens, which have no placeholder.
+    /// Neither — only reachable for the token, which has no placeholder.
     Unset,
 }
 
@@ -297,10 +289,10 @@ impl Source {
 /// The values in force for this boot: one fixed slot per key, filled once by
 /// [`load`] and read-only afterwards.
 ///
-/// Fixed slots rather than a packed arena because the whole thing is 335 bytes
+/// Fixed slots rather than a packed arena because the whole thing is 264 bytes
 /// of `.bss` and an arena would need offsets that are only interesting if the
-/// bytes were scarce. Deliberately no `Debug`/`defmt::Format`: three of the
-/// five slots are secrets.
+/// bytes were scarce. Deliberately no `Debug`/`defmt::Format`: two of the
+/// four slots are secrets.
 struct Values {
     /// `bytes[key][..lens[key]]` is the value, valid UTF-8 by construction —
     /// [`Values::set`] is the only writer and it takes a `&str`.
@@ -388,7 +380,7 @@ struct Store {
 ///
 /// `Cache::new_uncached()` on purpose, unlike the rings' [`Cache`]s. A cache
 /// buys back page scans, and a scan here is at most four pages holding at most
-/// five live items — a handful of reads, five times, once per boot, plus one
+/// four live items — a handful of reads, four times, once per boot, plus one
 /// write per `POST /config` line. The rings pay ~1.1 KiB of `.bss` for their
 /// caches because a push happens hourly forever; this would pay for nothing.
 type ConfigMap = MapStorage<u8, FlashPartition, Cache<Uncached, Uncached, Uncached, u8>>;
@@ -535,7 +527,7 @@ async fn open(partition: FlashPartition, values: &mut Values) -> Option<Store> {
         }
         // Nothing in a fetch yields (a read is a single ROM call and `Flash`
         // only yields after writes), and an uncached fetch is a page scan.
-        // Five of them back to back should not be one uninterruptible poll.
+        // Four of them back to back should not be one uninterruptible poll.
         yield_now().await;
     }
 
@@ -614,7 +606,7 @@ impl Config {
 /// Turns a failed map write into a log line and a [`SetError`].
 ///
 /// `FullStorage` is worth naming even though it should be unreachable — the map
-/// recycles pages, and five live items in four of them cannot fill it — because
+/// recycles pages, and four live items in four of them cannot fill it — because
 /// a range full of garbage that happens to CRC as live items is the one way to
 /// get there, and then the log line is the only clue.
 fn store_failed(key: Key, error: MapError<FlashError>) -> SetError {
@@ -694,11 +686,6 @@ pub fn wifi_password() -> &'static str {
 /// [`crate::http`]).
 pub fn ota_token() -> Option<&'static str> {
     values().and_then(|values| values.get(Key::OtaToken))
-}
-
-/// Bearer token for `/history.bin`, or `None` — same rule.
-pub fn history_token() -> Option<&'static str> {
-    values().and_then(|values| values.get(Key::HistoryToken))
 }
 
 /// Writes the plain-text listing `GET /config` returns.

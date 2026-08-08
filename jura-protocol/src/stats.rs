@@ -53,7 +53,7 @@ pub enum BlobKind {
 ///
 /// The dongle's command characteristic keeps reporting the *previous*
 /// command's completion marker, so a read can hand back the other query's
-/// response (see RESEARCH.md, "Stats handshake") — which is what these guard
+/// response (see docs/archive/RESEARCH.md, "Stats handshake") — which is what these guard
 /// against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]

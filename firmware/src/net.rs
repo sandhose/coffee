@@ -86,10 +86,10 @@
 //!   `edge-nal-embassy` dependency in `firmware/Cargo.toml` is still spelled out feature by
 //!   feature: nothing pulled in for mDNS or HTTP could switch DNS on behind our back. It is
 //!   on now, as a deliberate decision rather than a side effect — [`crate::clock`] resolves
-//!   `pool.ntp.org` for SNTP, and STATS.md weighs that against hardcoding an NTP address and
-//!   takes the feature. So [`embassy_net::Stack::dns_query`] is available (and costs a socket
-//!   slot, see [`SOCKET_COUNT`]); a future counter-push HTTP client can resolve its endpoint
-//!   by name too.
+//!   `pool.ntp.org` for SNTP, and docs/archive/STATS.md weighs that against hardcoding an NTP
+//!   address and takes the feature. So [`embassy_net::Stack::dns_query`] is available (and
+//!   costs a socket slot, see [`SOCKET_COUNT`]); a future counter-push HTTP client can resolve
+//!   its endpoint by name too.
 //! - Power-save is left at whatever `esp_radio::wifi::new` defaults to
 //!   (`PowerSaveMode::None`). Since this firmware runs Wi-Fi + BLE concurrently (`coex`
 //!   feature), enabling `PowerSaveMode::Minimum` via `controller.set_power_saving(..)` before

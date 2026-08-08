@@ -2,7 +2,7 @@
 //!
 //! [`History`] is pure. It has no clock, no flash and no tasks: the firmware's
 //! `history` task awaits a publish or an hour tick, calls one method here, and
-//! pushes whatever records come back. Every edge case STATS.md argues about —
+//! pushes whatever records come back. Every edge case docs/archive/STATS.md argues about —
 //! outages, reboots, epoch breaks, both DST days, an unset clock, out-of-order
 //! replay — is therefore a host test that runs in milliseconds instead of an
 //! assertion in markdown.
@@ -15,7 +15,7 @@
 //! self-healing: a missed hour widens an interval instead of losing brews, and
 //! no record can double-count.
 //!
-//! # Honesty rules (binding, from STATS.md)
+//! # Honesty rules (binding, from docs/archive/STATS.md)
 //!
 //! * **Absent is not zero.** A day slot the rolling year has not written this
 //!   epoch reads as "no data" ([`Detail::daily`] returns `None`), never as 0.
@@ -35,7 +35,7 @@
 //! * **An implausible delta is refused, not clamped.** Past
 //!   [`MAX_PLAUSIBLE_BUCKET_BREWS`] the bucket is marked unknown and
 //!   [`Summary::epoch_uncertain`] is set — "epoch reset, no reliable count"
-//!   rather than a fabricated spike (STATS.md, "Failure model": the machine
+//!   rather than a fabricated spike (docs/archive/STATS.md, "Failure model": the machine
 //!   swapped *back* is the case naive clamping gets wrong). The rule is not
 //!   the total's alone: every *single* counter, product or maintenance, is
 //!   held to [`MAX_PLAUSIBLE_COUNTER_DELTA`] as well, because a corrupt
@@ -58,10 +58,10 @@
 //!
 //! # UTC in, local at read time
 //!
-//! The year heatmap is keyed by **UTC** hour, exactly as STATS.md specifies, so
-//! that stored history reinterprets correctly if the DST rule ever changes; the
-//! local projection happens in the renderer. Everything a *person* names —
-//! today, this week, a streak, the typical week — is keyed by
+//! The year heatmap is keyed by **UTC** hour, exactly as docs/archive/STATS.md
+//! specifies, so that stored history reinterprets correctly if the DST rule
+//! ever changes; the local projection happens in the renderer. Everything a
+//! *person* names — today, this week, a streak, the typical week — is keyed by
 //! **local** date instead, because those windows have no meaning in UTC. That
 //! split is the reason [`Detail`] carries two epoch-tag arrays.
 //!
@@ -69,7 +69,7 @@
 //!
 //! It never touches flash. [`History::on_publish`] and [`History::on_boundary`]
 //! *return* the records that should be written; whether anyone writes them is
-//! the caller's business (STATS.md's step 4 discards them, step 5 pushes them).
+//! the caller's business (docs/archive/STATS.md's step 4 discards them, step 5 pushes them).
 
 use heapless::Vec;
 
@@ -137,7 +137,7 @@ pub const MAX_REPLAY_ANCHORS: usize = 8;
 /// in the other two, so some buffering is unavoidable whatever order the rings
 /// are read in. Bounded because a device that never syncs would otherwise ask
 /// for a week of records in RAM; what does not fit is counted as unclocked
-/// rather than dropped silently (STATS.md: "counted, shown as *unclocked recent
+/// rather than dropped silently (docs/archive/STATS.md: "counted, shown as *unclocked recent
 /// data*"). Thirty-two of them is a day and a bit of hourly records from a boot
 /// that spent the whole time without a network, at ~512 bytes.
 pub const MAX_PENDING_REPLAY: usize = 32;
@@ -155,7 +155,7 @@ pub const REPLAY_MEMO: usize = 32;
 
 /// Seconds between two [`Flags::BOOT`] baseline records.
 ///
-/// STATS.md's rate limit: OTA development reboots the device dozens of times a
+/// docs/archive/STATS.md's rate limit: OTA development reboots the device dozens of times a
 /// day, and a full baseline record is the most expensive thing this design
 /// writes. The limit holds *across* reboots because the newest BOOT record seen
 /// during replay is what it is measured from.
@@ -204,7 +204,7 @@ pub const CREDIT_EPSILON_SECS: i64 = 1;
 /// shows 2718 `coffee_rinse`es against 5638 brews — so emitting them would
 /// evict real coffees from an eight-entry "last few coffees" ticker several
 /// times a day. What is left is exactly the maintenance a *person* performs,
-/// which is what STATS.md asks the ticker to be able to show ("descale/clean can
+/// which is what docs/archive/STATS.md asks the ticker to be able to show ("descale/clean can
 /// appear in the ticker").
 ///
 /// This is an emission policy, not a format decision: all six codes stay
@@ -225,7 +225,7 @@ pub const CARE_KIND_IS_EVENT: [bool; CARE_KINDS] = [
 /// cannot drift apart again: a publish at `s ∈ (T − 1 h, T]` and the hourly
 /// record stamped `T` that carries it both resolve into the hour
 /// `[T − 1 h, T)`, so replaying the very records aggregation emitted rebuilds
-/// the same heatmap (STATS.md: "credited to the bucket containing the later
+/// the same heatmap (docs/archive/STATS.md: "credited to the bucket containing the later
 /// record's timestamp", with the interval's end read as exclusive).
 ///
 /// The exclusivity is only observable when a timestamp lands exactly on a bucket
@@ -238,7 +238,7 @@ pub const fn credit_instant(stamp: i64) -> i64 {
 /// Brews above which a single bucket is refused as implausible.
 ///
 /// A machine that brews continuously manages roughly one cup a minute, so 120
-/// in one hour is already twice anything real. This is STATS.md's plausibility
+/// in one hour is already twice anything real. This is docs/archive/STATS.md's plausibility
 /// ceiling: the guard that catches a machine swapped *back* in, whose returning
 /// lifetime counter would otherwise dump years of coffee into one afternoon.
 pub const MAX_PLAUSIBLE_BUCKET_BREWS: u32 = 120;
@@ -491,7 +491,7 @@ impl<const N: usize> Default for DeltaSet<N> {
 ///
 /// Uptime is always available; unix time only once SNTP (or a restored RTC
 /// anchor) has landed. Carrying both rather than one is what lets the same code
-/// path serve the pre-sync case — see STATS.md, "Records before first sync are
+/// path serve the pre-sync case — see docs/archive/STATS.md, "Records before first sync are
 /// kept, not dropped".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -661,7 +661,7 @@ pub struct Records {
 
 /// Everything a display or dashboard can ask about, built incrementally.
 ///
-/// Lives behind an async mutex in the firmware (STATS.md's ownership table):
+/// Lives behind an async mutex in the firmware (docs/archive/STATS.md's ownership table):
 /// far too big to clone out of a critical section, so `render` gets the small
 /// [`Summary`] instead and only the display task ever looks in here.
 ///
@@ -875,7 +875,7 @@ impl Detail {
     /// written for a later year is left alone, so a stale record — a CRC-valid
     /// item a half-erased page kept from the ring's previous cycle, or a clock
     /// that stepped backwards — cannot wipe a live day and put year-old counts
-    /// in its place (STATS.md, "Failure model").
+    /// in its place (docs/archive/STATS.md, "Failure model").
     fn touch_heat_row(&mut self, slot: time::DaySlot) -> bool {
         let index = slot.index as usize;
         if self.heat_epoch[index] == slot.epoch {
@@ -964,7 +964,7 @@ fn daily_slot(local_day: i64) -> (usize, u16) {
 /// `metrics::render` is a plain `fn` called from the HTTP handler, so whatever
 /// it reads has to come out from behind a `critical_section::Mutex` — which
 /// rules out the 17 KiB [`Detail`] and is the entire reason this type exists
-/// (STATS.md, "Ownership / communication topology").
+/// (docs/archive/STATS.md, "Ownership / communication topology").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Summary {
@@ -1075,7 +1075,7 @@ struct PendingAnchor {
 /// borrowed [`Record`] values the firmware encodes are produced on demand by
 /// [`Batch::records`].
 ///
-/// STATS.md's step 4 builds these and throws them away — that is the point: the
+/// docs/archive/STATS.md's step 4 builds these and throws them away — that is the point: the
 /// shape is settled before any flash is touched, so step 5 is pure wiring.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Batch {
@@ -1174,7 +1174,7 @@ impl Batch {
 /// What the hour bucket has accumulated since the last hourly record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Bucket {
-    /// Whether anything was published into it. STATS.md's invariant: an hourly
+    /// Whether anything was published into it. docs/archive/STATS.md's invariant: an hourly
     /// record is written only when there is genuinely fresh data, so a
     /// quiet-but-connected hour writes a real zero-delta record and an hour
     /// with the bridge down writes nothing at all.
@@ -1519,7 +1519,7 @@ impl History {
     /// Called on every UTC hour mark once the clock is set, and every 3600 s of
     /// uptime before that — the same code path, a different stamp.
     ///
-    /// STATS.md's step-4 shape returns `Option<Record>`; a midnight tick
+    /// docs/archive/STATS.md's step-4 shape returns `Option<Record>`; a midnight tick
     /// genuinely produces two records (the hour's delta and the day's
     /// baseline), so this returns the same [`Batch`] [`History::on_publish`]
     /// does rather than forcing the caller to call twice.
@@ -1562,7 +1562,7 @@ impl History {
         };
 
         // The daily boundary, classified from a tick that was *scheduled* in
-        // UTC — never the other way round (STATS.md, "Schedule in UTC,
+        // UTC — never the other way round (docs/archive/STATS.md, "Schedule in UTC,
         // always"). A late tick still counts, which is why the test is
         // "local hour-of-day is 0" rather than "exactly 00:00:00".
         if time::is_local_midnight(unix) {
@@ -1650,7 +1650,7 @@ impl History {
     /// sync), so its brews are counted as [`Detail::unclocked_brews`] and its
     /// ticker entries keep an unknown time rather than a fabricated one.
     ///
-    /// The live baseline is seeded **never from zero** (STATS.md, "The history
+    /// The live baseline is seeded **never from zero** (docs/archive/STATS.md, "The history
     /// task", step 2): a zero baseline turns the first publish after boot into
     /// one fabricated event per product, each the size of the machine's
     /// lifetime.
@@ -1678,7 +1678,7 @@ impl History {
     ///
     /// The rings are a hard monotonic lower bound on "now" and — unlike the
     /// network — they are available at boot, so this is what the firmware feeds
-    /// its clock as a floor below which a sync answer is refused (STATS.md,
+    /// its clock as a floor below which a sync answer is refused (docs/archive/STATS.md,
     /// "Prerequisite: wall-clock time").
     pub fn newest_record_unix_minute(&self) -> Option<u32> {
         let unix = self.newest_record_unix?;
@@ -1951,7 +1951,7 @@ impl History {
     /// [`credit_instant`]; this is the deviation the step-6 review flagged).
     ///
     /// An hourly record vouches for the hour it covers: it was written because
-    /// there was genuinely fresh data in it (STATS.md's invariant about
+    /// there was genuinely fresh data in it (docs/archive/STATS.md's invariant about
     /// zero-delta records), so the cell stops being a gap unless the record
     /// itself is flagged `APPROX`.
     fn credit_hour(&mut self, stamp: i64, brews: u32, approx: bool) {
@@ -2279,7 +2279,7 @@ impl History {
     ///   numbers belong to another machine — so the counters are stored and
     ///   nothing is concluded from the difference.
     /// * On the first publish of a session there is no interval anybody watched,
-    ///   so no **event** is emitted (STATS.md: "no events at all from the first
+    ///   so no **event** is emitted (docs/archive/STATS.md: "no events at all from the first
     ///   publish of a session"). The state does follow the counter there: a
     ///   descale performed while the bridge was down is real, and "cups since
     ///   the last descale" would otherwise measure from the wrong place until
@@ -2643,7 +2643,7 @@ mod tests {
     // Budget
     // -----------------------------------------------------------------------
 
-    /// STATS.md budgets ~18 KiB for the RAM aggregates. This is the tripwire
+    /// docs/archive/STATS.md budgets ~18 KiB for the RAM aggregates. This is the tripwire
     /// for that budget creeping: a wider window or a fatter entry has to be a
     /// decision, not an accident.
     #[test]
@@ -2663,7 +2663,7 @@ mod tests {
         // `finish_replay` has run. Kept in the same struct rather than handed
         // in per call because the firmware has exactly one of these, in `.bss`.
         assert_eq!(history, 18_240, "History grew; is that deliberate?");
-        assert!(history <= 18 * 1024, "over STATS.md's ~18 KiB budget");
+        assert!(history <= 18 * 1024, "over docs/archive/STATS.md's ~18 KiB budget");
 
         // The Summary crosses a critical section on every republish and is
         // cloned out of one on every scrape, so it is the size that actually
@@ -2672,7 +2672,7 @@ mod tests {
         // `unclocked_brews`, `care_counts` — nothing outside this module's own
         // tests ever read them).
         assert_eq!(summary, 112);
-        assert!(summary <= 200, "STATS.md sizes the Summary at ~200 B");
+        assert!(summary <= 200, "docs/archive/STATS.md sizes the Summary at ~200 B");
 
         // The batch is returned by value from every step, so it lands on the
         // history task's stack.
@@ -2900,7 +2900,7 @@ mod tests {
         );
     }
 
-    /// The invariant STATS.md calls the design's best accident: from the ring
+    /// The invariant docs/archive/STATS.md calls the design's best accident: from the ring
     /// alone, "nobody brewed for three hours" and "the bridge was down for
     /// three hours" must be different things.
     #[test]
@@ -4125,7 +4125,7 @@ mod tests {
         })
     }
 
-    /// STATS.md's "Records before first sync are kept, not dropped": a week of
+    /// docs/archive/STATS.md's "Records before first sync are kept, not dropped": a week of
     /// Wi-Fi downtime must not mean a blank heatmap, so the records written
     /// without a clock are dated retroactively by the one anchor record.
     #[test]

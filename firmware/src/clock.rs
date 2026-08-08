@@ -4,7 +4,7 @@
 //! The chip has no battery-backed clock. What it has is
 //! [`embassy_time::Instant`], which is monotonic and **restarts at zero on
 //! every boot** — including the `software_reset()` in `main.rs`'s BLE-wedge
-//! recovery path. Everything hour- and day-keyed in STATS.md therefore hangs
+//! recovery path. Everything hour- and day-keyed in docs/archive/STATS.md therefore hangs
 //! off a single `(unix, uptime)` pair: [`coffee_core::clock::ClockAnchor`],
 //! learned from the network, and applied to a monotonic reading whenever
 //! something needs to be dated.
@@ -19,7 +19,7 @@
 //!
 //! # One `Watch`, not a mutex plus a flag
 //!
-//! STATS.md's ownership table asks for "CS mutex + `Watch` for synced", and
+//! docs/archive/STATS.md's ownership table asks for "CS mutex + `Watch` for synced", and
 //! [`CLOCK`] is exactly that in one object: an
 //! [`embassy_sync::watch::Watch`] over a [`CriticalSectionRawMutex`] *is* a
 //! critical-section-guarded cell, with waker registration on top. Storing the
@@ -68,13 +68,13 @@
 //! RTC counter. That is what closes the gap `Instant` leaves open: the
 //! monotonic clock restarted, the RTC counter did not.
 //!
-//! Whether the counter really does survive on this board is STATS.md's
+//! Whether the counter really does survive on this board is docs/archive/STATS.md's
 //! measurement 5, and this module is how it answers: a soft reset that finds a
 //! valid anchor logs the elapsed RTC seconds, and a counter that *had* reset
 //! shows up as an implausible or backwards elapsed time, logged as an error
 //! rather than silently believed.
 //!
-//! A restored anchor counts as synced (STATS.md: "so only true power cycles
+//! A restored anchor counts as synced (docs/archive/STATS.md: "so only true power cycles
 //! wait for SNTP at all"), but it is not pretended to be fresh: it keeps the
 //! unix time of the SNTP answer it descends from, which is what
 //! `jura_clock_last_sync_age_seconds` reports, and the seconds resolution of
@@ -105,7 +105,7 @@ use static_cell::ConstStaticCell;
 
 /// Tracked receiver slots on [`CLOCK`].
 ///
-/// One each for the history and display tasks of STATS.md's later steps, and
+/// One each for the history and display tasks of docs/archive/STATS.md's later steps, and
 /// one spare.
 const CLOCK_SLOTS: usize = 3;
 
@@ -182,7 +182,7 @@ const LATEST_PLAUSIBLE_UNIX: i64 = unix_from_civil(2100, 1, 1, 0, 0, 0);
 /// The pool deliberately answers with several rotating addresses; [`sync`]
 /// tries them in turn, and the next attempt's query hands back a different
 /// rotation. A hardcoded IP would avoid needing `embassy-net/dns` at all —
-/// STATS.md considers and rejects that, since NTP servers come and go and a
+/// docs/archive/STATS.md considers and rejects that, since NTP servers come and go and a
 /// dead constant is a clock that never sets itself again.
 const NTP_POOL: &str = "pool.ntp.org";
 
@@ -200,7 +200,7 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// crystal, so a few tens of ppm over office temperatures — call it 50 ppm,
 /// which is ~1 s per 5.5 h. One second of error is already an order of
 /// magnitude below what bounds a bucket's accuracy anyway (the 300 s counter
-/// refresh cadence, see STATS.md's "The history task"). Politeness: RFC 4330
+/// refresh cadence, see docs/archive/STATS.md's "The history task"). Politeness: RFC 4330
 /// §10 asks clients not to poll a public server more than once per hour and to
 /// spread load; four queries a day is a rounding error to the pool.
 const RESYNC_INTERVAL: Duration = Duration::from_secs(6 * 3600);
@@ -275,7 +275,7 @@ fn restore(rtc: &Rtc<'static>) -> Option<ClockAnchor> {
     // The counter runs from the last *power-up*, so it can only have grown
     // since the anchor was stamped. If it has not, the counter was reset
     // underneath us while RTC memory survived — which is exactly the fact
-    // STATS.md's measurement 5 is after, so say so loudly instead of dating
+    // docs/archive/STATS.md's measurement 5 is after, so say so loudly instead of dating
     // anything by it.
     let Some(elapsed) = rtc_now.checked_sub(rtc_at_sync) else {
         error!(

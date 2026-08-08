@@ -44,7 +44,7 @@
 //!
 //! The BLE session to the coffee machine is **not** a criterion, on purpose.
 //! The machine being out of range is a first-class state, not an error
-//! (STATS.md, "Machine-out-of-range is a first-class state"): the devkit lives
+//! (docs/archive/STATS.md, "Machine-out-of-range is a first-class state"): the devkit lives
 //! at home half the week, and an update pushed from there must not roll itself
 //! back because no coffee machine was nearby. `jura_ble_connected` is what says
 //! something is wrong with BLE; the watchdog is what catches BLE *wedging*.
@@ -75,7 +75,7 @@
 //! The image goes to flash one 4 KiB sector per shared-mutex acquisition, with
 //! a `yield_now()` in between — the same discipline every other flash user in
 //! this firmware follows, and the reason a 30-second update does not cost the
-//! history a single record ([`crate::storage`], STATS.md). Each sector is an
+//! history a single record ([`crate::storage`], docs/archive/STATS.md). Each sector is an
 //! erase (~30–45 ms) plus a program (~10 ms) of **globally masked interrupts**,
 //! because esp-storage wraps every ROM call in one; there is no way to make
 //! that cheaper, only to keep the individual windows short and hand the

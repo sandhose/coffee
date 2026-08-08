@@ -68,11 +68,11 @@ stats,    data, undefined, 0x410000, 0x200000,
 - Table at 0x8000 (default offset esp-bootloader-esp-idf compiles in — don't move).
 - otadata must be exactly 0x2000 (`Ota::new` rejects otherwise).
 - `nvs` was dead space when this was written and now holds the runtime
-  configuration store — the hostname, Wi-Fi credentials and both bearer tokens
+  configuration store — the hostname, Wi-Fi credentials and the bearer token
   (see CONFIG.md). That is what makes an OTA image generic across boards.
 - No `factory` slot; espflash then targets the first app partition → USB
   flashes land in ota_0. `stats` (2 MiB, the on-flash brew history rings —
-  see STATS.md) now occupies what used to be spare here; ~1.9 MB is still
+  see docs/archive/STATS.md) now occupies what used to be spare here; ~1.9 MB is still
   spare past it.
 - **No linker/memory.x changes**: the image is bootloader-MMU-mapped, the same
   binary works in either slot. `esp_app_desc!()` is already invoked.
@@ -132,7 +132,7 @@ sectors ≈ 10–13 s cumulative interrupts-off.
   close the socket.
 - RX_BUF_LEN=1024 caps transfer at ~330 KB/s on LAN → ~3 s, negligible vs flash.
 - **Auth is mandatory**: the server binds 0.0.0.0:80 on the co-working LAN
-  (tailnet reaches it via subnet router — see TAILNET.md), so `/update` is
+  (tailnet reaches it via subnet router — see docs/archive/TAILNET.md), so `/update` is
   LAN-exposed. Bearer token (constant-time compare); refuse to register the
   route if unset. *(Since CONFIG.md the token is read from the `nvs`
   partition at boot, with `option_env!("OTA_TOKEN")` as the fallback — the
@@ -201,6 +201,6 @@ corrections, all verified against the 0.5.0 sources rather than paraphrased.
   is irrelevant without it. The output was verified to be exactly what the
   device's pre-checks expect: magic `0xE9`, `chip_id` 13, `hash_appended` 1,
   length a multiple of 4, and `sha256(image[..len-32]) == image[len-32..]`.
-- **The self-test excludes BLE**, deliberately — see STATS.md's
+- **The self-test excludes BLE**, deliberately — see docs/archive/STATS.md's
   "machine-out-of-range is a first-class state". Criteria: link up + DHCPv4
   lease + HTTP listening, within 300 s **of boot** (`SELF_TEST_WINDOW`).

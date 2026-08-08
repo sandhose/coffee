@@ -252,7 +252,7 @@ after steps 1-2 before continuing.
 - Demo repo: `~/Documents/esp32c3-devkit-demo` — read `src/led.rs` (actor
   loop + scheduler), `src/ble.rs` (statics + runner task), `src/bsp.rs`,
   `src/main.rs` (37-line main, `select3` composition).
-- `RESEARCH.md` — protocol ground truth; `OTA.md` — OTA feasibility notes
+- `docs/archive/RESEARCH.md` — protocol ground truth; `OTA.md` — OTA feasibility notes
   (candidate follow-on after this refactor).
 - Protocol invariants the refactor must not break: two-phase 0x0E readiness
   poll, alternating lifetime/maintenance queries, length validation before

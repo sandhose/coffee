@@ -1,6 +1,6 @@
 //! Raw SPI-flash access: the one [`FlashStorage`] instance, the `stats`, `nvs`
 //! and `ota_*` partition lookups, the per-ring [`Partition`] views the
-//! brew-history rings are built on (see STATS.md), the per-slot ones the OTA
+//! brew-history rings are built on (see docs/archive/STATS.md), the per-slot ones the OTA
 //! writer uses (see OTA.md and [`crate::ota`]) and the one the runtime
 //! configuration store lives in (see CONFIG.md and [`crate::config`]).
 //!
@@ -68,7 +68,7 @@
 //! view of either on demand. The OTA writer goes through the *same* mutex the
 //! history rings do, deliberately: per-operation locking means a slot write and
 //! an hourly push interleave at sector granularity, so a 30-second update does
-//! not cost the history a record (STATS.md, "Runtime shape").
+//! not cost the history a record (docs/archive/STATS.md, "Runtime shape").
 //!
 //! # Interrupts
 //!
@@ -76,7 +76,7 @@
 //! critical section (`esp_sync::RawMutex` clears `mstatus.MIE`), and unlike
 //! ESP-IDF nothing here stays IRAM-safe — the radios are masked too. So all
 //! flash operations in this crate are single-sector, and the yields above are
-//! what bounds blocking time per poll. See STATS.md's "Radio impact".
+//! what bounds blocking time per poll. See docs/archive/STATS.md's "Radio impact".
 //!
 //! # Ring identity sectors
 //!
@@ -138,7 +138,7 @@
 //!
 //! # What is *not* observable: auto-repair
 //!
-//! STATS.md asks for a `jura_stats_flash_repairs_total`, and 8.0.1 cannot
+//! docs/archive/STATS.md asks for a `jura_stats_flash_repairs_total`, and 8.0.1 cannot
 //! provide one. Its `run_with_auto_repair!` macro catches the internal
 //! `Corrupted` error, re-erases the half-erased page and retries the operation;
 //! a repair that works is therefore indistinguishable from a plain success at
@@ -218,7 +218,7 @@ const IDENTITY_MAGIC: u32 = 0xC0FF_EE52;
 
 /// Version of the *sub-layout* of the `stats` partition — the ring offsets and
 /// sizes in [`Ring`], not the record format inside a ring (records carry their
-/// own version byte, see STATS.md). Bumping this is a deliberate decision to
+/// own version byte, see docs/archive/STATS.md). Bumping this is a deliberate decision to
 /// throw away all stored history, because every ring's identity stops matching
 /// and gets erased.
 pub const LAYOUT_VERSION: u8 = 1;
@@ -276,8 +276,8 @@ impl embedded_storage_async::nor_flash::ReadNorFlash for Flash {
     async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
         // No yield: a read is a single ROM call with no erase behind it, and
         // the callers that issue thousands in a row (the boot replay, the
-        // `/history.bin` dump, the OTA read-back) yield between them
-        // themselves — which is also where they feed the watchdog.
+        // OTA read-back) yield between them themselves — which is also where
+        // they feed the watchdog.
         embedded_storage::nor_flash::ReadNorFlash::read(&mut self.raw, offset, bytes)
     }
 
@@ -369,7 +369,7 @@ static REPLAY_MILLIS: AtomicU32 = AtomicU32::new(0);
 
 /// Whether the on-flash history is usable, exported as `jura_history_health`.
 ///
-/// Every failure mode in STATS.md's "Failure model" is otherwise silent, and
+/// Every failure mode in docs/archive/STATS.md's "Failure model" is otherwise silent, and
 /// none of them may take `/metrics` or BLE down with them: a bad ring means
 /// history stops writing, nothing more. The discriminants are the gauge
 /// values, so they are spelled out and must not be renumbered.
@@ -465,25 +465,6 @@ impl Ring {
         self as usize
     }
 
-    /// Prometheus `ring` label value, and the spelling `GET /history.bin`
-    /// accepts for its `ring=` query parameter.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Hourly => "hourly",
-            Self::Baseline => "baseline",
-            Self::Events => "events",
-        }
-    }
-
-    /// The ring named by `label`, if any. The inverse of [`Ring::label`].
-    pub fn from_label(label: &str) -> Option<Self> {
-        match label {
-            "hourly" => Some(Self::Hourly),
-            "baseline" => Some(Self::Baseline),
-            "events" => Some(Self::Events),
-            _ => None,
-        }
-    }
 }
 
 // The two orderings that must never drift: this module's `Ring` and
@@ -555,11 +536,6 @@ struct Queues {
     hourly: RingQueue<HOURLY_PAGES>,
     baseline: RingQueue<BASELINE_PAGES>,
     events: RingQueue<EVENTS_PAGES>,
-    /// Views of the *whole* ring regions, identity sector included, for
-    /// [`Rings::read_region`]. Separate from the queues' own views on purpose:
-    /// the dump endpoint reads raw bytes and must be able to see the identity
-    /// sector, which `sequential-storage` must never see.
-    regions: [FlashPartition; Ring::ALL.len()],
     buf: RecordBuf,
 }
 
@@ -574,10 +550,10 @@ static QUEUES: StaticCell<Mutex<NoopRawMutex, Queues>> = StaticCell::new();
 
 /// Access to the three history rings, handed out by [`init`].
 ///
-/// `Copy`, and a pointer's worth of data: every consumer (the history task, the
-/// `/history.bin` handler) holds its own copy of the same handle. Its absence —
-/// `init` returning `None` — is the "no usable storage at all" state, which is
-/// why nothing here has to check for it.
+/// `Copy`, and a pointer's worth of data: every consumer (currently just the
+/// history task) holds its own copy of the same handle. Its absence — `init`
+/// returning `None` — is the "no usable storage at all" state, which is why
+/// nothing here has to check for it.
 #[derive(Clone, Copy)]
 pub struct Rings(&'static Mutex<NoopRawMutex, Queues>);
 
@@ -1035,10 +1011,9 @@ async fn open_rings(
     let events = open_ring(shared, Ring::Events, stats_offset, scratch).await?;
 
     Ok(Queues {
-        regions: [hourly.0.clone(), baseline.0.clone(), events.0.clone()],
-        hourly: queue(hourly.1),
-        baseline: queue(baseline.1),
-        events: queue(events.1),
+        hourly: queue(hourly),
+        baseline: queue(baseline),
+        events: queue(events),
         buf: RecordBuf([0; MAX_LEN.next_multiple_of(4)]),
     })
 }
@@ -1179,18 +1154,16 @@ fn inspect_partitions<'a>(raw: &'a mut FlashStorage<'static>, buf: &'a mut [u8])
 }
 
 /// Checks `ring`'s identity sector, erasing and re-stamping the whole region if
-/// it does not match, and returns `(whole region, usable range past the identity
-/// sector)`.
+/// it does not match, and returns the usable range past the identity sector.
 ///
 /// See the module docs for why the identity lives in its own sector and why the
-/// queue's view excludes it. The region view is kept only for `/history.bin`,
-/// which dumps raw bytes and *wants* to see the identity record.
+/// queue's view excludes it.
 async fn open_ring(
     shared: &'static SharedFlash,
     ring: Ring,
     stats_offset: u32,
     scratch: &mut Identity,
-) -> Result<(FlashPartition, FlashPartition), FlashError> {
+) -> Result<FlashPartition, FlashError> {
     let region_offset = stats_offset + ring.offset();
     // Covers the identity sector too — this view exists only to manage it.
     let mut region: FlashPartition = Partition::new(shared, region_offset, ring.size());
@@ -1207,12 +1180,11 @@ async fn open_ring(
     // The usable range: everything past the identity sector. Still
     // sector-aligned in both offset and size, which `Partition::new` insists
     // on.
-    let usable = Partition::new(
+    Ok(Partition::new(
         shared,
         region_offset + SECTOR_SIZE,
         ring.size() - SECTOR_SIZE,
-    );
-    Ok((region, usable))
+    ))
 }
 
 /// Reads `ring`'s identity record and, if it is not the expected one, erases
@@ -1299,7 +1271,7 @@ impl Rings {
     /// Reads every stored record back, oldest first, and hands each one to
     /// `apply`.
     ///
-    /// This is STATS.md's step 6, and the *only* read path into the rings.
+    /// This is docs/archive/STATS.md's step 6, and the *only* read path into the rings.
     /// Three things about it are load-bearing:
     ///
     /// - **The baseline ring goes first.** Anchor records live there, and they
@@ -1316,7 +1288,7 @@ impl Rings {
     ///   is spawned, before either radio exists.
     /// - **An undecodable item is counted and skipped, never fatal.** A
     ///   half-erased page can hand back CRC-valid bytes from the ring's previous
-    ///   cycle (STATS.md, "Failure model"), and
+    ///   cycle (docs/archive/STATS.md, "Failure model"), and
     ///   `coffee_core::record::RecordView::decode` is written to survive
     ///   arbitrary input.
     ///
@@ -1367,24 +1339,6 @@ impl Rings {
         REPLAY_MILLIS.store(replay.millis, Ordering::Relaxed);
         REPLAY_DONE.store(true, Ordering::Relaxed);
         replay
-    }
-
-    /// Reads raw bytes out of `ring`'s **whole region**, identity sector
-    /// included, for `GET /history.bin`.
-    ///
-    /// `offset` is relative to the region start; both it and `buf.len()` must be
-    /// multiples of 4 (esp-storage's `READ_SIZE`), and `buf` should be
-    /// `align(4)` or the read takes esp-storage's 4 KiB-stack-frame fallback.
-    /// The caller is expected to chunk: one call is one interrupt-off ROM read
-    /// with the flash mutex held, and nothing here yields.
-    pub async fn read_region(
-        self,
-        ring: Ring,
-        offset: u32,
-        buf: &mut [u8],
-    ) -> Result<(), FlashError> {
-        let mut queues = self.0.lock().await;
-        queues.regions[ring.index()].read(offset, buf).await
     }
 }
 
@@ -1506,7 +1460,7 @@ fn account(ring: Ring, result: Result<(), QueueError<FlashError>>) -> Result<(),
 ///
 /// [`QueueError::Corrupted`] is the interesting one: the library has *already*
 /// tried to repair the page and failed, so this is corruption that outlived the
-/// recovery path, not the routine half-erased page STATS.md's failure model
+/// recovery path, not the routine half-erased page docs/archive/STATS.md's failure model
 /// budgets for.
 fn classify(error: &QueueError<FlashError>) -> PushFailure {
     match error {

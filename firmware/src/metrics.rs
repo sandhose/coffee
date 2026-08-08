@@ -24,7 +24,7 @@
 //! # The publish seam
 //!
 //! [`publish`] does three things, and the second and third are the reason
-//! STATS.md puts them here rather than in the 1265-line `main.rs`:
+//! docs/archive/STATS.md puts them here rather than in the 1265-line `main.rs`:
 //!
 //! 1. It runs the sanity window, as it always did.
 //! 2. It classifies an accepted candidate as [`Accepted::Normal`] or
@@ -327,8 +327,9 @@ fn reset_reason_label(reason: SocResetReason) -> &'static str {
 /// chip's own (`ChipPowerOn` = 0x01, `CoreMwdt0` = 0x07, `CoreUsbUart` = 0x15,
 /// …, all inside a `u8`), which is what makes them worth storing rather than the
 /// label next door: a record written today stays readable by a decoder built
-/// against a different esp-hal, and `RESEARCH.md`-style forensics can compare it
-/// with anything else that quotes ESP-IDF's `RESET_REASON`.
+/// against a different esp-hal, and `docs/archive/RESEARCH.md`-style
+/// forensics can compare it with anything else that quotes ESP-IDF's
+/// `RESET_REASON`.
 pub fn reset_reason_code() -> Option<u8> {
     reset_reason(Cpu::ProCpu).map(|reason| reason as u8)
 }
@@ -367,11 +368,8 @@ pub fn render(buf: &mut [u8]) -> usize {
     let diagnostics = diagnostics();
     // Cloned out of its own critical section, ~200 bytes of it — which is the
     // entire reason `Summary` exists separately from the ~17 KiB aggregate it
-    // is derived from (STATS.md's ownership table).
-    #[cfg(feature = "history")]
+    // is derived from (docs/archive/STATS.md's ownership table).
     let summary = crate::history::summary();
-    #[cfg(not(feature = "history"))]
-    let summary: Option<coffee_core::history::Summary> = None;
 
     let mut out = BufWriter::new(buf);
     render_into(&mut out, &snapshot, summary.as_ref(), &diagnostics);

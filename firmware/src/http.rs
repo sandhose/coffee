@@ -34,8 +34,6 @@
 //!   scraper only ever asks for `/metrics` (and that is what the DNS-SD `path`
 //!   TXT key advertises, see [`crate::mdns`]); `/` is there so that typing
 //!   `http://coffee.local/` into a browser shows something useful.
-//! - `GET /history.bin` dumps the brew-history rings as raw flash bytes; see
-//!   [`serve_history`]. Registered only when a history token is configured.
 //! - `POST /update` takes a firmware image, `POST /update/revert` asks for the
 //!   previous slot back; see [`serve_update`] and [`crate::ota`]. Registered
 //!   only when an OTA token is configured *and* the device has OTA slots.
@@ -46,57 +44,7 @@
 //! - A known path with the wrong method: `405` plus the `Allow` header for
 //!   that path.
 //! - A query string is ignored on the metrics paths (`/metrics?debug=1` still
-//!   serves metrics); `/history.bin` reads `?ring=` out of it.
-//!
-//! # `GET /history.bin`
-//!
-//! A debugging endpoint, and deliberately the dumbest thing that works: it
-//! copies the three ring regions out of flash byte for byte, so the on-flash
-//! layout can be verified with a hex editor and an offline decoder *before* any
-//! decoder runs on the device at boot (STATS.md's step 5 gates step 6 on
-//! exactly this).
-//!
-//! ```text
-//! GET /history.bin                 -> all three rings, in Ring order
-//! GET /history.bin?ring=hourly     -> just that one (hourly|baseline|events)
-//! Authorization: Bearer $HISTORY_TOKEN
-//! ```
-//!
-//! The body is a concatenation of `(header, contents)` pairs, one per ring, all
-//! integers little-endian:
-//!
-//! ```text
-//! 0..4    magic         "JRB1" — the framing's own version, not the records'
-//! 4       ring id       0 hourly, 1 baseline, 2 events (`storage::Ring`)
-//! 5       layout        `storage::LAYOUT_VERSION`, i.e. which sub-layout wrote it
-//! 6..8    reserved      0
-//! 8..12   flash offset  absolute address of the region on the chip
-//! 12..16  length        bytes of region content that follow
-//! ```
-//!
-//! The dumped region **includes each ring's identity sector**, so the first
-//! 4 KiB of every ring is the identity record followed by erased flash and the
-//! ring proper starts at `+0x1000`. That is on purpose: the identity is what
-//! says which layout version wrote the bytes, and an offline decoder wants to
-//! check it before believing anything after it.
-//!
-//! Auth is mandatory: the token comes from [`crate::config`] — the `nvs`
-//! partition, or `option_env!("HISTORY_TOKEN")` as the fallback — and with it
-//! unset the route is not registered at all (`404`), the same rule OTA.md sets
-//! for `POST /update`. The endpoint
-//! binds the same `0.0.0.0:80` as everything else, i.e. it is LAN-exposed, and
-//! half a megabyte of flash contents is not something to hand out unauthenticated.
-//! `initiate_response` drains the request body before writing the response —
-//! a `GET` has none, so unlike a future `POST /update` this needs no care.
-//!
-//! Streaming is chunked through one small `align(4)` static, taking the flash
-//! lock per chunk and yielding between chunks. Holding it for the whole ~1.5 s
-//! response would starve the history task's pushes and, worse, pin interrupts
-//! off for far longer than any single ROM call needs to be.
-//!
-//! Responses carry `Connection: Close`: with [`WORKERS`] workers, letting a
-//! keep-alive connection idle in a worker would starve the next client for
-//! more than it saves a 30-second scraper in handshakes.
+//!   serves metrics).
 //!
 //! # `POST /update`
 //!
@@ -111,11 +59,11 @@
 //! Authorization: Bearer $OTA_TOKEN
 //! ```
 //!
-//! Auth is mandatory, exactly like `/history.bin`'s: the token comes from
-//! [`crate::config`] (`nvs`, or `option_env!("OTA_TOKEN")` as the fallback) and
-//! with it unset the routes are not registered at all. An endpoint that hands
-//! the LAN arbitrary code execution has no business existing by default (see
-//! TAILNET.md — the tailnet reaches this port through a subnet router).
+//! Auth is mandatory: the token comes from [`crate::config`] (`nvs`, or
+//! `option_env!("OTA_TOKEN")` as the fallback) and with it unset the routes
+//! are not registered at all. An endpoint that hands the LAN arbitrary code
+//! execution has no business existing by default (see docs/archive/TAILNET.md — the
+//! tailnet reaches this port through a subnet router).
 //!
 //! ## Why rejections bypass `initiate_response`
 //!
@@ -261,7 +209,6 @@ use edge_http::io::server::{Connection, Handler, Server};
 use edge_nal::{TcpBind, TcpSplit, WithTimeout};
 use edge_nal_embassy::{Tcp, TcpBuffers};
 use embassy_futures::select::{Either, select};
-use embassy_futures::yield_now;
 use embassy_net::Stack;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
@@ -273,7 +220,6 @@ use static_cell::ConstStaticCell;
 use crate::config;
 use crate::metrics;
 use crate::ota::{self, Reject, Updater};
-use crate::storage::{self, Ring, Rings};
 
 /// Port the metrics endpoint listens on.
 pub const PORT: u16 = 80;
@@ -315,10 +261,11 @@ const TX_BUF_LEN: usize = 2048;
 ///
 /// Measured (`coffee_core::render`'s `the_body_fits_the_firmware_buffer`, which
 /// prints both figures): ~8.3 KiB for a three-product machine, ~9.4 KiB at 24
-/// products, of which ~1.2 KiB is the derived history block added in STATS.md's
-/// step 4 and ~0.8 KiB the ring push/error counters added in step 5. 8 KiB
-/// therefore no longer held even a realistic machine, let alone the 63 the stats
-/// blob can carry. 12 KiB is 4 KiB of `.bss` against 512 KiB of HP SRAM, and it
+/// products, of which ~1.2 KiB is the derived history block added in
+/// docs/archive/STATS.md's step 4 and ~0.8 KiB the ring push/error counters
+/// added in step 5. 8 KiB therefore no longer held even a realistic machine,
+/// let alone the 63 the stats blob can carry. 12 KiB is 4 KiB of `.bss`
+/// against 512 KiB of HP SRAM, and it
 /// buys back the margin — worth it, because the failure mode here is a silently
 /// incomplete exposition rather than an error. ~2.6 KiB of that margin is still
 /// unspent.
@@ -336,15 +283,15 @@ const MAX_HEADERS: usize = 32;
 /// echoed back in an error body (see [`clamp`]).
 const MAX_LOGGED_PATH: usize = 96;
 
-/// Largest `POST /config` body accepted. Five keys at their maximum, spelled
+/// Largest `POST /config` body accepted. Four keys at their maximum, spelled
 /// out with their names, is under 400 bytes; this leaves room for comments and
 /// a repeated key or two without letting the endpoint become a place to park a
 /// kilobyte.
 const CONFIG_BODY_MAX: usize = 512;
-/// `key=value` lines one request may carry. Five keys plus slack — a request
+/// `key=value` lines one request may carry. Four keys plus slack — a request
 /// that repeats a key eight times is a client bug, not a use case.
 const CONFIG_MAX_ENTRIES: usize = 8;
-/// Rendered `GET /config` listing. Six lines of at most ~95 bytes; the writer
+/// Rendered `GET /config` listing. Five lines of at most ~95 bytes; the writer
 /// reports truncation rather than overflowing (see [`serve_config`]).
 const CONFIG_LISTING_LEN: usize = 768;
 /// Longest error body `POST /config` builds. One clamped key name plus a
@@ -382,8 +329,6 @@ const RESTART_DELAY: Duration = Duration::from_secs(1);
 
 /// Paths that serve metrics.
 const METRICS_PATHS: [&str; 2] = ["/metrics", "/"];
-/// The raw ring dump (see the module docs).
-const HISTORY_PATH: &str = "/history.bin";
 /// Firmware upload (see the module docs and [`crate::ota`]).
 const UPDATE_PATH: &str = "/update";
 /// Manual rollback to the other slot.
@@ -397,7 +342,6 @@ const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 const NOT_FOUND_BODY: &str = "not found; try /metrics\n";
 const NOT_ALLOWED_BODY: &str = "method not allowed\n";
 const UNAUTHORIZED_BODY: &str = "unauthorized\n";
-const BAD_RING_BODY: &str = "unknown ring; try ?ring=hourly|baseline|events\n";
 const UPDATED_BODY: &str = "image written and verified; rebooting into it\n";
 const REVERTING_BODY: &str = "this slot marked invalid; rebooting into the other one\n";
 const REBOOTING_BODY: &str = "rebooting; stored configuration takes effect on the way up\n";
@@ -424,37 +368,12 @@ pub fn is_listening() -> bool {
     LISTENING.load(Ordering::Relaxed)
 }
 
-/// Bytes of [`serve_history`]'s per-ring header (see the module docs).
-const DUMP_HEADER_LEN: usize = 16;
-/// Magic word starting each per-ring header. Bump the digit if the framing
-/// changes; it is the dump's own version, unrelated to the record format's.
-const DUMP_MAGIC: [u8; 4] = *b"JRB1";
-/// Flash bytes per read while streaming a dump.
-///
-/// A multiple of 4 because esp-storage's `READ_SIZE` is 4 and both the offset
-/// and the length must respect it. Big enough that a 256 KiB ring is 256 reads
-/// rather than thousands, small enough that one read is one short interrupt-off
-/// ROM window — the property the whole storage module is arranged around.
-const DUMP_CHUNK_LEN: usize = 1024;
-
 /// The one response body, shared by all [`WORKERS`] workers.
 ///
 /// A [`CriticalSectionRawMutex`] because this is a `static` and therefore has
 /// to be `Sync`; it is only ever contended between tasks on the one executor,
 /// so the cost is a disabled-interrupt window around the lock bookkeeping.
 static BODY: Mutex<CriticalSectionRawMutex, [u8; BODY_LEN]> = Mutex::new([0; BODY_LEN]);
-
-/// Staging buffer for [`serve_history`]'s flash reads.
-///
-/// `align(4)` so esp-storage reads straight into it instead of bouncing through
-/// its hidden 4 KiB `FlashSectorBuffer` stack frame. Its own (much smaller)
-/// static rather than a slice of [`BODY`], because a `[u8; N]` static has no
-/// alignment guarantee at all and because a dump must not lock out `/metrics`.
-static DUMP_BUF: Mutex<CriticalSectionRawMutex, DumpBuf> = Mutex::new(DumpBuf([0; DUMP_CHUNK_LEN]));
-
-/// See [`DUMP_BUF`].
-#[repr(align(4))]
-struct DumpBuf([u8; DUMP_CHUNK_LEN]);
 
 /// Where a `POST /config` body is read before it is parsed.
 ///
@@ -466,31 +385,12 @@ struct DumpBuf([u8; DUMP_CHUNK_LEN]);
 static CONFIG_BUF: Mutex<CriticalSectionRawMutex, [u8; CONFIG_BODY_MAX]> =
     Mutex::new([0; CONFIG_BODY_MAX]);
 
-/// Which rings a `/history.bin` request asked for.
-#[derive(Clone, Copy)]
-enum Selection {
-    /// No `ring=` parameter: every ring, in [`Ring::ALL`] order.
-    All,
-    /// One named ring.
-    One(Ring),
-    /// A `ring=` value that names nothing — a `400`, not a silent "all".
-    Unknown,
-}
-
 /// What a request resolved to, decided while the request headers are still
 /// borrowed and carried out afterwards.
 #[derive(Clone, Copy)]
 enum Route {
     /// `/metrics` or `/`.
     Metrics,
-    /// `/history.bin`: the rings to read (carried here so the response path has
-    /// no impossible `None` to handle), what was asked for, and whether the
-    /// request may have it.
-    History {
-        rings: Rings,
-        selection: Selection,
-        authorized: bool,
-    },
     /// `/update` or `/update/revert`: the engine, which of the two, the
     /// declared body length, and whether the request may have any of it.
     Update {
@@ -514,7 +414,7 @@ enum Route {
     /// [`crate::ota::request_reset`] is a signal to a task that always runs.
     Reboot { authorized: bool },
     /// Anything else — including the token-gated paths on a build with no
-    /// token, no usable rings, or no OTA slots.
+    /// token or no OTA slots.
     Unknown,
 }
 
@@ -523,23 +423,19 @@ enum Route {
 /// Runs independently of the BLE polling loop: it answers from the last
 /// published snapshot, whatever the machine or the Wi-Fi link are doing.
 ///
-/// `rings` is [`crate::storage::init`]'s handle, used only by `/history.bin`;
-/// `updater` is [`crate::ota::init`]'s, used only by `/update`. A `None` for
-/// either (no usable `stats` partition; no OTA slots) simply takes those routes
-/// off the table.
+/// `updater` is [`crate::ota::init`]'s handle, used only by `/update`; a `None`
+/// (no OTA slots) simply takes that route off the table.
 ///
-/// The two bearer tokens are read **once, here**, out of [`crate::config`] —
-/// they are per-boot facts like every other configured value, and re-reading
-/// them per request would mean a `POST /config` silently re-keying the
-/// connection that issued it.
+/// The bearer token is read **once, here**, out of [`crate::config`] — it is
+/// a per-boot fact like every other configured value, and re-reading it per
+/// request would mean a `POST /config` silently re-keying the connection that
+/// issued it.
 #[embassy_executor::task]
 pub async fn serve(
     stack: Stack<'static>,
-    rings: Option<Rings>,
     updater: Option<Updater>,
     config: Option<config::Config>,
 ) {
-    let history_token = crate::config::history_token();
     let ota_token = crate::config::ota_token();
 
     // `ConstStaticCell` rather than `StaticCell`: both are const-initialized,
@@ -577,11 +473,10 @@ pub async fn serve(
 
         info!(
             "http: metrics endpoint listening on port {=u16}, IPv4 + IPv6 ({=usize} workers, \
-             {=usize} queued sockets), history dump {}, updates {}, config {}",
+             {=usize} queued sockets), updates {}, config {}",
             PORT,
             WORKERS,
             SOCKET_QUEUE,
-            enabled(rings.is_some() && history_token.is_some()),
             enabled(updater.is_some() && ota_token.is_some()),
             enabled(ota_token.is_some())
         );
@@ -599,10 +494,8 @@ pub async fn serve(
                 Some(IDLE_TIMEOUT_MS),
                 Heartbeat(WithTimeout::new(IO_TIMEOUT_MS, acceptor)),
                 Routes {
-                    rings,
                     updater,
                     config,
-                    history_token,
                     ota_token,
                 },
             )
@@ -674,36 +567,22 @@ fn enabled(yes: bool) -> &'static str {
 
 /// The one and only route table (see the module docs).
 struct Routes {
-    /// The history rings, for `/history.bin`.
-    rings: Option<Rings>,
     /// The update engine, for `/update`.
     updater: Option<Updater>,
     /// Write access to the configuration store, for `POST /config`. `None`
     /// (no usable `nvs` partition) makes that route a `503`; `GET /config`
     /// does not need it, since the values in force live in `.bss`.
     config: Option<config::Config>,
-    /// Bearer token for [`HISTORY_PATH`], from [`crate::config`]:
-    ///
-    /// ```sh
-    /// ./config.sh set history_token "$(openssl rand -hex 16)"
-    /// HISTORY_TOKEN=$(openssl rand -hex 16) cargo build --release   # the fallback
-    /// ```
-    ///
-    /// `None` — the default — means the route does not exist at all, which is
-    /// the only safe default for an endpoint that hands out flash contents on a
-    /// co-working LAN.
-    history_token: Option<&'static str>,
     /// Bearer token for [`UPDATE_PATH`], [`REVERT_PATH`], [`CONFIG_PATH`] and
-    /// [`REBOOT_PATH`], from [`crate::config`] exactly like
-    /// [`Routes::history_token`].
+    /// [`REBOOT_PATH`], from [`crate::config`].
     ///
     /// `None` means none of those routes exists. This one guards remote code
-    /// execution and the board's own credentials rather than a flash dump, so
-    /// the same rule applies with even less room for argument. Note that
-    /// `ota.sh` uses this *one* value for both halves of an update: the token
-    /// the running image holds is the token the *next* update has to present,
-    /// so changing it over `POST /config` takes effect at the same reboot the
-    /// rest of the configuration does.
+    /// execution and the board's own credentials, so the only safe default is
+    /// for the routes not to exist at all. Note that `ota.sh` uses this *one*
+    /// value for both halves of an update: the token the running image holds
+    /// is the token the *next* update has to present, so changing it over
+    /// `POST /config` takes effect at the same reboot the rest of the
+    /// configuration does.
     ota_token: Option<&'static str>,
 }
 
@@ -730,7 +609,7 @@ impl Handler for Routes {
         // comparison, which is the only thing that ever looks at a header.
         let (method, route) = {
             let headers = conn.headers()?;
-            let (path, query) = split_query(headers.path);
+            let path = strip_query(headers.path);
 
             info!(
                 "http[{}]: {} {}",
@@ -741,18 +620,9 @@ impl Handler for Routes {
 
             // A missing token, or a missing handle, means the route simply does
             // not exist: a 404 rather than a 401, so a prober cannot tell a
-            // build with the dump (or the updater) compiled in from one
-            // without it.
+            // build with the updater compiled in from one without it.
             let route = match path {
                 p if METRICS_PATHS.contains(&p) => Route::Metrics,
-                HISTORY_PATH => match (self.rings, self.history_token) {
-                    (Some(rings), Some(token)) => Route::History {
-                        rings,
-                        selection: ring_param(query),
-                        authorized: bearer_matches(headers.headers.get("Authorization"), token),
-                    },
-                    _ => Route::Unknown,
-                },
                 UPDATE_PATH | REVERT_PATH => match (self.updater, self.ota_token) {
                     (Some(updater), Some(token)) => Route::Update {
                         updater,
@@ -788,51 +658,9 @@ impl Handler for Routes {
         match (route, method) {
             (Route::Metrics, Method::Get) => serve_metrics(task_id, conn).await,
             // Checked before the method, so an unauthenticated `POST` learns
-            // nothing a `GET` would not.
-            (
-                Route::History {
-                    authorized: false, ..
-                },
-                _,
-            ) => {
-                respond(
-                    task_id,
-                    conn,
-                    401,
-                    "Unauthorized",
-                    Some("history dump refused"),
-                    &[("WWW-Authenticate", "Bearer")],
-                    UNAUTHORIZED_BODY,
-                )
-                .await
-            }
-            (
-                Route::History {
-                    selection: Selection::Unknown,
-                    ..
-                },
-                Method::Get,
-            ) => {
-                respond(
-                    task_id,
-                    conn,
-                    400,
-                    "Bad Request",
-                    Some("unknown ring"),
-                    &[],
-                    BAD_RING_BODY,
-                )
-                .await
-            }
-            (
-                Route::History {
-                    rings, selection, ..
-                },
-                Method::Get,
-            ) => serve_history(task_id, conn, rings, selection).await,
-            // Same rule, and the reason `refuse` exists: this one may be
-            // holding back a megabyte that must not be drained (see the module
-            // docs).
+            // nothing a `GET` would not; and the reason `refuse` exists rather
+            // than `respond`: this one may be holding back a megabyte that
+            // must not be drained (see the module docs).
             (
                 Route::Update {
                     authorized: false, ..
@@ -934,7 +762,7 @@ impl Handler for Routes {
                 )
                 .await
             }
-            (Route::Metrics | Route::History { .. }, _) => {
+            (Route::Metrics, _) => {
                 respond(
                     task_id,
                     conn,
@@ -953,34 +781,13 @@ impl Handler for Routes {
     }
 }
 
-/// Splits a request target into its path and its raw query string.
-fn split_query(target: &str) -> (&str, Option<&str>) {
+/// Strips a query string off a request target, so `/metrics?debug=1` still
+/// matches the plain path.
+fn strip_query(target: &str) -> &str {
     match target.split_once('?') {
-        Some((path, query)) => (path, Some(query)),
-        None => (target, None),
+        Some((path, _)) => path,
+        None => target,
     }
-}
-
-/// Reads `ring=` out of a query string.
-///
-/// A hand-rolled scan rather than a query parser: this is one optional
-/// parameter on one debugging endpoint, and percent-decoding cannot matter
-/// because the only accepted values are three ASCII words.
-fn ring_param(query: Option<&str>) -> Selection {
-    let Some(query) = query else {
-        return Selection::All;
-    };
-    let mut selection = Selection::All;
-    for pair in query.split('&') {
-        let Some(value) = pair.strip_prefix("ring=") else {
-            continue;
-        };
-        selection = match Ring::from_label(value) {
-            Some(ring) => Selection::One(ring),
-            None => Selection::Unknown,
-        };
-    }
-    selection
 }
 
 /// Whether an `Authorization` header carries exactly `Bearer <expected>`.
@@ -1044,9 +851,9 @@ where
 
     let Ok(written) = with_timeout(RESPONSE_TIMEOUT, response).await else {
         // The `Content-Length` is already on the wire, so there is no correcting
-        // this: drop the connection and let the client see a short body, exactly
-        // as a failed dump does. `IncompleteBody` is what makes `edge-http`
-        // close the socket instead of trying to finish the response.
+        // this: drop the connection and let the client see a short body.
+        // `IncompleteBody` is what makes `edge-http` close the socket instead
+        // of trying to finish the response.
         warn!(
             "http[{}]: dropping a client that took over {=u64} s to read {=usize} bytes",
             Display2Format(&task_id),
@@ -1061,92 +868,6 @@ where
         "http[{}]: 200, {=usize} bytes of metrics",
         Display2Format(&task_id),
         len
-    );
-
-    Ok(())
-}
-
-/// Streams the raw contents of the selected rings (see the module docs for the
-/// framing).
-///
-/// Nothing here parses a record: the point of this endpoint is to get the bytes
-/// off the device *before* trusting any decoder with them, so the only thing it
-/// knows about the rings is where they are and how long they are.
-async fn serve_history<T, const N: usize>(
-    task_id: impl Display + Copy,
-    conn: &mut Connection<'_, T, N>,
-    rings: Rings,
-    selection: Selection,
-) -> Result<(), HttpError<T::Error>>
-where
-    T: Read + Write + TcpSplit,
-{
-    let selected: &[Ring] = match selection {
-        Selection::All => &Ring::ALL,
-        // `Selection::Unknown` never reaches here: the caller answers it 400.
-        Selection::One(ref ring) => core::slice::from_ref(ring),
-        Selection::Unknown => &[],
-    };
-
-    let total: usize = selected
-        .iter()
-        .map(|ring| DUMP_HEADER_LEN + ring.size() as usize)
-        .sum();
-
-    let mut content_length: String<20> = String::new();
-    // Infallible: 20 digits is more than a `usize` on this chip can need.
-    let _ = write!(content_length, "{total}");
-
-    conn.initiate_response(
-        200,
-        Some("OK"),
-        &[
-            ("Content-Type", "application/octet-stream"),
-            ("Content-Length", &content_length),
-            ("Connection", "Close"),
-        ],
-    )
-    .await?;
-
-    // Held for the whole response, unlike the flash lock inside the loop: this
-    // buffer is only ever wanted by another dump, and two dumps at once would
-    // be two competing streams of interrupt-off reads anyway.
-    let mut chunk = DUMP_BUF.lock().await;
-
-    for &ring in selected {
-        conn.write_all(&dump_header(ring)).await?;
-
-        let mut at = 0;
-        while at < ring.size() {
-            let len = DUMP_CHUNK_LEN.min((ring.size() - at) as usize);
-            // One lock, one ROM read, one release — the per-operation locking
-            // the storage module is built for. A failure mid-body cannot be
-            // corrected (the Content-Length is already out), so the connection
-            // is dropped and the client sees a truncated body, which is the
-            // honest signal.
-            if let Err(e) = rings.read_region(ring, at, &mut chunk.0[..len]).await {
-                warn!(
-                    "http[{}]: {} dump failed at +0x{=u32:06x}: {}",
-                    Display2Format(&task_id),
-                    ring,
-                    at,
-                    e
-                );
-                return Err(HttpError::IncompleteBody);
-            }
-            conn.write_all(&chunk.0[..len]).await?;
-            at += len as u32;
-            // `YieldingAsync` yields after a write and between erased sectors,
-            // but *not* after a read, so a few hundred reads back to back would
-            // be one uninterruptible poll without this.
-            yield_now().await;
-        }
-    }
-
-    info!(
-        "http[{}]: 200, {=usize} bytes of raw history",
-        Display2Format(&task_id),
-        total
     );
 
     Ok(())
@@ -1511,17 +1232,6 @@ where
     socket.flush().await.map_err(HttpError::Io)?;
 
     Ok(())
-}
-
-/// The 16-byte header preceding a ring's contents (see the module docs).
-fn dump_header(ring: Ring) -> [u8; DUMP_HEADER_LEN] {
-    let mut header = [0u8; DUMP_HEADER_LEN];
-    header[..4].copy_from_slice(&DUMP_MAGIC);
-    header[4] = ring as u8;
-    header[5] = storage::LAYOUT_VERSION;
-    header[8..12].copy_from_slice(&(storage::STATS_OFFSET + ring.offset()).to_le_bytes());
-    header[12..16].copy_from_slice(&ring.size().to_le_bytes());
-    header
 }
 
 /// Sends a short `text/plain` response with an explicit status.

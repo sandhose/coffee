@@ -1,3 +1,9 @@
+> **Archived.** The flash-ring design below shipped, and the appended
+> execution log corrects several of its claims (ring capacities, espflash's
+> key spelling, no `flash_repairs` metric). Treat the code
+> (`coffee-core::history`, `firmware::storage`) and its own comments as
+> authoritative over this document.
+
 # Persistent hourly/daily/weekly stats (for the e-paper display)
 
 Design notes for keeping local brew statistics across reboots and power loss,

@@ -2,7 +2,7 @@
 //!
 //! The devkit spends most of its life away from the coffee machine — the
 //! machine lives at the coworking space, the development happens at home — and
-//! STATS.md makes that a first-class mode rather than an error case. This
+//! docs/archive/STATS.md makes that a first-class mode rather than an error case. This
 //! module is the other half of that decision: a task that plays a scripted
 //! office day plus a random walk through the **real**
 //! [`crate::metrics::publish`] seam, so the watch, the history task, the
@@ -23,7 +23,7 @@
 //! the brews land in the real hour they were published in. Genuinely
 //! accelerating the calendar would mean a second, fake definition of "what time
 //! is it" beside [`crate::clock`], which is exactly what that module exists to
-//! prevent — and the date-math scenarios STATS.md hoped to exercise here (both
+//! prevent — and the date-math scenarios docs/archive/STATS.md hoped to exercise here (both
 //! DST days, the year rollover, epoch breaks) are already host tests in
 //! `coffee_core::history`, where they run in milliseconds. What this task is
 //! for is the other half: filling a display with plausible-looking data,

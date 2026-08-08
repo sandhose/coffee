@@ -19,7 +19,7 @@
 //! past slot is a 1px [`Tone::Ink`] outline and a not-yet slot is a 1px
 //! [`Tone::Muted`] one, and Muted *is* Ink here — so "nobody brewed" and
 //! "nobody was watching" would be the same three pixels, which is exactly the
-//! distinction STATS.md says must survive. The row therefore uses three shapes
+//! distinction docs/archive/STATS.md says must survive. The row therefore uses three shapes
 //! instead of three tones: a solid bar, a flat solid stub, and a hollow box.
 //! Its geometry is still a [`BarGeometry`], so the numbers stay in the kit's
 //! vocabulary.

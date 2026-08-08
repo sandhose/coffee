@@ -1,13 +1,13 @@
 # Partition table for the 8 MB flash on the ESP32-C6 devkit. Two equal app
 # slots for OTA, one data partition for the local brew history, and one for the
-# runtime configuration (see OTA.md, STATS.md and CONFIG.md). The table itself
+# runtime configuration (see OTA.md, docs/archive/STATS.md and CONFIG.md). The table itself
 # lives at 0x8000 — the default offset esp-bootloader-esp-idf compiles in — so
 # there is deliberately no offset line for it here.
 #
 # Sharp edges baked into these numbers:
 #
 # - `nvs` holds the runtime configuration store: the hostname, the Wi-Fi
-#   credentials and the two HTTP bearer tokens, as a `sequential-storage` map
+#   credentials and the HTTP bearer token, as a `sequential-storage` map
 #   written by `firmware::config`. The name is this table's convention and
 #   nothing more — there is no ESP-IDF here and no NVS library, which is
 #   exactly why those four sectors were free to reuse. Erasing them (a USB

@@ -5,7 +5,7 @@
 //! owns the `critical_section::Mutex<RefCell<Snapshot>>` and converts its
 //! `embassy_time::Instant`s into [`Uptime`] at that boundary, so everything with
 //! a decision in it — above all [`Snapshot::publish`]'s accept/reject — is
-//! host-testable (STATS.md, "The coffee-core crate").
+//! host-testable (docs/archive/STATS.md, "The coffee-core crate").
 
 use heapless::Vec;
 use jura_protocol as jura;
@@ -354,7 +354,7 @@ impl Verdict {
 
 /// How a published snapshot relates to the one before it.
 ///
-/// STATS.md's seam between `publish` and the history task: aggregation needs to
+/// docs/archive/STATS.md's seam between `publish` and the history task: aggregation needs to
 /// know not just *that* the counters moved but whether the movement is a
 /// difference at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -707,7 +707,7 @@ mod tests {
         assert_eq!(snapshot.rejected[Rejected::Sanity as usize], 3);
     }
 
-    /// The seam STATS.md's step 7 turns on: a consumer downstream of the
+    /// The seam docs/archive/STATS.md's step 7 turns on: a consumer downstream of the
     /// snapshot gets three answers, not two, and the third one is the escape
     /// hatch firing. Nothing else in this crate may produce a
     /// [`Accepted::Discontinuity`], because nothing else is a machine swap.

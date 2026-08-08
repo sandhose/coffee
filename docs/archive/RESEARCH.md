@@ -1,3 +1,10 @@
+> **Archived.** Kept as the protocol's research record. The **protocol**
+> sections (UUIDs, codec, handshake, alert bits, timings) remain verified
+> ground truth and are cited from code comments. The **architecture**
+> sections ("no long-lived session", "dumb stateless firmware", key-in-last-
+> byte) were superseded by the shipped design — persistent session,
+> heartbeats, on-flash history — see the code and README.md.
+
 # Jura X300 BLE coffee counter — research notes (2026-07-30)
 
 Goal: ESP32-C6-WROOM-1 devboard connects to the Jura's "TT214H BlueFrog" BLE

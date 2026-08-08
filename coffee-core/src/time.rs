@@ -6,7 +6,7 @@
 //! (chrono-Compatible-Date-Algorithms), proleptic Gregorian, exact for the
 //! whole i64 range we care about.
 //!
-//! Two rules from STATS.md shape this API:
+//! Two rules from docs/archive/STATS.md shape this API:
 //!
 //! * **Schedule in UTC, always.** Wakeups fire on UTC hour marks
 //!   ([`next_utc_hour_boundary`]); local time is only ever used to *classify* a
@@ -354,7 +354,7 @@ pub struct DaySlot {
 
 /// Heatmap slot of a unix timestamp, from its **UTC** date.
 ///
-/// STATS.md writes the index as `day_of_year % 366`; this uses the 0-based
+/// docs/archive/STATS.md writes the index as `day_of_year % 366`; this uses the 0-based
 /// day-of-year, which makes the modulo the identity and avoids the collision a
 /// 1-based `% 366` would create between January 1st (1) and a leap year's
 /// December 31st (366 % 366 = 0).

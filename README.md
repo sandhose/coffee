@@ -2,7 +2,8 @@
 
 Tracking coffee consumption at the co-working space, by talking BLE to the
 Jura X300's "TT214H BlueFrog" dongle from an ESP32-C6 and pushing the brew
-counters over WiFi. Protocol details and firmware-path research: [RESEARCH.md](RESEARCH.md).
+counters over WiFi. Protocol details and firmware-path research:
+[docs/archive/RESEARCH.md](docs/archive/RESEARCH.md).
 
 ## Layout
 
@@ -37,12 +38,27 @@ The devkit (ESP32-C6-WROOM-1, 8 MB flash) enumerates as
 `espflash flash --monitor --log-format defmt`; tooling lives in
 `~/.local/bin` (espflash 4.5.0, esp-generate 1.3.0).
 
+### Developing without the machine
+
+The `sim` feature adds a task that fabricates plausible counter movements
+(a scripted office day plus a random walk) through the real
+`metrics::publish` seam, whenever no BLE session is up — so the history
+aggregates, the `/metrics` output and the e-paper display all have something
+to render without the Jura in the room. It never claims a BLE connection
+(`jura_ble_connected` stays 0), and it steps back the moment a real machine
+answers.
+
+```sh
+cargo build --release --features sim
+WIFI_SSID=... WIFI_PASSWORD=... cargo run --features sim
+```
+
 ### Configuration
 
-Those `WIFI_*` variables (and `OTA_TOKEN` / `HISTORY_TOKEN`, see `.envrc`) are
-the **bootstrap** path only. The hostname, the Wi-Fi credentials and the two
-bearer tokens live on the `nvs` flash partition at runtime, so one OTA image is
-generic across boards and reconfiguring one does not mean rebuilding it — see
+Those `WIFI_*` variables (and `OTA_TOKEN`, see `.envrc`) are the **bootstrap**
+path only. The hostname, the Wi-Fi credentials and the bearer token live on
+the `nvs` flash partition at runtime, so one OTA image is generic across
+boards and reconfiguring one does not mean rebuilding it — see
 [CONFIG.md](CONFIG.md). A value stored on flash wins over the compiled-in one;
 clearing it uncovers the compiled-in one again.
 
@@ -64,18 +80,18 @@ Over-the-air updates are [OTA.md](OTA.md) and `./ota.sh`.
    than pushed (see "Prometheus" below) — the design settled on pull instead
    of the originally planned push-to-a-server-and-ingest path. ✅ shipped
 4. History + display: on-flash rings and aggregates (year heatmap, streaks,
-   care countdowns — see STATS.md) feeding the on-device e-paper stats
-   display (`firmware/src/display.rs`, DISPLAY.md); anyone else consuming
-   history does so off the same `/metrics` feed (see the Prometheus queries
-   below) rather than a bespoke co-working website. ✅ shipped
+   care countdowns — see docs/archive/STATS.md) feeding the on-device
+   e-paper stats display (`firmware/src/display.rs`, DISPLAY.md); anyone else
+   consuming history does so off the same `/metrics` feed (see the
+   Prometheus queries below) rather than a bespoke co-working website.
+   ✅ shipped
 
 ## Prometheus
 
 The firmware serves Prometheus text format on port 80 at `/metrics` (and at `/`,
 so a browser pointed at the board shows something). The same server also
-answers, each gated behind a bearer token from [CONFIG.md](CONFIG.md) and
-absent entirely (404) when its token is unset: `GET /history.bin` (dumps the
-on-flash brew-history rings), `POST /update` and `POST /update/revert`
+answers, each gated behind the bearer token from [CONFIG.md](CONFIG.md) and
+absent entirely (404) when it is unset: `POST /update` and `POST /update/revert`
 (firmware updates, see [OTA.md](OTA.md)), and `GET /config`, `POST /config`
 and `POST /reboot` (the runtime configuration store). Any other path 404s and
 a known path with the wrong method 405s. Give the board a DHCP reservation,
@@ -191,7 +207,7 @@ Useful queries:
 - Data quality: `jura_stats_rejected_total{reason="length"|"timeout"|"sanity"}`
   counts statistics reads thrown away before publishing. A rising `length`
   series means the dongle is answering with the *previous* query's blob (see
-  RESEARCH.md, "Stats handshake"); `sanity` means the counters moved in a way a
+  docs/archive/RESEARCH.md, "Stats handshake"); `sanity` means the counters moved in a way a
   coffee machine cannot
 - Scrape-side liveness: `up{job="jura"} == 0` (ESP off/WiFi down)
 

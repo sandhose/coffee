@@ -15,7 +15,7 @@ use crate::time::{SECS_PER_MINUTE, div_floor};
 /// Milliseconds since boot, monotonic.
 ///
 /// A plain newtype rather than `embassy_time::Instant` so this crate stays
-/// embassy-free (STATS.md, "The coffee-core crate").
+/// embassy-free (docs/archive/STATS.md, "The coffee-core crate").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Uptime(pub u64);
@@ -187,7 +187,7 @@ mod tests {
         );
     }
 
-    /// The case STATS.md calls out: BLE connected before SNTP, so the data
+    /// The case docs/archive/STATS.md calls out: BLE connected before SNTP, so the data
     /// being dated is *older* than the anchor.
     #[test]
     fn dates_uptimes_before_the_sync() {

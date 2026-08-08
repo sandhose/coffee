@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 #
 # Read and write the board's runtime configuration over HTTP — CONFIG.md's
-# client, and the sibling of ota.sh. The five values it deals in (hostname,
-# Wi-Fi credentials, the two bearer tokens) used to be compiled into the image;
+# client, and the sibling of ota.sh. The four values it deals in (hostname,
+# Wi-Fi credentials, the bearer token) used to be compiled into the image;
 # they now live on the `nvs` flash partition, which is what makes one OTA image
 # generic across boards.
 #
 #   OTA_TOKEN=... ./config.sh get
 #   OTA_TOKEN=... ./config.sh set wifi_ssid MyNetwork wifi_password secret
-#   OTA_TOKEN=... ./config.sh set history_token ""      # clear it
+#   OTA_TOKEN=... ./config.sh set hostname ""            # clear it
 #   OTA_TOKEN=... ./config.sh reboot
 #   OTA_TOKEN=... HOST=192.0.2.7 ./config.sh get
 #
@@ -35,7 +35,7 @@ usage: config.sh get
        config.sh set <key> <value> [<key> <value> ...]
        config.sh reboot
 
-keys: hostname, wifi_ssid, wifi_password, ota_token, history_token
+keys: hostname, wifi_ssid, wifi_password, ota_token
       (an empty value clears the key, so the value compiled into the
        image shows through again)
 
@@ -72,7 +72,7 @@ set)
     shift
     [ $# -ge 2 ] || usage
     # Pairs, so an odd number of arguments is a typo rather than a key with an
-    # empty value — `config.sh set history_token ""` is how you mean that.
+    # empty value — `config.sh set hostname ""` is how you mean that.
     [ $(($# % 2)) -eq 0 ] || usage
 
     # The body is `key=value` lines, so a value may not contain a newline; the

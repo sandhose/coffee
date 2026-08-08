@@ -12,8 +12,8 @@
 //! [`clock::Uptime`] at that seam and hands the parts of `/metrics` that are
 //! read off the chip in as [`render::Diagnostics`].
 //!
-//! Design reference: STATS.md at the repository root. Where this crate makes a
-//! choice STATS.md left open, the doc comment says so.
+//! Design reference: docs/archive/STATS.md at the repository root. Where this crate makes a
+//! choice docs/archive/STATS.md left open, the doc comment says so.
 
 #![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]

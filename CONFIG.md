@@ -1,7 +1,7 @@
 # Runtime configuration
 
-Five per-board strings — the hostname, the Wi-Fi credentials and the two HTTP
-bearer tokens — live on flash instead of in the binary, so one OTA image is
+Four per-board strings — the hostname, the Wi-Fi credentials and the HTTP
+bearer token — live on flash instead of in the binary, so one OTA image is
 generic across boards. Implemented in `firmware/src/config.rs`, exposed by
 `firmware/src/http.rs`, driven by `config.sh`.
 
@@ -31,7 +31,7 @@ Three things followed from that, and all three were annoying in the same way:
   now only bites the bootstrap path.
 
 The values are unchanged in kind — they are still per-board facts, not tuning
-knobs — so this is not a general settings system. It is five strings, an
+knobs — so this is not a general settings system. It is four strings, an
 endpoint, and the discipline that keeps them out of the log.
 
 ## The partition
@@ -76,10 +76,10 @@ over the whole range:
 | buffer | one 128-byte `align(4)` static, behind the store's mutex |
 
 A map keeps the *last* value written for a key and collects superseded ones
-page by page, which is exactly the shape of "five settings, occasionally
+page by page, which is exactly the shape of "four settings, occasionally
 changed". The cache is deliberately absent: the rings pay ~1.1 KiB of `.bss`
 for theirs because a push happens hourly forever, whereas a scan here is four
-pages holding five live items — a handful of reads, five times, once per boot.
+pages holding four live items — a handful of reads, four times, once per boot.
 
 **Clearing a key is an empty stored value, not a removal.** `map::remove_item`
 requires `MultiwriteNorFlash`, which esp-storage's flash does not implement.
@@ -127,7 +127,7 @@ An item is one key byte plus up to 64 value bytes plus the map's header,
 word-aligned: ~80 bytes, so ~48 per 4 KiB page and roughly 190 writes before
 all four pages have been recycled once. At 100k erase cycles that is millions
 of `POST /config` calls. Nothing here rations writes, and `FullStorage` should
-be unreachable — five live items cannot fill 16 KiB. It is still handled and
+be unreachable — four live items cannot fill 16 KiB. It is still handled and
 logged, because a range full of garbage that happens to CRC as live items is
 the one way to get there and the log line would be the only clue.
 
@@ -139,7 +139,6 @@ the one way to get there and the log line would be the only clue.
 | `wifi_ssid` | 32 | no | `option_env!("WIFI_SSID")`, else `"changeme"` |
 | `wifi_password` | 64 | yes | `option_env!("WIFI_PASSWORD")`, else `"changeme"` |
 | `ota_token` | 64 | yes | `option_env!("OTA_TOKEN")`, else unset |
-| `history_token` | 64 | yes | `option_env!("HISTORY_TOKEN")`, else unset |
 
 The limits are not arbitrary:
 
@@ -152,7 +151,7 @@ The limits are not arbitrary:
 - **32 for `wifi_ssid`**, the 802.11 maximum.
 - **64 for `wifi_password`**, the WPA2-Personal maximum (a 64-character hex PSK
   included).
-- **64 for the tokens**, comfortably past the 32 hex characters `ota.sh`
+- **64 for `ota_token`**, comfortably past the 32 hex characters `ota.sh`
   suggests generating.
 
 No value may contain a control character. The wire format is `key=value` lines,
@@ -165,17 +164,16 @@ means "cleared" over HTTP, so `WIFI_PASSWORD=` in the environment is the only
 way to say "no passphrase". Nobody has needed it; it is written down here so
 the next person does not have to discover it.
 
-### The two tokens have not merged
+### One token, four routes
 
-`ota_token` guards `/update`, `/update/revert`, `/config` and `/reboot`;
-`history_token` guards `/history.bin`. Either one unset means its routes are
-not registered at all — a `404`, not a `401`, so a prober cannot tell a
-configured board from an unconfigured one. That rule is unchanged from OTA.md;
-only where the token comes from is new.
+`ota_token` guards `/update`, `/update/revert`, `/config` and `/reboot`. Unset,
+none of those routes is registered at all — a `404`, not a `401`, so a prober
+cannot tell a configured board from an unconfigured one. That rule is
+unchanged from OTA.md; only where the token comes from is new.
 
-`/config` is on the OTA token rather than a third one because whoever can push
-arbitrary firmware can already set any of these values. A separate token would
-be a second thing to lose, not a second wall.
+`/config` and `/reboot` are on the OTA token rather than a token of their own,
+because whoever can push arbitrary firmware can already set any of these
+values. A separate token would be a second thing to lose, not a second wall.
 
 ## Boot and merge semantics
 
@@ -183,7 +181,7 @@ be a second thing to lose, not a second wall.
 partition view comes from) and the Wi-Fi bring-up (its first consumer), still
 ahead of both radios like every other flash user at boot. It:
 
-1. fills one `Values` — 335 bytes of `.bss`, one fixed slot per key — with the
+1. fills one `Values` — 264 bytes of `.bss`, one fixed slot per key — with the
    compile-time fallbacks;
 2. overrides, per key, whatever the map holds;
 3. publishes the result through a `OnceLock<&'static Values>`, which is what
@@ -212,7 +210,6 @@ INFO  config: hostname = coffee (baked in)
 INFO  config: wifi_ssid = Guapitos Inc. (flash)
 INFO  config: wifi_password set (flash)
 INFO  config: ota_token set (baked in)
-INFO  config: history_token unset
 ```
 
 Secrets are never printed, here or anywhere else. Nothing in `config.rs`
@@ -239,7 +236,6 @@ hostname = coffee (baked in)
 wifi_ssid = Guapitos Inc. (flash)
 wifi_password = (set) (flash)
 ota_token = (set) (baked in)
-history_token = (unset)
 ```
 
 `(flash)` versus `(baked in)` is the question the endpoint exists to answer:
@@ -254,7 +250,7 @@ and `#` comments are skipped, and `key=` with nothing after it clears the key.
 
 ```sh
 OTA_TOKEN=... ./config.sh set wifi_ssid MyNetwork wifi_password secret
-OTA_TOKEN=... ./config.sh set history_token ""        # clear it
+OTA_TOKEN=... ./config.sh set hostname ""             # clear it
 ```
 
 - A `Content-Length` is required and the body is capped at 512 bytes, for the
@@ -270,7 +266,7 @@ OTA_TOKEN=... ./config.sh set history_token ""        # clear it
   (send the same body again) is the same either way.
 
 **Format limitation: a value cannot contain a newline.** That is the price of
-not putting a JSON parser in `.bss` for five strings, none of which can contain
+not putting a JSON parser in `.bss` for four strings, none of which can contain
 one.
 
 ### `POST /reboot`
@@ -290,7 +286,7 @@ A board with an empty `nvs` runs on its baked-in values, which is how it gets
 onto a network in the first place. The existing workflow is untouched:
 
 ```sh
-# .envrc still supplies WIFI_SSID / WIFI_PASSWORD / OTA_TOKEN / HISTORY_TOKEN
+# .envrc still supplies WIFI_SSID / WIFI_PASSWORD / OTA_TOKEN
 direnv allow
 cd firmware && cargo run        # USB flash, first time
 ./ota.sh                        # every time after that
@@ -349,6 +345,6 @@ the same either way.
   schema.
 - **Not JSON.** See above.
 - **Not hot-reloading.** See "Boot and merge semantics".
-- **Not a general settings store.** Five keys, all of them facts about *this
+- **Not a general settings store.** Four keys, all of them facts about *this
   board on this network*. Tuning knobs (scan intervals, refresh cadences,
   thresholds) stay in code where they can be reasoned about and reviewed.

@@ -79,8 +79,8 @@ fi
 # target and build-std; from the repo root cargo would build for the host.
 #
 # The `touch` is load-bearing, not hygiene. None of the compile-time secrets
-# (OTA_TOKEN, HISTORY_TOKEN, WIFI_*) is wired to a `cargo:rerun-if-env-changed`,
-# so cargo happily reuses an object file built with a *different* token. Push
+# (OTA_TOKEN, WIFI_*) is wired to a `cargo:rerun-if-env-changed`, so cargo
+# happily reuses an object file built with a *different* token. Push
 # that and the board comes up with a token nobody knows — which, for OTA_TOKEN
 # specifically, means the next update has to be done over USB. Half a minute of
 # rebuild is the cheap side of that trade.

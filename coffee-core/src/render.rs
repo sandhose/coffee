@@ -43,7 +43,7 @@
 //! [`crate::history::Summary`], not from the machine: they are the device's own
 //! windowing of the same counters Prometheus windows server-side. That
 //! duplication is the point — it is a free cross-check of the date math against
-//! a system that has no bugs of ours in it (STATS.md, "Display & dashboard").
+//! a system that has no bugs of ours in it (docs/archive/STATS.md, "Display & dashboard").
 //! They follow the same honesty rules as everything else: a window the device
 //! cannot vouch for is **absent**, never zero, and
 //! `jura_history_gap_hours_today` is what says the counts next to it are lower
@@ -57,7 +57,7 @@
 //! before the clock has ever been set and is therefore absent until it has.
 //! They do not come from the snapshot either — the firmware reads them off the
 //! chip and passes them in as [`Diagnostics`], which is what makes the whole
-//! exposition a pure function of its arguments (STATS.md, "The coffee-core
+//! exposition a pure function of its arguments (docs/archive/STATS.md, "The coffee-core
 //! crate").
 //!
 //! Machine identity lives only on `jura_machine_info` (the info-metric
@@ -109,7 +109,7 @@ pub const UNKNOWN_PRODUCT: &str = "unknown";
 /// onto these; this crate owns the label vocabulary because the exposition
 /// format is its contract, and it does no flash I/O to produce it.
 ///
-/// **On repairs.** STATS.md asks for a `jura_stats_flash_repairs_total`, and
+/// **On repairs.** docs/archive/STATS.md asks for a `jura_stats_flash_repairs_total`, and
 /// sequential-storage 8.0.1 does not make one possible: its `run_with_auto_repair!`
 /// catches the internal `Corrupted` error, re-erases the half-erased page and
 /// retries, so a *successful* repair is indistinguishable from a plain success
@@ -180,7 +180,7 @@ impl PushFailure {
 ///
 /// Its own type because the three series stand or fall together: a build with
 /// no usable rings never replays anything, and rendering a zero there would
-/// claim an empty history rather than an absent one (STATS.md's "absent is not
+/// claim an empty history rather than an absent one (docs/archive/STATS.md's "absent is not
 /// zero", applied to the device's own diagnostics).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -205,7 +205,7 @@ pub struct Replay {
 /// itself — the reset reason, the persistent boot count, the allocator's stats,
 /// the flash/history diagnostics and the current time. Passing them in is what
 /// makes [`render_into`] a pure function of its arguments, and therefore
-/// golden-testable (STATS.md, "The coffee-core crate").
+/// golden-testable (docs/archive/STATS.md, "The coffee-core crate").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Diagnostics {
     /// `jura_reset_info{reason=..}`: why the board most recently came up, as a
@@ -269,7 +269,7 @@ pub struct Diagnostics {
     pub replay: Option<Replay>,
     /// `jura_time_synced`: whether the firmware has a wall clock at all, i.e.
     /// whether SNTP has landed (or a still-valid RTC anchor survived a soft
-    /// reset). Everything hour- and day-keyed in STATS.md waits on this, so a
+    /// reset). Everything hour- and day-keyed in docs/archive/STATS.md waits on this, so a
     /// board stuck at 0 explains a blank heatmap on its own.
     pub time_synced: bool,
     /// `jura_clock_last_sync_age_seconds`: seconds since the wall clock was

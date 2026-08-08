@@ -10,7 +10,7 @@
 //!
 //! # Two statics, two locks, for one reason
 //!
-//! STATS.md's ownership table splits the read API in two, and the split is not
+//! docs/archive/STATS.md's ownership table splits the read API in two, and the split is not
 //! cosmetic:
 //!
 //! - [`SUMMARY`] is ~200 bytes behind a `critical_section::Mutex`, because
@@ -22,7 +22,7 @@
 //!   interrupts masked is not.
 //!
 //! Both are `static`s rather than locals, so neither lands in the task's future
-//! (task-pool `.bss` that nothing lints). STATS.md asks for a `StaticCell`;
+//! (task-pool `.bss` that nothing lints). docs/archive/STATS.md asks for a `StaticCell`;
 //! a const-initialised `static` gets the same result more simply, which is why
 //! [`coffee_core::history::History::new`] is `const`.
 //!
@@ -36,16 +36,16 @@
 //! The task wakes on three things: an accepted publish, an hour tick, and a
 //! clock step. The tick is always a **UTC** hour mark — local time only ever
 //! *classifies* a tick that already happened, which is what kills the DST
-//! double-fire/skip bug class (STATS.md, "Schedule in UTC, always"). Before the
-//! first sync the grid is uptime hours instead; the clock arriving is its own
-//! wakeup precisely so the first synced tick re-aligns to the UTC grid
-//! immediately rather than up to an hour late.
+//! double-fire/skip bug class (docs/archive/STATS.md, "Schedule in UTC,
+//! always"). Before the first sync the grid is uptime hours instead; the
+//! clock arriving is its own wakeup precisely so the first synced tick
+//! re-aligns to the UTC grid immediately rather than up to an hour late.
 //!
 //! # Reading, once, before anything else
 //!
 //! [`replay`] is called from `main` — **not** from this task — between
 //! [`crate::storage::init`] and the radios coming up. Three reasons, all
-//! STATS.md's:
+//! docs/archive/STATS.md's:
 //!
 //! - Replay needs no clock and no network: every record carries its own time.
 //! - Doing it before Wi-Fi and BLE exist means its interrupt-off read windows
@@ -67,7 +67,7 @@
 //! Flash is strictly optional to this task. If [`crate::storage::init`] found no
 //! usable partition, or if the rings later fault, the records are dropped and
 //! everything above them keeps working: the RAM aggregates, `/metrics` and the
-//! BLE bridge are never casualties of a bad ring (STATS.md, "Failure model").
+//! BLE bridge are never casualties of a bad ring (docs/archive/STATS.md, "Failure model").
 
 use core::cell::RefCell;
 
@@ -280,7 +280,7 @@ pub async fn run(rings: Option<Rings>) {
 
 /// Writes the two records the first clock sync of a boot owes the rings, once.
 ///
-/// STATS.md's step 3: an `ANCHOR` record, which is what lets the *next* boot's
+/// docs/archive/STATS.md's step 3: an `ANCHOR` record, which is what lets the *next* boot's
 /// replay date everything this one wrote before the clock arrived, and a `BOOT`
 /// baseline — rate-limited to one an hour across reboots, measured from the
 /// newest boot record [`replay`] found in the ring.
@@ -316,7 +316,7 @@ async fn anchor(rings: Option<Rings>, done: &mut bool) {
 /// resolution after the *next* reboot, not correctness now. The two skip
 /// conditions are the same statement in two shapes —
 /// [`Health::Disabled`] is "there was never a ring", [`Health::Faulted`] is
-/// "there was one and it broke" — and both mean STATS.md's rule: history stops
+/// "there was one and it broke" — and both mean docs/archive/STATS.md's rule: history stops
 /// touching flash and keeps serving RAM aggregates.
 ///
 /// The batch is written record by record rather than all-or-nothing. Records are
