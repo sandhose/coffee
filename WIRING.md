@@ -4,13 +4,14 @@ Peripherals:
 
 - **Waveshare 3.7″ e-Paper HAT** (480×280 B/W, SSD-class controller) — wire via its
   8-pin PH2.0 connector/cable, ignore the Raspberry Pi 40-pin header.
-  Rust driver: `epd-waveshare` (`epd3in7`, embedded-hal 1.0, blocking; B/W only —
-  the 4-gray mode is not exposed by the crate).
+  Rust driver: the in-house `epd3in7` crate (`drivers/epd3in7`, embedded-hal-async,
+  fully async; B/W with partial refresh + Full/Fast/Turbo waveforms, and 4-gray).
 - **PN532 NFC module, red "V3" board** — set the DIP switches to **SPI mode**
   (SET0=OFF, SET1=ON; table is silkscreened on the board). Solder the straight
   8-pin header (the pre-wired 4-pin cable is the I2C side — don't use I2C: the
   PN532 clock-stretches and is flaky on ESP32-class I2C).
-  Rust driver: `pn532` (embedded-hal 1.0, blocking).
+  Rust driver: the in-house `pn532-async` crate (`drivers/pn532-async`,
+  embedded-hal-async; card protocol decoding in `drivers/nfc-cards`).
 
 Both share SPI2 (SCK + MOSI common, one CS each). Only the PN532 uses MISO —
 the e-paper is write-only. Everything is 3.3 V; no level shifters.
