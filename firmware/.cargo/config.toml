@@ -9,8 +9,13 @@
 # subtype is `undefined` (see ../../partitions.csv), so that flag would erase a
 # year of brew history on every flash. Erase by label only.
 #
-# Flash size and partition table come from ../../espflash.toml.
-runner = "espflash flash --monitor --chip esp32c6 --log-format defmt --erase-parts otadata"
+# Flash size comes from ../../espflash.toml (espflash searches parent
+# directories for its config). The partition table is passed explicitly
+# because espflash resolves the config file's `partition_table` path relative
+# to the *current working directory*, not the config file — and the runner
+# always executes with CWD under firmware/ (that's the only place this
+# .cargo/config.toml applies), where ../partitions.csv is correct.
+runner = "espflash flash --monitor --chip esp32c6 --log-format defmt --erase-parts otadata --partition-table ../partitions.csv"
 
 [env]
 DEFMT_LOG="info"
