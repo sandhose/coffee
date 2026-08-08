@@ -142,11 +142,14 @@ const MIN_IMAGE_LEN: u32 = (HEADER_LEN + DIGEST_LEN) as u32;
 /// How long [`self_test`] has to see Wi-Fi, DHCP and the HTTP server, measured
 /// from boot rather than from when the task starts.
 ///
-/// Two minutes covers a slow AP by a wide margin (`net`'s reconnect backoff
-/// caps at 30 s, so even two failed association attempts fit) while keeping the
-/// worst case — a build that comes up but never gets on the network — at one
-/// wasted trial boot rather than an unreachable board.
-pub const SELF_TEST_WINDOW: Duration = Duration::from_secs(120);
+/// Five minutes, not the two the OTA notes sketched: measured on 2026-08-08,
+/// the AP here sometimes answers a fresh boot with a string of
+/// `NoAccessPointFound` rejections and the board took >3 min to get a lease —
+/// and one perfectly good image was auto-reverted by the 120 s window (the
+/// revert worked; the verdict was wrong). The cost of a wider window is only
+/// how long a genuinely dead-on-network build occupies its one wasted trial
+/// boot; the MWDT still catches a hung one in seconds.
+pub const SELF_TEST_WINDOW: Duration = Duration::from_secs(300);
 
 /// How often [`self_test`] re-checks its criteria.
 const SELF_TEST_POLL: Duration = Duration::from_secs(1);
