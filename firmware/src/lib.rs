@@ -1,4 +1,5 @@
 #![no_std]
+pub mod ble;
 pub mod clock;
 pub mod config;
 #[cfg(feature = "display")]
