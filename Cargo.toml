@@ -1,6 +1,27 @@
 [workspace]
-members  = ["coffee-core", "firmware", "jura-protocol"]
+members = [
+  "coffee-core",
+  "drivers/epd3in7",
+  "drivers/nfc-cards",
+  "drivers/pn532-async",
+  "epd-ui",
+  "firmware",
+  "jura-protocol",
+]
 resolver = "3"
+
+# Shared only by the drivers/ and epd-ui/ crates imported from the
+# esp32-epaper playground, which were already written against
+# `workspace = true` deps there. firmware/coffee-core/jura-protocol keep their
+# own inline version strings rather than switching to this table.
+[workspace.dependencies]
+defmt              = "1.1.1"
+embedded-graphics  = "0.8.2"
+embedded-hal       = "1.0.0"
+embedded-hal-async = "1.0.0"
+embedded-iconoir   = { version = "0.2.3", default-features = false, features = ["12px", "32px"] }
+heapless           = "0.9.3"
+u8g2-fonts         = "0.8.0"
 
 # Profiles live at the workspace root (cargo ignores them in member manifests).
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html

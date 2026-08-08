@@ -1,0 +1,12 @@
+[package]
+description  = "A small immediate-mode e-paper widget kit (cards, gauges, charts, schedule views), in tones rather than colours"
+edition      = "2024"
+name         = "epd-ui"
+rust-version = "1.88"
+version      = "0.1.0"
+
+[dependencies]
+embedded-graphics = { workspace = true }
+embedded-iconoir  = { workspace = true }
+heapless          = { workspace = true }
+u8g2-fonts        = { workspace = true }

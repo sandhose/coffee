@@ -1,0 +1,15 @@
+[package]
+description  = "Async SPI driver for the NXP PN532 NFC controller, with a MIFARE DESFire probe"
+edition      = "2024"
+name         = "pn532-async"
+rust-version = "1.88"
+version      = "0.1.0"
+
+[features]
+default = []
+# Derive `defmt::Format` on the driver's public types.
+defmt = ["dep:defmt"]
+
+[dependencies]
+defmt              = { workspace = true, optional = true }
+embedded-hal-async = { workspace = true }

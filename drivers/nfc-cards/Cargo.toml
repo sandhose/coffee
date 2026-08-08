@@ -1,0 +1,14 @@
+[package]
+description  = "Reader-agnostic NFC card-protocol layer: card fingerprinting, NDEF, NTAG/Ultralight, MIFARE Classic and FeliCa/Type B decoding"
+edition      = "2024"
+name         = "nfc-cards"
+rust-version = "1.88"
+version      = "0.1.0"
+
+[features]
+default = []
+# Derive `defmt::Format` on the crate's public types.
+defmt = ["dep:defmt"]
+
+[dependencies]
+defmt = { workspace = true, optional = true }

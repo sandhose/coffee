@@ -1,0 +1,17 @@
+[package]
+description  = "Async driver for the Waveshare 3.7\" e-Paper HAT (SSD1677 controller)"
+edition      = "2024"
+name         = "epd3in7"
+rust-version = "1.88"
+version      = "0.1.0"
+
+[features]
+default = []
+# Derive `defmt::Format` on the driver's public types.
+defmt = ["dep:defmt"]
+
+[dependencies]
+defmt              = { workspace = true, optional = true }
+embedded-graphics  = { workspace = true }
+embedded-hal       = { workspace = true }
+embedded-hal-async = { workspace = true }
