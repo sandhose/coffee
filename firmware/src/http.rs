@@ -217,36 +217,55 @@
 //! - [`WORKERS`] x [`HEADER_BUF_LEN`] of request-header work area, owned by
 //!   [`Server`].
 //! - One [`BODY_LEN`] response body, shared behind a mutex rather than one per
-//!   worker: it saves `(WORKERS - 1) * BODY_LEN` of `.bss`, and the lock is
-//!   only held for a render plus a write, which the acceptor's IO timeout
-//!   bounds.
+//!   worker: it saves `(WORKERS - 1) * BODY_LEN` — 24 KiB of `.bss` at three
+//!   workers, against a measured worst-case exposition of ~9.4 KiB.
+//!
+//! The shared buffer is the reason [`RESPONSE_TIMEOUT`] exists. `WithTimeout`
+//! bounds a *single* IO operation, not a response: a client that reads a few
+//! bytes every nine seconds keeps every individual `write_all` inside
+//! [`IO_TIMEOUT_MS`] while holding the body lock for as long as it likes, and
+//! the other [`WORKERS`] workers block on that lock. So the whole response
+//! phase gets its own deadline, and the lock is released when it expires. One
+//! misbehaving client can still delay a scrape by up to `WORKERS *
+//! RESPONSE_TIMEOUT`, which is why the number is much smaller than the
+//! watchdog's patience.
 //!
 //! # Watchdog liveness
 //!
-//! [`Metrics::handle`] stamps [`crate::wdt::stamp_http`] once per request, so
-//! the watchdog feeder's notion of "the HTTP server is alive" is really "the
-//! HTTP server has answered a request recently" — indistinguishable from
-//! "nobody has scraped `/metrics` in a while". `wdt::HTTP_GRACE_SECS` is kept
-//! generous specifically so a quiet scrape target does not reboot the board
-//! on its own; there is no cheap alternative liveness signal to stamp from
-//! instead, since [`serve`] spends essentially all of its time inside
-//! `run_with_socket_queue`, with no periodic checkpoint of its own to hook.
+//! [`crate::wdt::stamp_http`] answers "is the HTTP server alive?", and the
+//! honest signal for that is **the acceptor completing an accept**, not a
+//! request being served. [`Heartbeat`] wraps the acceptor and stamps on every
+//! completed `accept()` — including the ones that time out with no client in
+//! sight, since a server sitting in `accept` with nothing to accept is exactly
+//! as healthy as a busy one.
+//!
+//! This used to be stamped from the request handler instead, which made "nobody
+//! has scraped `/metrics` in `wdt::HTTP_GRACE_SECS`" indistinguishable from
+//! "the server is wedged" — so a Prometheus outage rebooted the board, and
+//! during an OTA trial boot that reboot rolled back a perfectly good image.
+//!
+//! A genuinely wedged server still trips the watchdog, because the stamp
+//! requires the acceptor futures to be polled *and* to reach an accept: if
+//! [`serve`] stops being polled, or if all [`SOCKET_QUEUE`] slots are parked
+//! waiting for workers that never finish, nothing stamps and the MWDT fires.
 
 use core::fmt::{Debug, Display, Write as _};
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::pin::pin;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use defmt::{Debug2Format, Display2Format, info, warn};
+use defmt::{Debug2Format, Display2Format, debug, info, warn};
 use edge_http::Method;
 use edge_http::io::Error as HttpError;
 use edge_http::io::server::{Connection, Handler, Server};
 use edge_nal::{TcpBind, TcpSplit, WithTimeout};
 use edge_nal_embassy::{Tcp, TcpBuffers};
+use embassy_futures::select::{Either, select};
 use embassy_futures::yield_now;
 use embassy_net::Stack;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Timer, with_timeout};
 use embedded_io_async::{Read, Write};
 use heapless::String;
 use static_cell::ConstStaticCell;
@@ -294,14 +313,15 @@ const TX_BUF_LEN: usize = 2048;
 /// counters room in 4 KiB; [`metrics::render`] truncates and warns rather than
 /// overflowing. Shared by all workers (see the module docs).
 ///
-/// Measured (`coffee_core::render`'s `the_body_fits_the_firmware_buffer`):
-/// ~7.3 KiB for a three-product machine, ~8.4 KiB at 24 products, of which
-/// ~1.2 KiB is the derived history block added in STATS.md's step 4 and ~0.8 KiB
-/// the ring push/error counters added in step 5. 8 KiB therefore *just* held a
-/// realistic machine and had nothing left for the 63 the stats blob can carry.
-/// 12 KiB is 4 KiB of `.bss` against 512 KiB of HP SRAM, and it buys back the
-/// margin — worth it, because the failure mode here is a silently incomplete
-/// exposition rather than an error. ~3.6 KiB of that margin is still unspent.
+/// Measured (`coffee_core::render`'s `the_body_fits_the_firmware_buffer`, which
+/// prints both figures): ~8.3 KiB for a three-product machine, ~9.4 KiB at 24
+/// products, of which ~1.2 KiB is the derived history block added in STATS.md's
+/// step 4 and ~0.8 KiB the ring push/error counters added in step 5. 8 KiB
+/// therefore no longer held even a realistic machine, let alone the 63 the stats
+/// blob can carry. 12 KiB is 4 KiB of `.bss` against 512 KiB of HP SRAM, and it
+/// buys back the margin — worth it, because the failure mode here is a silently
+/// incomplete exposition rather than an error. ~2.6 KiB of that margin is still
+/// unspent.
 const BODY_LEN: usize = 12_288;
 /// Per-worker work area `edge-http` parses the request head into. The whole
 /// header block must fit; 2 KiB (the crate default) holds a chatty browser's
@@ -332,9 +352,26 @@ const CONFIG_LISTING_LEN: usize = 768;
 const CONFIG_ERROR_LEN: usize = 224;
 
 /// Per-IO-operation timeout on an accepted socket, via [`WithTimeout`]. Drops a
-/// connection that stops making progress rather than pinning a worker (and the
-/// shared body buffer) forever.
+/// connection that stops making progress rather than pinning a worker forever.
+///
+/// Note what this does *not* bound: a client that makes a little progress on
+/// every operation renews it indefinitely. [`RESPONSE_TIMEOUT`] is the bound
+/// that matters for the shared body buffer.
 const IO_TIMEOUT_MS: u32 = 10_000;
+/// Deadline on the whole `/metrics` response phase — status line plus body —
+/// and therefore on how long one client can hold [`BODY`] against the other
+/// workers. See the module docs for why [`IO_TIMEOUT_MS`] is not enough.
+///
+/// Ten seconds is the same order as the per-operation timeout and orders of
+/// magnitude more than the healthy case: ~9.4 KiB through a [`TX_BUF_LEN`]
+/// window on a LAN is a handful of round trips. A response that has not
+/// finished by then is not going to.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long [`Heartbeat`] waits in `accept()` before stamping the watchdog and
+/// waiting again. Comfortably inside `wdt::HTTP_GRACE_SECS` so an idle server
+/// stamps several times per grace period, and long enough that an idle board
+/// wakes for this a negligible number of times.
+const ACCEPT_HEARTBEAT: Duration = Duration::from_secs(15);
 /// How long a connection may sit without sending a request before it is closed.
 /// Since every response says `Connection: Close`, this only ever applies to the
 /// first request, which is exactly the "connected and went quiet" case worth
@@ -554,11 +591,13 @@ pub async fn serve(
 
         // `WithTimeout` on the acceptor is how the accepted sockets get their
         // per-operation timeout: it waits for a connection indefinitely, then
-        // hands back an already-wrapped socket.
+        // hands back an already-wrapped socket. [`Heartbeat`] goes on the
+        // outside, where it can see every accept — including the waits that
+        // never produce one, which is the whole point (see the module docs).
         let result = server
             .run_with_socket_queue::<_, _, SOCKET_QUEUE>(
                 Some(IDLE_TIMEOUT_MS),
-                WithTimeout::new(IO_TIMEOUT_MS, acceptor),
+                Heartbeat(WithTimeout::new(IO_TIMEOUT_MS, acceptor)),
                 Routes {
                     rings,
                     updater,
@@ -578,6 +617,52 @@ pub async fn serve(
             Err(e) => warn!("http: server failed: {}, restarting", Debug2Format(&e)),
         }
         Timer::after(RESTART_DELAY).await;
+    }
+}
+
+/// An acceptor that stamps [`crate::wdt::stamp_http`] every time it finishes
+/// waiting for a connection — whether one arrived or not.
+///
+/// This is the whole of the watchdog wiring for HTTP (see the module docs). It
+/// sits *outside* [`WithTimeout`] and passes its socket type straight through,
+/// so it changes nothing about the accepted connections; it only turns
+/// `edge-http`'s acceptor tasks into a periodic checkpoint the feeder can see.
+///
+/// The tick is a `select` against a *pinned* accept future rather than an
+/// `embassy_time::with_timeout` around it, which matters: `with_timeout` drops
+/// the loser, and `edge-nal-embassy` builds its `TcpSocket` **inside**
+/// `accept()`, so dropping the future every [`ACCEPT_HEARTBEAT`] would return
+/// the socket to the pool and reset any connection that happened to be
+/// completing its handshake right then. Keeping one accept future alive across
+/// ticks means the listening socket is never torn down at all.
+struct Heartbeat<A>(A);
+
+impl<A> edge_nal::TcpAccept for Heartbeat<A>
+where
+    A: edge_nal::TcpAccept,
+{
+    type Error = A::Error;
+
+    type Socket<'a>
+        = A::Socket<'a>
+    where
+        Self: 'a;
+
+    async fn accept(&self) -> Result<(SocketAddr, Self::Socket<'_>), Self::Error> {
+        let mut accept = pin!(self.0.accept());
+
+        loop {
+            match select(accept.as_mut(), Timer::after(ACCEPT_HEARTBEAT)).await {
+                // Alive, and it has a client.
+                Either::First(accepted) => {
+                    crate::wdt::stamp_http();
+                    return accepted;
+                }
+                // Alive with nobody knocking — the normal state of a scrape
+                // target between scrapes, and just as healthy.
+                Either::Second(()) => crate::wdt::stamp_http(),
+            }
+        }
     }
 }
 
@@ -636,7 +721,9 @@ impl Handler for Routes {
     where
         T: Read + Write + TcpSplit,
     {
-        crate::wdt::stamp_http();
+        // Note what is *not* here: the watchdog stamp. Serving a request proves
+        // a client showed up, not that the server works; [`Heartbeat`] on the
+        // acceptor carries that signal instead (see the module docs).
 
         // Decided up front, and nothing borrowed from `conn` is kept: the
         // response below needs `conn` mutably. That includes the token
@@ -708,11 +795,12 @@ impl Handler for Routes {
                 },
                 _,
             ) => {
-                warn!("http[{}]: history dump refused", Display2Format(&task_id));
                 respond(
+                    task_id,
                     conn,
                     401,
                     "Unauthorized",
+                    Some("history dump refused"),
                     &[("WWW-Authenticate", "Bearer")],
                     UNAUTHORIZED_BODY,
                 )
@@ -724,7 +812,18 @@ impl Handler for Routes {
                     ..
                 },
                 Method::Get,
-            ) => respond(conn, 400, "Bad Request", &[], BAD_RING_BODY).await,
+            ) => {
+                respond(
+                    task_id,
+                    conn,
+                    400,
+                    "Bad Request",
+                    Some("unknown ring"),
+                    &[],
+                    BAD_RING_BODY,
+                )
+                .await
+            }
             (
                 Route::History {
                     rings, selection, ..
@@ -754,9 +853,11 @@ impl Handler for Routes {
             ) => serve_update(task_id, conn, updater, revert, length).await,
             (Route::Update { .. }, _) => {
                 respond(
+                    task_id,
                     conn,
                     405,
                     "Method Not Allowed",
+                    None,
                     &[("Allow", "POST")],
                     NOT_ALLOWED_BODY,
                 )
@@ -771,11 +872,12 @@ impl Handler for Routes {
                 },
                 Method::Get,
             ) => {
-                warn!("http[{}]: config listing refused", Display2Format(&task_id));
                 respond(
+                    task_id,
                     conn,
                     401,
                     "Unauthorized",
+                    Some("config listing refused"),
                     &[("WWW-Authenticate", "Bearer")],
                     UNAUTHORIZED_BODY,
                 )
@@ -809,9 +911,11 @@ impl Handler for Routes {
             ) => store_config(task_id, conn, config, length).await,
             (Route::Config { .. }, _) => {
                 respond(
+                    task_id,
                     conn,
                     405,
                     "Method Not Allowed",
+                    None,
                     &[("Allow", "GET, POST")],
                     NOT_ALLOWED_BODY,
                 )
@@ -820,9 +924,11 @@ impl Handler for Routes {
             (Route::Reboot { .. }, Method::Post) => serve_reboot(task_id, conn).await,
             (Route::Reboot { .. }, _) => {
                 respond(
+                    task_id,
                     conn,
                     405,
                     "Method Not Allowed",
+                    None,
                     &[("Allow", "POST")],
                     NOT_ALLOWED_BODY,
                 )
@@ -830,15 +936,19 @@ impl Handler for Routes {
             }
             (Route::Metrics | Route::History { .. }, _) => {
                 respond(
+                    task_id,
                     conn,
                     405,
                     "Method Not Allowed",
+                    None,
                     &[("Allow", "GET")],
                     NOT_ALLOWED_BODY,
                 )
                 .await
             }
-            (Route::Unknown, _) => respond(conn, 404, "Not Found", &[], NOT_FOUND_BODY).await,
+            (Route::Unknown, _) => {
+                respond(task_id, conn, 404, "Not Found", None, &[], NOT_FOUND_BODY).await
+            }
         }
     }
 }
@@ -902,9 +1012,13 @@ async fn serve_metrics<T, const N: usize>(
 where
     T: Read + Write + TcpSplit,
 {
-    // Held across the write, so the body is never copied: the acceptor's
-    // `IO_TIMEOUT_MS` is what stops a client that stops reading from holding it
-    // against the other workers.
+    // Held across the write, so the body is never copied — the alternative is a
+    // `BODY_LEN` buffer per worker, which at three workers is 24 KiB of `.bss`
+    // to serve a ~9.4 KiB exposition.
+    //
+    // What makes that affordable is `RESPONSE_TIMEOUT` below, not
+    // `IO_TIMEOUT_MS`: the per-operation timeout is renewed by every byte the
+    // client accepts, so it cannot bound the hold at all (see the module docs).
     let mut body = BODY.lock().await;
     let len = metrics::render(body.as_mut_slice());
 
@@ -912,17 +1026,36 @@ where
     // Infallible: 20 digits is more than a `usize` on this chip can need.
     let _ = write!(content_length, "{len}");
 
-    conn.initiate_response(
-        200,
-        Some("OK"),
-        &[
-            ("Content-Type", CONTENT_TYPE),
-            ("Content-Length", &content_length),
-            ("Connection", "Close"),
-        ],
-    )
-    .await?;
-    conn.write_all(&body[..len]).await?;
+    // One deadline over the status line and the body together: the lock is
+    // released the moment this returns, whatever the client is doing.
+    let response = async {
+        conn.initiate_response(
+            200,
+            Some("OK"),
+            &[
+                ("Content-Type", CONTENT_TYPE),
+                ("Content-Length", &content_length),
+                ("Connection", "Close"),
+            ],
+        )
+        .await?;
+        conn.write_all(&body[..len]).await
+    };
+
+    let Ok(written) = with_timeout(RESPONSE_TIMEOUT, response).await else {
+        // The `Content-Length` is already on the wire, so there is no correcting
+        // this: drop the connection and let the client see a short body, exactly
+        // as a failed dump does. `IncompleteBody` is what makes `edge-http`
+        // close the socket instead of trying to finish the response.
+        warn!(
+            "http[{}]: dropping a client that took over {=u64} s to read {=usize} bytes",
+            Display2Format(&task_id),
+            RESPONSE_TIMEOUT.as_secs(),
+            len
+        );
+        return Err(HttpError::IncompleteBody);
+    };
+    written?;
 
     info!(
         "http[{}]: 200, {=usize} bytes of metrics",
@@ -1059,7 +1192,7 @@ where
                 ota::request_reset("revert requested over HTTP");
                 // A revert has no body to worry about, so it can answer the
                 // ordinary way.
-                respond(conn, 200, "OK", &[], REVERTING_BODY)
+                respond(task_id, conn, 200, "OK", None, &[], REVERTING_BODY)
                     .await
                     .inspect(|()| {
                         info!(
@@ -1093,7 +1226,7 @@ where
             );
             // The ordinary path: the body has been read to the last byte, so
             // `initiate_response`'s drain finds nothing to drain.
-            respond(conn, 200, "OK", &[], UPDATED_BODY).await
+            respond(task_id, conn, 200, "OK", None, &[], UPDATED_BODY).await
         }
         Err(reject) => reject_update(task_id, conn, reject).await,
     }
@@ -1123,7 +1256,9 @@ where
         );
     }
 
-    respond(conn, 200, "OK", &[], &body).await.inspect(|()| {
+    respond(task_id, conn, 200, "OK", None, &[], &body)
+        .await
+        .inspect(|()| {
         info!(
             "http[{}]: 200, {=usize} bytes of config",
             Display2Format(&task_id),
@@ -1176,7 +1311,16 @@ where
     // From here on the body has been read to the last byte, so the ordinary
     // response path is free: `initiate_response`'s drain finds nothing.
     let Ok(text) = core::str::from_utf8(body) else {
-        return respond(conn, 400, "Bad Request", &[], CONFIG_NOT_UTF8_BODY).await;
+        return respond(
+            task_id,
+            conn,
+            400,
+            "Bad Request",
+            Some("body is not UTF-8"),
+            &[],
+            CONFIG_NOT_UTF8_BODY,
+        )
+        .await;
     };
 
     let mut entries: heapless::Vec<(config::Key, &str), CONFIG_MAX_ENTRIES> = heapless::Vec::new();
@@ -1204,7 +1348,16 @@ where
             return reject_config(task_id, conn, e.message(), Some(key.name())).await;
         }
         if entries.push((key, value)).is_err() {
-            return respond(conn, 400, "Bad Request", &[], CONFIG_TOO_MANY_BODY).await;
+            return respond(
+                task_id,
+                conn,
+                400,
+                "Bad Request",
+                Some("too many key=value lines"),
+                &[],
+                CONFIG_TOO_MANY_BODY,
+            )
+            .await;
         }
     }
 
@@ -1218,7 +1371,16 @@ where
         // flash. Saying so is more useful than pretending otherwise, and the
         // client's remedy (send the same body again) is the same either way.
         if stored.is_err() {
-            return respond(conn, 500, "Internal Server Error", &[], CONFIG_STORAGE_BODY).await;
+            return respond(
+                task_id,
+                conn,
+                500,
+                "Internal Server Error",
+                Some("the config partition could not be written"),
+                &[],
+                CONFIG_STORAGE_BODY,
+            )
+            .await;
         }
     }
 
@@ -1234,7 +1396,7 @@ where
         Display2Format(&task_id),
         entries.len()
     );
-    respond(conn, 200, "OK", &[], &body).await
+    respond(task_id, conn, 200, "OK", None, &[], &body).await
 }
 
 /// Answers a `POST /config` line that cannot be applied, naming the key.
@@ -1260,12 +1422,7 @@ where
         ),
         None => writeln!(body, "{reason}"),
     };
-    warn!(
-        "http[{}]: config rejected: {}",
-        Display2Format(&task_id),
-        reason
-    );
-    respond(conn, 400, "Bad Request", &[], &body).await
+    respond(task_id, conn, 400, "Bad Request", Some(reason), &[], &body).await
 }
 
 /// Asks for a plain restart, so stored configuration takes effect.
@@ -1283,7 +1440,7 @@ where
     T: Read + Write + TcpSplit,
 {
     ota::request_reset("reboot requested over HTTP");
-    respond(conn, 200, "OK", &[], REBOOTING_BODY)
+    respond(task_id, conn, 200, "OK", None, &[], REBOOTING_BODY)
         .await
         .inspect(|()| info!("http[{}]: 200, rebooting", Display2Format(&task_id)))
 }
@@ -1368,10 +1525,23 @@ fn dump_header(ring: Ring) -> [u8; DUMP_HEADER_LEN] {
 }
 
 /// Sends a short `text/plain` response with an explicit status.
+///
+/// This is also where every short response is logged, once. `detail` is the
+/// only thing a caller has to add — a `None` means the status line and the
+/// already-logged request line say everything there is to say, which is true of
+/// the 404s and the 405s. Callers that used to log their own line alongside this
+/// one pass their reason here instead, so one refused request is one log entry.
+///
+/// The level follows the status: an error is a `warn!`, a success is a `debug!`.
+/// A 200 is the *expected* outcome on a box whose whole job is answering
+/// `/metrics` every 30 s, and the handlers that have something quantitative to
+/// say (bytes rendered, values stored) log it themselves at `info!`.
 async fn respond<T, const N: usize>(
+    task_id: impl Display + Copy,
     conn: &mut Connection<'_, T, N>,
     status: u16,
     reason: &str,
+    detail: Option<&str>,
     extra_headers: &[(&str, &str)],
     body: &str,
 ) -> Result<(), HttpError<T::Error>>
@@ -1396,7 +1566,24 @@ where
         .await?;
     conn.write_all(body.as_bytes()).await?;
 
-    warn!("http: {=u16} {}", status, reason);
+    let detail = detail.unwrap_or("");
+    if status >= 400 {
+        warn!(
+            "http[{}]: {=u16} {} {}",
+            Display2Format(&task_id),
+            status,
+            reason,
+            detail
+        );
+    } else {
+        debug!(
+            "http[{}]: {=u16} {} {}",
+            Display2Format(&task_id),
+            status,
+            reason,
+            detail
+        );
+    }
 
     Ok(())
 }

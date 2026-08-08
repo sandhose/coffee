@@ -410,6 +410,14 @@ pub fn link_local_address(stack: &Stack<'static>) -> Option<Ipv6Cidr> {
 
 /// Keeps the Wi-Fi station connected: configures the connection, connects, and reconnects with
 /// exponential backoff whenever it drops.
+///
+/// The backoff covers both failure shapes, which is the point: a refused association *and* an
+/// association that comes straight back down. An AP that accepts us and then deauthenticates a
+/// second later (a flapping mesh node, a full association table, a WPA handshake the far side
+/// gives up on) used to reset the backoff on `connect_async`'s `Ok` and then reconnect with no
+/// delay at all, so the "success" path was the one that could spin. Only a link that has *held*
+/// for [`STABLE_LINK`] counts as a success now; anything shorter is treated exactly like a
+/// failed connect.
 #[embassy_executor::task]
 async fn connection_task(mut controller: WifiController<'static>, config: WifiConfig) {
     const INITIAL_BACKOFF_SECS: u64 = 1;
@@ -421,13 +429,14 @@ async fn connection_task(mut controller: WifiController<'static>, config: WifiCo
         wdt::stamp_net();
         info!("net: connecting to Wi-Fi SSID {}", config.ssid);
 
-        match controller.connect_async().await {
+        // `true` once the attempt is over and the next one should wait `backoff_secs` first.
+        let back_off = match controller.connect_async().await {
             Ok(connected) => {
                 info!(
                     "net: Wi-Fi connected (channel {=u8}, aid {=u16})",
                     connected.channel, connected.aid
                 );
-                backoff_secs = INITIAL_BACKOFF_SECS;
+                let up_since = Instant::now();
 
                 // Block here until the link drops, then loop back around to reconnect. See the
                 // module docs for why this stamps the watchdog heartbeat periodically rather
@@ -447,6 +456,22 @@ async fn connection_task(mut controller: WifiController<'static>, config: WifiCo
                     }
                 }
                 status::set(SystemStatus::WifiDown);
+
+                let held = up_since.elapsed();
+                if held >= STABLE_LINK {
+                    // A link that lasted this long was a real one; whatever took it down is
+                    // unrelated to the last connect attempt, so start over from 1 s.
+                    backoff_secs = INITIAL_BACKOFF_SECS;
+                    false
+                } else {
+                    warn!(
+                        "net: the link held only {=u64} s (under {=u64}), backing off {} s",
+                        held.as_secs(),
+                        STABLE_LINK.as_secs(),
+                        backoff_secs
+                    );
+                    true
+                }
             }
             Err(e) => {
                 warn!(
@@ -454,12 +479,26 @@ async fn connection_task(mut controller: WifiController<'static>, config: WifiCo
                     e, backoff_secs
                 );
                 status::set(SystemStatus::WifiDown);
-                Timer::after(Duration::from_secs(backoff_secs)).await;
-                backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
+                true
             }
+        };
+
+        if back_off {
+            Timer::after(Duration::from_secs(backoff_secs)).await;
+            backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
         }
     }
 }
+
+/// How long an association has to hold before [`connection_task`] treats it as a success and
+/// resets its backoff.
+///
+/// Thirty seconds: long enough to be past association, the WPA handshake and the DHCP exchange
+/// (i.e. past everything that legitimately drops a brand-new link), short enough that a normal
+/// day's roaming never pays the backoff. `MAX_BACKOFF_SECS` is the same 30 s, so the worst case
+/// for a genuinely flapping AP is a 50 % duty cycle of connect attempts rather than a spin —
+/// and comfortably inside `wdt::NET_GRACE_SECS`, which the loop must not outlast.
+const STABLE_LINK: Duration = Duration::from_secs(30);
 
 /// Cadence at which [`wait_for_disconnect_with_heartbeat`] re-stamps
 /// [`wdt::stamp_net`] while the link sits connected and idle. Comfortably

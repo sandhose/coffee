@@ -97,7 +97,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::watch::{Receiver, Watch};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::rtc_cntl::Rtc;
-use portable_atomic::{AtomicU32, Ordering};
+use portable_atomic::{AtomicU32, Ordering, compiler_fence};
 use sntpc::{NtpContext, get_time};
 use sntpc_net_embassy::UdpSocketWrapper;
 use sntpc_time_embassy::EmbassyTimestampGenerator;
@@ -264,7 +264,10 @@ pub fn init(rtc: Rtc<'static>) {
 /// Rebuilds the anchor from RTC-fast memory plus the still-running RTC
 /// counter, or `None` if there is nothing trustworthy to rebuild it from.
 fn restore(rtc: &Rtc<'static>) -> Option<ClockAnchor> {
-    if ANCHOR_MAGIC.load(Ordering::Relaxed) != ANCHOR_MAGIC_VALUE {
+    // `Acquire`, pairing with the `Release` store in [`stamp_rtc_anchor`]: the
+    // two payload loads below must not be hoisted above this check, or a
+    // half-written pair could be read as a valid one.
+    if ANCHOR_MAGIC.load(Ordering::Acquire) != ANCHOR_MAGIC_VALUE {
         // A power-on reset (RTC memory zeroed), or the first boot after a
         // flash (it holds whatever the previous image left). Either way there
         // is no anchor, which is not an error.
@@ -379,20 +382,33 @@ pub fn resync(unix: i64, at: Uptime) -> bool {
 /// reset landing anywhere in the middle leaves the pair marked invalid rather
 /// than half-updated. Torn writes are the whole reason `persistent` data needs
 /// a validity tag.
+///
+/// The orderings are what make that sequence *exist in the emitted code*. There
+/// is no second thread here — the racing "observer" is the reset itself, and
+/// [`restore`] on the way back up — so `Relaxed` throughout would let the
+/// compiler sink the invalidating store past the payload stores, or drop it
+/// outright as dead (it is overwritten a few instructions later, with nothing
+/// in between that a single-threaded compiler must respect). So: a `Release`
+/// fence pins the clear *above* the payload, and the `Release` store of the
+/// magic pins the payload *above* the re-arm. [`restore`]'s matching `Acquire`
+/// load is the other half.
 fn stamp_rtc_anchor(unix: u32) {
     ANCHOR_MAGIC.store(0, Ordering::Relaxed);
+    compiler_fence(Ordering::Release);
 
     let rtc_now = critical_section::with(|cs| RTC.borrow_ref(cs).as_ref().map(rtc_seconds));
     let Some(rtc_now) = rtc_now else {
         // `init` was never called. Nothing is broken — the clock is set, it
-        // just will not survive the next reset.
+        // just will not survive the next reset. The pair stays marked invalid,
+        // which is the honest state: `unix` was never paired with a counter
+        // reading.
         warn!("clock: no RTC handle, this sync will not survive a reset");
         return;
     };
 
     ANCHOR_UNIX.store(unix, Ordering::Relaxed);
     ANCHOR_RTC_SECS.store(rtc_now, Ordering::Relaxed);
-    ANCHOR_MAGIC.store(ANCHOR_MAGIC_VALUE, Ordering::Relaxed);
+    ANCHOR_MAGIC.store(ANCHOR_MAGIC_VALUE, Ordering::Release);
 }
 
 /// Raises the lower bound below which a sync is refused, as a unix minute.

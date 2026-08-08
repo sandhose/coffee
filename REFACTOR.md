@@ -173,20 +173,24 @@ cap, reset on success): initial 10 s → cap 120 s, reset after a session that
 produced ≥1 successful refresh. Folds naturally into item 4's single
 `attempt()` if that lands first.
 
-### 7. HTTP: shorten the body-mutex hold
+### 7. HTTP: shorten the body-mutex hold — **done**
 
-**Problem:** `http.rs:163` — the single 8 KiB `BODY` buffer is locked in
-`serve_metrics` across `initiate_response().await` *and* `write_all().await`.
-Body (up to 8 KiB) > TX buffer (2 KiB), so `write_all` can block on the TCP
-window: one client that stops reading stalls the other two workers for up to
-`IO_TIMEOUT_MS` = 10 s (`http.rs:142`) and a 30 s-interval scrape can miss.
-(The module doc at `http.rs:41-57` is honest about this trade-off.)
+**Problem:** the single `BODY` buffer is locked in `serve_metrics` across
+`initiate_response().await` *and* `write_all().await`. Body (~9.4 KiB measured)
+> TX buffer (2 KiB), so `write_all` blocks on the TCP window; and `WithTimeout`
+is *per operation*, so a client that drains a few bytes per window renews it
+forever and holds the lock against the other two workers indefinitely — not
+just for `IO_TIMEOUT_MS`.
 
-**Options:** (a) render under the lock, copy nothing, write outside the lock
-from per-worker buffers — costs `(WORKERS-1) * BODY_LEN` of `.bss`, consider
-`WORKERS = 2`; (b) keep the shared buffer but wrap the write phase in its own
-~2 s `with_timeout`. Measure real render size first — if it's ≤ TX_BUF_LEN
-after all, the stall window is smaller than feared.
+**Resolved** by option (b): the shared buffer stays (per-worker buffers are
+24 KiB of `.bss` for a 9.4 KiB body) and the whole response phase runs under a
+`RESPONSE_TIMEOUT` = 10 s `with_timeout`, after which the lock is released and
+the connection dropped with `IncompleteBody`.
+
+The same change moved `wdt::stamp_http` off the request path: it is stamped by
+a `Heartbeat` acceptor wrapper on every completed `accept()`, timeouts
+included, so "the server is up and accepting" is what the watchdog watches
+rather than "somebody scraped us in the last 90 s".
 
 ### 8. Misc (fold into whichever step touches the file)
 

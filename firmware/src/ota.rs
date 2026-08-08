@@ -635,7 +635,11 @@ impl Update {
         // but the failure mode is not: `set_current_ota_state` writes to
         // whichever slot otadata now selects, so a self-test that passed a
         // moment later would stamp `Valid` on the image that was just uploaded
-        // and never booted.
+        // and never booted. This store is the cheap half of that guard and is
+        // *not* sufficient on its own — it lands after `select` has released
+        // the flash mutex, so a `confirm` already waiting on that mutex would
+        // still see `true`. What actually closes the window is `confirm`
+        // re-reading the selected slot inside its own `with_otadata` closure.
         TRIAL.store(false, Ordering::Relaxed);
         Ok(target)
     }
@@ -881,24 +885,65 @@ pub async fn self_test(updater: Updater, stack: Stack<'static>) {
 /// against this one by the shared flash mutex anyway. Waiting for it could
 /// instead mean confirming after the deadline that made the confirmation
 /// necessary.
+///
+/// That serialisation is load-bearing rather than incidental, so the decision
+/// to write `Valid` is *made inside* the `with_otadata` closure, where the
+/// mutex is held: everything read before the `await` is a hint.
 async fn confirm(updater: Updater) {
-    // Re-checked, not assumed: an `/update` that landed while this task was
-    // waiting has already pointed otadata somewhere else, and confirming now
-    // would confirm *that* image (see `Update::apply`).
-    if !TRIAL.swap(false, Ordering::Relaxed) {
+    // A cheap early out, and nothing more: the authoritative check is the one
+    // inside the closure below. `TRIAL` alone cannot carry this decision from
+    // here — the value read here is stale the moment `with_otadata` awaits the
+    // shared flash mutex, and an `/update` finishing in that window would leave
+    // `set_current_ota_state` stamping `Valid` on the slot *it* just selected:
+    // an image that has never booted, with the trial-boot fail-safe spent.
+    // (`Update::apply` clears `TRIAL` too, but only after `select` has released
+    // the mutex, so ordering the atomics against each other cannot close it.)
+    if !TRIAL.load(Ordering::Relaxed) {
         info!("ota: self-test passed, but this boot is no longer on trial");
         return;
     }
 
-    match updater
+    // The slot the self-test just passed *for*. Confirming means "keep the
+    // image that is running", so this is what otadata has to still select.
+    let booted = updater.slots().booted();
+
+    let result = updater
         .slots()
-        .with_otadata(|ota| ota.set_current_ota_state(OtaImageState::Valid))
-        .await
-    {
-        Ok(Ok(())) => {
+        .with_otadata(|ota| {
+            // No booted slot means no image to confirm; `check_trial_boot` only
+            // arms `TRIAL` when there is one, so this is belt and braces.
+            let Some(booted) = booted else {
+                return Ok(None);
+            };
+            // Read under the flash mutex, i.e. serialised against `select`'s
+            // write in `Update::apply`: whatever this sees is what the write
+            // below would confirm.
+            let selected = ota
+                .current_app_partition()
+                .ok()
+                .and_then(Slot::from_subtype);
+            if selected != Some(booted) {
+                return Ok(None);
+            }
+
+            TRIAL.store(false, Ordering::Relaxed);
+            ota.set_current_ota_state(OtaImageState::Valid)?;
+            Ok::<_, PartitionsError>(Some(booted))
+        })
+        .await;
+
+    match result {
+        Ok(Ok(Some(slot))) => {
             STATE.store(State::Valid as u8, Ordering::Relaxed);
-            info!("ota: self-test passed, this slot is now valid");
+            info!("ota: self-test passed, {} is now valid", slot);
         }
+        // otadata moved out from under us — an `/update` landed during the
+        // trial window and points at the other slot now. Leaving it alone is
+        // the whole point: that image gets its own trial boot.
+        Ok(Ok(None)) => info!(
+            "ota: self-test passed, but otadata no longer selects the booted slot; \
+             leaving it to its own trial"
+        ),
         // Both of these leave otadata saying `Invalid`, so the *next* reset
         // rolls back a firmware that is demonstrably fine. Loud, and nothing
         // else to be done from here.

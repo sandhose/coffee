@@ -103,7 +103,10 @@ const PACKET_METADATA: usize = 2;
 /// How often the stack's addresses are re-read to notice a lease change or a
 /// SLAAC prefix change.
 const ADDRESS_POLL_INTERVAL: Duration = Duration::from_secs(5);
-/// Backoff after a failed bind, so a persistent failure cannot spin.
+/// Backoff before rebuilding the responder after it failed — either at the
+/// bind/join, or by its `run` returning — so a persistent failure cannot spin.
+/// Not applied when the rebuild is because the addresses moved, which is not a
+/// failure.
 const BIND_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// The addresses the responder advertises, i.e. everything a rebuild keys on.
@@ -178,6 +181,9 @@ pub async fn respond(stack: Stack<'static>) {
 
 /// Serves mDNS for `addresses` until either the responder fails or the stack's
 /// configuration moves away from them.
+///
+/// Every failure path waits [`BIND_RETRY_DELAY`] before returning, because the
+/// caller's only reaction to a return is to build the whole thing again.
 async fn run_until_address_changes(
     stack: &Stack<'static>,
     udp: &Udp<'static>,
@@ -255,8 +261,21 @@ async fn run_until_address_changes(
     let handler = HostAnswersMdnsHandler::new(ServiceAnswers::new(&host, &service));
 
     match select(mdns.run(handler), wait_for_address_change(stack, addresses)).await {
-        Either::First(Ok(())) => warn!("mdns: responder stopped"),
-        Either::First(Err(e)) => warn!("mdns: responder failed: {}", e),
+        // The responder gave up on its own. The caller rebuilds immediately, so
+        // without a delay a failure that reproduces on every packet (a socket
+        // the stack keeps refusing, say) would be a tight rebind/rejoin loop —
+        // the same reason the bind path above backs off, and the same remedy.
+        Either::First(Ok(())) => {
+            warn!("mdns: responder stopped");
+            Timer::after(BIND_RETRY_DELAY).await;
+        }
+        Either::First(Err(e)) => {
+            warn!("mdns: responder failed: {}", e);
+            Timer::after(BIND_RETRY_DELAY).await;
+        }
+        // Not a failure and not rate-limited: an address change is bounded by
+        // ADDRESS_POLL_INTERVAL already, and the new records should go out at
+        // once.
         Either::Second(()) => info!("mdns: addresses changed, restarting the responder"),
     }
 }

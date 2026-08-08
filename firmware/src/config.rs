@@ -654,7 +654,7 @@ pub fn check(key: Key, value: &str) -> Result<(), SetError> {
     Ok(())
 }
 
-/// Whether `label` is a plain lowercase DNS label. See [`validate`].
+/// Whether `label` is a plain lowercase DNS label. See [`check`].
 fn is_dns_label(label: &str) -> bool {
     !label.starts_with('-')
         && !label.ends_with('-')

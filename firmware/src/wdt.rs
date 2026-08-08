@@ -18,11 +18,13 @@
 //! - [`stamp_net`]: `net::connection_task`, once per Wi-Fi (re)connect
 //!   attempt and periodically while the link sits connected and idle (see
 //!   `net.rs` for why that needs its own periodic tick).
-//! - [`stamp_http`]: the metrics HTTP handler, once per request served.
-//!   This makes "nobody has scraped `/metrics` in a while" indistinguishable
-//!   from "the HTTP server is wedged" — an accepted trade-off (see the
-//!   module docs in `http.rs`); [`HTTP_GRACE_SECS`] is generous specifically
-//!   to keep a merely-quiet scrape target from rebooting the board.
+//! - [`stamp_http`]: the HTTP server's acceptor, once per completed `accept()`
+//!   — *including* the ones that time out with no client in sight, which is
+//!   what makes this "the server is up and accepting" rather than "somebody
+//!   scraped us recently". `http::ACCEPT_HEARTBEAT` (15 s) is the cadence on a
+//!   board nobody talks to. (It used to be stamped per request served, which
+//!   rebooted the board whenever Prometheus went away for [`HTTP_GRACE_SECS`]
+//!   — and during an OTA trial boot that reboot rolled back a good image.)
 //! - [`stamp_ble`]: the BLE app loop, at its main session wake point and
 //!   inside the scan loop. [`BLE_GRACE_SECS`] is generous because a single
 //!   scan attempt alone can legitimately run for close to
@@ -82,9 +84,16 @@ const FEED_INTERVAL: Duration = Duration::from_secs(2);
 /// wrong password retrying in the background never trips the watchdog.
 const NET_GRACE_SECS: u64 = 60;
 
-/// Liveness grace period for the HTTP metrics handler. See the module docs:
-/// this is really "time since last scrape", not "time since the server last
-/// made progress", so it is kept well above any reasonable scrape interval.
+/// Liveness grace period for the HTTP server. This is "time since an acceptor
+/// last finished waiting for a connection" (see the module docs), so it no
+/// longer has anything to do with the scrape interval — six
+/// `http::ACCEPT_HEARTBEAT` ticks fit inside it, and a board that misses all
+/// six has a server that is not accepting anything.
+///
+/// Still 90 s rather than something tight: the ticks share an executor with a
+/// BLE session and an OTA writer that legitimately monopolise it for seconds at
+/// a time, and the failure this guards against (a wedged server) is not one
+/// that gets better by being caught 30 s sooner.
 const HTTP_GRACE_SECS: u64 = 90;
 
 /// Liveness grace period for the BLE app loop. Must exceed the longest
@@ -120,7 +129,8 @@ pub fn stamp_net() {
     NET_HEARTBEAT_SECS.store(now_secs(), Ordering::Relaxed);
 }
 
-/// Records that the HTTP metrics handler is making progress.
+/// Records that the HTTP server is up and accepting; see the module docs for
+/// why that, and not "a request was served", is the signal.
 pub fn stamp_http() {
     HTTP_HEARTBEAT_SECS.store(now_secs(), Ordering::Relaxed);
 }
