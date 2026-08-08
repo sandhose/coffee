@@ -134,3 +134,89 @@ fn per screen section; main.rs's `deny(large_stack_frames)` stays.
 - A second screen / carousel (year heatmap needs the HTML dashboard's
   density anyway).
 - PN532 wiring (bus is ready; product is not defined).
+
+## As built
+
+Implemented in `firmware/src/display.rs` (task, view model, refresh
+policy) and `firmware/src/display/screen.rs` (composition), behind the
+`display` feature (default on, requires `history`). Everything above
+holds; what follows is where the code deviates from it, and why.
+
+**Signal bars are real.** The status bar's `SignalBars` needed a number
+nobody was measuring. Rather than fake one from "the link is up",
+`net::rssi_dbm` was added: the connection manager already sits idle with
+the `WifiController` in hand every 5 s (it stamps the watchdog there), so
+it samples `rssi()` into one atomic. `coffee_core::label::signal_bars`
+quantises dBm to the staircase's four steps, in 10 dB bands so a
+stationary board does not flicker between two heights.
+
+**The 24-hour row is hand-drawn, not a `BarChart`.** The widget's three
+slot styles collapse in 1-bit: a zero-valued past slot is a 1px Ink
+outline and a not-yet slot is a 1px Muted one, and Muted *is* Ink here —
+so "nobody brewed" and "nobody was watching" would be the same three
+pixels, which is exactly the distinction this document asks the row to
+draw. The row therefore separates them by *shape*: a solid bar for a
+count, a flat 2px solid stub for an observed empty hour, a hollow 9px
+box for a gap, nothing at all for an hour that has not happened, and a
+rule under all of it so an empty slot is still countable. The geometry is
+still a `BarGeometry`, so the numbers stay in the kit's vocabulary.
+
+**The typical week is a `BarChart` with its highlight out of range.**
+Using today's weekday as the highlight would turn every later day into a
+3px stub — five sevenths of a *typical* week thrown away, when nothing
+about it is "pending". So all seven columns are drawn as data and today
+is marked by a solid rule under its column instead.
+
+**`-`, not `—`.** The theme's faces are `_tf` cuts, which carry Latin-1
+and stop there; U+2014 renders as nothing at all, which is the one thing
+an absent-value marker must not do. Same reason `×` (U+00D7) and `·`
+(U+00B7) are fine and anything above U+00FF is not.
+
+**Ticker entries with no `at_unix` render `--:--`,** not "today" — the
+same shape the status bar's stamp degrades to without a clock, so the two
+undated states on the screen look like each other rather than like two
+different bugs. The `status::updated` wording is likewise reproduced
+through the `StatusBar` painter rather than calling the helper, because
+the painter owns the right cluster's cursor and the helper draws at an
+anchor the caller must already have computed.
+
+**Care line counts up, not down.** `cups_since_care` is cups *since* the
+last descale and there is no threshold in the aggregates to count down
+from, so the line reads `128 since descale` (or `descale unknown` before
+the counter has been seen to move) rather than "descale in ~n".
+
+**One day is 24 hours here.** The hour row walks the local day's real UTC
+hour marks like `Summary` does, but shows 24 of them; the fall-back day's
+25th hour is dropped from the row (the count above it still includes it).
+
+**Scheduling is earliest-wins.** Every path into the schedule goes
+through one `arm()` that takes the earlier of the existing deadline and
+the new one. That gives the publish debounce for free — a second publish
+asks for `now + 120 s`, which is always later than what the first asked
+for, so the window cannot recede — and it stops an alert from having to
+wait out a publish window. A clock step arms 3 s out rather than
+immediately, so the history task can republish on the same signal first
+and the screen redraws once instead of twice.
+
+**Panel sleep: yes, `sleep()` after every render.** The driver settles the
+question this document parked. `display_bw` writes the frame into *both*
+B/W RAM banks before the refresh and again afterwards, and the init
+sequence `wake()` re-runs fills both banks itself — so the DU waveform
+sees exactly the same RAM state whether or not the panel slept in
+between. There is no incremental bank state that sleeping could lose,
+which is the usual reason a differential waveform and deep sleep do not
+mix. Against a ~1 s `wake` three or four times an hour stands the
+driver's own hygiene note about not leaving the panel powered and
+un-refreshed for long periods, which is precisely what a 20-minute floor
+does.
+
+**`BUSY` gets a pull-down.** The driver's busy wait deliberately has no
+timeout, so a floating input on a board with no panel attached — which is
+every board running this build until the HAT is wired — would park the
+display task in an await nothing can cancel. Every driver error is logged
+and retried from a fresh `init_bw` on the next render; nothing here
+panics and nothing here can reboot the board (the display task is not on
+the watchdog's list).
+
+Cost: ~90 KiB of flash (1,280 KiB of the 2 MiB slot with the display on,
+1,190 KiB with it off) and the documented 16.8 KiB of heap.

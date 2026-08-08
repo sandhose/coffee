@@ -520,6 +520,92 @@ async fn main(spawner: Spawner) -> ! {
     spawner
         .spawn(firmware::led::status_bridge().expect("Failed to spawn the status/LED bridge task"));
 
+    // -------------------------------------------------------------------
+    // E-paper stats display (Waveshare 3.7", SSD1677) on SPI2 — DISPLAY.md
+    // for the screen, WIRING.md for the pin map. Only the wiring lives here;
+    // `firmware::display` owns the panel, the framebuffer and every decision
+    // about when the glass is refreshed.
+    //
+    // The bus is mutexed and shared from the very first line even though the
+    // panel is its only tenant today, because the PN532 joins it on the same
+    // SCK/MOSI/MISO later: `SpiDeviceWithConfig` re-applies its device's
+    // `Config` on every transaction, which is what will let an MSB-first
+    // panel and an LSB-first reader interleave without either knowing about
+    // the other. Adding the second device is then a `SpiDeviceWithConfig`
+    // and a CS pin, with nothing here to rework.
+    //
+    // Nothing above waits for this and nothing below depends on it. The
+    // display task is not on the watchdog's list either: a wedged panel must
+    // not reboot a board whose actual job is the BLE bridge.
+    // -------------------------------------------------------------------
+    #[cfg(feature = "display")]
+    {
+        use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
+        use embassy_sync::mutex::Mutex;
+        use esp_hal::dma::{DmaRxBuf, DmaTxBuf};
+        use esp_hal::dma_buffers;
+        use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
+        use esp_hal::spi::Mode as SpiMode;
+        use esp_hal::spi::master::{Config as SpiConfig, Spi};
+        use esp_hal::time::Rate;
+        use static_cell::StaticCell;
+
+        // The panel is write-only, so the RX half exists only because the
+        // buffers come in pairs; 512 bytes is the smallest useful size and is
+        // already what the PN532's longest reply will want. 8 KiB of TX is
+        // plenty for a 16.8 KiB frame — `SpiDmaBus::write_async` chunks
+        // anything larger by itself.
+        let (rx_buffer, rx_descriptors, tx_buffer, tx_descriptors) = dma_buffers!(512, 8192);
+        let dma_rx_buf = DmaRxBuf::new(rx_descriptors, rx_buffer)
+            .expect("Failed to build the SPI2 RX DMA buffer");
+        let dma_tx_buf = DmaTxBuf::new(tx_descriptors, tx_buffer)
+            .expect("Failed to build the SPI2 TX DMA buffer");
+
+        // Whatever config goes on the bus itself is overwritten by the first
+        // device transaction, so the meaningful one is `epd_config` below.
+        let spi = Spi::new(peripherals.SPI2, SpiConfig::default())
+            .expect("Failed to initialize SPI2")
+            .with_sck(peripherals.GPIO6)
+            .with_mosi(peripherals.GPIO7)
+            // Unused by the panel, wired now because the bus is shared.
+            .with_miso(peripherals.GPIO2)
+            .with_dma(peripherals.DMA_CH0)
+            .with_buffers(dma_rx_buf, dma_tx_buf)
+            .into_async();
+
+        static SPI_BUS: StaticCell<firmware::display::Bus> = StaticCell::new();
+        let bus = SPI_BUS.init(Mutex::new(spi));
+
+        // The panel: 10 MHz, mode 0, MSB-first (the default bit order).
+        let epd_config = SpiConfig::default()
+            .with_frequency(Rate::from_mhz(10))
+            .with_mode(SpiMode::_0);
+
+        let output = OutputConfig::default();
+        let cs = Output::new(peripherals.GPIO18, Level::High, output);
+        let dc = Output::new(peripherals.GPIO19, Level::Low, output);
+        let rst = Output::new(peripherals.GPIO20, Level::High, output);
+        // BUSY is active *high*, and the driver's wait for it deliberately has
+        // no timeout — a panel that never releases it is a wiring fault, and
+        // silently continuing would only produce garbage. The pull-down is
+        // what keeps that from being a trap on a board with no panel attached
+        // (which is every board running this build until the HAT is wired): a
+        // floating input would read busy forever and park the display task in
+        // an await nothing can cancel.
+        let busy = Input::new(
+            peripherals.GPIO21,
+            InputConfig::default().with_pull(Pull::Down),
+        );
+
+        let panel = firmware::display::Panel::new(
+            SpiDeviceWithConfig::new(bus, cs, epd_config),
+            busy,
+            dc,
+            rst,
+        );
+        spawner.spawn(firmware::display::run(panel).expect("Failed to spawn the display task"));
+    }
+
     // find more examples https://github.com/embassy-rs/trouble/tree/main/examples/esp32
     let transport = BleConnector::new(peripherals.BT, Default::default())
         .expect("Failed to initialize the BLE controller/transport");
