@@ -2,10 +2,15 @@
 //!
 //! The metrics endpoint is only useful if you can reach it, and the board's
 //! DHCP address is not under our control. [`crate::net`] already asks the DHCP
-//! server for the hostname [`crate::net::HOSTNAME`] (option 12), but whether
+//! server for the hostname [`crate::net::hostname`] (option 12), but whether
 //! that ends up in a resolvable name depends entirely on the router. mDNS does
 //! not: it answers name queries itself, over multicast, with no server
 //! involved. Anything on the same L2 segment can then use `coffee.local`.
+//!
+//! The name is the configured one — `coffee` unless a board has been given
+//! another over `POST /config` (see [`crate::config`]) — and it is read once
+//! per responder rebuild. A hostname change therefore only reaches the LAN
+//! after a reboot, like every other configuration change.
 //!
 //! Three kinds of records are published, all by [`edge_mdns`]:
 //!
@@ -71,7 +76,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
 use static_cell::ConstStaticCell;
 
-use crate::net::HOSTNAME;
+use crate::net::hostname;
 
 /// DNS-SD instance name, i.e. what a service browser shows in its list. Free
 /// text (spaces and all), unlike the hostname.
@@ -154,11 +159,17 @@ pub async fn respond(stack: Stack<'static>) {
         };
 
         if addresses.ipv6.is_unspecified() {
-            info!("mdns: advertising {}.local as {}", HOSTNAME, addresses.ipv4);
+            info!(
+                "mdns: advertising {}.local as {}",
+                hostname(),
+                addresses.ipv4
+            );
         } else {
             info!(
                 "mdns: advertising {}.local as {} / {}",
-                HOSTNAME, addresses.ipv4, addresses.ipv6
+                hostname(),
+                addresses.ipv4,
+                addresses.ipv6
             );
         }
         run_until_address_changes(&stack, &udp, addresses, &RECV_BUF, &SEND_BUF).await;
@@ -194,7 +205,7 @@ async fn run_until_address_changes(
     let (recv, send) = socket.split();
 
     let host = Host {
-        hostname: HOSTNAME,
+        hostname: hostname(),
         ipv4: addresses.ipv4,
         // The global SLAAC address, or `UNSPECIFIED` when there is none — in
         // which case `edge-mdns` publishes no AAAA record. See the module docs

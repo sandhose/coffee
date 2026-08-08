@@ -35,10 +35,13 @@
 //!   TXT key advertises, see [`crate::mdns`]); `/` is there so that typing
 //!   `http://coffee.local/` into a browser shows something useful.
 //! - `GET /history.bin` dumps the brew-history rings as raw flash bytes; see
-//!   [`serve_history`]. Registered only when a token was compiled in.
+//!   [`serve_history`]. Registered only when a history token is configured.
 //! - `POST /update` takes a firmware image, `POST /update/revert` asks for the
 //!   previous slot back; see [`serve_update`] and [`crate::ota`]. Registered
-//!   only when a token was compiled in *and* the device has OTA slots.
+//!   only when an OTA token is configured *and* the device has OTA slots.
+//! - `GET /config` lists the runtime configuration, `POST /config` stores it
+//!   and `POST /reboot` puts it into effect; see below and [`crate::config`].
+//!   Registered on the same OTA token the update routes use.
 //! - Any other path: `404`, with a one-line body.
 //! - A known path with the wrong method: `405` plus the `Allow` header for
 //!   that path.
@@ -77,9 +80,10 @@
 //! says which layout version wrote the bytes, and an offline decoder wants to
 //! check it before believing anything after it.
 //!
-//! Auth is mandatory and compile-time: the token comes from
-//! `option_env!("HISTORY_TOKEN")`, and with it unset the route is not registered
-//! at all (`404`), the same rule OTA.md sets for `POST /update`. The endpoint
+//! Auth is mandatory: the token comes from [`crate::config`] — the `nvs`
+//! partition, or `option_env!("HISTORY_TOKEN")` as the fallback — and with it
+//! unset the route is not registered at all (`404`), the same rule OTA.md sets
+//! for `POST /update`. The endpoint
 //! binds the same `0.0.0.0:80` as everything else, i.e. it is LAN-exposed, and
 //! half a megabyte of flash contents is not something to hand out unauthenticated.
 //! `initiate_response` drains the request body before writing the response —
@@ -107,11 +111,11 @@
 //! Authorization: Bearer $OTA_TOKEN
 //! ```
 //!
-//! Auth is compile-time and mandatory, exactly like `/history.bin`'s: the token
-//! comes from `option_env!("OTA_TOKEN")` and with it unset the routes are not
-//! registered at all. An endpoint that hands the LAN arbitrary code execution
-//! has no business existing by default (see TAILNET.md — the tailnet reaches
-//! this port through a subnet router).
+//! Auth is mandatory, exactly like `/history.bin`'s: the token comes from
+//! [`crate::config`] (`nvs`, or `option_env!("OTA_TOKEN")` as the fallback) and
+//! with it unset the routes are not registered at all. An endpoint that hands
+//! the LAN arbitrary code execution has no business existing by default (see
+//! TAILNET.md — the tailnet reaches this port through a subnet router).
 //!
 //! ## Why rejections bypass `initiate_response`
 //!
@@ -142,6 +146,47 @@
 //! and returns. Resetting inside the handler would cut off the very response
 //! that says the update worked — `edge-http` writes the body, finishes the
 //! response and closes the socket only *after* `handle` returns.
+//!
+//! # `/config` and `/reboot`
+//!
+//! The runtime configuration store's HTTP face (CONFIG.md, [`crate::config`]).
+//! All three routes are gated on the *OTA* token rather than a fourth one:
+//! whoever can push arbitrary firmware can already set any of these values, so
+//! a separate token would be a second thing to lose rather than a second wall.
+//!
+//! ```text
+//! GET  /config    Authorization: Bearer $OTA_TOKEN
+//! POST /config    Authorization: Bearer $OTA_TOKEN
+//!                 body = plain-text `key=value` lines
+//! POST /reboot    Authorization: Bearer $OTA_TOKEN
+//! ```
+//!
+//! `GET /config` answers with one line per key, plus where the value in force
+//! came from — flash or the compile-time fallback. Secrets are `(set)` or
+//! `(unset)` and never their contents; [`crate::config::describe`] is what
+//! decides that, so the rule lives with the keys rather than here.
+//!
+//! `POST /config` takes the dumbest format that survives `curl --data-binary`:
+//! one `key=value` per line, split on the *first* `=`, `\r` tolerated, blank
+//! lines and `#` comments skipped, and `key=` with nothing after it clearing
+//! the key so the compile-time fallback shows through again. **A value
+//! therefore cannot contain a newline** — nor any other control character,
+//! which [`crate::config::check`] rejects outright. Nothing this configures
+//! (an SSID, a passphrase, a hex token, a DNS label) can, and the alternative
+//! is a JSON parser in `.bss` for the privilege.
+//!
+//! The whole body is validated before *anything* is written, so a typo in the
+//! third line does not leave the first two applied. It is bounded by
+//! [`CONFIG_BODY_MAX`] and requires a `Content-Length`, for the same reason
+//! `/update` does — a body that cannot be sized cannot be refused cheaply.
+//!
+//! Stored values **do not affect the running firmware**; they are read at boot.
+//! `POST /reboot` is how that is made to happen without a power cycle, and it
+//! goes through the very same [`crate::ota::rebooter`] an `/update` uses — the
+//! reset is signalled and performed out of band so the response drains first.
+//! It touches no otadata and changes no slot state: it is `software_reset()`
+//! and nothing else, so a board that reboots this way comes back on exactly the
+//! image it was running.
 //!
 //! # Dual stack, one listener
 //!
@@ -206,6 +251,7 @@ use embedded_io_async::{Read, Write};
 use heapless::String;
 use static_cell::ConstStaticCell;
 
+use crate::config;
 use crate::metrics;
 use crate::ota::{self, Reject, Updater};
 use crate::storage::{self, Ring, Rings};
@@ -266,8 +312,24 @@ const HEADER_BUF_LEN: usize = 2048;
 /// and Chrome ~18. Exceeding it fails the request, so keep real headroom.
 const MAX_HEADERS: usize = 32;
 
-/// Longest request path we log.
+/// Longest request path we log, and the ceiling on any request-supplied string
+/// echoed back in an error body (see [`clamp`]).
 const MAX_LOGGED_PATH: usize = 96;
+
+/// Largest `POST /config` body accepted. Five keys at their maximum, spelled
+/// out with their names, is under 400 bytes; this leaves room for comments and
+/// a repeated key or two without letting the endpoint become a place to park a
+/// kilobyte.
+const CONFIG_BODY_MAX: usize = 512;
+/// `key=value` lines one request may carry. Five keys plus slack — a request
+/// that repeats a key eight times is a client bug, not a use case.
+const CONFIG_MAX_ENTRIES: usize = 8;
+/// Rendered `GET /config` listing. Six lines of at most ~95 bytes; the writer
+/// reports truncation rather than overflowing (see [`serve_config`]).
+const CONFIG_LISTING_LEN: usize = 768;
+/// Longest error body `POST /config` builds. One clamped key name plus a
+/// sentence.
+const CONFIG_ERROR_LEN: usize = 224;
 
 /// Per-IO-operation timeout on an accepted socket, via [`WithTimeout`]. Drops a
 /// connection that stops making progress rather than pinning a worker (and the
@@ -289,6 +351,10 @@ const HISTORY_PATH: &str = "/history.bin";
 const UPDATE_PATH: &str = "/update";
 /// Manual rollback to the other slot.
 const REVERT_PATH: &str = "/update/revert";
+/// The runtime configuration store (see the module docs and [`crate::config`]).
+const CONFIG_PATH: &str = "/config";
+/// A plain restart, so stored configuration takes effect.
+const REBOOT_PATH: &str = "/reboot";
 /// Prometheus text format v0.0.4.
 const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 const NOT_FOUND_BODY: &str = "not found; try /metrics\n";
@@ -297,32 +363,14 @@ const UNAUTHORIZED_BODY: &str = "unauthorized\n";
 const BAD_RING_BODY: &str = "unknown ring; try ?ring=hourly|baseline|events\n";
 const UPDATED_BODY: &str = "image written and verified; rebooting into it\n";
 const REVERTING_BODY: &str = "this slot marked invalid; rebooting into the other one\n";
-
-/// Bearer token for [`HISTORY_PATH`], baked in at build time:
-///
-/// ```sh
-/// HISTORY_TOKEN=$(openssl rand -hex 16) cargo build --release
-/// ```
-///
-/// `None` — the default — means the route does not exist at all, which is the
-/// only safe default for an endpoint that hands out flash contents on a
-/// co-working LAN. (Like `WIFI_SSID`, this is not wired to a
-/// `cargo:rerun-if-env-changed`, so `touch src/http.rs` after changing it.)
-const HISTORY_TOKEN: Option<&str> = option_env!("HISTORY_TOKEN");
-
-/// Bearer token for [`UPDATE_PATH`] and [`REVERT_PATH`], baked in at build
-/// time exactly like [`HISTORY_TOKEN`]:
-///
-/// ```sh
-/// OTA_TOKEN=$(openssl rand -hex 16) cargo build --release
-/// ```
-///
-/// `None` — the default — means neither route exists. This one guards remote
-/// code execution rather than a flash dump, so the same rule applies with even
-/// less room for argument. Note that `ota.sh` uses this *one* variable for both
-/// halves of an update: the token compiled into the image being built is the
-/// token the *next* update will have to present.
-const OTA_TOKEN: Option<&str> = option_env!("OTA_TOKEN");
+const REBOOTING_BODY: &str = "rebooting; stored configuration takes effect on the way up\n";
+const NO_CONFIG_BODY: &str = "no usable config partition on this device\n";
+const CONFIG_NO_LENGTH_BODY: &str = "a Content-Length is required\n";
+const CONFIG_TOO_LARGE_BODY: &str = "the body is larger than the config store accepts\n";
+const CONFIG_TRUNCATED_BODY: &str = "the body ended before Content-Length\n";
+const CONFIG_NOT_UTF8_BODY: &str = "the body is not valid UTF-8\n";
+const CONFIG_TOO_MANY_BODY: &str = "too many key=value lines in one request\n";
+const CONFIG_STORAGE_BODY: &str = "the config partition could not be written\n";
 
 /// Whether an acceptor is bound and listening on [`PORT`].
 ///
@@ -371,6 +419,16 @@ static DUMP_BUF: Mutex<CriticalSectionRawMutex, DumpBuf> = Mutex::new(DumpBuf([0
 #[repr(align(4))]
 struct DumpBuf([u8; DUMP_CHUNK_LEN]);
 
+/// Where a `POST /config` body is read before it is parsed.
+///
+/// A `static` like every other buffer here, so the worker future stays small,
+/// and shared behind a mutex because two concurrent config writes would be
+/// contending for the one flash map anyway. No alignment needed: nothing hands
+/// this to esp-storage — [`crate::config`] copies values through its own
+/// aligned scratch.
+static CONFIG_BUF: Mutex<CriticalSectionRawMutex, [u8; CONFIG_BODY_MAX]> =
+    Mutex::new([0; CONFIG_BODY_MAX]);
+
 /// Which rings a `/history.bin` request asked for.
 #[derive(Clone, Copy)]
 enum Selection {
@@ -407,6 +465,17 @@ enum Route {
         length: Option<u32>,
         authorized: bool,
     },
+    /// `/config`: the write handle (absent when there is no usable `nvs`
+    /// partition — reading still works, it comes out of `.bss`), the declared
+    /// body length for the `POST`, and whether the request may have any of it.
+    Config {
+        config: Option<config::Config>,
+        length: Option<u32>,
+        authorized: bool,
+    },
+    /// `/reboot`: nothing but the verdict. The reset itself needs no handle —
+    /// [`crate::ota::request_reset`] is a signal to a task that always runs.
+    Reboot { authorized: bool },
     /// Anything else — including the token-gated paths on a build with no
     /// token, no usable rings, or no OTA slots.
     Unknown,
@@ -421,8 +490,21 @@ enum Route {
 /// `updater` is [`crate::ota::init`]'s, used only by `/update`. A `None` for
 /// either (no usable `stats` partition; no OTA slots) simply takes those routes
 /// off the table.
+///
+/// The two bearer tokens are read **once, here**, out of [`crate::config`] —
+/// they are per-boot facts like every other configured value, and re-reading
+/// them per request would mean a `POST /config` silently re-keying the
+/// connection that issued it.
 #[embassy_executor::task]
-pub async fn serve(stack: Stack<'static>, rings: Option<Rings>, updater: Option<Updater>) {
+pub async fn serve(
+    stack: Stack<'static>,
+    rings: Option<Rings>,
+    updater: Option<Updater>,
+    config: Option<config::Config>,
+) {
+    let history_token = crate::config::history_token();
+    let ota_token = crate::config::ota_token();
+
     // `ConstStaticCell` rather than `StaticCell`: both are const-initialized,
     // so they live in .bss from the start instead of being built on the stack
     // and moved in. A cell rather than a bare `static` because neither type is
@@ -458,12 +540,13 @@ pub async fn serve(stack: Stack<'static>, rings: Option<Rings>, updater: Option<
 
         info!(
             "http: metrics endpoint listening on port {=u16}, IPv4 + IPv6 ({=usize} workers, \
-             {=usize} queued sockets), history dump {}, updates {}",
+             {=usize} queued sockets), history dump {}, updates {}, config {}",
             PORT,
             WORKERS,
             SOCKET_QUEUE,
-            enabled(rings.is_some() && HISTORY_TOKEN.is_some()),
-            enabled(updater.is_some() && OTA_TOKEN.is_some())
+            enabled(rings.is_some() && history_token.is_some()),
+            enabled(updater.is_some() && ota_token.is_some()),
+            enabled(ota_token.is_some())
         );
         // Only now: the self-test treats this as "the board can be updated
         // again", which is not true until something is actually accepting.
@@ -476,7 +559,13 @@ pub async fn serve(stack: Stack<'static>, rings: Option<Rings>, updater: Option<
             .run_with_socket_queue::<_, _, SOCKET_QUEUE>(
                 Some(IDLE_TIMEOUT_MS),
                 WithTimeout::new(IO_TIMEOUT_MS, acceptor),
-                Routes { rings, updater },
+                Routes {
+                    rings,
+                    updater,
+                    config,
+                    history_token,
+                    ota_token,
+                },
             )
             .await;
 
@@ -504,6 +593,33 @@ struct Routes {
     rings: Option<Rings>,
     /// The update engine, for `/update`.
     updater: Option<Updater>,
+    /// Write access to the configuration store, for `POST /config`. `None`
+    /// (no usable `nvs` partition) makes that route a `503`; `GET /config`
+    /// does not need it, since the values in force live in `.bss`.
+    config: Option<config::Config>,
+    /// Bearer token for [`HISTORY_PATH`], from [`crate::config`]:
+    ///
+    /// ```sh
+    /// ./config.sh set history_token "$(openssl rand -hex 16)"
+    /// HISTORY_TOKEN=$(openssl rand -hex 16) cargo build --release   # the fallback
+    /// ```
+    ///
+    /// `None` — the default — means the route does not exist at all, which is
+    /// the only safe default for an endpoint that hands out flash contents on a
+    /// co-working LAN.
+    history_token: Option<&'static str>,
+    /// Bearer token for [`UPDATE_PATH`], [`REVERT_PATH`], [`CONFIG_PATH`] and
+    /// [`REBOOT_PATH`], from [`crate::config`] exactly like
+    /// [`Routes::history_token`].
+    ///
+    /// `None` means none of those routes exists. This one guards remote code
+    /// execution and the board's own credentials rather than a flash dump, so
+    /// the same rule applies with even less room for argument. Note that
+    /// `ota.sh` uses this *one* value for both halves of an update: the token
+    /// the running image holds is the token the *next* update has to present,
+    /// so changing it over `POST /config` takes effect at the same reboot the
+    /// rest of the configuration does.
+    ota_token: Option<&'static str>,
 }
 
 impl Handler for Routes {
@@ -533,7 +649,7 @@ impl Handler for Routes {
                 "http[{}]: {} {}",
                 Display2Format(&task_id),
                 method_name(headers.method),
-                clamp_path(path)
+                clamp(path)
             );
 
             // A missing token, or a missing handle, means the route simply does
@@ -542,7 +658,7 @@ impl Handler for Routes {
             // without it.
             let route = match path {
                 p if METRICS_PATHS.contains(&p) => Route::Metrics,
-                HISTORY_PATH => match (self.rings, HISTORY_TOKEN) {
+                HISTORY_PATH => match (self.rings, self.history_token) {
                     (Some(rings), Some(token)) => Route::History {
                         rings,
                         selection: ring_param(query),
@@ -550,7 +666,7 @@ impl Handler for Routes {
                     },
                     _ => Route::Unknown,
                 },
-                UPDATE_PATH | REVERT_PATH => match (self.updater, OTA_TOKEN) {
+                UPDATE_PATH | REVERT_PATH => match (self.updater, self.ota_token) {
                     (Some(updater), Some(token)) => Route::Update {
                         updater,
                         revert: path == REVERT_PATH,
@@ -558,6 +674,23 @@ impl Handler for Routes {
                         authorized: bearer_matches(headers.headers.get("Authorization"), token),
                     },
                     _ => Route::Unknown,
+                },
+                // Gated on the *OTA* token alone, and deliberately not on
+                // `self.config`: a device with no `nvs` partition still has a
+                // configuration worth reading, it just cannot be changed.
+                CONFIG_PATH => match self.ota_token {
+                    Some(token) => Route::Config {
+                        config: self.config,
+                        length: content_length(headers.headers.get("Content-Length")),
+                        authorized: bearer_matches(headers.headers.get("Authorization"), token),
+                    },
+                    None => Route::Unknown,
+                },
+                REBOOT_PATH => match self.ota_token {
+                    Some(token) => Route::Reboot {
+                        authorized: bearer_matches(headers.headers.get("Authorization"), token),
+                    },
+                    None => Route::Unknown,
                 },
                 _ => Route::Unknown,
             };
@@ -620,6 +753,72 @@ impl Handler for Routes {
                 Method::Post,
             ) => serve_update(task_id, conn, updater, revert, length).await,
             (Route::Update { .. }, _) => {
+                respond(
+                    conn,
+                    405,
+                    "Method Not Allowed",
+                    &[("Allow", "POST")],
+                    NOT_ALLOWED_BODY,
+                )
+                .await
+            }
+            // The `GET` has no body, so it can afford the ordinary 401 with a
+            // challenge header; the `POST` may be holding one, and gets the
+            // same drain-free treatment `/update` does.
+            (
+                Route::Config {
+                    authorized: false, ..
+                },
+                Method::Get,
+            ) => {
+                warn!("http[{}]: config listing refused", Display2Format(&task_id));
+                respond(
+                    conn,
+                    401,
+                    "Unauthorized",
+                    &[("WWW-Authenticate", "Bearer")],
+                    UNAUTHORIZED_BODY,
+                )
+                .await
+            }
+            (
+                Route::Config {
+                    authorized: false, ..
+                }
+                | Route::Reboot { authorized: false },
+                _,
+            ) => {
+                warn!("http[{}]: config change refused", Display2Format(&task_id));
+                refuse(conn, 401, "Unauthorized", UNAUTHORIZED_BODY).await
+            }
+            (Route::Config { .. }, Method::Get) => serve_config(task_id, conn).await,
+            (Route::Config { config: None, .. }, Method::Post) => {
+                warn!(
+                    "http[{}]: no config partition, nothing to store into",
+                    Display2Format(&task_id)
+                );
+                refuse(conn, 503, "Service Unavailable", NO_CONFIG_BODY).await
+            }
+            (
+                Route::Config {
+                    config: Some(config),
+                    length,
+                    ..
+                },
+                Method::Post,
+            ) => store_config(task_id, conn, config, length).await,
+            (Route::Config { .. }, _) => {
+                respond(
+                    conn,
+                    405,
+                    "Method Not Allowed",
+                    &[("Allow", "GET, POST")],
+                    NOT_ALLOWED_BODY,
+                )
+                .await
+            }
+            (Route::Reboot { .. }, Method::Post) => serve_reboot(task_id, conn).await,
+            (Route::Reboot { .. }, _) => {
                 respond(
                     conn,
                     405,
@@ -900,6 +1099,195 @@ where
     }
 }
 
+/// Answers `GET /config` with the plain-text listing.
+///
+/// The listing itself is [`crate::config::describe`]'s: the one place that
+/// knows which keys are secret is the one place that formats them.
+async fn serve_config<T, const N: usize>(
+    task_id: impl Display + Copy,
+    conn: &mut Connection<'_, T, N>,
+) -> Result<(), HttpError<T::Error>>
+where
+    T: Read + Write + TcpSplit,
+{
+    let mut body: String<CONFIG_LISTING_LEN> = String::new();
+    // A `heapless::String` that fills up stops writing and reports it, so the
+    // failure mode is a short listing rather than a wrong one. Only reachable
+    // by adding a key without growing the buffer, which is exactly what this
+    // line is here to make obvious.
+    if crate::config::describe(&mut body).is_err() {
+        warn!(
+            "http[{}]: the config listing does not fit {=usize} bytes",
+            Display2Format(&task_id),
+            CONFIG_LISTING_LEN
+        );
+    }
+
+    respond(conn, 200, "OK", &[], &body).await.inspect(|()| {
+        info!(
+            "http[{}]: 200, {=usize} bytes of config",
+            Display2Format(&task_id),
+            body.len()
+        );
+    })
+}
+
+/// Parses a `POST /config` body and stores every value in it.
+///
+/// Two passes on purpose (see the module docs): the whole body is parsed and
+/// validated first, and only then does anything touch flash, so a bad third
+/// line does not leave the first two applied. Values are never logged.
+async fn store_config<T, const N: usize>(
+    task_id: impl Display + Copy,
+    conn: &mut Connection<'_, T, N>,
+    config: config::Config,
+    length: Option<u32>,
+) -> Result<(), HttpError<T::Error>>
+where
+    T: Read + Write + TcpSplit,
+{
+    // Both of these run before a byte is read, and both go through `refuse` for
+    // the same reason `/update`'s do: `initiate_response` would drain whatever
+    // the client is still sending first.
+    let Some(length) = length else {
+        return refuse(conn, 411, "Length Required", CONFIG_NO_LENGTH_BODY).await;
+    };
+    if length as usize > CONFIG_BODY_MAX {
+        warn!(
+            "http[{}]: config body of {=u32} B exceeds {=usize}",
+            Display2Format(&task_id),
+            length,
+            CONFIG_BODY_MAX
+        );
+        return refuse(conn, 413, "Payload Too Large", CONFIG_TOO_LARGE_BODY).await;
+    }
+
+    let mut buf = CONFIG_BUF.lock().await;
+    let body = &mut buf[..length as usize];
+    if conn.read_exact(body).await.is_err() {
+        warn!(
+            "http[{}]: config body ended before {=u32} B",
+            Display2Format(&task_id),
+            length
+        );
+        return refuse(conn, 400, "Bad Request", CONFIG_TRUNCATED_BODY).await;
+    }
+
+    // From here on the body has been read to the last byte, so the ordinary
+    // response path is free: `initiate_response`'s drain finds nothing.
+    let Ok(text) = core::str::from_utf8(body) else {
+        return respond(conn, 400, "Bad Request", &[], CONFIG_NOT_UTF8_BODY).await;
+    };
+
+    let mut entries: heapless::Vec<(config::Key, &str), CONFIG_MAX_ENTRIES> = heapless::Vec::new();
+    for line in text.split('\n') {
+        // CRLF from a client that thinks plain text means network newlines, and
+        // blank lines and comments from a human writing a file to `--data-binary
+        // @`. None of the three is worth a 400.
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+
+        // Split on the *first* `=`: a base64 token or a passphrase may contain
+        // more, and the key name never can.
+        let Some((name, value)) = line.split_once('=') else {
+            return reject_config(task_id, conn, "expected key=value", None).await;
+        };
+        let Some(key) = config::Key::from_name(name) else {
+            return reject_config(task_id, conn, "unknown key", Some(name)).await;
+        };
+        // An empty value is a clear, not a value, so it skips validation.
+        if !value.is_empty()
+            && let Err(e) = config::check(key, value)
+        {
+            return reject_config(task_id, conn, e.message(), Some(key.name())).await;
+        }
+        if entries.push((key, value)).is_err() {
+            return respond(conn, 400, "Bad Request", &[], CONFIG_TOO_MANY_BODY).await;
+        }
+    }
+
+    for &(key, value) in &entries {
+        let stored = if value.is_empty() {
+            config.clear(key).await
+        } else {
+            config.set(key, value).await
+        };
+        // A failure here really is partial: the entries before this one are on
+        // flash. Saying so is more useful than pretending otherwise, and the
+        // client's remedy (send the same body again) is the same either way.
+        if stored.is_err() {
+            return respond(conn, 500, "Internal Server Error", &[], CONFIG_STORAGE_BODY).await;
+        }
+    }
+
+    let mut body: String<CONFIG_ERROR_LEN> = String::new();
+    // Infallible: the buffer holds far more than this sentence plus one digit.
+    let _ = writeln!(
+        body,
+        "stored {} value(s); they take effect on the next boot (POST /reboot)",
+        entries.len()
+    );
+    info!(
+        "http[{}]: 200, {=usize} config value(s) stored",
+        Display2Format(&task_id),
+        entries.len()
+    );
+    respond(conn, 200, "OK", &[], &body).await
+}
+
+/// Answers a `POST /config` line that cannot be applied, naming the key.
+///
+/// `key` is echoed back clamped ([`clamp`]) because it comes off the wire; the
+/// *value* never is, since half of them are secrets.
+async fn reject_config<T, const N: usize>(
+    task_id: impl Display + Copy,
+    conn: &mut Connection<'_, T, N>,
+    reason: &str,
+    key: Option<&str>,
+) -> Result<(), HttpError<T::Error>>
+where
+    T: Read + Write + TcpSplit,
+{
+    let mut body: String<CONFIG_ERROR_LEN> = String::new();
+    let _ = match key {
+        Some(key) => writeln!(
+            body,
+            "{}: {}; GET /config lists the keys this build accepts",
+            clamp(key),
+            reason
+        ),
+        None => writeln!(body, "{reason}"),
+    };
+    warn!(
+        "http[{}]: config rejected: {}",
+        Display2Format(&task_id),
+        reason
+    );
+    respond(conn, 400, "Bad Request", &[], &body).await
+}
+
+/// Asks for a plain restart, so stored configuration takes effect.
+///
+/// Reuses [`crate::ota::request_reset`] rather than calling `software_reset()`
+/// here, for the reason the module docs give for `/update`: the response is
+/// only written after this handler returns. It is the *only* thing this does —
+/// no otadata, no slot selection — so the board comes back on the image it was
+/// already running.
+async fn serve_reboot<T, const N: usize>(
+    task_id: impl Display + Copy,
+    conn: &mut Connection<'_, T, N>,
+) -> Result<(), HttpError<T::Error>>
+where
+    T: Read + Write + TcpSplit,
+{
+    ota::request_reset("reboot requested over HTTP");
+    respond(conn, 200, "OK", &[], REBOOTING_BODY)
+        .await
+        .inspect(|()| info!("http[{}]: 200, rebooting", Display2Format(&task_id)))
+}
+
 /// Logs a refused update and answers it without draining the body.
 async fn reject_update<T, const N: usize>(
     task_id: impl Display + Copy,
@@ -955,8 +1343,14 @@ where
         body.len()
     );
 
-    socket.write_all(head.as_bytes()).await.map_err(HttpError::Io)?;
-    socket.write_all(body.as_bytes()).await.map_err(HttpError::Io)?;
+    socket
+        .write_all(head.as_bytes())
+        .await
+        .map_err(HttpError::Io)?;
+    socket
+        .write_all(body.as_bytes())
+        .await
+        .map_err(HttpError::Io)?;
     socket.flush().await.map_err(HttpError::Io)?;
 
     Ok(())
@@ -1019,16 +1413,18 @@ fn method_name(method: Method) -> &'static str {
     }
 }
 
-/// The request path, clamped for logging on a UTF-8 boundary.
-fn clamp_path(path: &str) -> &str {
-    if path.len() <= MAX_LOGGED_PATH {
-        return path;
+/// A request-supplied string, clamped to [`MAX_LOGGED_PATH`] on a UTF-8
+/// boundary — for the request-line log, and for the one error body that echoes
+/// a key name back.
+fn clamp(text: &str) -> &str {
+    if text.len() <= MAX_LOGGED_PATH {
+        return text;
     }
 
     let mut end = MAX_LOGGED_PATH;
-    while end > 0 && !path.is_char_boundary(end) {
+    while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
 
-    &path[..end]
+    &text[..end]
 }

@@ -809,10 +809,19 @@ pub fn request_reset(why: &'static str) {
 /// finish the response — writing the body, sending the final chunk and closing
 /// the socket — before the board goes away. Resetting from inside the handler
 /// would truncate exactly the response that says the update worked.
+///
+/// Spawned unconditionally, even on a board with no OTA slots: `POST /reboot`
+/// (see [`crate::http`]) is how stored configuration is put into effect and has
+/// nothing to do with updates. Nothing here touches otadata, so a reset asked
+/// for that way comes back on the same slot.
 #[embassy_executor::task]
 pub async fn rebooter() {
     let why = RESET.wait().await;
-    info!("ota: {}, rebooting in {=u64} ms", why, RESET_DELAY.as_millis());
+    info!(
+        "ota: {}, rebooting in {=u64} ms",
+        why,
+        RESET_DELAY.as_millis()
+    );
     Timer::after(RESET_DELAY).await;
     software_reset();
 }

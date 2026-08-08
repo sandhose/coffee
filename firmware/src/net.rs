@@ -4,13 +4,13 @@
 //! [`esp_radio::wifi::WifiController`] / [`esp_radio::wifi::Interfaces`] pair to a running,
 //! DHCP-configured [`embassy_net::Stack`]:
 //!
-//! - [`WifiConfig`] holds the SSID/password, read from compile-time env vars.
+//! - [`WifiConfig`] holds the SSID/password, taken from [`crate::config`].
 //! - [`start`] configures STA mode, builds the `embassy-net` stack over the Wi-Fi station
 //!   device, and spawns the two background tasks that keep it alive (Wi-Fi
 //!   connect/reconnect, and the `embassy-net` packet-processing runner).
 //! - [`wait_for_ip`] is a small helper to await link + DHCP completion and log the result.
-//! - [`HOSTNAME`] is the name the board goes by, both in the DHCP request (option 12) and over
-//!   mDNS as `coffee.local` (see [`crate::mdns`]).
+//! - [`hostname`] is the name the board goes by, both in the DHCP request (option 12) and over
+//!   mDNS as `<hostname>.local` (see [`crate::mdns`]).
 //!
 //! # Dual stack
 //!
@@ -53,22 +53,26 @@
 //!     &spawner,
 //!     wifi_controller,
 //!     wifi_interfaces,
-//!     firmware::net::WifiConfig::from_env(),
+//!     firmware::net::WifiConfig::from_config(),
 //!     esp_hal::rng::Rng::new(),
 //! )
 //! .await;
 //! firmware::net::wait_for_ip(&stack).await;
 //! ```
 //!
-//! `WIFI_SSID` / `WIFI_PASSWORD` are baked in at compile time (there is no runtime
-//! provisioning yet), e.g.:
+//! The credentials and the hostname come from [`crate::config`], i.e. from the `nvs` partition
+//! if something has been stored there and from `WIFI_SSID` / `WIFI_PASSWORD` (baked in at
+//! compile time) otherwise:
 //!
 //! ```sh
-//! WIFI_SSID=MyNetwork WIFI_PASSWORD=secret cargo build
+//! WIFI_SSID=MyNetwork WIFI_PASSWORD=secret cargo build   # the bootstrap path
+//! ./config.sh set wifi_ssid MyNetwork wifi_password secret && ./config.sh reboot
 //! ```
 //!
-//! If unset, both default to `"changeme"` so the firmware still links; it will then simply
+//! With neither, both default to `"changeme"` so the firmware still links; it will then simply
 //! fail to associate with any real access point, which is the intended placeholder behavior.
+//! `firmware::config::load` must therefore have run before [`start`] is called — see `main.rs`
+//! for the boot order.
 //!
 //! # TODOs / known limitations
 //!
@@ -127,7 +131,9 @@ use embassy_net::{
 };
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::rng::Rng;
-use esp_radio::wifi::{self, AuthenticationMethod, DisconnectedStationInfo, Interfaces, WifiController, WifiError};
+use esp_radio::wifi::{
+    self, AuthenticationMethod, DisconnectedStationInfo, Interfaces, WifiController, WifiError,
+};
 use heapless::String as HeaplessString;
 use static_cell::StaticCell;
 
@@ -169,9 +175,17 @@ const SOCKET_COUNT: usize = 1 + crate::http::SOCKET_QUEUE + 1 + 1 + 1 + 1;
 /// The name this board goes by on the network.
 ///
 /// Used twice: as the DHCP client hostname (option 12, see [`start`]) and as the mDNS name
-/// [`crate::mdns`] answers to, i.e. `coffee.local`. Keep it a plain lowercase DNS label —
-/// both uses want one, and mDNS is case-insensitive but not punctuation-tolerant.
-pub const HOSTNAME: &str = "coffee";
+/// [`crate::mdns`] answers to, i.e. `<hostname>.local`. Always a plain lowercase DNS label —
+/// both uses want one, mDNS is case-insensitive but not punctuation-tolerant, and
+/// [`crate::config`] validates that on the way in.
+///
+/// A function rather than the `const` it used to be: the value is [`crate::config`]'s, i.e. it
+/// comes off flash when a board has been configured and from
+/// [`crate::config::DEFAULT_HOSTNAME`] (`"coffee"`) otherwise. It never changes while the
+/// firmware runs, so callers may cache it freely.
+pub fn hostname() -> &'static str {
+    crate::config::hostname()
+}
 
 /// Wi-Fi station credentials.
 ///
@@ -186,18 +200,17 @@ pub struct WifiConfig {
 }
 
 impl WifiConfig {
-    /// Builds a [`WifiConfig`] from the `WIFI_SSID` / `WIFI_PASSWORD` compile-time environment
-    /// variables, defaulting to `"changeme"` for either that isn't set.
+    /// Builds a [`WifiConfig`] from the runtime configuration store, i.e. from the `nvs`
+    /// partition when a board has been configured over `POST /config` and from the
+    /// `WIFI_SSID` / `WIFI_PASSWORD` compile-time environment variables otherwise (see
+    /// [`crate::config`] and CONFIG.md).
     ///
-    /// Provide real credentials at build time:
-    ///
-    /// ```sh
-    /// WIFI_SSID=MyNetwork WIFI_PASSWORD=secret cargo build
-    /// ```
-    pub fn from_env() -> Self {
+    /// Must be called after `firmware::config::load`; before it, this is the compile-time pair
+    /// unconditionally.
+    pub fn from_config() -> Self {
         Self {
-            ssid: option_env!("WIFI_SSID").unwrap_or("changeme"),
-            password: option_env!("WIFI_PASSWORD").unwrap_or("changeme"),
+            ssid: crate::config::wifi_ssid(),
+            password: crate::config::wifi_password(),
         }
     }
 }
@@ -223,7 +236,7 @@ fn station_config(config: &WifiConfig) -> wifi::Config {
 
 /// Builds the DHCPv4 client configuration, which is the default one plus a hostname.
 ///
-/// Sending [`HOSTNAME`] as DHCP option 12 is what makes the board show up as `coffee` rather
+/// Sending [`hostname`] as DHCP option 12 is what makes the board show up as `coffee` rather
 /// than as an anonymous MAC address in the router's client list, and most home routers also
 /// register the name in their own DNS, so `coffee` (or `coffee.<lan-domain>`) resolves for
 /// clients using the router as a resolver. That is best-effort and router-dependent, which is
@@ -231,9 +244,10 @@ fn station_config(config: &WifiConfig) -> wifi::Config {
 /// there is no reason not to do both.
 fn dhcp_config() -> DhcpConfig {
     let mut config = DhcpConfig::default();
-    // Infallible: `HOSTNAME` is a short DNS label and embassy-net's buffer holds 32 bytes.
+    // Infallible: embassy-net's buffer holds 32 bytes and that is exactly the ceiling
+    // `config::Key::Hostname` enforces, precisely so this cannot silently drop the name.
     // Failing to set it would only cost us the name, so don't panic over it either way.
-    config.hostname = HeaplessString::try_from(HOSTNAME).ok();
+    config.hostname = HeaplessString::try_from(hostname()).ok();
     config
 }
 
@@ -288,12 +302,9 @@ pub async fn start(
 
     let (stack, runner) = embassy_net::new(interfaces.station, net_config(), resources, seed);
 
+    spawner.spawn(net_task(runner).expect("Failed to spawn embassy-net runner task"));
     spawner.spawn(
-        net_task(runner).expect("Failed to spawn embassy-net runner task"),
-    );
-    spawner.spawn(
-        connection_task(controller, config)
-            .expect("Failed to spawn Wi-Fi connection-manager task"),
+        connection_task(controller, config).expect("Failed to spawn Wi-Fi connection-manager task"),
     );
 
     info!("net: embassy-net stack and Wi-Fi tasks spawned");

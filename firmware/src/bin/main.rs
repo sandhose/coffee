@@ -423,6 +423,18 @@ async fn main(spawner: Spawner) -> ! {
     // uses; it is what verifies an uploaded image against its own digest.
     let updater = firmware::ota::init(flash.slots, peripherals.SHA).await;
 
+    // Runtime configuration: the hostname, the Wi-Fi credentials and the two
+    // bearer tokens, read off the `nvs` partition and merged over the values
+    // this image was compiled with (see `firmware::config` and CONFIG.md).
+    //
+    // Here because of what is on either side of it: `storage::init` above is
+    // where the partition view comes from, and the Wi-Fi bring-up below is the
+    // first thing that asks what the credentials are. Still before both radios,
+    // like every other flash user at boot. A `None` means no writable store —
+    // the accessors then answer with the compile-time values, which is exactly
+    // the behavior this firmware had before the partition existed.
+    let config = firmware::config::load(flash.config).await;
+
     // Rebuild the brew aggregates from what is already on flash. Awaited rather
     // than spawned, and here rather than in the history task, because
     // everything below depends on it having finished:
@@ -453,7 +465,7 @@ async fn main(spawner: Spawner) -> ! {
         &spawner,
         wifi_controller,
         wifi_interfaces,
-        firmware::net::WifiConfig::from_env(),
+        firmware::net::WifiConfig::from_config(),
         esp_hal::rng::Rng::new(),
     )
     .await;
@@ -465,7 +477,7 @@ async fn main(spawner: Spawner) -> ! {
     // and worker futures internally (see `firmware::http`), so the old
     // one-task-per-listener spawn loop is gone.
     spawner.spawn(
-        firmware::http::serve(net_stack, rings, updater)
+        firmware::http::serve(net_stack, rings, updater, config)
             .expect("Failed to spawn the metrics HTTP server"),
     );
     spawner.spawn(log_address(net_stack).expect("Failed to spawn the address-logging task"));
@@ -473,15 +485,18 @@ async fn main(spawner: Spawner) -> ! {
     // The other half of the OTA fail-safe. `self_test` returns immediately
     // unless this is a trial boot, in which case it has `ota::SELF_TEST_WINDOW`
     // from boot to see Wi-Fi, a DHCP lease and the HTTP server — and resets
-    // onto the previous slot if it does not. `rebooter` performs the reset an
-    // `/update` asks for, out of band, so the response can drain first.
+    // onto the previous slot if it does not.
     if let Some(updater) = updater {
         spawner.spawn(
             firmware::ota::self_test(updater, net_stack)
                 .expect("Failed to spawn the OTA self-test task"),
         );
-        spawner.spawn(firmware::ota::rebooter().expect("Failed to spawn the OTA reboot task"));
     }
+    // `rebooter` performs a requested reset out of band, so the response that
+    // asked for it can drain first. Spawned unconditionally, unlike the
+    // self-test: `POST /reboot` (see `firmware::http`) wants it on a board with
+    // no usable OTA slots too, and it costs one parked task.
+    spawner.spawn(firmware::ota::rebooter().expect("Failed to spawn the OTA reboot task"));
     // Makes the board reachable as `coffee.local` on the same LAN, so the
     // metrics endpoint does not depend on knowing the DHCP address.
     spawner.spawn(firmware::mdns::respond(net_stack).expect("Failed to spawn the mDNS responder"));
