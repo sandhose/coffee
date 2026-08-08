@@ -549,12 +549,14 @@ pub async fn run(mut panel: Panel) {
         };
 
         screen::draw(&mut frame, &view);
-        if !show(&mut panel, &mut panel_state, &frame, mode).await {
+        // `show` may upgrade a Fast render to Full (a fresh panel has no diff
+        // base) — the hygiene counters track what actually ran on the glass.
+        let Some(ran) = show(&mut panel, &mut panel_state, &frame, mode).await else {
             continue;
-        }
+        };
 
         painted = Some(stamp);
-        match mode {
+        match ran {
             RefreshMode::Full => {
                 fast_since_full = 0;
                 last_full = now;
@@ -574,22 +576,36 @@ fn arm(armed: &mut Option<Instant>, at: Instant) {
     *armed = Some(armed.map_or(at, |already| already.min(at)));
 }
 
-/// Whether the panel needs its whole init sequence or just a wake.
+/// Whether the panel's RAM banks can be trusted as a diff base.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelState {
-    /// Never initialised, or the last attempt failed — needs `init_bw`.
+    /// Never initialised, or the last attempt failed — needs `init_bw`, and
+    /// the first refresh after it must be `Full` (init auto-fills both RAM
+    /// banks with a fixed pattern, so there is nothing valid to diff against).
     Fresh,
-    /// Initialised and in deep sleep — needs `wake`.
-    Asleep,
+    /// Initialised, awake, and both RAM banks hold what is on the glass.
+    Ready,
 }
 
-/// Wake (or initialise) the panel, push `frame`, and put it back to sleep.
+/// Initialise the panel if needed and push `frame`.
 ///
-/// Returns whether the frame actually reached the glass. Every failure drops
-/// the panel back to [`PanelState::Fresh`], so the next render re-runs the full
-/// init rather than talking to a controller in an unknown state — which is also
-/// what makes a panel that is plugged in halfway through a session start
-/// working on its own.
+/// Returns the refresh mode that actually ran, or `None` if the frame never
+/// reached the glass. Every failure drops the panel back to
+/// [`PanelState::Fresh`], so the next render re-runs the full init rather than
+/// talking to a controller in an unknown state — which is also what makes a
+/// panel that is plugged in halfway through a session start working on its own.
+///
+/// Two hardware facts shape this function, both learned on the panel (see
+/// DISPLAY.md's as-built notes):
+///
+/// - `display_bw` writes the frame to *both* RAM banks before refreshing, so
+///   with the DU waveform ([`RefreshMode::Fast`]) the diff it drives is empty —
+///   a visual no-op. Fast frames therefore go through `display_partial` with a
+///   full-screen window, the path that keeps `0x26` holding the previous frame.
+/// - The panel is *not* deep-slept between renders: waking re-runs init, which
+///   wipes the banks and would force every render back to a flashing `Full`.
+///   The redraw floor refreshes the glass at least every 20 minutes, which is
+///   the periodic-refresh hygiene the deep-sleep advice exists to protect.
 ///
 /// Split out of [`run`] and `#[inline(never)]` for the reason every SPI helper
 /// in this tree is: one esp-hal DMA transaction future is around a kilobyte, and
@@ -608,35 +624,35 @@ async fn show(
     state: &mut PanelState,
     frame: &BwFrame,
     mode: RefreshMode,
-) -> bool {
+) -> Option<RefreshMode> {
     let mut delay = Delay;
 
-    let ready = match state {
-        PanelState::Fresh => panel.init_bw(&mut delay).await,
-        PanelState::Asleep => panel.wake(&mut delay).await,
+    let mode = match state {
+        PanelState::Fresh => {
+            if let Err(error) = panel.init_bw(&mut delay).await {
+                warn!("display: panel init failed ({})", Debug2Format(&error));
+                return None;
+            }
+            RefreshMode::Full
+        }
+        PanelState::Ready => mode,
     };
-    if let Err(error) = ready {
-        warn!("display: panel wake failed ({})", Debug2Format(&error));
-        *state = PanelState::Fresh;
-        return false;
-    }
 
-    if let Err(error) = panel.display_bw(frame.buffer(), mode).await {
+    let pushed = match mode {
+        RefreshMode::Full => panel.display_bw(frame.buffer(), RefreshMode::Full).await,
+        fast => {
+            panel
+                .display_partial(frame.buffer(), 0, 0, epd3in7::WIDTH, epd3in7::HEIGHT, fast)
+                .await
+        }
+    };
+    if let Err(error) = pushed {
         warn!("display: refresh failed ({})", Debug2Format(&error));
         *state = PanelState::Fresh;
-        return false;
+        return None;
     }
 
-    // Holding the image with the rail idle. A failure here is not a failed
-    // render — the frame is on the glass — but it does mean the controller is
-    // not where we think it is, so the next render re-inits.
-    match panel.sleep().await {
-        Ok(()) => *state = PanelState::Asleep,
-        Err(error) => {
-            warn!("display: sleep failed ({})", Debug2Format(&error));
-            *state = PanelState::Fresh;
-        }
-    }
+    *state = PanelState::Ready;
     debug!("display: frame on the glass ({})", Debug2Format(&mode));
-    true
+    Some(mode)
 }

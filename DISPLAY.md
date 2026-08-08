@@ -198,17 +198,25 @@ wait out a publish window. A clock step arms 3 s out rather than
 immediately, so the history task can republish on the same signal first
 and the screen redraws once instead of twice.
 
-**Panel sleep: yes, `sleep()` after every render.** The driver settles the
-question this document parked. `display_bw` writes the frame into *both*
-B/W RAM banks before the refresh and again afterwards, and the init
-sequence `wake()` re-runs fills both banks itself — so the DU waveform
-sees exactly the same RAM state whether or not the panel slept in
-between. There is no incremental bank state that sleeping could lose,
-which is the usual reason a differential waveform and deep sleep do not
-mix. Against a ~1 s `wake` three or four times an hour stands the
-driver's own hygiene note about not leaving the panel powered and
-un-refreshed for long periods, which is precisely what a 20-minute floor
-does.
+**Panel sleep: no — and Fast renders go through `display_partial`.** The
+first cut of this section argued the opposite ("`display_bw` writes both
+RAM banks before the refresh, so the DU waveform sees the same state
+whether or not the panel slept") and shipped `sleep()`-per-render with
+`display_bw(Fast)`. On the glass that reasoning refutes itself: DU
+drives only the pixels where the two banks *differ*, and `display_bw`
+makes them identical before every refresh — so every Fast render was a
+visual no-op and the panel froze on its first frame (a boot-time "clock
+syncing" screen) until the next Full flash. First hardware session
+caught it. As fixed: Fast frames use `display_partial` with a
+full-screen window — the driver path that keeps `0x26` holding the
+previous frame, diffs honestly, then re-syncs both banks (the GxEPD2
+ping-pong sequence, the one the playground validated for months) — and
+the panel stays awake between renders, because waking from deep sleep
+re-runs init, which auto-fills both banks and would force every render
+back to a flashing Full. The 20-minute redraw floor already provides the
+periodic refresh that the deep-sleep hygiene advice exists to protect;
+a `Fresh` (or failed) panel's first refresh is upgraded to Full so a
+diff base always exists before the first DU.
 
 **`BUSY` gets a pull-down.** The driver's busy wait deliberately has no
 timeout, so a floating input on a board with no panel attached — which is
