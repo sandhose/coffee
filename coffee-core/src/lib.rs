@@ -20,6 +20,7 @@
 
 pub mod clock;
 pub mod history;
+pub mod label;
 pub mod record;
 pub mod render;
 pub mod snapshot;

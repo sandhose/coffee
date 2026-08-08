@@ -391,6 +391,133 @@ pub const fn unix_from_civil(
         + second as i64
 }
 
+// -- display strings ---------------------------------------------------------
+//
+// The e-paper screen (DISPLAY.md) needs a handful of short, fixed-shape
+// renderings of an instant: a clock, a date line, an age. They live here rather
+// than in the firmware for the reason the whole crate exists — the firmware
+// cannot host-test anything — and here rather than in a module of their own
+// because every one of them is `local()` plus a `write!`, and the DST rule they
+// inherit is this module's.
+//
+// All three return a `heapless::String` sized to the widest output they can
+// produce, and all three build it with a `write!` whose error is discarded: the
+// capacity is proven by the tests below, so a truncating write is unreachable
+// rather than merely unlikely.
+
+/// Monday-first weekday initials — the captions of a seven-slot week chart.
+///
+/// Two `T`s and two `S`s, which is the convention a calendar uses and which
+/// works precisely because the reader counts positions, not letters.
+pub const WEEKDAY_INITIALS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
+
+/// Three-letter upper-case weekday name for an ISO weekday (1 = Monday …
+/// 7 = Sunday), or `"???"` for anything outside that range.
+pub const fn weekday_abbrev(weekday: u8) -> &'static str {
+    match weekday {
+        1 => "MON",
+        2 => "TUE",
+        3 => "WED",
+        4 => "THU",
+        5 => "FRI",
+        6 => "SAT",
+        7 => "SUN",
+        _ => "???",
+    }
+}
+
+/// Three-letter upper-case month name (1 = January), or `"???"`.
+pub const fn month_abbrev(month: u8) -> &'static str {
+    match month {
+        1 => "JAN",
+        2 => "FEB",
+        3 => "MAR",
+        4 => "APR",
+        5 => "MAY",
+        6 => "JUN",
+        7 => "JUL",
+        8 => "AUG",
+        9 => "SEP",
+        10 => "OCT",
+        11 => "NOV",
+        12 => "DEC",
+        _ => "???",
+    }
+}
+
+/// Local weekday as a 0 = Monday index — what
+/// [`Detail::typical`](crate::history::Detail::typical) and
+/// [`WEEKDAY_INITIALS`] are both keyed by.
+pub const fn local_weekday_index(unix: i64) -> usize {
+    (local(unix).weekday() - 1) as usize
+}
+
+/// Local time of day as `HH:MM`, zero-padded.
+///
+/// Zero-padded on purpose: the string is drawn in a proportional face at a
+/// fixed anchor, and `9:05` against `09:05` moves the whole right-hand cluster
+/// of the status bar by a glyph every morning.
+pub fn clock_hhmm(unix: i64) -> heapless::String<5> {
+    use core::fmt::Write as _;
+
+    let civil = local(unix);
+    let mut out = heapless::String::new();
+    let _ = write!(out, "{:02}:{:02}", civil.hour, civil.minute);
+    out
+}
+
+/// The status bar's date line: `FRI 8 AUG`.
+///
+/// Day-of-month unpadded — this one is read as a word, not aligned against
+/// anything — and everything upper-case, because the line sits in the caption
+/// face on an inverted band where small caps are what keep it from reading as
+/// body text.
+pub fn date_line(unix: i64) -> heapless::String<12> {
+    use core::fmt::Write as _;
+
+    let civil = local(unix);
+    let mut out = heapless::String::new();
+    let _ = write!(
+        out,
+        "{} {} {}",
+        weekday_abbrev(civil.weekday()),
+        civil.day,
+        month_abbrev(civil.month)
+    );
+    out
+}
+
+/// How long ago something happened, in one short phrase: `just now`,
+/// `5 m ago`, `3 h ago`, `2 d ago`.
+///
+/// One unit, never two, and always the coarsest that fits — the screen it
+/// serves is refreshed a few times an hour, so a second digit of precision
+/// would be a precision the display does not have. Anything under a minute is
+/// `just now` rather than `0 m ago`, which would read as a bug.
+///
+/// Saturates at four digits of days (`9999 d ago`), which is past the point
+/// where the number means anything and well inside the returned capacity.
+pub fn age_label(secs: u64) -> heapless::String<12> {
+    use core::fmt::Write as _;
+
+    let mut out = heapless::String::new();
+    match secs {
+        0..60 => {
+            let _ = out.push_str("just now");
+        }
+        60..3600 => {
+            let _ = write!(out, "{} m ago", secs / 60);
+        }
+        3600..86_400 => {
+            let _ = write!(out, "{} h ago", secs / 3600);
+        }
+        _ => {
+            let _ = write!(out, "{} d ago", (secs / 86_400).min(9999));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -815,5 +942,90 @@ mod tests {
         assert_eq!(div_floor(3599, 3600), 0);
         assert_eq!(mod_floor(-1, 3600), 3599);
         assert_eq!(mod_floor(-3600, 3600), 0);
+    }
+
+    // -- display strings ----------------------------------------------------
+
+    #[test]
+    fn clock_is_local_and_zero_padded() {
+        // 2026-08-08 is CEST (+2), so 12:32 UTC is 14:32 on the glass.
+        assert_eq!(clock_hhmm(at(2026, 8, 8, 12) + 32 * 60).as_str(), "14:32");
+        // Midnight UTC in winter (+1) is 01:00 local, and both fields pad.
+        assert_eq!(clock_hhmm(at(2026, 1, 8, 0) + 5 * 60).as_str(), "01:05");
+        // The last minute of the local day, which is where an off-by-one in the
+        // offset would show up as tomorrow.
+        assert_eq!(clock_hhmm(at(2026, 8, 8, 21) + 59 * 60).as_str(), "23:59");
+    }
+
+    #[test]
+    fn date_line_matches_the_local_day() {
+        // 2026-08-08 is a Saturday.
+        assert_eq!(date_line(at(2026, 8, 8, 12)).as_str(), "SAT 8 AUG");
+        // 22:30 UTC in CEST is already the 9th locally — the case a UTC-only
+        // renderer gets wrong for two hours every night.
+        assert_eq!(
+            date_line(at(2026, 8, 8, 22) + 30 * 60).as_str(),
+            "SUN 9 AUG"
+        );
+        // Two-digit day, and a month whose abbreviation is not its first three
+        // letters in every language but is in this one.
+        assert_eq!(date_line(at(2026, 12, 25, 12)).as_str(), "FRI 25 DEC");
+    }
+
+    #[test]
+    fn every_date_line_fits_its_capacity() {
+        // The widest output is a three-letter weekday, a two-digit day and a
+        // three-letter month: 10 characters. Walk a whole leap year to prove
+        // nothing longer exists (and that no slot renders "???").
+        let start = at(2024, 1, 1, 12);
+        for day in 0..366 {
+            let line = date_line(start + day * SECS_PER_DAY);
+            assert!(line.len() <= 10, "{line} is {} chars", line.len());
+            assert!(!line.contains('?'), "{line}");
+        }
+    }
+
+    #[test]
+    fn weekday_index_is_monday_zero() {
+        // 2026-08-03 is a Monday, 2026-08-09 the Sunday after it.
+        assert_eq!(local_weekday_index(at(2026, 8, 3, 12)), 0);
+        assert_eq!(local_weekday_index(at(2026, 8, 9, 12)), 6);
+        // Late-evening UTC belongs to the next local weekday under CEST.
+        assert_eq!(local_weekday_index(at(2026, 8, 9, 23)), 0);
+        assert_eq!(
+            WEEKDAY_INITIALS[local_weekday_index(at(2026, 8, 7, 12))],
+            "F"
+        );
+    }
+
+    #[test]
+    fn ages_pick_one_coarse_unit() {
+        assert_eq!(age_label(0).as_str(), "just now");
+        assert_eq!(age_label(59).as_str(), "just now");
+        assert_eq!(age_label(60).as_str(), "1 m ago");
+        assert_eq!(age_label(5 * 60 + 59).as_str(), "5 m ago");
+        assert_eq!(age_label(3599).as_str(), "59 m ago");
+        assert_eq!(age_label(3600).as_str(), "1 h ago");
+        assert_eq!(age_label(86_399).as_str(), "23 h ago");
+        assert_eq!(age_label(86_400).as_str(), "1 d ago");
+        assert_eq!(age_label(400 * 86_400).as_str(), "400 d ago");
+        // Saturates rather than growing past the capacity.
+        assert_eq!(age_label(u64::MAX).as_str(), "9999 d ago");
+    }
+
+    #[test]
+    fn month_and_weekday_names_are_total() {
+        assert_eq!(month_abbrev(0), "???");
+        assert_eq!(month_abbrev(13), "???");
+        assert_eq!(weekday_abbrev(0), "???");
+        assert_eq!(weekday_abbrev(8), "???");
+        // Every valid index is three characters, which is what the layout the
+        // date line sits in was measured against.
+        for month in 1..=12u8 {
+            assert_eq!(month_abbrev(month).len(), 3);
+        }
+        for weekday in 1..=7u8 {
+            assert_eq!(weekday_abbrev(weekday).len(), 3);
+        }
     }
 }
