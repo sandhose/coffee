@@ -85,23 +85,22 @@ pub struct KeyMismatch {
 
 /// Encode an outgoing command in place.
 ///
-/// Byte 0 is always overwritten with the key before encoding. Long structured
-/// commands (the 5-byte stats query, start-product) additionally carry the
-/// key in their *last* byte (`key_in_last_byte`); short ones (heartbeat,
-/// disconnect, lock) do not.
+/// Byte 0 is always overwritten with the key before encoding, and that is
+/// the *only* byte this crate keys: protocol-bt-cpp also writes the key into
+/// the last byte of long structured commands (the 5-byte stats query,
+/// start-product), but on the EF562M that clobbers bytes 3-4 of the stats
+/// query — the product-selection mask — and the machine returns 0 for some
+/// counters instead of their real value (verified: `..FF 2A` reads 0x30/0x3F
+/// as 0, `..FF FF` reads everything; see README.md/RESEARCH.md). So this
+/// implementation never does that.
 ///
 /// An empty buffer is left alone: there is no command in it to key, and this
 /// crate never panics on a caller's byte slice.
-pub fn encode_command(buf: &mut [u8], key: u8, key_in_last_byte: bool) {
+pub fn encode_command(buf: &mut [u8], key: u8) {
     let Some(first) = buf.first_mut() else {
         return;
     };
     *first = key;
-    if key_in_last_byte
-        && let Some(last) = buf.last_mut()
-    {
-        *last = key;
-    }
     enc_dec(buf, key);
 }
 
@@ -129,14 +128,14 @@ pub fn decode_unchecked(buf: &mut [u8], key: u8) {
 /// connection ~20 s after it was established.
 pub fn heartbeat(key: u8) -> [u8; 3] {
     let mut buf = [0x00, 0x7F, 0x80];
-    encode_command(&mut buf, key, false);
+    encode_command(&mut buf, key);
     buf
 }
 
 /// Graceful goodbye, written to P-Mode right before disconnecting.
 pub fn goodbye(key: u8) -> [u8; 3] {
     let mut buf = [0x00, 0x7F, 0x81];
-    encode_command(&mut buf, key, false);
+    encode_command(&mut buf, key);
     buf
 }
 
@@ -164,16 +163,31 @@ mod tests {
         );
     }
 
+    /// `encode_command` must key byte 0 only. protocol-bt-cpp also keys the
+    /// last byte of long commands, which on the EF562M clobbers the stats
+    /// query's product-selection mask (bytes 3-4) — see the doc comment on
+    /// `encode_command`. Round-tripping the real query through encode then
+    /// decode must hand back the original bytes save for that one keyed byte,
+    /// including the mask.
+    #[test]
+    fn encode_command_leaves_the_last_byte_alone() {
+        let mut buf = crate::stats::QUERY_LIFETIME_ALL;
+        encode_command(&mut buf, 0x2A);
+        decode_unchecked(&mut buf, 0x2A);
+
+        let mut expected = crate::stats::QUERY_LIFETIME_ALL;
+        expected[0] = 0x2A; // the only byte `encode_command` is allowed to key
+        assert_eq!(buf, expected);
+    }
+
     /// The crate's contract is "never panic on wire bytes", and a zero-length
     /// GATT read is wire bytes too: the BLE stack can hand back an empty
     /// notification or a truncated read at any time.
     #[test]
     fn empty_buffers_are_handled_rather_than_indexed() {
-        for key_in_last_byte in [false, true] {
-            let mut empty: [u8; 0] = [];
-            encode_command(&mut empty, 0x2A, key_in_last_byte);
-            assert_eq!(empty, []);
-        }
+        let mut empty: [u8; 0] = [];
+        encode_command(&mut empty, 0x2A);
+        assert_eq!(empty, []);
 
         let mut empty: [u8; 0] = [];
         assert_eq!(

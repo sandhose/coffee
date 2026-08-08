@@ -6,13 +6,23 @@ counters over WiFi. Protocol details and firmware-path research: [RESEARCH.md](R
 
 ## Layout
 
+Seven workspace members:
+
 - **`jura-protocol/`** — pure-`core` `#![no_std]` crate: obfuscation codec,
   advertisement/About parsing, statistics framing and parsing. No ESP
   dependencies, host-testable: `cd jura-protocol && cargo test`.
+- **`coffee-core/`** — pure-`core` `#![no_std]` crate: the history aggregate,
+  the Prometheus renderer and the counter/snapshot logic, all host-testable
+  independently of any ESP dependency (`cd coffee-core && cargo test`).
 - **`firmware/`** — ESP32-C6 firmware (esp-hal 1.1 no_std + embassy +
   esp-radio + trouble-host, defmt logging). Generated with esp-generate 1.3.0
   (`unstable-hal alloc embassy wifi ble-trouble defmt esp-backtrace`).
-- *(later)* server-side ingest + website display.
+- **`epd-ui/`** — the e-paper widget/theme toolkit the stats display is built
+  from (imported from an earlier e-paper playground).
+- **`drivers/epd3in7/`** — the Waveshare 3.7" e-paper panel driver.
+- **`drivers/pn532-async/`**, **`drivers/nfc-cards/`** — an async PN532 NFC
+  reader driver and card-format helpers, imported alongside `epd-ui` for a
+  future NFC-tap feature; not yet wired into the firmware.
 
 ## Firmware
 
@@ -50,14 +60,26 @@ Over-the-air updates are [OTA.md](OTA.md) and `./ota.sh`.
    handshake, log per-product lifetime counters via defmt.
    ✅ **working on hardware** (2026-07-30: read real counters off the machine)
 2. **WiFi**: STA + DHCP module ready to wire (`firmware/src/net.rs`). ✅ scaffolded
-3. HTTP push of counters + server ingest. ⏳
-4. History + display on the co-working website. ⏳
+3. Metrics: a Prometheus `/metrics` endpoint on the device, scraped rather
+   than pushed (see "Prometheus" below) — the design settled on pull instead
+   of the originally planned push-to-a-server-and-ingest path. ✅ shipped
+4. History + display: on-flash rings and aggregates (year heatmap, streaks,
+   care countdowns — see STATS.md) feeding the on-device e-paper stats
+   display (`firmware/src/display.rs`, DISPLAY.md); anyone else consuming
+   history does so off the same `/metrics` feed (see the Prometheus queries
+   below) rather than a bespoke co-working website. ✅ shipped
 
 ## Prometheus
 
 The firmware serves Prometheus text format on port 80 at `/metrics` (and at `/`,
-so a browser pointed at the board shows something); other paths 404 and
-non-`GET` methods 405. Give the board a DHCP reservation, then:
+so a browser pointed at the board shows something). The same server also
+answers, each gated behind a bearer token from [CONFIG.md](CONFIG.md) and
+absent entirely (404) when its token is unset: `GET /history.bin` (dumps the
+on-flash brew-history rings), `POST /update` and `POST /update/revert`
+(firmware updates, see [OTA.md](OTA.md)), and `GET /config`, `POST /config`
+and `POST /reboot` (the runtime configuration store). Any other path 404s and
+a known path with the wrong method 405s. Give the board a DHCP reservation,
+then:
 
 ```yaml
 scrape_configs:

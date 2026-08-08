@@ -19,7 +19,7 @@ defmt              = "1.1.1"
 embedded-graphics  = "0.8.2"
 embedded-hal       = "1.0.0"
 embedded-hal-async = "1.0.0"
-embedded-iconoir   = { version = "0.2.3", default-features = false, features = ["12px", "32px"] }
+embedded-iconoir   = { version = "0.2.3", default-features = false, features = ["12px"] }
 heapless           = "0.9.3"
 u8g2-fonts         = "0.8.0"
 

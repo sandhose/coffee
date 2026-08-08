@@ -11,11 +11,11 @@
 #   OTA_TOKEN=... HOST=192.0.2.7 ./ota.sh  # ... to a specific address
 #   OTA_TOKEN=... ./ota.sh --revert        # roll back to the other slot
 #
-# The board reboots into the new image, and then has ~120 s to reach Wi-Fi,
-# DHCP and its HTTP server. If it does not, it reboots itself back onto the
-# slot you just came from — so a broken build costs a couple of minutes, not a
-# trip to wherever the board is. Watch `jura_ota_state` on /metrics: 2 is
-# confirmed, a 3 that stays 3 means it rolled back.
+# The board reboots into the new image, and then has 300 s (SELF_TEST_WINDOW)
+# to reach Wi-Fi, DHCP and its HTTP server. If it does not, it reboots itself
+# back onto the slot you just came from — so a broken build costs a couple of
+# minutes, not a trip to wherever the board is. Watch `jura_ota_state` on
+# /metrics: 2 is confirmed, a 3 that stays 3 means it rolled back.
 #
 # OTA_TOKEN here is what is presented to the image being replaced. It is also
 # compiled into the image being built, but only as a *fallback*: since CONFIG.md

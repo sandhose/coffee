@@ -483,11 +483,10 @@ pub async fn load(partition: Option<FlashPartition>) -> Option<Config> {
     // again after this point, which is the whole "changes apply on next boot"
     // rule made structural.
     let values: &'static Values = values;
-    if ACTIVE.init(values).is_err() {
-        // Only reachable if `load` were called twice, which would also mean two
-        // `Store`s over one flash range.
-        error!("config: load() ran twice; the second result is ignored");
-    }
+    // A second call would already have panicked above, in `VALUES.init_with`
+    // (a `StaticCell` cannot be initialised twice), so `ACTIVE` can only ever
+    // see one `init`.
+    let _ = ACTIVE.init(values);
 
     store.map(|store| Config(STORE.init(Mutex::new(store))))
 }

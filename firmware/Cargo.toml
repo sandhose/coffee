@@ -84,8 +84,10 @@ embedded-storage-async = "0.4.1"
 #   our 1.1.1 line) and only derives `Format` for the public error/cache types.
 # - `arrayvec`, `heapless`, `heapless-09`, `alloc`, `postcard` and
 #   `shared-ram-ring` are all optional and all off: they exist for the `map`
-#   API's value types, which we do not use. So this pulls in exactly one crate
-#   and no second `heapless` version.
+#   API's *typed* value helpers (`config` does use the `map` API itself, for
+#   the runtime configuration store — see CONFIG.md — but hands it raw bytes
+#   it has already encoded, never one of those helpers). So this pulls in
+#   exactly one crate and no second `heapless` version.
 # - `embedded-storage-async` 0.4.1 is its only mandatory dependency, and it is
 #   the version already in the lock file.
 # - Only plain `NorFlash` is needed. `MultiwriteNorFlash` is required for
@@ -123,7 +125,6 @@ embassy-net = { version = "0.9.1", features = [
   "tcp",
   "udp",
 ] }
-embedded-io = { version = "0.7.1", features = ["defmt"] }
 embedded-io-async = { version = "0.7.0", features = ["defmt"] }
 esp-alloc = { version = "0.10.0", features = ["defmt"] }
 esp-backtrace = { version = "0.19.0", features = [
@@ -203,8 +204,6 @@ smoltcp = { version = "0.13.1", default-features = false, features = [
   # too; spelled out here for the same reason as `proto-ipv6` above.
   "proto-ipv6-slaac",
   "socket-dns",
-  "socket-icmp",
-  "socket-raw",
   "socket-tcp",
   "socket-udp",
 ] }

@@ -923,7 +923,6 @@ mod tests {
     fn history() -> Summary {
         Summary {
             today: Some(6),
-            yesterday: Some(9),
             this_week: Some(31),
             current_streak: 4,
             longest_streak: 12,
@@ -932,7 +931,6 @@ mod tests {
             // "cleaning" and "descaling" have been seen to move; the rest have
             // not, and must not render a fabricated 0.
             cups_since_care: [Some(140), None, Some(1204), None, None, None],
-            care_counts: [71, 25, 29, 0, 2718, 0],
             ..Summary::new()
         }
     }

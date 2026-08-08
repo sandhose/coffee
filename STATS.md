@@ -54,7 +54,9 @@ including the `software_reset()` fallback in main.rs's BLE-wedge path).
   our line) + `sntpc-time-embassy` 0.6.0 (pins `embassy-time >=0.5, <0.6` —
   also exactly ours; the version families are not aligned, 0.6 is correct).
   Async, no_std, stable Rust. `edge-net` has no SNTP. Runs as its own small
-  task; consumers await a `clock::wait_synced()` watch. **DNS gotcha**: the
+  task; consumers take a `clock::receiver()` off the anchor `Watch` and
+  `.get()` it to wait for the first sync or notice a later step. **DNS
+  gotcha**: the
   firmware's embassy-net features deliberately exclude `dns` today (the
   Cargo.toml comment even celebrates that edge-nal can't switch it on
   behind our back) — resolving `pool.ntp.org` means consciously enabling
@@ -415,9 +417,8 @@ Built incrementally during replay and on each publish:
   windows (ISO weeks, Monday).
 - **recent baselines**: last ~26 hourly + ~8 daily for live per-product
   windows.
-- **records & streaks scalars**: busiest day ever (value+date), current/
-  longest streak, peak hour — a few dozen bytes, huge personality-per-byte
-  on an office display.
+- **records & streaks scalars**: current/longest streak, peak hour — a few
+  dozen bytes, huge personality-per-byte on an office display.
 - **care state**: last-moved date + total-then per care kind (built by
   scanning the small baseline ring backward at replay; kept live by also
   diffing care counters on publish) → "cups since last descale".
@@ -690,7 +691,7 @@ document said must be first-class.
   (~12.8 months), baseline ~850, events ~5 300.
 - `Health` has three states (`Disabled`/`Ok`/`Faulted`) — "never sound"
   and "went wrong later" are different alerts.
-- `History` measures 18 256 B, `Summary` 160 B (asserted in tests, and
+- `History` measures 18 240 B, `Summary` 112 B (asserted in tests, and
   the gap bitmap stores *observed* bits, not gap bits — the `0xFF`
   initialiser had silently moved all 17 KiB into `.data`).
 - The `sim` feature accelerates *volume* 60× but not the calendar (a

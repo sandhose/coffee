@@ -53,7 +53,7 @@
 //!   them, which is the one thing the gap bitmap exists to prevent.
 //! * **Unclocked data is counted, not dated.** Before the first SNTP sync
 //!   nothing can be put in a calendar bucket, so brews land in
-//!   [`Summary::unclocked_brews`] and the hourly record is stamped with uptime
+//!   [`Detail::unclocked_brews`] and the hourly record is stamped with uptime
 //!   (`TIME_VALID = 0`) — same code path, different stamp.
 //!
 //! # UTC in, local at read time
@@ -61,7 +61,7 @@
 //! The year heatmap is keyed by **UTC** hour, exactly as STATS.md specifies, so
 //! that stored history reinterprets correctly if the DST rule ever changes; the
 //! local projection happens in the renderer. Everything a *person* names —
-//! today, this week, a streak, the busiest day, the typical week — is keyed by
+//! today, this week, a streak, the typical week — is keyed by
 //! **local** date instead, because those windows have no meaning in UTC. That
 //! split is the reason [`Detail`] carries two epoch-tag arrays.
 //!
@@ -645,9 +645,6 @@ impl CareState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Records {
-    /// Brews on the busiest local day seen, and which day that was (a day count
-    /// since 1970-01-01). `None` until a day has had a brew.
-    pub busiest_day: Option<(i64, u16)>,
     /// The most recent local day with at least one brew.
     pub last_active_day: Option<i64>,
     /// Consecutive local days ending at [`Records::last_active_day`]. Read
@@ -739,7 +736,6 @@ impl Detail {
             ticker: Recent::new(TickerEntry::EMPTY),
             care: [CareState::EMPTY; CARE_KINDS],
             records: Records {
-                busiest_day: None,
                 last_active_day: None,
                 streak: 0,
                 longest_streak: 0,
@@ -836,11 +832,6 @@ impl Detail {
     /// Maintenance state, in wire order.
     pub fn care(&self) -> &[CareState; CARE_KINDS] {
         &self.care
-    }
-
-    /// Streaks and records.
-    pub fn records(&self) -> Records {
-        self.records
     }
 
     /// Brews counted while the clock was unset, and therefore in no bucket.
@@ -980,12 +971,8 @@ pub struct Summary {
     /// Brews so far in the current local day, or `None` when the clock is not
     /// set (there is no "today" without one).
     pub today: Option<u16>,
-    /// Brews in the previous local day, `None` if that day is not in the ring.
-    pub yesterday: Option<u16>,
     /// Brews so far in the current ISO week (Monday-based, local).
     pub this_week: Option<u16>,
-    /// The machine's lifetime total, as last read.
-    pub machine_total: Option<u32>,
     /// Whether the BLE session to the dongle is up. Straight from the snapshot:
     /// "no machine in range" is a normal screen, not an error one.
     pub connected: bool,
@@ -1001,9 +988,6 @@ pub struct Summary {
     pub current_streak: u16,
     /// The longest run ever seen.
     pub longest_streak: u16,
-    /// Brews on the busiest local day, with the day (a day count since
-    /// 1970-01-01).
-    pub busiest_day: Option<(i64, u16)>,
     /// The local hour of the typical week's peak, and its total.
     pub peak_hour: Option<(u8, u16)>,
     /// Hours of the current local day whose interval was fully observed.
@@ -1015,13 +999,9 @@ pub struct Summary {
     /// counter discontinuity, or a bucket refused as implausible. Cleared at
     /// the next local midnight.
     pub epoch_uncertain: bool,
-    /// Brews counted before the clock was ever set, and therefore in no bucket.
-    pub unclocked_brews: u32,
     /// Cups brewed since each maintenance kind last moved, or `None` where it
     /// has not been seen to move.
     pub cups_since_care: [Option<u32>; CARE_KINDS],
-    /// The machine's maintenance counters, as last read.
-    pub care_counts: [u16; CARE_KINDS],
     /// Publishes folded in since boot. Lets a consumer tell "the publish I was
     /// told about" from "three newer ones landed".
     pub generation: u32,
@@ -1032,23 +1012,18 @@ impl Summary {
     pub const fn new() -> Self {
         Self {
             today: None,
-            yesterday: None,
             this_week: None,
-            machine_total: None,
             connected: false,
             last_success: None,
             time_synced: false,
             now_unix: None,
             current_streak: 0,
             longest_streak: 0,
-            busiest_day: None,
             peak_hour: None,
             observed_hours_today: 0,
             gap_hours_today: 0,
             epoch_uncertain: false,
-            unclocked_brews: 0,
             cups_since_care: [None; CARE_KINDS],
-            care_counts: [0; CARE_KINDS],
             generation: 0,
         }
     }
@@ -1668,16 +1643,6 @@ impl History {
         self.apply_replayed(ring, unix, &prefix, view);
     }
 
-    /// Folds a whole ring's worth of records in.
-    pub fn replay<'a, I>(&mut self, records: I)
-    where
-        I: IntoIterator<Item = (Ring, RecordView<'a>)>,
-    {
-        for (ring, view) in records {
-            self.replay_record(ring, view);
-        }
-    }
-
     /// Seeds the live baselines from the current snapshot once replay is done.
     ///
     /// Also settles the undatable records: whatever is still waiting for an
@@ -2021,17 +1986,13 @@ impl History {
     /// enough to render it.
     pub fn summary(&self, now: Now, snapshot: &Snapshot) -> Summary {
         let mut summary = Summary {
-            machine_total: snapshot.total.or(self.live_total),
             connected: snapshot.connected,
             last_success: snapshot.last_success,
             time_synced: now.unix.is_some(),
             now_unix: now.unix,
             longest_streak: self.detail.records.longest_streak,
-            busiest_day: self.detail.records.busiest_day,
             peak_hour: self.detail.peak_hour(),
             epoch_uncertain: self.epoch_uncertain,
-            unclocked_brews: self.detail.unclocked_brews,
-            care_counts: self.detail.care.map(|c| c.count),
             generation: self.generation,
             ..Summary::new()
         };
@@ -2050,7 +2011,6 @@ impl History {
 
         let today = local_day_number(unix);
         summary.today = self.detail.daily(today);
-        summary.yesterday = self.detail.daily(today - 1);
 
         // ISO weeks are Monday-based, so the window is "this many days back".
         let (year, month, day) = civil_from_days(today);
@@ -2286,14 +2246,6 @@ impl History {
         *typical = typical.saturating_add(u16::try_from(brews).unwrap_or(u16::MAX));
 
         // Records and streaks, both in local days.
-        if self
-            .detail
-            .records
-            .busiest_day
-            .is_none_or(|(_, best)| day_total > best)
-        {
-            self.detail.records.busiest_day = Some((local_day, day_total));
-        }
         match self.detail.records.last_active_day {
             Some(last) if last == local_day => {}
             Some(last) if last + 1 == local_day => {
@@ -2701,20 +2653,25 @@ mod tests {
         let summary = core::mem::size_of::<Summary>();
 
         // 16_808 before the per-counter plausibility ceiling and the event
-        // overflow counter; those are two more u32 tallies, deliberately.
-        assert_eq!(detail, 16_816, "Detail grew; is that deliberate?");
+        // overflow counter; those are two more u32 tallies, deliberately. Down
+        // to 16_792 with the removal of `Records::busiest_day` (a dead,
+        // write-only `Option<(i64, u16)>`).
+        assert_eq!(detail, 16_792, "Detail grew; is that deliberate?");
         // ~900 B above the aggregate itself is replay scaffolding — the
         // duplicate-suppression window, the boot anchors and the deferred
         // records — all of it fixed-size and all of it dead once
         // `finish_replay` has run. Kept in the same struct rather than handed
         // in per call because the firmware has exactly one of these, in `.bss`.
-        assert_eq!(history, 18_264, "History grew; is that deliberate?");
+        assert_eq!(history, 18_240, "History grew; is that deliberate?");
         assert!(history <= 18 * 1024, "over STATS.md's ~18 KiB budget");
 
         // The Summary crosses a critical section on every republish and is
         // cloned out of one on every scrape, so it is the size that actually
-        // costs interrupt latency.
-        assert_eq!(summary, 160);
+        // costs interrupt latency. Down from 160 with the removal of five
+        // write-only fields (`yesterday`, `machine_total`, `busiest_day`,
+        // `unclocked_brews`, `care_counts` — nothing outside this module's own
+        // tests ever read them).
+        assert_eq!(summary, 112);
         assert!(summary <= 200, "STATS.md sizes the Summary at ~200 B");
 
         // The batch is returned by value from every step, so it lands on the
@@ -2770,13 +2727,10 @@ mod tests {
         let summary = bridge.summary();
         assert_eq!(summary.today, Some(8));
         assert_eq!(summary.this_week, Some(8), "Monday: the week is one day");
-        assert_eq!(summary.machine_total, Some(START_TOTAL + 8));
         assert!(summary.connected);
         assert!(summary.time_synced);
         assert_eq!(summary.current_streak, 1);
-        assert_eq!(summary.busiest_day, Some((local_day_number(midnight + 1), 8)));
         assert!(!summary.epoch_uncertain);
-        assert_eq!(summary.unclocked_brews, 0);
 
         // The heatmap is UTC-keyed: 08:17 and 08:22 local are both 07:xx UTC.
         assert_eq!(bridge.cell(utc_at(2026, 2, 2, 7, 0)), Some(2));
@@ -2812,7 +2766,6 @@ mod tests {
         bridge.poll_until(midnight + SECS_PER_DAY + 60);
         assert_eq!(bridge.hourly.len(), 24);
         assert_eq!(bridge.baselines.len(), 1);
-        assert_eq!(bridge.summary().yesterday, Some(8));
         assert_eq!(
             bridge.summary().today,
             Some(0),
@@ -3105,7 +3058,6 @@ mod tests {
         assert!(bridge.baselines.is_empty());
         bridge.poll_until(midnight + 23 * SECS_PER_HOUR + 60);
         assert_eq!(bridge.baselines.len(), 1, "one daily baseline, not two");
-        assert_eq!(bridge.summary().yesterday, Some(1));
     }
 
     /// Fall back: the local day is 25 hours long and local 02:00 happens twice,
@@ -3142,7 +3094,6 @@ mod tests {
         assert!(bridge.baselines.is_empty());
         bridge.poll_until(midnight + 25 * SECS_PER_HOUR + 60);
         assert_eq!(bridge.baselines.len(), 1, "one daily baseline, not two");
-        assert_eq!(bridge.summary().yesterday, Some(2));
     }
 
     // -----------------------------------------------------------------------
@@ -3173,11 +3124,6 @@ mod tests {
         }
         assert_eq!(bridge.rejected, 3, "three rejects, then the escape hatch");
         assert_eq!(bridge.events.len(), events_before, "no events across a break");
-        assert_eq!(
-            bridge.summary().care_counts,
-            [80, 31, 40, 0, 2718, 0],
-            "the counters still follow the machine that is actually there"
-        );
         assert!(
             bridge.summary().cups_since_care.iter().all(Option::is_none),
             "a counter that changed with the machine has not been seen to move"
@@ -3200,7 +3146,6 @@ mod tests {
         bridge.refresh();
         assert_eq!(bridge.events.len(), events_before + 1);
         assert_eq!(bridge.events.last().unwrap().entry.delta, 1);
-        assert_eq!(bridge.summary().machine_total, Some(13));
 
         // The flag clears at the next local midnight: the unreliability
         // belonged to the day it happened in.
@@ -3335,9 +3280,6 @@ mod tests {
             "the countdown still measures from nowhere, which is the truth"
         );
         assert_eq!(bridge.history.detail().implausible_deltas(), 1);
-        // The absolute count follows the machine regardless: it is what the
-        // machine says, and the next delta has to be measured from it.
-        assert_eq!(bridge.summary().care_counts[2], 229);
 
         // One real descale afterwards is believed, from the counter's new home.
         bridge.machine.care[2] += 1;
@@ -3373,7 +3315,6 @@ mod tests {
         let summary = bridge.summary();
         assert_eq!(summary.longest_streak, 3);
         assert_eq!(summary.current_streak, 1, "the idle day broke the run");
-        assert_eq!(summary.busiest_day, Some((local_day_number(midnight), 1)));
         assert_eq!(bridge.history.detail().daily(local_day_number(midnight) + 3), Some(0));
         assert_eq!(
             bridge.history.detail().daily(local_day_number(midnight) - 1),
@@ -3415,7 +3356,6 @@ mod tests {
                 // Monday restarts it, which is the whole point of ISO weeks.
                 _ => {
                     assert_eq!(summary.this_week, Some(2));
-                    assert_eq!(summary.yesterday, Some(2));
                 }
             }
             bridge.poll_until(day_start + SECS_PER_DAY);
@@ -3446,9 +3386,7 @@ mod tests {
         assert_eq!(summary.now_unix, None);
         assert_eq!(summary.today, None, "there is no 'today' without a clock");
         assert_eq!(summary.this_week, None);
-        assert_eq!(summary.unclocked_brews, 3);
         assert_eq!(summary.gap_hours_today, 0);
-        assert_eq!(summary.machine_total, Some(START_TOTAL + 3));
 
         // The hourly records are real, and they are stamped with uptime.
         assert!(!bridge.hourly.is_empty());
@@ -3579,7 +3517,6 @@ mod tests {
         let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
         bridge.refresh();
         assert_eq!(bridge.summary().cups_since_care[2], None);
-        assert_eq!(bridge.summary().care_counts, [71, 25, 29, 0, 2718, 0]);
 
         for _ in 0..3 {
             bridge.advance(300);
@@ -3591,7 +3528,6 @@ mod tests {
         bridge.advance(300);
         bridge.refresh();
         assert_eq!(bridge.summary().cups_since_care[2], Some(0));
-        assert_eq!(bridge.summary().care_counts[2], 30);
 
         for _ in 0..5 {
             bridge.advance(300);
@@ -3664,7 +3600,6 @@ mod tests {
         );
         assert!(!CARE_KIND_IS_EVENT[4] && care_code(4) == Some(rinse));
         // ... but the state still follows it, so the countdown stays right.
-        assert_eq!(bridge.summary().care_counts[4], 2719);
         assert_eq!(bridge.summary().cups_since_care[4], Some(0));
     }
 
@@ -3862,10 +3797,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            bridge.history.detail().records().busiest_day,
-            replayed.detail().records().busiest_day
-        );
 
         // An uninterrupted run also agrees about *coverage*: every hour had a
         // record, none of them approximate, and the live path watched all of
@@ -3953,7 +3884,6 @@ mod tests {
             "the day that just started is a measured zero, not a cup"
         );
         assert_eq!(bridge.summary().today, Some(0));
-        assert_eq!(bridge.summary().yesterday, Some(1));
 
         let replayed = replay_hourly(&bridge.hourly);
         assert_eq!(replayed.detail().daily(ended), Some(1));
@@ -4359,7 +4289,6 @@ mod tests {
 
         assert_eq!(history.detail().unclocked_brews(), 5);
         assert_eq!(history.detail().daily(local_day_number(now)), None);
-        assert_eq!(history.summary(Now::synced(now, Uptime::ZERO), &Snapshot::new()).unclocked_brews, 5);
         // The ticker still shows the brew, as a real entry with no time on it.
         let entry = *history.detail().ticker().next().unwrap();
         assert_eq!((entry.code, entry.delta, entry.at_unix), (COFFEE, 1, None));

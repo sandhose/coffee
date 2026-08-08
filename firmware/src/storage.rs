@@ -1296,38 +1296,6 @@ impl Rings {
         account(ring, result)
     }
 
-    /// Pushes already-encoded bytes into `ring`.
-    ///
-    /// The primitive [`Rings::push_record`] is built on, for callers that have
-    /// bytes rather than a [`Record`] — step 6's tooling, and anything that
-    /// wants to replay a captured dump back onto the chip.
-    ///
-    /// `data` may be at most [`RecordBuf`]'s length, i.e. the codec's own worst
-    /// case; anything longer is refused as [`PushFailure::TooBig`] without
-    /// touching flash. (`sequential-storage` itself would take up to a page, but
-    /// nothing this firmware writes is allowed to be that big — a record that
-    /// does not fit the static buffer is a layout bug, not a large record.)
-    pub async fn push(self, ring: Ring, data: &[u8]) -> Result<(), PushFailure> {
-        let mut queues = self.0.lock().await;
-        let queues = &mut *queues;
-        if data.len() > queues.buf.0.len() {
-            error!(
-                "storage: {} push of {=usize} B exceeds the record buffer",
-                ring,
-                data.len()
-            );
-            note_push_error(PushFailure::TooBig);
-            return Err(PushFailure::TooBig);
-        }
-        // Copied through the aligned buffer rather than pushed straight from
-        // `data`: an unaligned source sends esp-storage's write down its 4 KiB
-        // stack-frame path, and this API cannot constrain its callers'
-        // alignment.
-        queues.buf.0[..data.len()].copy_from_slice(data);
-        let result = push_into(queues, ring, data.len()).await;
-        account(ring, result)
-    }
-
     /// Reads every stored record back, oldest first, and hands each one to
     /// `apply`.
     ///

@@ -2,10 +2,10 @@
 
 /// Query: lifetime per-product counters, all products.
 ///
-/// Encode with `encode_command(.., key_in_last_byte = false)`: bytes 3-4 are
-/// the product-selection mask, and overriding the trailing 0xFF with the key
-/// (protocol-bt-cpp's convention for long commands) truncates the mask and
-/// makes the machine omit some product counters (verified on the EF562M).
+/// Bytes 3-4 are the product-selection mask; see [`crate::encode_command`]
+/// for why its key never overwrites them (protocol-bt-cpp's convention for
+/// long commands truncates the mask and makes the machine omit some product
+/// counters, verified on the EF562M).
 pub const QUERY_LIFETIME_ALL: [u8; 5] = [0x00, 0x00, 0x01, 0xFF, 0xFF];
 /// Query: maintenance counters (cleanings, filter changes, …), 2-byte values.
 pub const QUERY_MAINTENANCE_COUNTERS: [u8; 5] = [0x00, 0x00, 0x04, 0x01, 0x00];

@@ -2,7 +2,8 @@
 
 Research notes on adding over-the-air updates, verified against pinned crate
 sources (esp-bootloader-esp-idf 0.5.0, esp-storage 0.9.0, edge-http 0.8.0,
-espflash 4.5.0, ESP-IDF v5.5 bootloader). Not implemented yet.
+espflash 4.5.0, ESP-IDF v5.5 bootloader). **Shipped** — see `firmware/src/ota.rs`
+and `./ota.sh`.
 
 **Verdict: feasible.** The stock espflash bootloader gives image verification
 and slot fallback for free, and — non-obvious, verified in ESP-IDF source — it
@@ -30,8 +31,8 @@ Invert the default — mark INVALID first, confirm later:
    after `esp_hal::init`, `set_current_ota_state(Invalid)` (~50 ms).
 2. Normal init.
 3. Self-test task: Wi-Fi associated + DHCP + HTTP bound (+ BLE session) within
-   ~120 s → `set_current_ota_state(Valid)`; timeout → `software_reset()`
-   (otadata already says Invalid → boots the old slot).
+   300 s (`SELF_TEST_WINDOW`) → `set_current_ota_state(Valid)`; timeout →
+   `software_reset()` (otadata already says Invalid → boots the old slot).
 
 Any crash/hang/WDT reset after step 1 lands back on the previous slot.
 Residual brick window: a SHA-valid image that hangs before step 1 — a few
@@ -55,12 +56,13 @@ Use `PartitionTable::booted_partition()` (MMU-register based) for identity.
 ## Partition table (8 MB flash, release image is 0.93 MiB)
 
 ```csv
-# Name,   Type, SubType, Offset,   Size,     Flags
-nvs,      data, nvs,     0x9000,   0x4000,
-otadata,  data, ota,     0xd000,   0x2000,
-phy_init, data, phy,     0xf000,   0x1000,
-ota_0,    app,  ota_0,   0x10000,  0x200000,
-ota_1,    app,  ota_1,   0x210000, 0x200000,
+# Name,   Type, SubType,   Offset,   Size,     Flags
+nvs,      data, nvs,       0x9000,   0x4000,
+otadata,  data, ota,       0xd000,   0x2000,
+phy_init, data, phy,       0xf000,   0x1000,
+ota_0,    app,  ota_0,     0x10000,  0x200000,
+ota_1,    app,  ota_1,     0x210000, 0x200000,
+stats,    data, undefined, 0x410000, 0x200000,
 ```
 
 - Table at 0x8000 (default offset esp-bootloader-esp-idf compiles in — don't move).
@@ -69,7 +71,9 @@ ota_1,    app,  ota_1,   0x210000, 0x200000,
   configuration store — the hostname, Wi-Fi credentials and both bearer tokens
   (see CONFIG.md). That is what makes an OTA image generic across boards.
 - No `factory` slot; espflash then targets the first app partition → USB
-  flashes land in ota_0. ~3.9 MB spare for a future storage partition.
+  flashes land in ota_0. `stats` (2 MiB, the on-flash brew history rings —
+  see STATS.md) now occupies what used to be spare here; ~1.9 MB is still
+  spare past it.
 - **No linker/memory.x changes**: the image is bootloader-MMU-mapped, the same
   binary works in either slot. `esp_app_desc!()` is already invoked.
 
@@ -199,4 +203,4 @@ corrections, all verified against the 0.5.0 sources rather than paraphrased.
   length a multiple of 4, and `sha256(image[..len-32]) == image[len-32..]`.
 - **The self-test excludes BLE**, deliberately — see STATS.md's
   "machine-out-of-range is a first-class state". Criteria: link up + DHCPv4
-  lease + HTTP listening, within 120 s **of boot**.
+  lease + HTTP listening, within 300 s **of boot** (`SELF_TEST_WINDOW`).

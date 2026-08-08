@@ -44,20 +44,20 @@
 //! (DU, no flash) normally, [`RefreshMode::Full`] on the first draw and then
 //! every [`FULL_EVERY`] refreshes or [`FULL_AFTER`], whichever comes first.
 //!
-//! # Why the panel sleeps between renders
+//! # Why the panel stays awake between renders
 //!
-//! [`Epd3in7::sleep`] after each render, [`Epd3in7::wake`] before the next.
-//! Deep sleep wipes the controller's registers, so `wake` is a full hardware
-//! reset plus the init sequence — about a second, three or four times an hour.
-//! It is worth it here and it is *free of risk* for a specific reason in the
-//! driver: `display_bw` writes the frame into **both** B/W RAM banks before the
-//! refresh and again afterwards, and the init sequence `wake` runs fills both
-//! banks itself. So the DU waveform sees exactly the same RAM state whether or
-//! not the panel slept in between — sleeping cannot introduce the artefacts it
-//! usually would with a differential waveform, because there is no incremental
-//! bank state to lose. Against that, the driver's own hygiene note says not to
-//! leave the panel powered and un-refreshed for long periods, and this screen
-//! is un-refreshed for twenty minutes at a time.
+//! No [`Epd3in7::sleep`] between renders: [`init_bw`](Epd3in7::init_bw) only
+//! ever runs once, on the first render or after a driver error, not before
+//! every one. [`RefreshMode::Fast`] renders go through `display_partial`
+//! (see [`run`]'s doc comment), which keeps the panel's two RAM banks
+//! honestly diffed from one render to the next — that is what makes DU work
+//! at all. Deep sleep wipes those banks, so waking is a full hardware reset
+//! plus the init sequence, and doing that before every render would force
+//! every refresh back to a flashing [`RefreshMode::Full`] instead of the
+//! quiet [`RefreshMode::Fast`] one. The driver's own hygiene note says not to
+//! leave the panel powered and un-refreshed for long periods;
+//! [`REDRAW_FLOOR`]'s twenty-minute ceiling is what stands in for deep sleep
+//! here.
 //!
 //! # Failure is quiet
 //!

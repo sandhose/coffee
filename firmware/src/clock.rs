@@ -105,10 +105,9 @@ use static_cell::ConstStaticCell;
 
 /// Tracked receiver slots on [`CLOCK`].
 ///
-/// One each for the history and display tasks of STATS.md's later steps, one
-/// transient slot for [`wait_synced`], and one spare. Anonymous receivers do
-/// not count against this, but they also cannot await — see [`wait_synced`].
-const CLOCK_SLOTS: usize = 4;
+/// One each for the history and display tasks of STATS.md's later steps, and
+/// one spare.
+const CLOCK_SLOTS: usize = 3;
 
 /// The clock: the current anchor, or nothing until the first accepted sync.
 ///
@@ -221,11 +220,6 @@ const MAX_BACKOFF_SECS: u64 = 15 * 60;
 /// same reason: `embassy-net` exposes no "config changed" await.
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Fallback poll interval for [`wait_synced`] when [`CLOCK_SLOTS`] is
-/// exhausted. Only reachable if more tasks wait at once than this module
-/// budgeted for; see [`wait_synced`].
-const SYNC_POLL_INTERVAL: Duration = Duration::from_secs(5);
-
 /// The core crate's view of an embassy instant.
 ///
 /// The one place `embassy_time` meets [`coffee_core`]: millisecond resolution,
@@ -246,9 +240,9 @@ pub fn now_uptime() -> Uptime {
 /// Call once, early in `main` — before the radios, so the log line lands next
 /// to the boot diagnostics, and before anything can ask for the time.
 ///
-/// A restored clock counts as synced (see the module docs), so
-/// [`wait_synced`] returns immediately after a watchdog or software reset and
-/// only a true power cycle waits for the network.
+/// A restored clock counts as synced (see the module docs), so [`is_synced`]
+/// reports true immediately after a watchdog or software reset and only a
+/// true power cycle waits for the network.
 pub fn init(rtc: Rtc<'static>) {
     let restored = restore(&rtc);
     critical_section::with(|cs| RTC.borrow_ref_mut(cs).replace(rtc));
@@ -498,29 +492,6 @@ pub fn last_sync_age_secs() -> Option<u64> {
 /// arrival. `None` once [`CLOCK_SLOTS`] receivers exist.
 pub fn receiver() -> Option<Receiver<'static, CriticalSectionRawMutex, ClockAnchor, CLOCK_SLOTS>> {
     CLOCK.receiver()
-}
-
-/// Returns once the device knows what time it is — immediately if it already
-/// does.
-///
-/// The receiver is taken and dropped inside this call, so waiting costs a slot
-/// only while actually waiting. If every slot is somehow busy (more concurrent
-/// waiters than [`CLOCK_SLOTS`], which nothing in this firmware does), it
-/// degrades to polling rather than never returning: being slow to notice is a
-/// bug worth a warning, hanging a task forever is not a trade at all.
-pub async fn wait_synced() {
-    if is_synced() {
-        return;
-    }
-    if let Some(mut receiver) = CLOCK.receiver() {
-        receiver.get().await;
-        return;
-    }
-
-    warn!("clock: no receiver slot left, polling for the first sync");
-    while !is_synced() {
-        Timer::after(SYNC_POLL_INTERVAL).await;
-    }
 }
 
 /// Buffers for the SNTP client's UDP socket.

@@ -143,7 +143,7 @@ pub fn line_extent(font: &FontRenderer) -> (i32, i32) {
 /// themselves, and call sites stay free of the target's colour type:
 ///
 /// ```ignore
-/// use embedded_iconoir::icons::size32px::food::CoffeeCup;
+/// use embedded_iconoir::icons::size12px::food::CoffeeCup;
 /// ui::icon(frame, Point::new(40, 88), Tone::Ink, CoffeeCup);
 /// ```
 ///

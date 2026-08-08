@@ -745,7 +745,7 @@ where
         let mut plain = cmd;
         plain[0] = self.key;
 
-        jura::encode_command(&mut cmd, self.key, false);
+        jura::encode_command(&mut cmd, self.key);
         info!(
             "[{}] refresh ({}): query plain {=[u8]:02x} encoded {=[u8]:02x}",
             tag,
