@@ -8,7 +8,15 @@ without asking Prometheus. Crate facts verified against sources on
 embassy-embedded-hal 0.6.0, sntpc 0.11.0, espflash 4.5.0); the whole design
 was then put through four independent reviews (storage/power-fail, time/data
 model, architecture, display) and their surviving findings are folded in
-below. Not implemented.
+below.
+
+**Status: steps 0 and 2–7 are implemented, on hardware, and committed**
+(2026-08-08, commits `4d90e86` → `c6810a4`), plus OTA.md's steps 3–4 which
+were pulled forward the same day. The design below is left as written; the
+as-built record — every place reality disagreed with this document, and
+what the first day on hardware measured — is the "Execution log" section at
+the end. Still open: step 1's measurements (items 1–4), step 8, and the
+step-4 Prometheus cross-check.
 
 ## The core idea: persist baselines, not events
 
@@ -609,3 +617,134 @@ layout; every timing claim above inherits from them:
    care-code reservation honored.
 8. **Display task / HTML dashboard / OTA steps 3–4**: independent of the
    above and of each other.
+
+## Execution log (2026-08-08): what was built and where reality disagreed
+
+Steps 0 and 2–7 were implemented in one day (steps in order 0 → core →
+2 → 3 → 4 → 5 → 6 → 7, each verified before the next), then OTA.md's
+steps 3–4 on top. coffee-core carries 113 host tests; the firmware builds
+warning-free in all three feature combos (`default`, `sim`,
+`no-default-features`). Everything below was validated on the devkit at
+home — machine out of range, which exercised exactly the mode this
+document said must be first-class.
+
+### Corrections to claims made above
+
+- **espflash config**: there is no top-level `flash_size` — it's
+  `[flash] size = "8MB"`, and the case matters twice over: lowercase
+  `"8mb"` in the TOML makes espflash **silently discard the entire file**
+  (partition table included, no warning, exit 0), while the *CLI* enum
+  wants lowercase `8mb`. Worse, espflash resolves the config's
+  `partition_table` path against the CWD, not the config file, so the
+  cargo runner passes `--partition-table ../partitions.csv` explicitly.
+- **`jura_stats_flash_repairs_total` cannot exist**: sequential-storage's
+  auto-repair runs behind `run_with_auto_repair!` and a successful repair
+  is byte-identical to a plain success at the API. The substitute is
+  `jura_stats_push_errors_total{reason="corrupted"}` — corruption that
+  *survived* the library's own repair pass, strictly worse news.
+- **`YieldingAsync::read` does not yield** (only write and per-sector
+  erase do), so the "replay is paced by YieldingAsync regardless" claim
+  was wrong — replay yields explicitly after every item instead.
+- **The record format's u8 section length cannot hold the 63-product
+  worst case** (63×5 = 315 B). The absolute-counters section is allowed
+  to repeat (51 entries per section); decoders concatenate. Worst-case
+  baseline record: 358 B, right at the "~360" estimate.
+- **`day_of_year % 366` collides** (leap-year Dec 31 vs Jan 1) with
+  1-based day-of-year; the heatmap index is 0-based instead, with the UTC
+  year as the epoch tag.
+- **sntpc pulls chrono in** (its defmt feature is non-optional about it —
+  compiles fine no_std, costs nothing at runtime), and
+  **sntpc-net-embassy needs its `ipv6` feature** on our dual-stack build
+  or it fails with a non-exhaustive-match compile error. `embassy-net`'s
+  `dns` feature also adds a DNS socket to the SocketSet (SOCKET_COUNT
+  +2 with the SNTP socket) and smoltcp's DNS tables default to **1**
+  result and 1 server — `dns-max-result-count-4` and
+  `dns-max-server-count-3` are required for rotation to mean anything.
+- **The "hourly record at tick T" convention hid a one-hour shift**: the
+  live path credited a publish to the hour it arrived in, replay credited
+  the stamp's hour — a replayed heatmap disagreed with the live one by one
+  hour. Both paths now share one rule, `credit_instant = stamp − 1 s`
+  (interval end exclusive; identical to "bucket of the later record" for
+  gap spans), locked by a round-trip test that aggregates a scripted day
+  live, encodes the records it emitted, replays them into a fresh History
+  and asserts identical heatmap/daily totals.
+- **Two cross-cutting bugs found by the step-7 audit**: a machine swap
+  reset every "cups since descale" countdown (care folding ran before the
+  discontinuity branch — the loaner's totals leaked in), and a product
+  counter in the reserved ≥0x80 range would have rendered in the ticker
+  as a phantom descale. Both fixed with tests.
+- **Replay dedup needed more than the design said**: a stale CRC-valid
+  record from the previous ring cycle doesn't just double-count — it can
+  roll a heatmap row *backwards* a year, zeroing a live day. Heat rows and
+  daily slots only roll forward now; dedup is a 32-entry sliding window
+  keyed `(ring, boot_id, time, total)`.
+- **`clock::set_floor` needed its own plausibility guard**: one
+  corrupt-but-CRC-valid record dated 2087 would otherwise veto every SNTP
+  answer forever, and be replayed again next boot.
+
+### Structural choices made at build time
+
+- Each ring's first 4 KiB sector holds the identity record; the range
+  handed to sequential-storage starts at +0x1000, so the library never
+  sees the identity sector. Capacities: hourly ~9 200 records
+  (~12.8 months), baseline ~850, events ~5 300.
+- `Health` has three states (`Disabled`/`Ok`/`Faulted`) — "never sound"
+  and "went wrong later" are different alerts.
+- `History` measures 18 256 B, `Summary` 160 B (asserted in tests, and
+  the gap bitmap stores *observed* bits, not gap bits — the `0xFF`
+  initialiser had silently moved all 17 KiB into `.data`).
+- The `sim` feature accelerates *volume* 60× but not the calendar (a
+  second "what time is it" would fork the clock seam); DST/epoch
+  scenarios live in host tests. The sim publishes only while no machine
+  is connected and never fakes `set_connected`.
+- The /metrics body buffer grew to 12 KiB (8 621 B measured with 24
+  products; the old 8 KiB left ~340 B of margin).
+- Care events in the ticker: codes 0x80–0x85 in `MAINTENANCE_KINDS`
+  order, but only person-performed kinds are *emitted* (descale, filter,
+  cleaning, cappuccino-clean) — the EF562M capture shows 2 718 automatic
+  coffee-rinses against 5 638 brews, which would evict every real coffee
+  from an 8-entry ticker. Emission policy, not format: all six codes stay
+  reserved and decodable.
+
+### First day on hardware (devkit at home, no machine)
+
+- Boot: rings open (63+31+31 pages, ~1.5 KiB cache), identity sectors
+  written on first open, replay of the day's accumulated records in 4 ms;
+  the counter climbed 0 → 14+ across the day's reboots and never lost or
+  duplicated a record through ~10 reboots and 4 OTA slot switches.
+- **Measurement item 5 is answered: yes** — the C6's LP timer survives
+  soft/WDT resets (verified in esp-hal source *and* live: the RTC-fast
+  anchor gave history a valid clock before Wi-Fi associated, and the
+  first SNTP answer confirmed it with a 0 s step). Items 1–4 (ROM read
+  overhead, erase-under-radio, worst-case product slots) still need the
+  office.
+- **An unplanned radio finding, the mirror image of the section above**:
+  trouble's `ScanConfig::default()` scans with window == interval — the
+  receiver on 100% of the time — and under coex that starves *Wi-Fi*:
+  /metrics scrapes measured 1–12 s (TCP SYN retransmits) whenever the
+  machine was out of range. Duty-cycling to the classic background-scan
+  pairing (112.5 ms / 1.28 s ≈ 9%) brought scrapes back to ~40 ms.
+- **OTA (OTA.md steps 3–4) is live**: four updates pushed, ~23 s for a
+  1.19 MB image including the read-back SHA-256, history writing to its
+  rings *during* the OTA write — the shared-flash-mutex design holding in
+  practice, not just on paper. The auto-revert fired for real once: the
+  AP here can take >3 min of `NoAccessPointFound` before a lease, the
+  120 s self-test window reverted a good image, and the widened 300 s
+  window was itself shipped via OTA. OTA.md's own execution notes record
+  the crate-level traps (OtaUpdater's sequence underflow on erased
+  otadata, edge-http draining bodies even on the error path).
+- Build-time secrets (`WIFI_SSID`, `OTA_TOKEN`, `HISTORY_TOKEN`) come
+  from the direnv-managed `.envrc` and **nothing rebuilds when they
+  change** — `ota.sh` touches the `option_env!` call sites before
+  building for exactly this reason. A cached build once shipped
+  literal-`changeme` credentials; `strings <elf> | grep changeme` is the
+  cheap pre-flash check.
+
+### Still open
+
+Step 1's measurement harness (items 1–4 above); step 8 (e-paper task,
+`GET /` dashboard); the step-4 cross-check against Prometheus once the
+device sits near the machine for a few days; `Trigger::Boundary`
+(deferred until the scheduler extraction); the checkpoint region stays
+reserved and empty until replay is *measured* slow (at 4 ms for today's
+tail it is nowhere close).
