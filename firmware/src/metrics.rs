@@ -57,7 +57,7 @@ use esp_hal::system::Cpu;
 use portable_atomic::{AtomicU32, Ordering};
 
 use crate::clock::{self, uptime};
-use crate::storage;
+use crate::{ota, storage};
 
 pub use coffee_core::snapshot::{Accepted, MAX_COUNTERS, MachineId, Rejected, Snapshot, Trigger};
 
@@ -342,6 +342,8 @@ fn diagnostics() -> Diagnostics {
             .map(reset_reason_label)
             .unwrap_or("unknown"),
         boot_count: BOOT_COUNT.load(Ordering::Relaxed),
+        ota_state: ota::state() as u8,
+        ota_slot: storage::booted_slot().map(|slot| slot as u8),
         heap_used: heap.current_usage,
         heap_total: heap.size,
         flash_capacity_bytes: storage::capacity(),

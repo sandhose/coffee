@@ -17,6 +17,8 @@
 //! jura_machine_info{article=..,machine=..,serial=..,address=..}  gauge, always 1
 //! jura_reset_info{reason=..}                          gauge, always 1
 //! jura_boot_count                                     counter, survives sw/watchdog resets
+//! jura_ota_state                                      gauge, otadata's verdict on the selected slot
+//! jura_ota_slot                                       gauge, 0 = ota_0, 1 = ota_1
 //! jura_heap_bytes{state="used"|"total"}               gauge, allocator usage
 //! jura_flash_capacity_bytes                           gauge, flash size per the bootloader header
 //! jura_history_health                                 gauge, 0 disabled / 1 ok / 2 faulted
@@ -215,6 +217,31 @@ pub struct Diagnostics {
     /// `jura_boot_count`: times this board has come up since the last full
     /// power cycle.
     pub boot_count: u32,
+    /// `jura_ota_state`: what otadata says about the slot it *selects*, as the
+    /// firmware's `ota::State` discriminant.
+    ///
+    /// 0–4 are ESP-IDF's own `esp_ota_img_states_t` numbering (`new`,
+    /// `pending_verify`, `valid`, `invalid`, `aborted`); 5–7 are this
+    /// firmware's names for "otadata does not say": `undefined` (a slot is
+    /// selected but carries no state), `no_selection` (nothing is selected —
+    /// the normal state after a USB flash) and `unreadable`.
+    ///
+    /// The selected slot is usually the running one, and then this reads as
+    /// "what the device thinks of itself". It is *not* the running one exactly
+    /// when the selected image was rejected, which is the interesting case:
+    /// state 3 next to a [`Diagnostics::ota_slot`] of 0 means "ota_1 was turned
+    /// down, ota_0 is carrying the board". So the value worth alerting on is a
+    /// **3 that stays 3** — a trial boot marks itself invalid and only its
+    /// self-test clears it, so a board sitting there either could not prove
+    /// itself or was reverted on purpose.
+    pub ota_state: u8,
+    /// `jura_ota_slot`: which app slot this image is running from, 0 or 1, or
+    /// `None` when the device could not tell (no OTA partitions, or a mapped
+    /// address matching no app partition).
+    ///
+    /// `None` renders as an absent series rather than a sentinel value: "no
+    /// slot" is not slot 0.
+    pub ota_slot: Option<u8>,
     /// `jura_heap_bytes{state="used"}`.
     pub heap_used: usize,
     /// `jura_heap_bytes{state="total"}`.
@@ -290,6 +317,29 @@ pub fn render_into(
          # TYPE jura_boot_count counter\n",
     );
     let _ = writeln!(out, "jura_boot_count {}", diagnostics.boot_count);
+
+    // Which firmware is running and whether the device believes in it. Always
+    // present (the state has a value for "there is no OTA here"), because a
+    // board that has just rolled back is precisely the one whose `/metrics`
+    // needs to say so without being asked.
+    let _ = out.write_str(
+        "# HELP jura_ota_state OTA image state of the slot otadata selects (jura_ota_slot is the \
+         one actually running): 0 = new, 1 = pending_verify, 2 = valid, 3 = invalid (a trial boot \
+         in progress, one that never confirmed, or a deliberate revert), 4 = aborted, 5 = \
+         undefined, 6 = no_selection (nothing selected, e.g. after a USB flash), 7 = \
+         unreadable.\n\
+         # TYPE jura_ota_state gauge\n",
+    );
+    let _ = writeln!(out, "jura_ota_state {}", diagnostics.ota_state);
+
+    if let Some(slot) = diagnostics.ota_slot {
+        let _ = out.write_str(
+            "# HELP jura_ota_slot Which OTA app partition this image is running from: 0 = ota_0, \
+             1 = ota_1.\n\
+             # TYPE jura_ota_slot gauge\n",
+        );
+        let _ = writeln!(out, "jura_ota_slot {slot}");
+    }
 
     let _ = out.write_str(
         "# HELP jura_heap_bytes Heap usage across all allocator regions.\n\
@@ -817,6 +867,10 @@ mod tests {
         Diagnostics {
             reset_reason: "core_usb_uart",
             boot_count: 7,
+            // A board that was last updated over the air and confirmed it:
+            // `valid`, running from the second slot.
+            ota_state: 2,
+            ota_slot: Some(1),
             heap_used: 32_768,
             heap_total: 131_072,
             flash_capacity_bytes: 8_388_608,
@@ -916,6 +970,12 @@ jura_reset_info{reason=\"core_usb_uart\"} 1
 # HELP jura_boot_count Times this board has come up since it was last fully power-cycled (persists across software/watchdog resets).
 # TYPE jura_boot_count counter
 jura_boot_count 7
+# HELP jura_ota_state OTA image state of the slot otadata selects (jura_ota_slot is the one actually running): 0 = new, 1 = pending_verify, 2 = valid, 3 = invalid (a trial boot in progress, one that never confirmed, or a deliberate revert), 4 = aborted, 5 = undefined, 6 = no_selection (nothing selected, e.g. after a USB flash), 7 = unreadable.
+# TYPE jura_ota_state gauge
+jura_ota_state 2
+# HELP jura_ota_slot Which OTA app partition this image is running from: 0 = ota_0, 1 = ota_1.
+# TYPE jura_ota_slot gauge
+jura_ota_slot 1
 # HELP jura_heap_bytes Heap usage across all allocator regions.
 # TYPE jura_heap_bytes gauge
 jura_heap_bytes{state=\"used\"} 32768
@@ -1080,6 +1140,8 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
         for present in [
             "jura_reset_info{reason=\"core_usb_uart\"} 1\n",
             "jura_boot_count 7\n",
+            "jura_ota_state 2\n",
+            "jura_ota_slot 1\n",
             "jura_heap_bytes{state=\"used\"} 32768\n",
             "jura_flash_capacity_bytes 8388608\n",
             "jura_history_health 1\n",
@@ -1124,6 +1186,23 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
             let body = render(&full(), &timed);
             assert!(body.contains(expected), "{millis} ms rendered wrong:\n{body}");
         }
+    }
+
+    /// The OTA state is always present — it has a value for "this device has
+    /// no OTA" — but the slot is absent when the device could not tell which
+    /// one it booted, because a 0 there would name `ota_0` specifically.
+    #[test]
+    fn ota_series_without_slots() {
+        let mut without = diagnostics();
+        without.ota_state = 7;
+        without.ota_slot = None;
+
+        let body = render(&full(), &without);
+        assert!(body.contains("jura_ota_state 7\n"));
+        // Not a bare `contains("jura_ota_slot")`: the state's own HELP line
+        // names it, which is exactly the cross-reference a reader wants there.
+        assert!(!body.contains("# TYPE jura_ota_slot"));
+        assert!(!body.contains("\njura_ota_slot "));
     }
 
     /// Before the first sync there is a `jura_time_synced 0` to alert on, and

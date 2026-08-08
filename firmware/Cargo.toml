@@ -46,13 +46,19 @@ esp-bootloader-esp-idf = { version = "0.5.0", features = ["defmt", "esp32c6"] }
 # no new transitive deps — esp-sync and esp-rom-sys are already in the lock via
 # esp-hal.
 esp-storage = { version = "0.9.0", features = ["defmt", "esp32c6"] }
-# Already in the tree via esp-hal; promoted to a direct dependency because
-# `storage` names three of its types: `BlockingAsync` (sync `embedded-storage`
-# -> async traits), `YieldingAsync` (a `yield_now()` after every flash op, which
-# is what keeps the executor breathing during a long erase/replay) and
-# `flash::partition::Partition` (a range-checked, per-op-locking view onto the
-# one shared `FlashStorage`). None of the three is feature-gated; `defmt` only
-# adds `Format` for `partition::Error`.
+# Already in the tree via esp-hal; promoted to a direct dependency for one
+# type: `flash::partition::Partition`, a range-checked, per-op-locking view onto
+# the one shared `FlashStorage` — one per history ring, one per OTA slot.
+#
+# Its `BlockingAsync` + `YieldingAsync` adapters (sync `embedded-storage` ->
+# async traits, plus a `yield_now()` after every flash op) used to be used here
+# too and are now hand-rolled as `storage::Flash`. Not gratuitously: neither
+# adapter exposes the value it wraps, and `esp-bootloader-esp-idf`'s otadata API
+# is generic over the *synchronous* traits, so the OTA code could not reach the
+# `FlashStorage` through them. See `storage`'s module docs.
+#
+# Neither the type nor the feature list is gated; `defmt` only adds `Format` for
+# `partition::Error`.
 embassy-embedded-hal = { version = "0.6.0", features = ["defmt"] }
 # The `embedded-storage` trait families themselves, needed in scope to *call*
 # the flash traits (`Storage` for the partition-table reader, and the async

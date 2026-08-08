@@ -1,15 +1,16 @@
-//! Raw SPI-flash access: the one [`FlashStorage`] instance, the `stats`
-//! partition lookup, and the per-ring [`Partition`] views the brew-history
-//! rings are built on (see STATS.md).
+//! Raw SPI-flash access: the one [`FlashStorage`] instance, the `stats` and
+//! `ota_*` partition lookups, the per-ring [`Partition`] views the brew-history
+//! rings are built on (see STATS.md) and the per-slot ones the OTA writer uses
+//! (see OTA.md and [`crate::ota`]).
 //!
 //! # Why the singleton has this exact shape
 //!
 //! ```text
-//! Mutex<NoopRawMutex, YieldingAsync<BlockingAsync<FlashStorage>>>
-//!  \             \             \              \
-//!   \             \             \              `- sync embedded-storage
-//!    \             \             `- ... adapted to the async traits
-//!     \             `- ... with a yield_now() after every flash op
+//! Mutex<NoopRawMutex, Flash>
+//!  \             \      \
+//!   \             \      `- the one FlashStorage, plus a yield_now() after
+//!    \             \        every write and between every erased sector
+//!     \             `- ... on the single executor
 //!      `- ... shared, locked per operation
 //! ```
 //!
@@ -18,13 +19,13 @@
 //! - [`FlashStorage::new`] **panics if called twice**, so there is exactly one
 //!   instance on the chip and [`init`] is the only place that may create it.
 //!   It also only implements the *synchronous* `embedded-storage` traits.
-//! - [`BlockingAsync`] lifts those onto `embedded-storage-async`, which is
-//!   what everything above (and, later, `sequential-storage`) wants.
-//! - [`YieldingAsync`] inserts a `yield_now()` after every write and between
-//!   every erased sector. `BlockingAsync` alone never returns `Pending`, so an
-//!   unyielding multi-sector operation would be one uninterruptible poll —
-//!   and with the MWDT at [`crate::wdt::MWDT_TIMEOUT`] (8 s) and its feeder
-//!   running every 2 s, a multi-second stall is a reboot, not a hiccup.
+//! - [`Flash`] lifts those onto `embedded-storage-async` — which is what
+//!   everything above (`sequential-storage`, [`Partition`]) wants — and
+//!   inserts a `yield_now()` after every write and between every erased
+//!   sector. Without those yields a multi-sector operation would be one
+//!   uninterruptible poll, and with the MWDT at [`crate::wdt::MWDT_TIMEOUT`]
+//!   (8 s) and its feeder running every 2 s, a multi-second stall is a reboot,
+//!   not a hiccup.
 //! - The `Mutex` (plus a [`Partition`] view per ring) is not optional
 //!   plumbing: `sequential-storage` has *owned* its flash since 7.0, so three
 //!   queues over one chip require exactly this. `Partition` takes the lock per
@@ -33,6 +34,29 @@
 //!
 //! `NoopRawMutex` is correct because every user lives on the single embassy
 //! executor; nothing touches flash from an interrupt.
+//!
+//! ## Why [`Flash`] and not `YieldingAsync<BlockingAsync<FlashStorage>>`
+//!
+//! Those two `embassy-embedded-hal` adapters do exactly what [`Flash`] does,
+//! and this module used to be built out of them. They are opaque, though:
+//! neither exposes the value it wraps, so a `MutexGuard` over the sandwich can
+//! only ever reach the *async* `NorFlash` traits. `esp-bootloader-esp-idf`'s
+//! `Ota` — the otadata manipulation the whole OTA feature turns on — is
+//! generic over the **synchronous** `embedded_storage::Storage`, and its
+//! `FlashRegion` wants a `&mut F`. Reproducing the two adapters here (~40 lines
+//! of delegation, byte for byte the same yields) is what makes
+//! [`Slots::with_otadata`] possible without either hand-rolling otadata's
+//! on-flash format or standing up a second, unsynchronised [`FlashStorage`].
+//!
+//! # The OTA slots
+//!
+//! `ota_0`/`ota_1` are looked up the same way `stats` is, and handed out as
+//! [`Slots`] — a `Copy` handle carrying the two slots' geometry, which of them
+//! this boot is running from, and the reference needed to build a [`Partition`]
+//! view of either on demand. The OTA writer goes through the *same* mutex the
+//! history rings do, deliberately: per-operation locking means a slot write and
+//! an hourly push interleave at sector granularity, so a 30-second update does
+//! not cost the history a record (STATS.md, "Runtime shape").
 //!
 //! # Interrupts
 //!
@@ -117,7 +141,6 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use coffee_core::record::{self, MAX_LEN, Record, RecordView};
 use coffee_core::render::{PushFailure, Replay};
 use defmt::{debug, error, info, warn};
-use embassy_embedded_hal::adapter::{BlockingAsync, YieldingAsync};
 use embassy_embedded_hal::flash::partition::Partition;
 use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
@@ -127,7 +150,8 @@ use embedded_storage::ReadStorage as _;
 use embedded_storage_async::nor_flash::{NorFlash as _, ReadNorFlash as _};
 use esp_bootloader_esp_idf::ota::Ota;
 use esp_bootloader_esp_idf::partitions::{
-    DataPartitionSubType, PartitionType, read_partition_table,
+    AppPartitionSubType, DataPartitionSubType, Error as PartitionsError, PartitionType,
+    read_partition_table,
 };
 use esp_hal::peripherals::FLASH;
 use esp_storage::{FlashStorage, FlashStorageError};
@@ -187,34 +211,102 @@ const MAX_CONSECUTIVE_ERRORS: u32 = 5;
 const TABLE_BUF_LEN: usize = 0x400;
 
 /// The one and only flash instance, wrapped as the module docs describe.
-type SharedFlash = Mutex<NoopRawMutex, YieldingAsync<BlockingAsync<FlashStorage<'static>>>>;
+type SharedFlash = Mutex<NoopRawMutex, Flash>;
 
-/// A range of the `stats` partition, range-checked and locking the shared
-/// flash per operation.
-pub type RingPartition =
-    Partition<'static, NoopRawMutex, YieldingAsync<BlockingAsync<FlashStorage<'static>>>>;
+/// A range of the flash — one history ring, or one OTA slot — range-checked
+/// and locking the shared flash per operation.
+pub type FlashPartition = Partition<'static, NoopRawMutex, Flash>;
 
-/// Error from a [`RingPartition`] operation: either the range check or the
+/// The one [`FlashStorage`], on the async traits, yielding per operation.
+///
+/// See the module docs for why this is spelled out rather than assembled from
+/// `embassy-embedded-hal`'s `BlockingAsync` + `YieldingAsync`: the sync handle
+/// underneath has to stay reachable ([`Flash::raw`]) for
+/// [`esp_bootloader_esp_idf::ota::Ota`], which is generic over the synchronous
+/// `embedded_storage::Storage`.
+pub struct Flash {
+    /// The synchronous handle. Private, and only reachable from this module
+    /// while the shared mutex is held — which is how the sync
+    /// `embedded-storage` traits stay available to
+    /// [`esp_bootloader_esp_idf::ota::Ota`] (see [`Slots::with_otadata`])
+    /// without anything outside being able to bypass the async wrappers below.
+    raw: FlashStorage<'static>,
+    /// Scratch for partition-table reads, guarded by the same mutex as the
+    /// flash it is filled from — which is the whole reason it lives in here
+    /// rather than in a static of its own. Needs no alignment: the
+    /// `ReadStorage` path the table parser uses always bounces through
+    /// esp-storage's hidden 4 KiB `FlashSectorBuffer` anyway.
+    table: [u8; TABLE_BUF_LEN],
+}
+
+impl embedded_storage::nor_flash::ErrorType for Flash {
+    type Error = FlashStorageError;
+}
+
+impl embedded_storage_async::nor_flash::ReadNorFlash for Flash {
+    const READ_SIZE: usize =
+        <FlashStorage<'static> as embedded_storage::nor_flash::ReadNorFlash>::READ_SIZE;
+
+    async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        // No yield: a read is a single ROM call with no erase behind it, and
+        // the callers that issue thousands in a row (the boot replay, the
+        // `/history.bin` dump, the OTA read-back) yield between them
+        // themselves — which is also where they feed the watchdog.
+        embedded_storage::nor_flash::ReadNorFlash::read(&mut self.raw, offset, bytes)
+    }
+
+    fn capacity(&self) -> usize {
+        embedded_storage::nor_flash::ReadNorFlash::capacity(&self.raw)
+    }
+}
+
+impl embedded_storage_async::nor_flash::NorFlash for Flash {
+    const WRITE_SIZE: usize =
+        <FlashStorage<'static> as embedded_storage::nor_flash::NorFlash>::WRITE_SIZE;
+    const ERASE_SIZE: usize =
+        <FlashStorage<'static> as embedded_storage::nor_flash::NorFlash>::ERASE_SIZE;
+
+    async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
+        embedded_storage::nor_flash::NorFlash::write(&mut self.raw, offset, bytes)?;
+        yield_now().await;
+        Ok(())
+    }
+
+    async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
+        // One sector per ROM call, with a yield in between, *whatever the
+        // caller asked for*. esp-storage's own `erase` coalesces a range that
+        // covers a whole 64 KiB block into one block erase — 150 ms to 2 s of
+        // masked interrupts in a single critical section — and nothing in this
+        // firmware may block that long.
+        let mut at = from;
+        while at < to {
+            let end = (at + SECTOR_SIZE).min(to);
+            embedded_storage::nor_flash::NorFlash::erase(&mut self.raw, at, end)?;
+            yield_now().await;
+            at = end;
+        }
+        Ok(())
+    }
+}
+
+/// Error from a [`FlashPartition`] operation: either the range check or the
 /// underlying flash.
-pub type RingError = embassy_embedded_hal::flash::partition::Error<FlashStorageError>;
+pub type FlashError = embassy_embedded_hal::flash::partition::Error<FlashStorageError>;
 
 /// Holds the singleton for the rest of the program's life. `StaticCell` rather
 /// than a plain `static` because [`Mutex::new`] takes the already-constructed
 /// [`FlashStorage`], which needs the `FLASH` peripheral from `main`.
 static FLASH_CELL: StaticCell<SharedFlash> = StaticCell::new();
 
-/// Scratch space for the partition table, and for the identity records read
-/// back from each ring.
+/// Scratch space for the identity records read back from each ring.
 ///
-/// A static (via `StaticCell`) rather than stack locals, deliberately: esp-
-/// storage's `ReadStorage`/`write` paths take a hidden 4 KiB `FlashSectorBuffer`
-/// stack frame that `#[deny(clippy::large_stack_frames)]` in `main.rs` cannot
-/// see, so `main`'s frame has no room to spare for a kilobyte of our own. The
-/// `align(4)` is what keeps the *`NorFlash`* read path (used for the identity
-/// records) off its unaligned fallback, which would take that 4 KiB frame a
-/// second time; the `ReadStorage` path used for the table always goes through
-/// it regardless of how the destination is aligned.
-static SCRATCH: StaticCell<Scratch> = StaticCell::new();
+/// A static (via `StaticCell`) rather than a stack local, deliberately:
+/// esp-storage's `ReadStorage`/`write` paths take a hidden 4 KiB
+/// `FlashSectorBuffer` stack frame that `#[deny(clippy::large_stack_frames)]`
+/// in `main.rs` cannot see, so `main`'s frame has no room to spare. The
+/// `align(4)` is what keeps the `NorFlash` read path off its unaligned
+/// fallback, which would take that 4 KiB frame a second time.
+static SCRATCH: StaticCell<Identity> = StaticCell::new();
 
 /// Cached `FlashStorage::capacity()`, exported as `jura_flash_capacity_bytes`.
 ///
@@ -227,6 +319,15 @@ static CAPACITY_BYTES: AtomicU32 = AtomicU32::new(0);
 /// Current [`Health`] as its discriminant. Starts at [`Health::Disabled`]:
 /// before [`init`] has run there is provably no usable ring.
 static HEALTH: AtomicU8 = AtomicU8::new(Health::Disabled as u8);
+
+/// [`BOOTED_SLOT`]'s "not an OTA slot, or not determined" value. Anything but
+/// a [`Slot`] discriminant would do; it is never exported as a gauge value
+/// (`jura_ota_slot` is simply absent instead — see [`booted_slot`]).
+const SLOT_UNKNOWN: u8 = u8::MAX;
+
+/// [`Slots::booted`] as a plain integer, for [`crate::metrics::render`] — a
+/// `fn` that cannot be handed the `Slots` handle. Written once, in [`init`].
+static BOOTED_SLOT: AtomicU8 = AtomicU8::new(SLOT_UNKNOWN);
 
 /// Flash errors since the last success, against [`MAX_CONSECUTIVE_ERRORS`].
 static CONSECUTIVE_ERRORS: AtomicU32 = AtomicU32::new(0);
@@ -407,7 +508,7 @@ const _: () = {
 /// `Uncached` for the key half because a queue has no keys — that generic
 /// parameter only exists for `sequential-storage`'s `map` API.
 type RingQueue<const PAGES: usize> =
-    QueueStorage<RingPartition, Cache<CalculatedPageStates, ArrayPagePointers<PAGES>, Uncached>>;
+    QueueStorage<FlashPartition, Cache<CalculatedPageStates, ArrayPagePointers<PAGES>, Uncached>>;
 
 /// The encode buffer every record passes through on its way to flash.
 ///
@@ -432,7 +533,7 @@ struct Queues {
     /// [`Rings::read_region`]. Separate from the queues' own views on purpose:
     /// the dump endpoint reads raw bytes and must be able to see the identity
     /// sector, which `sequential-storage` must never see.
-    regions: [RingPartition; Ring::ALL.len()],
+    regions: [FlashPartition; Ring::ALL.len()],
     buf: RecordBuf,
 }
 
@@ -481,32 +582,183 @@ impl Identity {
     }
 }
 
-/// Scratch buffers, kept together so a single [`StaticCell`] covers both.
-#[repr(align(4))]
-struct Scratch {
-    /// Destination for the partition table read.
-    table: [u8; TABLE_BUF_LEN],
-    /// Destination for an identity record read back from flash.
-    identity: Identity,
+/// One of the two OTA app slots.
+///
+/// The discriminant is the slot's ESP-IDF OTA app number, i.e. what
+/// `AppPartitionSubType::Ota0`/`Ota1` and the `jura_ota_slot` gauge both count
+/// with. Do not renumber.
+#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
+#[repr(u8)]
+pub enum Slot {
+    /// `ota_0`, the slot a USB flash always lands in (the table has no
+    /// `factory` entry, so espflash targets the first app partition).
+    Ota0 = 0,
+    /// `ota_1`.
+    Ota1 = 1,
+}
+
+impl Slot {
+    /// Both slots, in discriminant order.
+    pub const ALL: [Self; OTA_APP_SLOTS] = [Self::Ota0, Self::Ota1];
+
+    /// The slot this one is not — i.e. an update's target, given the slot it
+    /// is running from.
+    pub const fn other(self) -> Self {
+        match self {
+            Self::Ota0 => Self::Ota1,
+            Self::Ota1 => Self::Ota0,
+        }
+    }
+
+    /// Index into the per-slot arrays, i.e. the discriminant.
+    const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// How the partition table spells this slot.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ota0 => "ota_0",
+            Self::Ota1 => "ota_1",
+        }
+    }
+
+    /// The `esp-bootloader-esp-idf` subtype naming this slot.
+    pub const fn subtype(self) -> AppPartitionSubType {
+        match self {
+            Self::Ota0 => AppPartitionSubType::Ota0,
+            Self::Ota1 => AppPartitionSubType::Ota1,
+        }
+    }
+
+    /// The slot `subtype` names, if it names one at all (`Factory`, `Test` and
+    /// `Ota2..` do not — this partition table has two app slots).
+    pub fn from_subtype(subtype: AppPartitionSubType) -> Option<Self> {
+        match subtype {
+            AppPartitionSubType::Ota0 => Some(Self::Ota0),
+            AppPartitionSubType::Ota1 => Some(Self::Ota1),
+            _ => None,
+        }
+    }
+}
+
+/// Access to the two OTA app slots and to the otadata partition, handed out by
+/// [`init`].
+///
+/// `Copy` for the same reason [`Rings`] is: every consumer holds its own copy
+/// of the same handle. It carries geometry rather than [`Partition`] views
+/// because a `Partition` is not `Copy` — and building one is just a bounds
+/// check, so [`Slots::partition`] mints them on demand.
+#[derive(Clone, Copy)]
+pub struct Slots {
+    flash: &'static SharedFlash,
+    /// `(offset, size)` per [`Slot`], indexed by [`Slot::index`].
+    geometry: [(u32, u32); OTA_APP_SLOTS],
+    /// Which slot this boot is running from, per the MMU mapping, or `None` if
+    /// the mapped address matched no app partition.
+    booted: Option<Slot>,
+}
+
+impl Slots {
+    /// Which slot this boot is running from.
+    ///
+    /// From [`esp_bootloader_esp_idf::partitions::PartitionTable::booted_partition`],
+    /// i.e. the MMU mapping — **not** `Ota::current_app_partition`, which picks
+    /// by highest sequence number and ignores `ota_state`, so after a revert it
+    /// names the slot that was rejected (OTA.md's API caveat, verified against
+    /// the 0.5.0 sources).
+    pub fn booted(self) -> Option<Slot> {
+        self.booted
+    }
+
+    /// How big `slot` is, in bytes — the ceiling on an uploaded image.
+    pub fn size(self, slot: Slot) -> u32 {
+        self.geometry[slot.index()].1
+    }
+
+    /// Where `slot` starts on the chip. Only used for logging; every access
+    /// goes through [`Slots::partition`].
+    pub fn offset(self, slot: Slot) -> u32 {
+        self.geometry[slot.index()].0
+    }
+
+    /// A range-checked, per-operation-locking view of `slot`.
+    ///
+    /// The same [`Partition`] the history rings are built on, over the same
+    /// mutex: an OTA write and an hourly push take turns per flash operation
+    /// instead of one starving the other.
+    pub fn partition(self, slot: Slot) -> FlashPartition {
+        let (offset, size) = self.geometry[slot.index()];
+        Partition::new(self.flash, offset, size)
+    }
+
+    /// Runs `f` with `esp-bootloader-esp-idf`'s view of the otadata partition:
+    /// the slot selection and the image state the bootloader reads at every
+    /// boot.
+    ///
+    /// The whole otadata dance (parse the table, find the `data/ota` entry,
+    /// bounds it into a `FlashRegion`, wrap that in [`Ota`]) lives here because
+    /// it needs the *synchronous* flash handle — see the module docs. The
+    /// shared mutex is held for the duration, which is sound precisely because
+    /// `f` cannot await: an otadata update is at most one sector read plus one
+    /// erase-and-write (~50 ms), i.e. one flash operation's worth of lock, the
+    /// same budget every other user of this mutex takes.
+    ///
+    /// Errors come from the table parse or from [`Ota::new`] (a missing or
+    /// wrongly sized `otadata` — it must be exactly 0x2000); errors *inside*
+    /// `f` are `f`'s own business.
+    pub async fn with_otadata<R>(
+        self,
+        f: impl FnOnce(&mut Ota<'_, FlashStorage<'static>>) -> R,
+    ) -> Result<R, PartitionsError> {
+        let mut flash = self.flash.lock().await;
+        // Disjoint fields of the same struct: the parsed table borrows `table`,
+        // and turning its otadata entry into a region borrows `raw`.
+        let flash = &mut *flash;
+        let table = read_partition_table(&mut flash.raw, &mut flash.table)?;
+        let entry = table
+            .find_partition(PartitionType::Data(DataPartitionSubType::Ota))?
+            .ok_or(PartitionsError::Invalid)?;
+        let mut ota = Ota::new(entry.as_embedded_storage(&mut flash.raw), OTA_APP_SLOTS)?;
+        Ok(f(&mut ota))
+    }
+}
+
+/// What [`init`] hands back: the history rings and the OTA slots, each
+/// independently absent when the partition table has nothing usable for it.
+pub struct Handles {
+    /// The three history rings, or `None` — see [`init`].
+    pub rings: Option<Rings>,
+    /// The two OTA app slots, or `None` when the table does not have both.
+    pub slots: Option<Slots>,
 }
 
 /// Brings up flash access: parses the partition table, logs the boot's slot
-/// identity, and returns one ring view per [`Ring`] — or `None`, having left
-/// [`health`] at [`Health::Disabled`] and written nothing at all.
+/// identity, and returns the ring views and the OTA slot handle — either of
+/// which may be absent.
 ///
 /// **Call exactly once**, early in `main` and before the radios come up:
 /// [`FlashStorage::new`] panics on a second call, and the first-boot ring erase
 /// below spends seconds in interrupt-off ROM windows, which is free while
 /// nothing is transmitting.
 ///
-/// `None` is returned — rather than a panic — for every layout disagreement:
-/// no partition named [`STATS_LABEL`], one that sits somewhere other than
-/// [`STATS_OFFSET`]/[`STATS_SIZE`], or a flash whose bootloader-header
-/// capacity does not even reach the end of it. The history is a nice-to-have;
-/// writing a ring into `ota_1` because a csv drifted is not a trade worth
-/// making, and `/metrics` and BLE must survive any of it.
-pub async fn init(flash: FLASH<'static>) -> Option<Rings> {
-    let mut raw = FlashStorage::new(flash);
+/// [`Handles::rings`] is `None` — rather than a panic — for every layout
+/// disagreement: no partition named [`STATS_LABEL`], one that sits somewhere
+/// other than [`STATS_OFFSET`]/[`STATS_SIZE`], or a flash whose
+/// bootloader-header capacity does not even reach the end of it, and
+/// [`health`] is left at [`Health::Disabled`] with nothing written anywhere.
+/// The history is a nice-to-have; writing a ring into `ota_1` because a csv
+/// drifted is not a trade worth making, and `/metrics` and BLE must survive
+/// any of it.
+///
+/// [`Handles::slots`] is decided separately and *before* any of that, because
+/// the two features share nothing but the chip: a `stats` partition that does
+/// not check out must not take OTA down with it, and vice versa.
+pub async fn init(flash: FLASH<'static>) -> Handles {
+    let mut flash = Flash {
+        raw: FlashStorage::new(flash),
+        table: [0; TABLE_BUF_LEN],
+    };
 
     // Read before anything else, because everything else depends on it:
     // esp-storage takes this from the *flashed bootloader header*, not from
@@ -515,25 +767,91 @@ pub async fn init(flash: FLASH<'static>) -> Option<Rings> {
     // `OutOfBounds` — silently, since nothing else on the device reads flash.
     // `espflash.toml` pins the header to 8 MB; this gauge is how you find out
     // that it did not take.
-    let capacity = raw.capacity();
+    let capacity = flash.raw.capacity();
     CAPACITY_BYTES.store(capacity as u32, Ordering::Relaxed);
     info!(
         "storage: flash capacity {=usize} bytes (from the bootloader header)",
         capacity
     );
 
-    let scratch = SCRATCH.init(Scratch {
-        table: [0; TABLE_BUF_LEN],
-        identity: Identity([0; 8]),
-    });
-
     // A separate function purely for the borrows: the partition entries it
-    // works with borrow both the scratch buffer and `raw` (turning an entry
-    // into a readable region ties the flash borrow to the entry's lifetime),
-    // and `raw` has to be free again afterwards to move into the singleton.
-    let stats = inspect_partitions(&mut raw, &mut scratch.table);
+    // works with borrow both the table buffer and the flash handle (turning an
+    // entry into a readable region ties the flash borrow to the entry's
+    // lifetime), and both have to be free again afterwards to move into the
+    // singleton.
+    let layout = inspect_partitions(&mut flash.raw, &mut flash.table);
 
-    let Some((offset, size)) = stats else {
+    let shared: &'static SharedFlash = FLASH_CELL.init(Mutex::new(flash));
+
+    Handles {
+        slots: open_slots(shared, &layout),
+        rings: open_stats(shared, &layout, capacity).await,
+    }
+}
+
+/// Builds the [`Slots`] handle, if the table really has both app slots.
+///
+/// A missing or oddly sized slot disables OTA rather than being worked around:
+/// the update path's whole safety argument rests on there being another, equal
+/// slot to fall back to.
+fn open_slots(shared: &'static SharedFlash, layout: &Layout) -> Option<Slots> {
+    let geometry = [layout.slots[0]?, layout.slots[1]?];
+
+    for (slot, (offset, size)) in Slot::ALL.iter().zip(geometry) {
+        // `Partition::new` panics on a misaligned offset or size, and it is
+        // built on demand in `Slots::partition` — i.e. inside the update
+        // handler, where a panic is a reboot mid-request. Check here instead.
+        if !offset.is_multiple_of(SECTOR_SIZE) || !size.is_multiple_of(SECTOR_SIZE) || size == 0 {
+            error!(
+                "storage: '{}' at 0x{=u32:08x}+0x{=u32:08x} is not sector-aligned, OTA disabled",
+                slot.label(),
+                offset,
+                size
+            );
+            return None;
+        }
+    }
+
+    if geometry[0].1 != geometry[1].1 {
+        error!(
+            "storage: ota_0 is 0x{=u32:08x} B but ota_1 is 0x{=u32:08x} B; OTA disabled (an \
+             update has to fit either slot)",
+            geometry[0].1, geometry[1].1
+        );
+        return None;
+    }
+
+    match layout.booted {
+        Some(slot) => info!(
+            "storage: running from {} (0x{=u32:08x}), updates target {}",
+            slot,
+            geometry[slot.index()].0,
+            slot.other()
+        ),
+        // Not fatal to OTA on its own — but the update path needs to know which
+        // slot it may not overwrite, so it refuses to run without this.
+        None => warn!("storage: the booted slot is unknown, OTA will refuse to write"),
+    }
+    BOOTED_SLOT.store(
+        layout.booted.map_or(SLOT_UNKNOWN, |slot| slot as u8),
+        Ordering::Relaxed,
+    );
+
+    Some(Slots {
+        flash: shared,
+        geometry,
+        booted: layout.booted,
+    })
+}
+
+/// Checks the `stats` partition against this build's expectations and opens the
+/// three rings in it.
+async fn open_stats(
+    shared: &'static SharedFlash,
+    layout: &Layout,
+    capacity: usize,
+) -> Option<Rings> {
+    let Some((offset, size)) = layout.stats else {
         error!(
             "storage: no usable '{}' partition, history disabled (nothing will be written)",
             STATS_LABEL
@@ -577,14 +895,13 @@ pub async fn init(flash: FLASH<'static>) -> Option<Rings> {
         return None;
     }
 
-    let shared: &'static SharedFlash =
-        FLASH_CELL.init(Mutex::new(YieldingAsync::new(BlockingAsync::new(raw))));
+    let scratch = SCRATCH.init(Identity([0; 8]));
 
     // A flash error while opening a ring is a layout-level failure — the
     // identity sector is the very first thing anything here touches — so it
     // disables the history outright rather than spending the
     // consecutive-error budget on it.
-    let Ok(queues) = open_rings(shared, offset, &mut scratch.identity).await else {
+    let Ok(queues) = open_rings(shared, offset, scratch).await else {
         disable();
         return None;
     };
@@ -613,7 +930,7 @@ async fn open_rings(
     shared: &'static SharedFlash,
     stats_offset: u32,
     scratch: &mut Identity,
-) -> Result<Queues, RingError> {
+) -> Result<Queues, FlashError> {
     let hourly = open_ring(shared, Ring::Hourly, stats_offset, scratch).await?;
     let baseline = open_ring(shared, Ring::Baseline, stats_offset, scratch).await?;
     let events = open_ring(shared, Ring::Events, stats_offset, scratch).await?;
@@ -633,7 +950,7 @@ async fn open_rings(
 /// view already excludes the identity sector — so the page count the cache is
 /// built with is the queue's range by construction, and
 /// [`CalculatedPageStates::new`]'s panic-on-undercount cannot fire.
-fn queue<const PAGES: usize>(usable: RingPartition) -> RingQueue<PAGES> {
+fn queue<const PAGES: usize>(usable: FlashPartition) -> RingQueue<PAGES> {
     let size = PAGES as u32 * SECTOR_SIZE;
     debug_assert_eq!(size, usable.size(), "ring page count disagrees with its view");
     QueueStorage::new(
@@ -647,25 +964,37 @@ fn queue<const PAGES: usize>(usable: RingPartition) -> RingQueue<PAGES> {
     )
 }
 
+/// What [`inspect_partitions`] found, as plain geometry: no borrows of the
+/// table buffer survive it, which is what lets the flash handle move into the
+/// singleton straight afterwards.
+#[derive(Default)]
+struct Layout {
+    /// The `stats` partition's `(offset, size)`, by label.
+    stats: Option<(u32, u32)>,
+    /// `(offset, size)` per [`Slot`], by app subtype.
+    slots: [Option<(u32, u32)>; OTA_APP_SLOTS],
+    /// The slot the MMU says this image is mapped from.
+    booted: Option<Slot>,
+}
+
 /// Reads and logs the partition table, the slot this boot actually came from
-/// and its OTA state, and returns the `stats` partition's `(offset, size)`.
+/// and its OTA state, and returns the geometry the rest of [`init`] needs.
 ///
 /// The logging half is OTA plan step 1: knowing which slot is running is the
 /// prerequisite for every later OTA step, and it is free here because the
 /// table is already parsed.
 ///
-/// `raw` and `buf` share one lifetime because they have to: the returned
-/// entries borrow `buf`, and turning an entry into a readable region borrows
-/// `raw` for that same lifetime.
-fn inspect_partitions<'a>(
-    raw: &'a mut FlashStorage<'static>,
-    buf: &'a mut [u8],
-) -> Option<(u32, u32)> {
+/// `raw` and `buf` share one lifetime because they have to: the entries borrow
+/// `buf`, and turning an entry into a readable region borrows `raw` for that
+/// same lifetime.
+fn inspect_partitions<'a>(raw: &'a mut FlashStorage<'static>, buf: &'a mut [u8]) -> Layout {
+    let mut layout = Layout::default();
+
     let table = match read_partition_table(raw, buf) {
         Ok(table) => table,
         Err(e) => {
             error!("storage: cannot read the partition table: {}", e);
-            return None;
+            return layout;
         }
     };
 
@@ -685,22 +1014,38 @@ fn inspect_partitions<'a>(
     // after a revert it names the slot that was rejected (verified in
     // esp-bootloader-esp-idf 0.5.0 — see OTA.md's API caveat).
     match table.booted_partition() {
-        Ok(Some(booted)) => info!(
-            "storage: booted from '{}' at 0x{=u32:08x}",
-            booted.label_as_str(),
-            booted.offset()
-        ),
+        Ok(Some(booted)) => {
+            info!(
+                "storage: booted from '{}' at 0x{=u32:08x}",
+                booted.label_as_str(),
+                booted.offset()
+            );
+            if let PartitionType::App(subtype) = booted.partition_type() {
+                layout.booted = Slot::from_subtype(subtype);
+            }
+        }
         Ok(None) => warn!("storage: no partition matches the mapped flash address"),
         Err(e) => warn!("storage: cannot determine the booted partition: {}", e),
     }
 
-    let stats = table
+    // By label for `stats` (matching by `data/undefined` would happily find any
+    // other such partition, and writing a ring into the wrong one means writing
+    // into `ota_1`), by subtype for the app slots (their labels are convention,
+    // their subtypes are what the bootloader selects on).
+    layout.stats = table
         .iter()
         .find(|entry| entry.label_as_str() == STATS_LABEL)
         .map(|entry| (entry.offset(), entry.len()));
+    for slot in Slot::ALL {
+        layout.slots[slot.index()] = table
+            .find_partition(PartitionType::App(slot.subtype()))
+            .ok()
+            .flatten()
+            .map(|entry| (entry.offset(), entry.len()));
+    }
 
-    // Done before the `otadata` borrow below, because that one holds `raw` for
-    // as long as the entry it came from is alive.
+    // Done last, because this borrow holds `raw` for as long as the entry it
+    // came from is alive.
     match table.find_partition(PartitionType::Data(DataPartitionSubType::Ota)) {
         Ok(Some(otadata)) => {
             let region = otadata.as_embedded_storage(raw);
@@ -721,7 +1066,7 @@ fn inspect_partitions<'a>(
         Err(e) => warn!("storage: cannot look for otadata: {}", e),
     }
 
-    stats
+    layout
 }
 
 /// Checks `ring`'s identity sector, erasing and re-stamping the whole region if
@@ -736,10 +1081,10 @@ async fn open_ring(
     ring: Ring,
     stats_offset: u32,
     scratch: &mut Identity,
-) -> Result<(RingPartition, RingPartition), RingError> {
+) -> Result<(FlashPartition, FlashPartition), FlashError> {
     let region_offset = stats_offset + ring.offset();
     // Covers the identity sector too — this view exists only to manage it.
-    let mut region: RingPartition = Partition::new(shared, region_offset, ring.size());
+    let mut region: FlashPartition = Partition::new(shared, region_offset, ring.size());
 
     // The error log lives here, at the one call site, so that a failure names
     // the ring it happened on. Which of the individual flash operations failed
@@ -764,11 +1109,11 @@ async fn open_ring(
 /// Reads `ring`'s identity record and, if it is not the expected one, erases
 /// the whole region and writes it.
 async fn stamp_identity(
-    region: &mut RingPartition,
+    region: &mut FlashPartition,
     ring: Ring,
     region_offset: u32,
     scratch: &mut Identity,
-) -> Result<(), RingError> {
+) -> Result<(), FlashError> {
     region.read(0, &mut scratch.0).await?;
     let expected = Identity::expected(ring);
 
@@ -814,7 +1159,7 @@ impl Rings {
     /// The whole path — encode, push, account — happens under one lock, so the
     /// shared [`RecordBuf`] needs no lock of its own. The lock is *not* held
     /// across anything else: a push is a couple of word writes plus, every page
-    /// or so, one sector erase, and [`YieldingAsync`] yields between each.
+    /// or so, one sector erase, and [`Flash`] yields between each.
     ///
     /// Callers are expected to have checked [`health`] first (see
     /// [`crate::history`]); this does not second-guess them, so a deliberate
@@ -886,7 +1231,7 @@ impl Rings {
     ///   never has to hold an undatable record at all (it copes either way —
     ///   see `coffee_core::history::History::replay_record` — but the buffer it
     ///   would need is bounded, and this keeps it nearly empty).
-    /// - **It yields between items.** `YieldingAsync` yields after *writes* and
+    /// - **It yields between items.** [`Flash`] yields after *writes* and
     ///   between erased sectors, but not after a read — so an unyielded replay
     ///   of ~17,000 items would be one uninterruptible poll, and the MWDT feeder
     ///   ([`crate::wdt`], 8 s timeout, feeds every 2 s) would never run. This is
@@ -960,7 +1305,7 @@ impl Rings {
         ring: Ring,
         offset: u32,
         buf: &mut [u8],
-    ) -> Result<(), RingError> {
+    ) -> Result<(), FlashError> {
         let mut queues = self.0.lock().await;
         queues.regions[ring.index()].read(offset, buf).await
     }
@@ -1053,7 +1398,7 @@ async fn push_into(
     queues: &mut Queues,
     ring: Ring,
     len: usize,
-) -> Result<(), QueueError<RingError>> {
+) -> Result<(), QueueError<FlashError>> {
     let data = &queues.buf.0[..len];
     match ring {
         Ring::Hourly => queues.hourly.push(data, true).await,
@@ -1063,7 +1408,7 @@ async fn push_into(
 }
 
 /// Turns a push result into counters, health and a log line.
-fn account(ring: Ring, result: Result<(), QueueError<RingError>>) -> Result<(), PushFailure> {
+fn account(ring: Ring, result: Result<(), QueueError<FlashError>>) -> Result<(), PushFailure> {
     match result {
         Ok(()) => {
             PUSHES[ring.index()].fetch_add(1, Ordering::Relaxed);
@@ -1086,7 +1431,7 @@ fn account(ring: Ring, result: Result<(), QueueError<RingError>>) -> Result<(), 
 /// tried to repair the page and failed, so this is corruption that outlived the
 /// recovery path, not the routine half-erased page STATS.md's failure model
 /// budgets for.
-fn classify(error: &QueueError<RingError>) -> PushFailure {
+fn classify(error: &QueueError<FlashError>) -> PushFailure {
     match error {
         QueueError::Storage { .. } => PushFailure::Storage,
         QueueError::FullStorage => PushFailure::Full,
@@ -1131,6 +1476,19 @@ pub fn replay() -> Option<Replay> {
         corrupt: REPLAY_CORRUPT.load(Ordering::Relaxed),
         millis: REPLAY_MILLIS.load(Ordering::Relaxed),
     })
+}
+
+/// Which app slot this boot is running from, or `None` when [`init`] could not
+/// tell (no OTA slots, or the mapped address matched no app partition).
+///
+/// The value behind `jura_ota_slot`; [`Slots::booted`] is the same answer for
+/// code that holds the handle.
+pub fn booted_slot() -> Option<Slot> {
+    match BOOTED_SLOT.load(Ordering::Relaxed) {
+        0 => Some(Slot::Ota0),
+        1 => Some(Slot::Ota1),
+        _ => None,
+    }
 }
 
 /// Whether the on-flash history is usable; see [`Health`].

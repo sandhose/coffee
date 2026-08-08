@@ -384,16 +384,16 @@ async fn main(spawner: Spawner) -> ! {
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     // Armed before `esp_rtos::start`: a panic or a wedged task during Wi-Fi/BLE
     // bring-up should reboot too, not just once the feeder task itself is
-    // running (see `firmware::wdt`).
-    let mut mwdt0 = timg0.wdt;
-    firmware::wdt::arm(&mut mwdt0);
+    // running (see `firmware::wdt`). The timer stays in that module from here
+    // on, so that the OTA writer can feed it synchronously.
+    firmware::wdt::arm(timg0.wdt);
     let sw_interrupt =
         esp_hal::interrupt::software::SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
     esp_rtos::start(timg0.timer0, sw_interrupt.software_interrupt0);
 
     info!("Embassy initialized!");
 
-    spawner.spawn(firmware::wdt::feeder(mwdt0).expect("Failed to spawn the watchdog feeder task"));
+    spawner.spawn(firmware::wdt::feeder().expect("Failed to spawn the watchdog feeder task"));
 
     // Flash: the partition table, the boot's slot identity, and the brew
     // history's ring views (see `firmware::storage` and STATS.md).
@@ -410,7 +410,18 @@ async fn main(spawner: Spawner) -> ! {
     // (which dumps raw bytes on `/history.bin`). A `None` here is not fatal by
     // design: no `stats` partition means no history, nothing more — every
     // consumer treats it as "storage is off" and carries on.
-    let rings = firmware::storage::init(peripherals.FLASH).await;
+    let flash = firmware::storage::init(peripherals.FLASH).await;
+    let rings = flash.rings;
+
+    // OTA, and — first thing, before anything slow — the boot-time fail-safe:
+    // an image that was activated but never confirmed marks itself invalid
+    // here, so that every reset from this point on lands back on the previous
+    // slot until `ota::self_test` says otherwise. That ordering is the whole
+    // safety argument (see `firmware::ota` and OTA.md), which is why this sits
+    // above the replay, the clock and both radios rather than next to the
+    // task spawns below. Consumes the SHA accelerator, which nothing else
+    // uses; it is what verifies an uploaded image against its own digest.
+    let updater = firmware::ota::init(flash.slots, peripherals.SHA).await;
 
     // Rebuild the brew aggregates from what is already on flash. Awaited rather
     // than spawned, and here rather than in the history task, because
@@ -454,9 +465,23 @@ async fn main(spawner: Spawner) -> ! {
     // and worker futures internally (see `firmware::http`), so the old
     // one-task-per-listener spawn loop is gone.
     spawner.spawn(
-        firmware::http::serve(net_stack, rings).expect("Failed to spawn the metrics HTTP server"),
+        firmware::http::serve(net_stack, rings, updater)
+            .expect("Failed to spawn the metrics HTTP server"),
     );
     spawner.spawn(log_address(net_stack).expect("Failed to spawn the address-logging task"));
+
+    // The other half of the OTA fail-safe. `self_test` returns immediately
+    // unless this is a trial boot, in which case it has `ota::SELF_TEST_WINDOW`
+    // from boot to see Wi-Fi, a DHCP lease and the HTTP server — and resets
+    // onto the previous slot if it does not. `rebooter` performs the reset an
+    // `/update` asks for, out of band, so the response can drain first.
+    if let Some(updater) = updater {
+        spawner.spawn(
+            firmware::ota::self_test(updater, net_stack)
+                .expect("Failed to spawn the OTA self-test task"),
+        );
+        spawner.spawn(firmware::ota::rebooter().expect("Failed to spawn the OTA reboot task"));
+    }
     // Makes the board reachable as `coffee.local` on the same LAN, so the
     // metrics endpoint does not depend on knowing the DHCP address.
     spawner.spawn(firmware::mdns::respond(net_stack).expect("Failed to spawn the mDNS responder"));

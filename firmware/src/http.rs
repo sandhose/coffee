@@ -36,8 +36,12 @@
 //!   `http://coffee.local/` into a browser shows something useful.
 //! - `GET /history.bin` dumps the brew-history rings as raw flash bytes; see
 //!   [`serve_history`]. Registered only when a token was compiled in.
+//! - `POST /update` takes a firmware image, `POST /update/revert` asks for the
+//!   previous slot back; see [`serve_update`] and [`crate::ota`]. Registered
+//!   only when a token was compiled in *and* the device has OTA slots.
 //! - Any other path: `404`, with a one-line body.
-//! - A known path with a method other than `GET`: `405` plus `Allow: GET`.
+//! - A known path with the wrong method: `405` plus the `Allow` header for
+//!   that path.
 //! - A query string is ignored on the metrics paths (`/metrics?debug=1` still
 //!   serves metrics); `/history.bin` reads `?ring=` out of it.
 //!
@@ -90,6 +94,55 @@
 //! keep-alive connection idle in a worker would starve the next client for
 //! more than it saves a 30-second scraper in handshakes.
 //!
+//! # `POST /update`
+//!
+//! The upload half of OTA.md's step 3. The engine — pre-checks, sector writes,
+//! read-back verification, otadata — is [`crate::ota`]; what lives here is the
+//! request: the token, the length, and the awkward business of *refusing*
+//! politely.
+//!
+//! ```text
+//! POST /update         body = the espflash `save-image` output
+//! POST /update/revert  no body; marks the running slot invalid and reboots
+//! Authorization: Bearer $OTA_TOKEN
+//! ```
+//!
+//! Auth is compile-time and mandatory, exactly like `/history.bin`'s: the token
+//! comes from `option_env!("OTA_TOKEN")` and with it unset the routes are not
+//! registered at all. An endpoint that hands the LAN arbitrary code execution
+//! has no business existing by default (see TAILNET.md — the tailnet reaches
+//! this port through a subnet router).
+//!
+//! ## Why rejections bypass `initiate_response`
+//!
+//! `Connection::initiate_response` **drains what is left of the request body**
+//! through a 64-byte buffer before it writes a single byte of the status line
+//! — so answering `401` to a megabyte upload would read the whole megabyte
+//! first, at 64 bytes a go. Returning `Err` from the handler does not help
+//! either: `edge-http` then calls `complete_err`, which drains it just the same
+//! on its way to a `500`.
+//!
+//! So [`refuse`] does the one thing that skips both: [`Connection::unbind`]
+//! releases the raw socket (dropping the connection's request state), the
+//! status line and body are written to it directly, and the handler returns
+//! `Ok`. `edge-http`'s `complete()` then sees a connection in neither request
+//! nor response state, does nothing, and closes the socket because
+//! `needs_close()` is true for anything unbound. The client gets a real,
+//! complete HTTP response and the upload is cut off mid-flight — which is
+//! precisely what a rejected upload should look like, and what `curl` reports
+//! as the status it was given.
+//!
+//! Success takes the ordinary path: by then the body has been read to the last
+//! byte, so the drain inside `initiate_response` finds nothing and returns
+//! immediately.
+//!
+//! ## The reboot
+//!
+//! The handler does not reset the board; it asks [`crate::ota::rebooter`] to,
+//! and returns. Resetting inside the handler would cut off the very response
+//! that says the update worked — `edge-http` writes the body, finishes the
+//! response and closes the socket only *after* `handle` returns.
+//!
 //! # Dual stack, one listener
 //!
 //! The stack runs IPv4 and IPv6 side by side (see [`crate::net`]), and this
@@ -136,6 +189,7 @@
 
 use core::fmt::{Debug, Display, Write as _};
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use defmt::{Debug2Format, Display2Format, info, warn};
 use edge_http::Method;
@@ -153,6 +207,7 @@ use heapless::String;
 use static_cell::ConstStaticCell;
 
 use crate::metrics;
+use crate::ota::{self, Reject, Updater};
 use crate::storage::{self, Ring, Rings};
 
 /// Port the metrics endpoint listens on.
@@ -230,12 +285,18 @@ const RESTART_DELAY: Duration = Duration::from_secs(1);
 const METRICS_PATHS: [&str; 2] = ["/metrics", "/"];
 /// The raw ring dump (see the module docs).
 const HISTORY_PATH: &str = "/history.bin";
+/// Firmware upload (see the module docs and [`crate::ota`]).
+const UPDATE_PATH: &str = "/update";
+/// Manual rollback to the other slot.
+const REVERT_PATH: &str = "/update/revert";
 /// Prometheus text format v0.0.4.
 const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 const NOT_FOUND_BODY: &str = "not found; try /metrics\n";
-const NOT_ALLOWED_BODY: &str = "method not allowed; GET only\n";
+const NOT_ALLOWED_BODY: &str = "method not allowed\n";
 const UNAUTHORIZED_BODY: &str = "unauthorized\n";
 const BAD_RING_BODY: &str = "unknown ring; try ?ring=hourly|baseline|events\n";
+const UPDATED_BODY: &str = "image written and verified; rebooting into it\n";
+const REVERTING_BODY: &str = "this slot marked invalid; rebooting into the other one\n";
 
 /// Bearer token for [`HISTORY_PATH`], baked in at build time:
 ///
@@ -248,6 +309,35 @@ const BAD_RING_BODY: &str = "unknown ring; try ?ring=hourly|baseline|events\n";
 /// co-working LAN. (Like `WIFI_SSID`, this is not wired to a
 /// `cargo:rerun-if-env-changed`, so `touch src/http.rs` after changing it.)
 const HISTORY_TOKEN: Option<&str> = option_env!("HISTORY_TOKEN");
+
+/// Bearer token for [`UPDATE_PATH`] and [`REVERT_PATH`], baked in at build
+/// time exactly like [`HISTORY_TOKEN`]:
+///
+/// ```sh
+/// OTA_TOKEN=$(openssl rand -hex 16) cargo build --release
+/// ```
+///
+/// `None` — the default — means neither route exists. This one guards remote
+/// code execution rather than a flash dump, so the same rule applies with even
+/// less room for argument. Note that `ota.sh` uses this *one* variable for both
+/// halves of an update: the token compiled into the image being built is the
+/// token the *next* update will have to present.
+const OTA_TOKEN: Option<&str> = option_env!("OTA_TOKEN");
+
+/// Whether an acceptor is bound and listening on [`PORT`].
+///
+/// Read by [`crate::ota::self_test`], which will not confirm a trial boot
+/// without it — an image that cannot serve HTTP cannot be updated again, and
+/// is exactly the kind that has to roll itself back. Set once [`TcpBind::bind`]
+/// has succeeded, i.e. before any request has been served; "somebody has
+/// scraped us" is a different (and much later) signal, and it is the one
+/// [`crate::wdt::stamp_http`] carries.
+static LISTENING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the metrics server has bound its port; see [`LISTENING`].
+pub fn is_listening() -> bool {
+    LISTENING.load(Ordering::Relaxed)
+}
 
 /// Bytes of [`serve_history`]'s per-ring header (see the module docs).
 const DUMP_HEADER_LEN: usize = 16;
@@ -306,8 +396,19 @@ enum Route {
         selection: Selection,
         authorized: bool,
     },
-    /// Anything else — including `/history.bin` on a build with no token, or
-    /// with no usable rings.
+    /// `/update` or `/update/revert`: the engine, which of the two, the
+    /// declared body length, and whether the request may have any of it.
+    Update {
+        updater: Updater,
+        revert: bool,
+        /// The parsed `Content-Length`, or `None` when the header was absent
+        /// or unparseable — checked *before* the body, which is the entire
+        /// reason it is resolved here.
+        length: Option<u32>,
+        authorized: bool,
+    },
+    /// Anything else — including the token-gated paths on a build with no
+    /// token, no usable rings, or no OTA slots.
     Unknown,
 }
 
@@ -317,9 +418,11 @@ enum Route {
 /// published snapshot, whatever the machine or the Wi-Fi link are doing.
 ///
 /// `rings` is [`crate::storage::init`]'s handle, used only by `/history.bin`;
-/// `None` (no usable `stats` partition) simply takes that route off the table.
+/// `updater` is [`crate::ota::init`]'s, used only by `/update`. A `None` for
+/// either (no usable `stats` partition; no OTA slots) simply takes those routes
+/// off the table.
 #[embassy_executor::task]
-pub async fn serve(stack: Stack<'static>, rings: Option<Rings>) {
+pub async fn serve(stack: Stack<'static>, rings: Option<Rings>, updater: Option<Updater>) {
     // `ConstStaticCell` rather than `StaticCell`: both are const-initialized,
     // so they live in .bss from the start instead of being built on the stack
     // and moved in. A cell rather than a bare `static` because neither type is
@@ -355,16 +458,16 @@ pub async fn serve(stack: Stack<'static>, rings: Option<Rings>) {
 
         info!(
             "http: metrics endpoint listening on port {=u16}, IPv4 + IPv6 ({=usize} workers, \
-             {=usize} queued sockets), history dump {}",
+             {=usize} queued sockets), history dump {}, updates {}",
             PORT,
             WORKERS,
             SOCKET_QUEUE,
-            if rings.is_some() && HISTORY_TOKEN.is_some() {
-                "enabled"
-            } else {
-                "disabled"
-            }
+            enabled(rings.is_some() && HISTORY_TOKEN.is_some()),
+            enabled(updater.is_some() && OTA_TOKEN.is_some())
         );
+        // Only now: the self-test treats this as "the board can be updated
+        // again", which is not true until something is actually accepting.
+        LISTENING.store(true, Ordering::Relaxed);
 
         // `WithTimeout` on the acceptor is how the accepted sockets get their
         // per-operation timeout: it waits for a connection indefinitely, then
@@ -373,9 +476,11 @@ pub async fn serve(stack: Stack<'static>, rings: Option<Rings>) {
             .run_with_socket_queue::<_, _, SOCKET_QUEUE>(
                 Some(IDLE_TIMEOUT_MS),
                 WithTimeout::new(IO_TIMEOUT_MS, acceptor),
-                Routes { rings },
+                Routes { rings, updater },
             )
             .await;
+
+        LISTENING.store(false, Ordering::Relaxed);
 
         // Neither the acceptors nor the workers ever finish on their own, so
         // getting here at all is news.
@@ -387,10 +492,18 @@ pub async fn serve(stack: Stack<'static>, rings: Option<Rings>) {
     }
 }
 
+/// "enabled"/"disabled", for the one log line that says which optional routes
+/// this build actually has.
+fn enabled(yes: bool) -> &'static str {
+    if yes { "enabled" } else { "disabled" }
+}
+
 /// The one and only route table (see the module docs).
 struct Routes {
     /// The history rings, for `/history.bin`.
     rings: Option<Rings>,
+    /// The update engine, for `/update`.
+    updater: Option<Updater>,
 }
 
 impl Handler for Routes {
@@ -423,15 +536,28 @@ impl Handler for Routes {
                 clamp_path(path)
             );
 
-            // A missing token, or missing rings, means the route simply does
+            // A missing token, or a missing handle, means the route simply does
             // not exist: a 404 rather than a 401, so a prober cannot tell a
-            // build with the dump compiled in from one without it.
-            let route = match (path, self.rings, HISTORY_TOKEN) {
-                (p, _, _) if METRICS_PATHS.contains(&p) => Route::Metrics,
-                (HISTORY_PATH, Some(rings), Some(token)) => Route::History {
-                    rings,
-                    selection: ring_param(query),
-                    authorized: bearer_matches(headers.headers.get("Authorization"), token),
+            // build with the dump (or the updater) compiled in from one
+            // without it.
+            let route = match path {
+                p if METRICS_PATHS.contains(&p) => Route::Metrics,
+                HISTORY_PATH => match (self.rings, HISTORY_TOKEN) {
+                    (Some(rings), Some(token)) => Route::History {
+                        rings,
+                        selection: ring_param(query),
+                        authorized: bearer_matches(headers.headers.get("Authorization"), token),
+                    },
+                    _ => Route::Unknown,
+                },
+                UPDATE_PATH | REVERT_PATH => match (self.updater, OTA_TOKEN) {
+                    (Some(updater), Some(token)) => Route::Update {
+                        updater,
+                        revert: path == REVERT_PATH,
+                        length: content_length(headers.headers.get("Content-Length")),
+                        authorized: bearer_matches(headers.headers.get("Authorization"), token),
+                    },
+                    _ => Route::Unknown,
                 },
                 _ => Route::Unknown,
             };
@@ -472,6 +598,37 @@ impl Handler for Routes {
                 },
                 Method::Get,
             ) => serve_history(task_id, conn, rings, selection).await,
+            // Same rule, and the reason `refuse` exists: this one may be
+            // holding back a megabyte that must not be drained (see the module
+            // docs).
+            (
+                Route::Update {
+                    authorized: false, ..
+                },
+                _,
+            ) => {
+                warn!("http[{}]: update refused", Display2Format(&task_id));
+                refuse(conn, 401, "Unauthorized", UNAUTHORIZED_BODY).await
+            }
+            (
+                Route::Update {
+                    updater,
+                    revert,
+                    length,
+                    ..
+                },
+                Method::Post,
+            ) => serve_update(task_id, conn, updater, revert, length).await,
+            (Route::Update { .. }, _) => {
+                respond(
+                    conn,
+                    405,
+                    "Method Not Allowed",
+                    &[("Allow", "POST")],
+                    NOT_ALLOWED_BODY,
+                )
+                .await
+            }
             (Route::Metrics | Route::History { .. }, _) => {
                 respond(
                     conn,
@@ -659,6 +816,148 @@ where
         Display2Format(&task_id),
         total
     );
+
+    Ok(())
+}
+
+/// Parses a `Content-Length` header value.
+///
+/// `None` for a missing, empty, non-numeric or oversized value — all of which
+/// [`serve_update`] turns into the same `411`, because none of them lets it
+/// decide whether the body fits the slot before reading it.
+fn content_length(header: Option<&str>) -> Option<u32> {
+    header?.trim().parse::<u32>().ok()
+}
+
+/// Takes a firmware image (or a revert request) and, if everything checks out,
+/// asks for a reboot into it.
+///
+/// The order of operations is the whole design; see [`crate::ota`] for it, and
+/// the module docs above for why the failure paths go through [`refuse`] rather
+/// than through [`respond`].
+async fn serve_update<T, const N: usize>(
+    task_id: impl Display + Copy,
+    conn: &mut Connection<'_, T, N>,
+    updater: Updater,
+    revert: bool,
+    length: Option<u32>,
+) -> Result<(), HttpError<T::Error>>
+where
+    T: Read + Write + TcpSplit,
+{
+    // The lock is the in-progress guard: an update already running means this
+    // one is refused outright rather than queued behind ten seconds of flash
+    // writes. Taken before the body is touched, so a rejected second upload
+    // costs nothing.
+    let mut update = match updater.begin() {
+        Ok(update) => update,
+        Err(reject) => return reject_update(task_id, conn, reject).await,
+    };
+
+    if revert {
+        return match update.revert().await {
+            Ok(slot) => {
+                ota::request_reset("revert requested over HTTP");
+                // A revert has no body to worry about, so it can answer the
+                // ordinary way.
+                respond(conn, 200, "OK", &[], REVERTING_BODY)
+                    .await
+                    .inspect(|()| {
+                        info!(
+                            "http[{}]: 200, {} marked invalid, rebooting",
+                            Display2Format(&task_id),
+                            slot
+                        );
+                    })
+            }
+            Err(reject) => reject_update(task_id, conn, reject).await,
+        };
+    }
+
+    // Both of these run before a single byte is read, which is the point of
+    // resolving the length up in the routing table.
+    let Some(length) = length else {
+        return reject_update(task_id, conn, Reject::NoLength).await;
+    };
+    if let Err(reject) = update.check_length(length) {
+        return reject_update(task_id, conn, reject).await;
+    }
+
+    match update.apply(conn, length).await {
+        Ok(slot) => {
+            ota::request_reset("update applied over HTTP");
+            info!(
+                "http[{}]: 200, {=u32} bytes written to {}, rebooting",
+                Display2Format(&task_id),
+                length,
+                slot
+            );
+            // The ordinary path: the body has been read to the last byte, so
+            // `initiate_response`'s drain finds nothing to drain.
+            respond(conn, 200, "OK", &[], UPDATED_BODY).await
+        }
+        Err(reject) => reject_update(task_id, conn, reject).await,
+    }
+}
+
+/// Logs a refused update and answers it without draining the body.
+async fn reject_update<T, const N: usize>(
+    task_id: impl Display + Copy,
+    conn: &mut Connection<'_, T, N>,
+    reject: Reject,
+) -> Result<(), HttpError<T::Error>>
+where
+    T: Read + Write + TcpSplit,
+{
+    let (status, reason) = reject.status();
+    warn!(
+        "http[{}]: update rejected, {=u16} {}",
+        Display2Format(&task_id),
+        status,
+        reason
+    );
+    refuse(conn, status, reason, reject.message()).await
+}
+
+/// Writes a complete, minimal HTTP response straight to the socket, bypassing
+/// the connection state machine — and therefore bypassing the body drain that
+/// [`Connection::initiate_response`] performs first.
+///
+/// See the module docs for why that matters and why it is sound. Only for
+/// requests whose body is (or may be) large and unwanted; everything else
+/// should use [`respond`].
+async fn refuse<T, const N: usize>(
+    conn: &mut Connection<'_, T, N>,
+    status: u16,
+    reason: &str,
+    body: &str,
+) -> Result<(), HttpError<T::Error>>
+where
+    T: Read + Write + TcpSplit,
+{
+    // `unbind` drops the request state (buffered body included) and hands back
+    // the raw socket. From here on `edge-http`'s own `complete()` is a no-op
+    // and the connection is closed, which is exactly the intent: the client is
+    // still sending a body nobody wants.
+    let socket = conn.unbind()?;
+
+    let mut head: String<192> = String::new();
+    // Infallible for every (status, reason) pair in this module: the longest
+    // status line plus the three fixed headers is ~116 bytes, and a
+    // `heapless::String` that did run out would leave a *truncated* head on the
+    // wire, so the headroom is deliberate rather than generous.
+    let _ = write!(
+        head,
+        "HTTP/1.1 {status} {reason}\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+
+    socket.write_all(head.as_bytes()).await.map_err(HttpError::Io)?;
+    socket.write_all(body.as_bytes()).await.map_err(HttpError::Io)?;
+    socket.flush().await.map_err(HttpError::Io)?;
 
     Ok(())
 }

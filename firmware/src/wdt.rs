@@ -33,10 +33,32 @@
 //! stale — that would otherwise starve the watchdog for the first
 //! [`NET_GRACE_SECS`]/[`HTTP_GRACE_SECS`]/[`BLE_GRACE_SECS`] of every boot,
 //! before the corresponding task has had a chance to run once.
+//!
+//! # Why the timer lives in a `static`
+//!
+//! The [`Wdt`] itself is handed to [`arm`] and kept behind a critical-section
+//! mutex rather than being owned by [`feeder`]'s future, so that [`feed_now`]
+//! can feed it **synchronously, from any task**. That exists for exactly one
+//! caller: the OTA write loop (see [`crate::ota`]), which spends tens of
+//! seconds alternating between ~50 ms interrupt-off flash windows and yields.
+//! It yields often enough that the feeder task does keep getting polled, but
+//! "the executor gets around to a 2 s timer in time" is a scheduling
+//! assumption, and the cost of it being wrong during an update is a reboot in
+//! the middle of writing a slot. Feeding directly from the loop removes the
+//! assumption.
+//!
+//! [`feed_now`] deliberately **ignores the heartbeats**: it is an unconditional
+//! feed, and its whole point is to keep the board alive across an operation
+//! that legitimately monopolises the executor. It is therefore only sound for
+//! callers whose operation is itself bounded — the OTA writer's bound is the
+//! image size — and it never *replaces* the feeder, which keeps running (and
+//! keeps withholding on stale heartbeats) throughout.
 
+use core::cell::RefCell;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use defmt::warn;
+use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::peripherals::TIMG0;
 use esp_hal::time::Duration as HalDuration;
@@ -72,6 +94,15 @@ const HTTP_GRACE_SECS: u64 = 90;
 /// fits inside two minutes even on a bad attempt.
 const BLE_GRACE_SECS: u64 = 120;
 
+/// The armed watchdog, from [`arm`] until reset.
+///
+/// A `CriticalSectionMutex` because this is a `static` and therefore has to be
+/// `Sync`, and because [`feed_now`] must work from anywhere without an `await`
+/// — feeding is two register writes, so the masked-interrupt window is far
+/// shorter than any of the flash operations it is there to protect.
+static WDT: CriticalSectionMutex<RefCell<Option<Wdt<TIMG0<'static>>>>> =
+    CriticalSectionMutex::new(RefCell::new(None));
+
 static NET_HEARTBEAT_SECS: AtomicU32 = AtomicU32::new(0);
 static HTTP_HEARTBEAT_SECS: AtomicU32 = AtomicU32::new(0);
 static BLE_HEARTBEAT_SECS: AtomicU32 = AtomicU32::new(0);
@@ -105,20 +136,35 @@ fn stale(ts: u32, now: u64, grace_secs: u64) -> bool {
     ts != 0 && now.saturating_sub(u64::from(ts)) > grace_secs
 }
 
-/// Configures and arms the TIMG0 MWDT.
+/// Configures, arms and takes ownership of the TIMG0 MWDT.
 ///
 /// Call once at boot, before spawning [`feeder`]. Stage 0 defaults to
-/// `ResetSystem` on `enable()`.
-pub fn arm(wdt: &mut Wdt<TIMG0<'static>>) {
+/// `ResetSystem` on `enable()`. The timer is parked in [`WDT`] rather than
+/// handed to the feeder task; see the module docs for why.
+pub fn arm(mut wdt: Wdt<TIMG0<'static>>) {
     wdt.set_timeout(MwdtStage::Stage0, MWDT_TIMEOUT);
     wdt.enable();
+    WDT.lock(|slot| *slot.borrow_mut() = Some(wdt));
+}
+
+/// Feeds the watchdog unconditionally, ignoring every heartbeat.
+///
+/// For long, executor-monopolising operations that feed as they go — today,
+/// only the OTA slot writer. See the module docs before adding a second
+/// caller. A no-op before [`arm`] has run.
+pub fn feed_now() {
+    WDT.lock(|slot| {
+        if let Some(wdt) = slot.borrow_mut().as_mut() {
+            wdt.feed();
+        }
+    });
 }
 
 /// Feeds the TIMG0 MWDT every [`FEED_INTERVAL`], unless a monitored task's
 /// heartbeat looks stale — in which case the feed is withheld and the
 /// watchdog is left to fire.
 #[embassy_executor::task]
-pub async fn feeder(mut wdt: Wdt<TIMG0<'static>>) {
+pub async fn feeder() {
     loop {
         Timer::after(FEED_INTERVAL).await;
 
@@ -139,6 +185,6 @@ pub async fn feeder(mut wdt: Wdt<TIMG0<'static>>) {
             continue;
         }
 
-        wdt.feed();
+        feed_now();
     }
 }

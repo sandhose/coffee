@@ -144,7 +144,53 @@ sectors ≈ 10–13 s cumulative interrupts-off.
    `POST /update/revert` escape hatch (works today per the INVALID finding).
 4. **Self-test + auto-revert** (~half day): the invert-the-default pattern
    above; export `jura_ota_state` for alerting.
+   *(Steps 3 and 4 are implemented — see "What steps 3–4 actually found" below.)*
 5. *(Optional)* custom bootloader with `ROLLBACK_ENABLE=y` — must also set
    `CONFIG_ESPTOOLPY_FLASHSIZE_64MB=y` (esp-hal uses 64 KiB MMU pages; mismatch
    → `MMU page size mismatch` boot failure). Only worth it if the device
    becomes physically hard to reach.
+
+## What steps 3–4 actually found
+
+Implemented in `firmware/src/ota.rs` (engine + fail-safe), `http.rs` (routes)
+and `ota.sh` (build → image → push). Everything above held up; these are the
+corrections, all verified against the 0.5.0 sources rather than paraphrased.
+
+- **`OtaUpdater` is not usable for activation, and not only because of
+  `current_app_partition`.** `next_ota_part()` derives the target from the
+  *selected* slot and then guards "don't pick the booted one" — but on the
+  blank otadata a `cargo run` leaves behind, the selected slot is `Factory`,
+  whose `ota_app_number()` is `0u8 - 0x10`. That underflows (a panic in a debug
+  build, 240 in release) and the guard lands back on the **booted** slot. The
+  implementation picks the target from `booted_partition().other()` and calls
+  `Ota::set_current_app_partition` itself.
+- **`set_current_app_partition(Ota1)` from a blank otadata writes sequence 0.**
+  Its increment is `((app_number + 1) + count) % count`, i.e. `(1+1+2) % 2 == 0`
+  for two slots, so `new_seq` becomes `inc` = 0 — and sequence 0 makes both the
+  crate's own reader and ESP-IDF's bootloader evaluate `(0 - 1) % 2` on
+  unsigned. Fix: select `Ota0` first (sequence 1), then the real target
+  (sequence 2). Both steps are well defined in both implementations.
+- **`Ota` is generic over the *synchronous* `embedded_storage::Storage`**, and
+  `embassy-embedded-hal`'s `BlockingAsync`/`YieldingAsync` do not expose what
+  they wrap — so a `MutexGuard` over the storage singleton could not reach it.
+  `storage::Flash` is now a ~40-line hand-rolled equivalent of those two
+  adapters (identical yields) that keeps the sync handle reachable inside the
+  module. The alternative was hand-rolling otadata's 32-byte entry format and
+  its CRC, which is not a trade worth making for 40 lines.
+- **`initiate_response` is worse than described**: returning `Err` from the
+  handler does not avoid the drain either, because `edge-http` then calls
+  `complete_err`, which drains the body on its way to a 500. The only way out
+  is `Connection::unbind()` — release the raw socket, write the status line and
+  body by hand, return `Ok`. `http::refuse` does exactly that, and the
+  connection is closed afterwards because `needs_close()` is true for anything
+  unbound.
+- **`espflash save-image -s 8mb`** (lowercase, unlike `espflash.toml`'s `8MB`)
+  works from the repo root and reports the real partition size from
+  `espflash.toml` + `partitions.csv` (`App/part. size: 1,188,384/2,097,152`).
+  `--merge` is *not* wanted (that is a whole-flash image) and `--partition-table`
+  is irrelevant without it. The output was verified to be exactly what the
+  device's pre-checks expect: magic `0xE9`, `chip_id` 13, `hash_appended` 1,
+  length a multiple of 4, and `sha256(image[..len-32]) == image[len-32..]`.
+- **The self-test excludes BLE**, deliberately — see STATS.md's
+  "machine-out-of-range is a first-class state". Criteria: link up + DHCPv4
+  lease + HTTP listening, within 120 s **of boot**.

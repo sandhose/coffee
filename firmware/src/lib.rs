@@ -7,6 +7,7 @@ pub mod led;
 pub mod mdns;
 pub mod metrics;
 pub mod net;
+pub mod ota;
 #[cfg(feature = "sim")]
 pub mod sim;
 pub mod status;
