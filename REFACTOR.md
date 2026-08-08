@@ -12,6 +12,31 @@ work that was deliberately deferred.
 returns on error — it logs and re-enters `select`. Where this firmware still
 returns/tears down on error, availability suffers.
 
+## Status (2026-08-09)
+
+Items 1, 2, 3, 5, 6 and the cheap variant of 4 landed (commits
+`npxlkvmv`..`rqzxowst`): `firmware::ble::{mod,scan,app,session}` exist,
+main.rs is 329 lines of wiring, transient ATT errors survive the session,
+rounds back off 10→120 s with `RoundFailure` classified at one site, the
+adv parser lives in `jura_protocol::adv` with host tests. Item 7 was fixed
+as part of a broader HTTP/watchdog hazard fix (see that commit's message).
+Still open: item 4's full owner-task shape (the `cause` label on
+`jura_ble_rounds_total` is now a one-liner in `ble::app`), `bsp.rs` from
+item 3, and the `Rng`/`log_address` misc in item 8.
+
+Two corrections learned the hard way:
+
+- Item 2's claim that the runner can be supervised-restarted is **wrong**:
+  a dead runner strands the sole connection slot in `Disconnecting`
+  (trouble-host 0.6 frees slots only on a `DisconnectionComplete` the
+  freshly reset controller will never send), so restart-in-place would look
+  alive and never connect again. `software_reset` kept, reasoning on
+  `ble::host_runner`.
+- Item 2's "removes the need for the `large_stack_frames` allow" is also
+  wrong: main's 8–12 KiB frame is the awaited boot sequence
+  (storage/OTA/config/Wi-Fi), not the BLE stack — measured by threshold
+  bisection, recorded above the `#[allow]`.
+
 ## Hard constraints (verified, do not re-litigate)
 
 - **Do NOT add the `ector` crate.** It pins embassy-executor 0.7 / embassy-sync
