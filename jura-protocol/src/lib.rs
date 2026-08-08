@@ -9,6 +9,7 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod adv;
 pub mod codec;
 pub mod stats;
 pub mod status;
