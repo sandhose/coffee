@@ -1,5 +1,6 @@
 #![no_std]
 pub mod clock;
+pub mod config;
 #[cfg(feature = "display")]
 pub mod display;
 #[cfg(feature = "history")]
