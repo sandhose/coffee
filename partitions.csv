@@ -1,11 +1,21 @@
 # Partition table for the 8 MB flash on the ESP32-C6 devkit. Two equal app
-# slots for OTA plus one data partition for the local brew history (see OTA.md
-# and STATS.md). The table itself lives at 0x8000 — the default offset
-# esp-bootloader-esp-idf compiles in — so there is deliberately no offset line
-# for it here.
+# slots for OTA, one data partition for the local brew history, and one for the
+# runtime configuration (see OTA.md, STATS.md and CONFIG.md). The table itself
+# lives at 0x8000 — the default offset esp-bootloader-esp-idf compiles in — so
+# there is deliberately no offset line for it here.
 #
 # Sharp edges baked into these numbers:
 #
+# - `nvs` holds the runtime configuration store: the hostname, the Wi-Fi
+#   credentials and the two HTTP bearer tokens, as a `sequential-storage` map
+#   written by `firmware::config`. The name is this table's convention and
+#   nothing more — there is no ESP-IDF here and no NVS library, which is
+#   exactly why those four sectors were free to reuse. Erasing them (a USB
+#   flash with `--erase-parts nvs`, say) is not destructive but does send the
+#   board back to the values compiled into its image.
+# - `phy_init` really is unused: esp-radio carries its own calibration. It
+#   stays only because removing an entry moves nothing and costs a table
+#   reflash.
 # - `otadata` must be exactly 0x2000; `Ota::new` rejects any other size.
 # - No `factory` slot: espflash then targets the first *app* partition, so a
 #   plain `cargo run` over USB always lands in `ota_0`.

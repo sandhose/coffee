@@ -1,0 +1,354 @@
+# Runtime configuration
+
+Five per-board strings — the hostname, the Wi-Fi credentials and the two HTTP
+bearer tokens — live on flash instead of in the binary, so one OTA image is
+generic across boards. Implemented in `firmware/src/config.rs`, exposed by
+`firmware/src/http.rs`, driven by `config.sh`.
+
+## Why
+
+Before this, every one of those values was an `option_env!` read baked in at
+compile time:
+
+```rust
+const OTA_TOKEN: Option<&str> = option_env!("OTA_TOKEN");
+pub const HOSTNAME: &str = "coffee";
+```
+
+Three things followed from that, and all three were annoying in the same way:
+
+- **Every board's firmware was a different binary.** Moving a board to another
+  Wi-Fi network, or giving a second board a name, meant a rebuild — and a
+  rebuild of *that board's* image specifically, which is exactly the thing OTA
+  was supposed to stop being a per-device chore.
+- **Rotating `OTA_TOKEN` was a one-way door over the network.** The token
+  compiled into the image being pushed is the token the *next* push has to
+  present, so getting it wrong meant a USB cable (`ota.sh` still says this;
+  it is still true, it is just no longer the only way to change the token).
+- **`option_env!` is not wired to `cargo:rerun-if-env-changed`.** Cargo happily
+  reuses an object file built with a different token, which is why `ota.sh`
+  `touch`es a source file before building. That trap does not go away, but it
+  now only bites the bootstrap path.
+
+The values are unchanged in kind — they are still per-board facts, not tuning
+knobs — so this is not a general settings system. It is five strings, an
+endpoint, and the discipline that keeps them out of the log.
+
+## The partition
+
+Reused: `nvs` from `partitions.csv`, 0x9000, 16 KiB.
+
+```csv
+nvs,      data, nvs,       0x9000,   0x4000,
+```
+
+Nothing in this firmware had ever touched it. There is no ESP-IDF here and no
+NVS library — the name is the partition table's convention, not a format
+claim — and `phy_init` next to it is equally unused (esp-radio carries its own
+calibration). So those four sectors were dead space that the table already
+described, which is the whole point: **`partitions.csv` did not change**, and
+therefore neither did anything about flashing, `espflash.toml`, or the OTA
+slot geometry. Putting this anywhere else would have meant moving `stats`,
+i.e. losing the brew history and reflashing the table over USB on every
+existing board.
+
+Four sectors is also the floor plus slack: `sequential_storage`'s map needs at
+least two pages to garbage-collect, and four gives it room to recycle.
+
+Looked up **by label**, like `stats` and for the same reason — matching
+`data/nvs` by subtype would find any partition that happens to carry that
+subtype, and this one sits three sectors below `otadata`. `storage::init`
+checks the flashed table against `CONFIG_OFFSET`/`CONFIG_SIZE`, against the
+flash-header capacity, and against sector alignment, and hands out a
+`Partition` view or nothing at all. A disagreement disables the store; it never
+guesses.
+
+## The format
+
+`sequential_storage::map` (8.0.1, already a dependency for the history rings)
+over the whole range:
+
+| | |
+|---|---|
+| key | `u8` — `config::Key`'s discriminant. Do not renumber. |
+| value | `&[u8]`, valid UTF-8, validated in and out |
+| cache | `Cache::new_uncached()` |
+| buffer | one 128-byte `align(4)` static, behind the store's mutex |
+
+A map keeps the *last* value written for a key and collects superseded ones
+page by page, which is exactly the shape of "five settings, occasionally
+changed". The cache is deliberately absent: the rings pay ~1.1 KiB of `.bss`
+for theirs because a push happens hourly forever, whereas a scan here is four
+pages holding five live items — a handful of reads, five times, once per boot.
+
+**Clearing a key is an empty stored value, not a removal.** `map::remove_item`
+requires `MultiwriteNorFlash`, which esp-storage's flash does not implement.
+An empty value reads back as "no value", so the compile-time fallback shows
+through again — which is what clearing means anyway. The cost is one more
+superseded item for the map to collect.
+
+### No identity sector, and what that costs
+
+The history rings each start with an identity sector (magic + layout version +
+ring id) and hand `sequential-storage` only the range past it. See
+`firmware/src/storage.rs`'s module docs for why: espflash does not erase a
+newly appearing partition's range, so a queue handed raw app-image bytes would
+"repair" its way to a plausible-looking empty ring, and a layout change that
+*moved* the rings would be equally invisible.
+
+None of that argument survives being applied here:
+
+- **The data is reconstructible.** Every key has a compile-time fallback, so
+  the worst case of misreading the entire partition is a board running on its
+  baked-in values — precisely where it was before this feature existed. A
+  ring's worst case is a year of history silently reinterpreted.
+- **The per-item CRCs are the check.** The map CRCs each item's header and
+  data separately. Pre-existing garbage does not become a hostname; it fails
+  its CRC and is skipped, or (for a page that looks half-written) is repaired
+  by erasure.
+- **The range is a whole named partition**, not a hand-computed sub-range of
+  one, so there is no sub-layout version to get wrong.
+
+The visible consequence: **the first boot of this firmware on a board whose
+0x9000 still holds old image bytes logs one round of repair/erase activity.**
+Either `sequential-storage` re-erasing a page underneath, or, if it gives up
+and reports `Corrupted`, this line from `config::load`:
+
+```
+WARN  config: 'nvs' does not hold a usable map, erasing its 16384 bytes once
+INFO  config: 'nvs' erased and ready
+```
+
+That is the format meeting never-erased flash, once. Afterwards it is quiet.
+
+### Wear
+
+An item is one key byte plus up to 64 value bytes plus the map's header,
+word-aligned: ~80 bytes, so ~48 per 4 KiB page and roughly 190 writes before
+all four pages have been recycled once. At 100k erase cycles that is millions
+of `POST /config` calls. Nothing here rations writes, and `FullStorage` should
+be unreachable — five live items cannot fill 16 KiB. It is still handled and
+logged, because a range full of garbage that happens to CRC as live items is
+the one way to get there and the log line would be the only clue.
+
+## Keys
+
+| key | max | secret | fallback |
+|---|---|---|---|
+| `hostname` | 32 | no | `"coffee"` |
+| `wifi_ssid` | 32 | no | `option_env!("WIFI_SSID")`, else `"changeme"` |
+| `wifi_password` | 64 | yes | `option_env!("WIFI_PASSWORD")`, else `"changeme"` |
+| `ota_token` | 64 | yes | `option_env!("OTA_TOKEN")`, else unset |
+| `history_token` | 64 | yes | `option_env!("HISTORY_TOKEN")`, else unset |
+
+The limits are not arbitrary:
+
+- **32 for `hostname`** because that is embassy-net's DHCP hostname buffer
+  (`dhcpv4-hostname` allocates exactly that). A longer name would be silently
+  dropped rather than sent, so it is refused instead. It must also be a plain
+  lowercase DNS label — `[a-z0-9-]`, not starting or ending with `-` —
+  validated on write, because both of its uses want one and mDNS is
+  case-insensitive but not punctuation-tolerant.
+- **32 for `wifi_ssid`**, the 802.11 maximum.
+- **64 for `wifi_password`**, the WPA2-Personal maximum (a 64-character hex PSK
+  included).
+- **64 for the tokens**, comfortably past the 32 hex characters `ota.sh`
+  suggests generating.
+
+No value may contain a control character. The wire format is `key=value` lines,
+so a newline would silently become two settings; the rest are refused because
+nothing legitimate needs them and a terminal escape in a value that
+`GET /config` echoes back is not a trade worth making.
+
+**An open Wi-Fi network can only be configured at build time.** An empty value
+means "cleared" over HTTP, so `WIFI_PASSWORD=` in the environment is the only
+way to say "no passphrase". Nobody has needed it; it is written down here so
+the next person does not have to discover it.
+
+### The two tokens have not merged
+
+`ota_token` guards `/update`, `/update/revert`, `/config` and `/reboot`;
+`history_token` guards `/history.bin`. Either one unset means its routes are
+not registered at all — a `404`, not a `401`, so a prober cannot tell a
+configured board from an unconfigured one. That rule is unchanged from OTA.md;
+only where the token comes from is new.
+
+`/config` is on the OTA token rather than a third one because whoever can push
+arbitrary firmware can already set any of these values. A separate token would
+be a second thing to lose, not a second wall.
+
+## Boot and merge semantics
+
+`config::load` runs once from `main`, between `storage::init` (where the
+partition view comes from) and the Wi-Fi bring-up (its first consumer), still
+ahead of both radios like every other flash user at boot. It:
+
+1. fills one `Values` — 335 bytes of `.bss`, one fixed slot per key — with the
+   compile-time fallbacks;
+2. overrides, per key, whatever the map holds;
+3. publishes the result through a `OnceLock<&'static Values>`, which is what
+   lets `config::hostname()` and friends be plain `fn`s returning
+   `&'static str`;
+4. returns the write handle, or `None` when there is no usable partition.
+
+Merging per key means a partially configured board is an ordinary state, and
+clearing a key uncovers the fallback rather than leaving a hole.
+
+**A write does not change the running configuration.** `Config::set` touches
+flash and nothing else; the accessors keep answering what `load` read. This is
+deliberate: re-associating Wi-Fi, renaming a live mDNS responder and re-keying
+a bearer token mid-request are three different problems with three different
+failure modes, and "it takes effect on the next boot" is one sentence that is
+always true. `POST /reboot` is the other half of it.
+
+Writes take the shared flash mutex per operation, like every other flash user
+here, so a `POST /config` and an hourly history push interleave at sector
+granularity instead of starving each other.
+
+The boot log says exactly what is in force, and where each value came from:
+
+```
+INFO  config: hostname = coffee (baked in)
+INFO  config: wifi_ssid = Guapitos Inc. (flash)
+INFO  config: wifi_password set (flash)
+INFO  config: ota_token set (baked in)
+INFO  config: history_token unset
+```
+
+Secrets are never printed, here or anywhere else. Nothing in `config.rs`
+derives `Debug` or `defmt::Format` for a type that holds a value —
+`net::WifiConfig`'s long-standing non-derivation is the same rule one layer up.
+
+## HTTP API
+
+All three routes require `Authorization: Bearer $OTA_TOKEN`, and none of them
+exists if no OTA token is configured.
+
+```text
+GET  /config      list the keys, their sources, and (set)/(unset) for secrets
+POST /config      body = plain-text `key=value` lines
+POST /reboot      restart, so stored values take effect
+```
+
+### `GET /config`
+
+```text
+$ OTA_TOKEN=... ./config.sh get
+# runtime configuration; changes take effect on the next boot
+hostname = coffee (baked in)
+wifi_ssid = Guapitos Inc. (flash)
+wifi_password = (set) (flash)
+ota_token = (set) (baked in)
+history_token = (unset)
+```
+
+`(flash)` versus `(baked in)` is the question the endpoint exists to answer:
+*is this board still running on what was compiled into it?* Secret values are
+never returned, only whether they are set.
+
+### `POST /config`
+
+One `key=value` per line, split on the **first** `=` (a passphrase or a base64
+token may contain more; a key name never can). `\r` is tolerated, blank lines
+and `#` comments are skipped, and `key=` with nothing after it clears the key.
+
+```sh
+OTA_TOKEN=... ./config.sh set wifi_ssid MyNetwork wifi_password secret
+OTA_TOKEN=... ./config.sh set history_token ""        # clear it
+```
+
+- A `Content-Length` is required and the body is capped at 512 bytes, for the
+  same reason `/update` requires one: a body that cannot be sized cannot be
+  refused cheaply. Both refusals go through `http::refuse`, which writes the
+  response straight to the socket rather than letting `initiate_response`
+  drain the body first (OTA.md explains that gotcha at length).
+- **The whole body is validated before anything is written**, so a typo on the
+  third line does not leave the first two applied. Unknown key, over-length or
+  invalid value, or more than eight lines: `400`, naming the key.
+- Success is `200` and a count. A write that fails partway is `500` and *is*
+  partial — saying so is more useful than pretending otherwise, and the remedy
+  (send the same body again) is the same either way.
+
+**Format limitation: a value cannot contain a newline.** That is the price of
+not putting a JSON parser in `.bss` for five strings, none of which can contain
+one.
+
+### `POST /reboot`
+
+Signals the existing `ota::rebooter`, which resets 500 ms later so the response
+drains first — the same mechanism `POST /update` uses, for the same reason.
+It touches **no otadata and no slot state**: it is `software_reset()` and
+nothing else, so the board comes back on exactly the image it was running.
+
+The rebooter task is now spawned unconditionally rather than only alongside a
+usable `Updater`, so `/reboot` works on a board with no OTA slots too. It costs
+one parked task.
+
+## Bootstrap
+
+A board with an empty `nvs` runs on its baked-in values, which is how it gets
+onto a network in the first place. The existing workflow is untouched:
+
+```sh
+# .envrc still supplies WIFI_SSID / WIFI_PASSWORD / OTA_TOKEN / HISTORY_TOKEN
+direnv allow
+cd firmware && cargo run        # USB flash, first time
+./ota.sh                        # every time after that
+```
+
+From there, `config.sh` is what changes a board without rebuilding:
+
+```sh
+OTA_TOKEN=... ./config.sh get
+OTA_TOKEN=... ./config.sh set hostname coffee-2 wifi_ssid OtherNet wifi_password hunter2
+OTA_TOKEN=... ./config.sh reboot
+```
+
+Two ways to lock yourself out, both worth saying out loud:
+
+- **Changing `ota_token`** changes the token every one of these routes (and
+  `/update`) wants *after the reboot*. Write the new one down first.
+- **Changing the credentials to something wrong** costs a USB cable. There is
+  no AP-mode fallback yet, and flash wins over the compile-time values — so
+  re-flashing an image with correct `WIFI_SSID` will *not* rescue a board whose
+  stored SSID is wrong. What rescues it is USB, which also gets you a serial
+  console.
+
+Note the direction of that last one: the compile-time values are the bootstrap
+path, not a safety net.
+
+## Future work: AP-mode provisioning
+
+Deliberately out of scope. The missing piece is a board that has *never* had
+working credentials: today that still needs one build with them. The shape of
+the answer is well understood — `esp_radio::wifi` supports `AccessPoint` and
+`ApSta` modes, so the firmware could bring up a `coffee-setup` SSID when the
+station fails to associate for N minutes, serve the same `/config` endpoint on
+it, and reboot into station mode once something is stored.
+
+What makes it a separate piece of work rather than an afternoon:
+
+- **The trigger has to be right.** "Wi-Fi has been down for a while" is also
+  what a rebooted router looks like, and an open AP is not something to expose
+  on a timer.
+- **Coexistence.** `ApSta` plus BLE on one radio is a different airtime
+  problem from the one the scan duty cycle in `main.rs` was tuned for.
+- **The endpoint would need auth it cannot have.** On the setup AP there is no
+  `ota_token` yet by definition, so `/config` there needs a different story —
+  most likely a per-device secret printed on the board, or acceptance that the
+  window is short and physically local.
+
+None of that changes anything in this document; the store and the endpoint are
+the same either way.
+
+## What this deliberately is not
+
+- **Not versioned.** The map's key numbering is the compatibility story:
+  discriminants are append-only, an unknown key is never fetched, and an
+  unreadable value falls back. There is no schema version because there is no
+  schema.
+- **Not JSON.** See above.
+- **Not hot-reloading.** See "Boot and merge semantics".
+- **Not a general settings store.** Five keys, all of them facts about *this
+  board on this network*. Tuning knobs (scan intervals, refresh cadences,
+  thresholds) stay in code where they can be reasoned about and reviewed.

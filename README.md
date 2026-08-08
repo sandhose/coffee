@@ -27,6 +27,23 @@ The devkit (ESP32-C6-WROOM-1, 8 MB flash) enumerates as
 `espflash flash --monitor --log-format defmt`; tooling lives in
 `~/.local/bin` (espflash 4.5.0, esp-generate 1.3.0).
 
+### Configuration
+
+Those `WIFI_*` variables (and `OTA_TOKEN` / `HISTORY_TOKEN`, see `.envrc`) are
+the **bootstrap** path only. The hostname, the Wi-Fi credentials and the two
+bearer tokens live on the `nvs` flash partition at runtime, so one OTA image is
+generic across boards and reconfiguring one does not mean rebuilding it — see
+[CONFIG.md](CONFIG.md). A value stored on flash wins over the compiled-in one;
+clearing it uncovers the compiled-in one again.
+
+```sh
+OTA_TOKEN=... ./config.sh get
+OTA_TOKEN=... ./config.sh set hostname coffee-2 wifi_ssid OtherNet wifi_password hunter2
+OTA_TOKEN=... ./config.sh reboot     # stored values are read at boot, not live
+```
+
+Over-the-air updates are [OTA.md](OTA.md) and `./ota.sh`.
+
 ## Current milestone
 
 1. **BLE**: scan for the BlueFrog, connect, read About, run the statistics
@@ -50,9 +67,10 @@ scrape_configs:
       - targets: ["<esp32-ip>:80"]
 ```
 
-For finding the board by name: it sends `coffee` as its DHCP hostname (option
-12), so it shows up as `coffee` in the router's client list and — depending on
-the router — in its DNS; and it runs an mDNS responder, so
+For finding the board by name: it sends its configured hostname (`coffee`
+unless [CONFIG.md](CONFIG.md) says otherwise) as DHCP option 12, so it shows up
+as `coffee` in the router's client list and — depending on the router — in its
+DNS; and it runs an mDNS responder, so
 `http://coffee.local/metrics` works and the endpoint is discoverable as a
 DNS-SD `_http._tcp` instance ("Jura coffee counter", TXT `path=/metrics`, try
 `dns-sd -B _http._tcp`). Both are **same-LAN only** — mDNS multicast is not

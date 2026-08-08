@@ -17,9 +17,12 @@
 # trip to wherever the board is. Watch `jura_ota_state` on /metrics: 2 is
 # confirmed, a 3 that stays 3 means it rolled back.
 #
-# The same OTA_TOKEN is used twice on purpose: it is compiled into the image
-# being built *and* presented to the image being replaced. Change it and the
-# update after this one needs the new value.
+# OTA_TOKEN here is what is presented to the image being replaced. It is also
+# compiled into the image being built, but only as a *fallback*: since CONFIG.md
+# the running firmware prefers whatever is stored on the `nvs` partition, so on
+# a board that has been configured with `./config.sh set ota_token ...` the
+# value baked in below is never consulted. On a board that has not, it is —
+# change it and the update after this one needs the new value.
 
 set -euo pipefail
 
@@ -38,11 +41,16 @@ fi
 
 # The image is about to become the only firmware on the board, and the
 # self-test that decides whether it stays requires Wi-Fi and a DHCP lease. An
-# image built without credentials cannot get either, so it would install,
-# fail, and roll back — two minutes to find out something checkable here.
+# image built without credentials cannot get either *unless the board has them
+# stored on flash* (CONFIG.md), in which case this check is a false alarm — and
+# on a board that does not, it would install, fail, and roll back, which is two
+# minutes to find out something checkable here. Hence a warning you can override
+# rather than a silent pass either way.
 if [ -z "${WIFI_SSID:-}" ] && [ -z "${OTA_ALLOW_NO_WIFI:-}" ]; then
     echo "ota.sh: WIFI_SSID is not set, so the image would be built with the" >&2
-    echo "        placeholder credentials, fail its self-test and roll back." >&2
+    echo "        placeholder credentials. That is fine if the board already" >&2
+    echo "        has credentials stored (check './config.sh get'), and a" >&2
+    echo "        failed self-test plus a rollback if it does not." >&2
     echo "        Set WIFI_SSID/WIFI_PASSWORD, or OTA_ALLOW_NO_WIFI=1 if you" >&2
     echo "        really mean it." >&2
     exit 2
@@ -76,8 +84,11 @@ fi
 # that and the board comes up with a token nobody knows — which, for OTA_TOKEN
 # specifically, means the next update has to be done over USB. Half a minute of
 # rebuild is the cheap side of that trade.
+#
+# One file, because since CONFIG.md every `option_env!` in this firmware lives
+# in `config.rs` — that is half the reason they were gathered there.
 echo "ota.sh: building"
-touch firmware/src/http.rs firmware/src/net.rs
+touch firmware/src/config.rs
 (cd firmware && cargo build --release)
 
 # `save-image` without --merge writes just the app image, which is exactly what

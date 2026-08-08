@@ -65,6 +65,9 @@ ota_1,    app,  ota_1,   0x210000, 0x200000,
 
 - Table at 0x8000 (default offset esp-bootloader-esp-idf compiles in — don't move).
 - otadata must be exactly 0x2000 (`Ota::new` rejects otherwise).
+- `nvs` was dead space when this was written and now holds the runtime
+  configuration store — the hostname, Wi-Fi credentials and both bearer tokens
+  (see CONFIG.md). That is what makes an OTA image generic across boards.
 - No `factory` slot; espflash then targets the first app partition → USB
   flashes land in ota_0. ~3.9 MB spare for a future storage partition.
 - **No linker/memory.x changes**: the image is bootloader-MMU-mapped, the same
@@ -126,8 +129,11 @@ sectors ≈ 10–13 s cumulative interrupts-off.
 - RX_BUF_LEN=1024 caps transfer at ~330 KB/s on LAN → ~3 s, negligible vs flash.
 - **Auth is mandatory**: the server binds 0.0.0.0:80 on the co-working LAN
   (tailnet reaches it via subnet router — see TAILNET.md), so `/update` is
-  LAN-exposed. Compiled-in bearer token via `option_env!("OTA_TOKEN")`
-  (constant-time compare); refuse to register the route if unset.
+  LAN-exposed. Bearer token (constant-time compare); refuse to register the
+  route if unset. *(Since CONFIG.md the token is read from the `nvs`
+  partition at boot, with `option_env!("OTA_TOKEN")` as the fallback — the
+  compile-time value is now the bootstrap path rather than the only one. The
+  same token also guards `/config` and `/reboot`.)*
 - Pre-checks before writing: magic 0xE9, chip_id 13 (esp32c6),
   `append_digest == 1`, length ≤ slot. After writing: read-back SHA-256 vs the
   trailing 32 bytes, only then `activate_next_partition()` + state `New`.
