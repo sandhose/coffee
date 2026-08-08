@@ -35,6 +35,17 @@ const MAX_SERVICES: usize = 4;
 /// Give up on a connection attempt if the dongle does not advertise within
 /// this window.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
+/// Scan duty cycle. trouble's `ScanConfig::default()` is `window == interval`
+/// — the receiver on 100% of the time — and under coex that starves Wi-Fi
+/// outright for the whole `SCAN_TIMEOUT`: measured on the C6, /metrics
+/// scrapes went from ~36 ms to 1–12 s (TCP SYN retransmits) whenever the
+/// machine was out of range and the scan loop was running. The classic BLE
+/// background-scan pairing (112.5 ms window every 1.28 s ≈ 9% duty) leaves
+/// Wi-Fi its airtime; the dongle advertises far more often than once per
+/// interval, so discovery still lands in the first window or two.
+const SCAN_INTERVAL: Duration = Duration::from_micros(1_280_000);
+/// See [`SCAN_INTERVAL`].
+const SCAN_WINDOW: Duration = Duration::from_micros(112_500);
 /// After a first matching report, how long to wait for a second one that may
 /// carry the other half of the data (name vs. manufacturer data).
 const MERGE_WINDOW: Duration = Duration::from_millis(800);
@@ -512,7 +523,12 @@ async fn main(spawner: Spawner) -> ! {
             let mut scanner = Scanner::new(central);
             let scan_result = match scanner
                 .scan(&ScanConfig {
+                    // Active: the name and the manufacturer data arrive in
+                    // separate reports, and the scan *response* carries half
+                    // of them.
                     active: true,
+                    interval: SCAN_INTERVAL,
+                    window: SCAN_WINDOW,
                     ..Default::default()
                 })
                 .await
