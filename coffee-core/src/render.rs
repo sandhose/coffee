@@ -35,6 +35,8 @@
 //! jura_history_gap_hours_today                        gauge, hours today that overlap an outage
 //! jura_history_epoch_uncertain                        gauge, 1 = recent counts are not trustworthy
 //! jura_cups_since_care{kind="descaling"}              gauge, cups since that counter last moved
+//! jura_brewing                                        gauge, 1 = a brew is actively dispensing
+//! jura_last_brew_duration_seconds                     gauge, only once a brew has completed
 //! ```
 //!
 //! # The derived history series
@@ -76,6 +78,16 @@
 //! The link-state series (`jura_ble_connected`, `jura_ble_disconnects_total`,
 //! `jura_ble_rounds_total`) describe the bridge rather than the machine, so
 //! they are always present — a 0 there is a real observation.
+//!
+//! `jura_brewing` follows the same always-present rule, for the same reason
+//! as `jura_time_synced`: idle is what "nothing observed yet" and "the
+//! machine really is idle" both look like, so 0 is honest either way. It is
+//! part of [`Diagnostics`] rather than the snapshot, since it comes from the
+//! machine's progress characteristic rather than a stats refresh.
+//! `jura_last_brew_duration_seconds` next to it follows
+//! `jura_clock_last_sync_age_seconds`'s convention instead: there is no
+//! honest duration to report before a brew has ever completed, so it is
+//! absent until one has.
 //!
 //! # Stability
 //!
@@ -305,6 +317,19 @@ pub struct Diagnostics {
     /// wall-clock time: the age is a difference of two monotonic readings, and
     /// stays right across an SNTP step.
     pub now: Uptime,
+    /// `jura_brewing`: whether a brew is actively dispensing right now, per
+    /// the machine's progress characteristic (the same signal the brewing
+    /// screen renders from). Always present — 0 is a real observation, not a
+    /// missing one.
+    pub brewing: bool,
+    /// `jura_last_brew_duration_seconds`: how long the most recently
+    /// completed brew took, in whole seconds, or `None` if no brew has
+    /// completed since boot.
+    ///
+    /// `None` renders as an absent series rather than a zero, the same
+    /// convention as [`Diagnostics::clock_last_sync_age_seconds`]: a 0 here
+    /// would read as "just finished a 0-second brew".
+    pub last_brew_seconds: Option<u32>,
 }
 
 /// Formats `snapshot` into `out`. Write errors are the buffer running out of
@@ -489,6 +514,29 @@ pub fn render_into(
              # TYPE jura_clock_last_sync_age_seconds gauge\n",
         );
         let _ = writeln!(out, "jura_clock_last_sync_age_seconds {age}");
+    }
+
+    // Live brew state, from the machine's progress characteristic (the same
+    // signal the brewing screen renders from) rather than from the snapshot,
+    // so it renders whether or not a stats refresh has ever succeeded. Always
+    // present, like `jura_time_synced` above it: idle is a real observation.
+    let _ = out.write_str(
+        "# HELP jura_brewing Whether a brew is actively dispensing right now, from the machine's \
+         progress characteristic (see the brewing screen).\n\
+         # TYPE jura_brewing gauge\n",
+    );
+    let _ = writeln!(out, "jura_brewing {}", u8::from(diagnostics.brewing));
+
+    // Absent until a brew has completed since boot, same convention as
+    // `jura_clock_last_sync_age_seconds` above: a 0 here would read as "just
+    // finished a 0-second brew".
+    if let Some(secs) = diagnostics.last_brew_seconds {
+        let _ = out.write_str(
+            "# HELP jura_last_brew_duration_seconds How long the most recently completed brew \
+             took.\n\
+             # TYPE jura_last_brew_duration_seconds gauge\n",
+        );
+        let _ = writeln!(out, "jura_last_brew_duration_seconds {secs}");
     }
 
     // The device's own windowing of the counters. Cheap on purpose: a handful
@@ -901,6 +949,8 @@ mod tests {
             time_synced: true,
             clock_last_sync_age_seconds: Some(1800),
             now: Uptime::from_secs(3600),
+            brewing: true,
+            last_brew_seconds: Some(23),
         }
     }
 
@@ -1028,6 +1078,12 @@ jura_time_synced 1
 # HELP jura_clock_last_sync_age_seconds Seconds since the wall clock was last set from the network.
 # TYPE jura_clock_last_sync_age_seconds gauge
 jura_clock_last_sync_age_seconds 1800
+# HELP jura_brewing Whether a brew is actively dispensing right now, from the machine's progress characteristic (see the brewing screen).
+# TYPE jura_brewing gauge
+jura_brewing 1
+# HELP jura_last_brew_duration_seconds How long the most recently completed brew took.
+# TYPE jura_last_brew_duration_seconds gauge
+jura_last_brew_duration_seconds 23
 # HELP jura_brews_today Brews so far in the current local day, as counted on the device.
 # TYPE jura_brews_today gauge
 jura_brews_today 6
@@ -1160,6 +1216,8 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
             "jura_flash_capacity_bytes 8388608\n",
             "jura_history_health 1\n",
             "jura_time_synced 1\n",
+            "jura_brewing 1\n",
+            "jura_last_brew_duration_seconds 23\n",
             "jura_ble_rounds_total{result=\"ok\"} 0\n",
             "jura_ble_connected 0\n",
             "jura_ble_disconnects_total 0\n",
@@ -1231,6 +1289,20 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
         let body = render(&full(), &diagnostics);
         assert!(body.contains("jura_time_synced 0\n"));
         assert!(!body.contains("jura_clock_last_sync_age_seconds"));
+    }
+
+    /// `jura_brewing` is always present, 0 included; the duration next to it
+    /// follows the clock-sync convention and is absent until a brew has
+    /// actually completed, since a 0 would read as a real (instant) brew.
+    #[test]
+    fn brew_series_before_any_brew_has_completed() {
+        let mut diagnostics = diagnostics();
+        diagnostics.brewing = false;
+        diagnostics.last_brew_seconds = None;
+
+        let body = render(&full(), &diagnostics);
+        assert!(body.contains("jura_brewing 0\n"));
+        assert!(!body.contains("jura_last_brew_duration_seconds"));
     }
 
     /// The freshness gauge floors, never rounds up, and never goes backwards
