@@ -167,7 +167,11 @@ NFC → dashboard:
 - **Provisioning** — how to get this board onto a network. **Not a
   member of the cycle**: it is selected by the board, not by a press,
   and only while `firmware::net` is beaconing its setup hotspot
-  (PROVISIONING.md). The one screen here that is an *instruction* rather
+  (PROVISIONING.md). A press *leaves* it for **status** rather than for
+  the dashboard — somebody pressing BOOT on the setup screen is
+  debugging a board that will not join a network, and status is the link
+  diagnostics — and the auto-return below brings it back. The one screen
+  here that is an *instruction* rather
   than a report, and laid out as one: an honesty line saying why it is
   up, two numbered QR codes — `WIFI:T:WPA;S:coffee-setup;P:…;;` to join
   the hotspot, `http://10.67.31.1/` to open the form — and the same four
@@ -210,12 +214,14 @@ Mechanics, all of them in `firmware/src/display.rs`:
   a network has to keep asking, and a dashboard that ate the
   instructions two minutes after somebody walked over to read them would
   be the panel actively getting in the way. Provisioning never turns
-  itself off (`net::PROVISIONING` is a `OnceLock`), so home only ever
-  moves once, in one direction.
+  itself off (`net::PROVISIONING` is written once and never cleared), so
+  home only ever moves once, in one direction.
 - **Provisioning takes the screen without asking**, once: the display
-  task selects on `net::provisioning_active()` alongside the publish and
-  reader watches, and that arm fires at most once per boot. A press
-  still leaves the screen, and the auto-return above brings it back.
+  task selects on a `net::provisioning_receiver()` alongside the publish
+  and reader watches — one of `net::PROVISIONING_SLOTS`, held for the
+  whole task because that arm is rebuilt on every pass — and it fires at
+  most once per boot. A press still leaves the screen (for status), and
+  the auto-return above brings it back.
 - The status view's content hash quantises everything volatile — heap to
   KiB, RSSI to its `SignalBars` bucket, ages to minutes — so an idle
   board does not spend a refresh on noise. The NFC view's does the same:

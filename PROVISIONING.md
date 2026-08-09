@@ -64,11 +64,25 @@ ApSta works and is not fought.
 ### 2. Entry threshold: five minutes of elapsed failure
 
 `net::PROVISIONING_AFTER` = 5 min, measured as **elapsed time in one run of
-consecutive failures**, not a failure count. A count is the wrong unit: the
-1 s → 30 s backoff means "ten failures" is anywhere between ten seconds and
-five minutes. The run is reset by exactly the condition that already resets the
-backoff — a link that held for `STABLE_LINK` (30 s) — so a coworking-space
-power blip or a rebooting router cannot flip the board into a hotspot.
+consecutive connect failures**, not a failure count. A count is the wrong unit:
+the 1 s → 30 s backoff means "ten failures" is anywhere between ten seconds and
+five minutes. A coworking-space power blip or a rebooting router therefore
+cannot flip the board into a hotspot.
+
+The run is reset by **any successful association** — any `connect_async` that
+returns `Ok`, however briefly the link then lasts — and *not* by the
+`STABLE_LINK` (30 s) hold that resets the backoff. The two tests are separate
+on purpose (**decided**):
+
+- a board whose SSID has moved or whose passphrase is wrong never associates at
+  all, so the hotspot still comes up for exactly the boards it exists for;
+- the cost is that a network which accepts the association and drops it a
+  second later, forever, never triggers provisioning. That is a network having
+  a bad day, not credentials that do not work, and the setup form has nothing
+  to offer it;
+- keyed on `STABLE_LINK` instead, a marginal AP holding 20-29 s at a time would
+  accumulate one unbroken failure run, latch the board into provisioning, and
+  then reboot it the first time a link *did* hold 30 s — round and round.
 
 ### 3. Second `embassy-net` stack: yes, always, sized 8
 
@@ -138,9 +152,16 @@ not beaconing.
   Deleting it would leave a setup page that has to be opened by hand from the
   panel's QR code, which is the flow the QR exists for anyway.
 - **HTTP** (`edge-http`, `provisioning::serve`). Four queued sockets, two
-  workers, 512-byte body cap, `Content-Length` required. It reuses
-  `http::Heartbeat` — the acceptor wrapper that stamps the watchdog on every
-  completed `accept()`, client or no client — with its **own** facet
+  workers, a 2 KiB request-head buffer (a phone browser's head runs 600-750 B
+  and an overflow closes the connection silently), a 2 KiB body cap and a
+  required `Content-Length`. The body cap is sized so that *any* submission
+  whose decoded fields could still pass `config::check` reaches the parser —
+  the four fields at their limits are 622 B once every byte is percent-encoded
+  — because a 413 is an error the sender cannot comply with. `HEAD` is routed
+  like the `GET` it asks about and answered with that response's head and none
+  of its body. It reuses `http::Heartbeat` — the acceptor wrapper that stamps
+  the watchdog on every completed `accept()`, client or no client — with its
+  **own** facet
   (`wdt::stamp_provisioning`, 90 s grace), because the two servers are on
   different stacks and either can wedge without the other.
 
@@ -192,17 +213,25 @@ credentials are stored." vs "Cannot reach `<ssid>` - still trying."), two
 numbered QR codes, and the same four facts in text for a reader with no camera.
 
 Screen semantics (**decided**): entering provisioning forces the screen to
-`Provisioning` at once; the BOOT button still cycles away from it (the status
-screen is exactly what somebody debugging a board that will not join wants
-next); and the two-minute auto-return goes back to `Provisioning` rather than
-to the dashboard for as long as provisioning is active. `Screen::Provisioning`
-is therefore not a member of the button cycle — it is selected by the board.
+`Provisioning` at once; one BOOT press goes to **`Status`** (the link
+diagnostics are exactly what somebody debugging a board that will not join
+wants next), and from there the cycle is the ordinary
+`Status → Nfc → Dashboard → Status`; and the two-minute auto-return goes back
+to `Provisioning` rather than to the dashboard for as long as provisioning is
+active. `Screen::Provisioning` is therefore not a member of the button cycle —
+it is selected by the board.
 
 ## One-way until reboot
 
-`net::PROVISIONING` is an `embassy_sync::once_lock::OnceLock`, which is the
-rule made structural: there is no `set` that could turn it off. Two exits, both
-boots:
+`net::PROVISIONING` is an `embassy_sync::watch::Watch` sized for its five
+waiters — the setup server, the DHCP server, the captive DNS responder, the
+AP-side mDNS responder and the panel. It is **not** an
+`embassy_sync::once_lock::OnceLock`, which is what it was: `OnceLock::get` is a
+busy-poll in embassy-sync 0.8, so those five always-spawned tasks would have
+pinned the executor at 100 % on every board that never provisions. The one-way
+rule the `OnceLock` carried in its type is now an invariant instead:
+`net::entered_provisioning` is the only writer, it is the only place a sender
+is taken, and it refuses a second value. Two exits, both boots:
 
 - the form saves → `ota::request_reset("provisioning saved")`;
 - the station comes back and **holds** for `STABLE_LINK` while provisioning →
