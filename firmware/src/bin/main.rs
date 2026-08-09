@@ -219,22 +219,24 @@ async fn main(spawner: Spawner) -> ! {
         .spawn(firmware::led::status_bridge().expect("Failed to spawn the status/LED bridge task"));
 
     // -------------------------------------------------------------------
-    // E-paper stats display (Waveshare 3.7", SSD1677) on SPI2 — DISPLAY.md
-    // for the screen, WIRING.md for the pin map. Only the wiring lives here;
-    // `firmware::display` owns the panel, the framebuffer and every decision
-    // about when the glass is refreshed.
+    // E-paper stats display (Waveshare 3.7", SSD1677) and PN532 card reader,
+    // both on SPI2 — DISPLAY.md for the screens, WIRING.md for the pin map.
+    // Only the wiring lives here; `firmware::display` owns the panel and every
+    // decision about when the glass is refreshed, and `firmware::nfc` owns the
+    // reader and every decision about when the RF field is up.
     //
-    // The bus is mutexed and shared from the very first line even though the
-    // panel is its only tenant today, because the PN532 joins it on the same
-    // SCK/MOSI/MISO later: `SpiDeviceWithConfig` re-applies its device's
-    // `Config` on every transaction, which is what will let an MSB-first
-    // panel and an LSB-first reader interleave without either knowing about
-    // the other. Adding the second device is then a `SpiDeviceWithConfig`
-    // and a CS pin, with nothing here to rework.
+    // The bus was mutexed and shared from the very first line of display
+    // wiring, on the argument that the PN532 would join it on the same
+    // SCK/MOSI/MISO. It has: `SpiDeviceWithConfig` re-applies its device's
+    // `Config` on every transaction, which is what lets a 10 MHz MSB-first
+    // panel and a 1 MHz LSB-first reader interleave without either knowing
+    // about the other, and adding the second tenant really was a
+    // `SpiDeviceWithConfig` and a CS pin with nothing here reworked.
     //
-    // Nothing above waits for this and nothing below depends on it. The
-    // display task is not on the watchdog's list either: a wedged panel must
-    // not reboot a board whose actual job is the BLE bridge.
+    // Nothing above waits for either of these and nothing below depends on
+    // them. Neither task is on the watchdog's list: a wedged panel or an
+    // absent reader must not reboot a board whose actual job is the BLE
+    // bridge.
     // -------------------------------------------------------------------
     {
         use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
@@ -242,8 +244,8 @@ async fn main(spawner: Spawner) -> ! {
         use esp_hal::dma::{DmaRxBuf, DmaTxBuf};
         use esp_hal::dma_buffers;
         use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
-        use esp_hal::spi::Mode as SpiMode;
         use esp_hal::spi::master::{Config as SpiConfig, Spi};
+        use esp_hal::spi::{BitOrder, Mode as SpiMode};
         use esp_hal::time::Rate;
         use static_cell::StaticCell;
 
@@ -277,6 +279,20 @@ async fn main(spawner: Spawner) -> ! {
         let epd_config = SpiConfig::default()
             .with_frequency(Rate::from_mhz(10))
             .with_mode(SpiMode::_0);
+        // The reader: mode 0 as well, but **LSB-first in both directions** —
+        // they are separate fields, and getting only one of them right produces
+        // perfectly plausible garbage (pn532-async's module docs). 1 MHz
+        // against the chip's 5 MHz ceiling, because nothing here is in a hurry
+        // and a slower clock is also what covers the module's want of a little
+        // dead time between transactions: the driver adds no explicit delay,
+        // on the argument that at 1 MHz the gap the executor leaves between
+        // operations is enough, and this board is not the exception it reserves
+        // that judgement for.
+        let nfc_config = SpiConfig::default()
+            .with_frequency(Rate::from_mhz(1))
+            .with_mode(SpiMode::_0)
+            .with_read_bit_order(BitOrder::LsbFirst)
+            .with_write_bit_order(BitOrder::LsbFirst);
 
         let output = OutputConfig::default();
         let cs = Output::new(peripherals.GPIO18, Level::High, output);
@@ -301,6 +317,32 @@ async fn main(spawner: Spawner) -> ! {
             rst,
         );
         spawner.spawn(firmware::display::run(panel).expect("Failed to spawn the display task"));
+
+        // The PN532, second tenant of the same bus. Idle-high CS on GPIO22 and
+        // an IRQ input on GPIO23 with a pull-up: the chip pulls IRQ *low* while
+        // it has a frame waiting and releases it as the host reads, so the
+        // pull-up is what keeps the line defined while it is not driving —
+        // and, on a board with no reader attached, what makes "no frame ever"
+        // the state `firmware::nfc`'s bounded IRQ line reports as an absent
+        // reader rather than an await nothing can cancel.
+        //
+        // Deliberately only *constructed* here. `SAMConfiguration` and the
+        // firmware-version read happen inside the task, on the far side of the
+        // first paint, so a slow or dead chip costs the glass nothing — the
+        // ordering `esp32-epaper` learned the hard way and the reason this
+        // spawn can sit next to the display's without qualification.
+        let nfc = firmware::nfc::Reader::new(
+            SpiDeviceWithConfig::new(
+                bus,
+                Output::new(peripherals.GPIO22, Level::High, output),
+                nfc_config,
+            ),
+            firmware::nfc::Irq::new(Input::new(
+                peripherals.GPIO23,
+                InputConfig::default().with_pull(Pull::Up),
+            )),
+        );
+        spawner.spawn(firmware::nfc::run(nfc).expect("Failed to spawn the card reader task"));
 
         // The BOOT button (GPIO9), which cycles the display's screens. A
         // strapping pin — it is what the ROM samples at reset to decide

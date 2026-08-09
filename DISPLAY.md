@@ -106,8 +106,8 @@ it, and none of them changes the layout:
 
 ## Screens
 
-Two, cycled by the devkit's BOOT button (GPIO9, active-low, `Pull::Up` —
-WIRING.md), with a third (NFC) reserved:
+Three, cycled by the devkit's BOOT button (GPIO9, active-low, `Pull::Up`
+— WIRING.md), in the order dashboard → status → NFC → dashboard:
 
 - **Dashboard** — the layout above. What the panel shows by default and
   what it goes back to on its own.
@@ -121,6 +121,47 @@ WIRING.md), with a third (NFC) reserved:
   written/failed. **Zeros are drawn.** A screen that only showed those
   counters once they were non-zero could not be trusted when they were
   zero, and "all four are zero" is the fact worth checking.
+- **NFC** — what the PN532 last saw. A bench instrument, not a product:
+  the question it answers is "what does the hardware see when I put this
+  card on it". A full-width hero holds the identifier as spaced
+  uppercase hex, labelled by family (`UID` / `IDm` / `PUPI`, which are
+  three different kinds of thing and are named as such — a Type B PUPI
+  is explicitly *pseudo*-unique and a card may change it every poll).
+  Under it, badges for the card family and the chip family; an
+  ANTICOLLISION block with ATQA, SAK, identifier length and the age of
+  the last card; a READER block with the chip's firmware version (or the
+  honest fact that it never answered) and scans/errors since boot; and a
+  RECENT list of the last four *distinct* identifiers with a
+  presentation count and an age each.
+
+  **A guess is drawn as a guess.** The chip family comes from
+  `nfc_cards::fingerprint::identify`, i.e. NXP's AN10833 decision tree —
+  and AN10833 is explicit that several of its own answers name a *set*
+  of chips anticollision cannot separate (Ultralight / Ultralight C /
+  NTAG21x are identical from the air; "ISO/IEC 14443-4" is a capability,
+  not an identity). Those get a `?` on the badge and a caption saying
+  where the name came from. Same rule as a gap not being a zero, applied
+  to hardware.
+
+  **Tag hold: 4 s.** A presented card leads the screen for four seconds
+  and then the hero reverts to the reader's own state. Only the hero:
+  the badges, the anticollision numbers and the recent list still
+  describe that card, so nothing is lost — the screen stops shouting
+  about it, it does not forget it. That makes the hold a *content*
+  change, not a screen change, and means nothing has to be undone. The
+  reader's poll loop is paused for the duration, which also debounces
+  the card still sitting on the antenna.
+
+  **Auto-show.** A card presented while some other screen is up switches
+  to this one, on exactly the terms a BOOT press gets — same arming,
+  same two-minute auto-return, restarted by each further card so working
+  through a stack of them does not lose the screen mid-stack. Only a
+  *card* does this. The reader also publishes on its own bring-up
+  failures, poll errors and backoff expiries, and those arm a redraw
+  without touching which screen is up: a marginally-soldered PN532 that
+  comes up and dies in a loop would otherwise take the kitchen's
+  dashboard away every thirty seconds, forever. The comparison is on the
+  scan counter, which only a card moves.
 
 Mechanics, all of them in `firmware/src/display.rs`:
 
@@ -140,7 +181,19 @@ Mechanics, all of them in `firmware/src/display.rs`:
   a status check should not need undoing.
 - The status view's content hash quantises everything volatile — heap to
   KiB, RSSI to its `SignalBars` bucket, ages to minutes — so an idle
-  board does not spend a refresh on noise.
+  board does not spend a refresh on noise. The NFC view's does the same:
+  every age on it is drawn through `time::age_label`, which does not
+  resolve below a minute, so a minute is what the gate compares. A new
+  card changes the hash whatever the clock says (the identifier is in
+  it), and so does the end of a tag hold — which is what gets both
+  halves of the hold onto the glass.
+- **Which screen is up is published**, in one direction and for one
+  consumer: `display::screens()` is a 1-slot watch that `firmware::nfc`
+  observes non-blockingly to pace its RF duty cycle (300 ms while the
+  NFC screen shows, 1.5 s otherwise — WIRING.md's power budget). The
+  reader observes the display and never the reverse; a two-byte `Screen`
+  is deliberately all it can learn, so the scan loop cannot end up with
+  opinions about what is drawn.
 
 ## Data flow
 
@@ -154,12 +207,26 @@ held anywhere near an SPI transfer; render works from the copy.
 
 ## Refresh policy (docs/archive/STATS.md's plan, concretised)
 
-The task selects on `PUBLISHED.changed()`, the clock receiver, and a
-deadline timer:
+The task selects on `PUBLISHED.changed()`, `nfc::receiver()`, the clock
+receiver, the button queue and a deadline timer. That is five futures
+against an `embassy_futures` that stops at four, so the first two share
+an arm — they are the pair that share a verb, both meaning "something
+upstream moved, arm a redraw":
 
 - **Publish debounce**: a publish arms a redraw ~120 s out; further
   publishes inside the window don't re-arm it. A morning rush is one
   update.
+- **Reader path**: a change in `firmware::nfc`'s published state arms a
+  redraw ~1 s out — short because whoever is looking at a card screen is
+  standing at the board, not zero like a press because a reader-state
+  change can also be the reader talking to itself. What counts as a
+  change is a three-field projection (`Attention`): cards presented,
+  whether one is being held up, and the reader's state. Not the error
+  counter, which a broken PN532 increments on every backoff cycle
+  forever — that reaches the glass on the next scheduled redraw, or at
+  once if somebody presses BOOT to go and look. A panel has a finite
+  number of refreshes in it, and none of them should be spent reporting
+  a diagnostic counter to an empty kitchen.
 - **Alerts path**: snapshot polled every 30 s; an alert-bit change that
   holds across two polls arms a ~5 s redraw — a person at the machine
   sees "fill water" fast, without the noisy-bit flicker.
@@ -199,7 +266,12 @@ fn per screen section; main.rs's `deny(large_stack_frames)` stays.
   feels busy.
 - A year heatmap screen (it needs the HTML dashboard's density anyway).
   The carousel itself is no longer parked — see "Screens" above.
-- PN532 wiring (bus is ready; product is not defined).
+- Reading cards rather than only identifying them. The NFC screen stops
+  at anticollision on purpose (see "As built"); `nfc-cards` and
+  `pn532_async::desfire` already implement NDEF, NTAG page reads, the
+  MIFARE default-key dictionary and a DESFire probe, and none of them
+  are wired up. That is a different feature with a different power
+  budget and a different screen.
 
 ## As built
 
@@ -390,5 +462,39 @@ uncommitted edit.
 the LED bridge holds; the display's status screen takes the second, so
 the count went to three to keep a spare for the next consumer.
 
-Cost: ~90 KiB of flash (1,280 KiB of the 2 MiB slot with the display on,
-1,190 KiB with it off) and the documented 16.8 KiB of heap.
+**The NFC screen has no builder.** The other two get a `build_*` function
+because their data is behind a lock and has to be copied out in one
+pass. `firmware::nfc` already publishes exactly that: a small, flat,
+`Copy` record designed to be taken whole by a renderer that must never
+wait on the reader. So composing `NfcView` *is* the copy — a watch read
+and two fields — and it awaits nothing, which is the same property the
+other two arms go to some trouble to preserve.
+
+**Exploration stops at anticollision.** Every poll identifies the card
+and releases it: ATQA, SAK, UID, family, and the AN10833 fingerprint.
+No NDEF, no key dictionary, no DESFire probe, even though the driver
+crates implement all three. The screen's question is what the hardware
+sees, and a card dialogue is a different power budget and a different
+screen. It also keeps the reader task's state machine small, which
+matters on a board where `deny(large_stack_frames)` is load-bearing.
+
+**Four screens' worth of geometry, three screens.** `display/nfc.rs`
+repeats `MARGIN_X` / `MARGIN_Y` / `GUTTER` / `SECTION_H` rather than
+sharing them with `display/status.rs`, as `display/screen.rs` already
+does. Each screen owning its own numbers is the existing convention here
+and the right one: the values agreeing is a *design* fact, restated per
+screen, not a coupling that should make one screen's layout move when
+another's is retuned. What is genuinely shared — the band, the theme, the
+widget kit — already is.
+
+Cost: ~90 KiB of flash for the display (1,280 KiB of the 2 MiB slot with
+it on, 1,190 KiB with it off) and the documented 16.8 KiB of heap.
+
+The reader and its screen bring the image to **1,325 KiB of the 2 MiB
+slot (64.7%)**, measured. That is ~45 KiB over the figure recorded above
+for the display alone, covering `firmware::nfc`, `display/nfc.rs` and
+both driver crates — a soft comparison, since the 1,280 KiB was measured
+at an earlier commit and everything else has moved since, but the right
+order of magnitude and comfortably inside the slot. No heap at all: the
+driver's 262-byte frame buffer lives in the task's own future, which the
+executor allocates statically.

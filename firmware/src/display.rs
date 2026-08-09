@@ -7,13 +7,19 @@
 //! statics, [`crate::metrics`]'s publish watch, [`crate::clock`]'s receiver,
 //! and [`crate::net::rssi_dbm`] — plus, for the status screen, the accessors
 //! [`crate::config`], [`crate::ota`], [`crate::storage`] and [`crate::status`]
-//! already expose to `/metrics`. It writes nothing anywhere.
+//! already expose to `/metrics`, and, for the NFC screen,
+//! [`crate::nfc::snapshot`]. It writes nothing anywhere except [`SCREENS`],
+//! which says which screen is up and is read by exactly one consumer for
+//! exactly one purpose (see below).
 //!
 //! # One pass over the data, then no locks at all
 //!
 //! A screen is one plain `Copy` snapshot — [`View`] for the dashboard,
-//! [`StatusView`] for the status screen — built in one call ([`build_dashboard`],
-//! [`build_status`]): a ~200-byte [`history::summary`] clone, one short
+//! [`StatusView`] for the status screen, [`NfcView`] for the reader's — built
+//! in one call ([`build_dashboard`], [`build_status`]; the NFC one needs no
+//! builder at all, because [`crate::nfc`] already publishes a record designed
+//! to be copied whole). For the two that do: a ~200-byte
+//! [`history::summary`] clone, one short
 //! [`history::with_detail`] closure that *copies out* the seven typical-week
 //! sums, the twenty-four hour cells and the ticker, plus a
 //! [`metrics::snapshot`] and a clock read — and everything after that draws
@@ -21,14 +27,22 @@
 //! near an SPI transfer, which is the one hard rule the read API has: a panel
 //! refresh is two seconds of DMA and the history task must not wait on it.
 //!
-//! # Two screens, one button
+//! # Three screens, one button
 //!
-//! [`Screen`] is which of them is up, and it is display-task-local state: no
-//! other module knows or can ask. [`crate::button`] turns a BOOT press into a
-//! queued event and has no opinion beyond that; the task drains the queue when
-//! it wakes and folds however many presses it finds into that many
-//! [`Screen::next`] advances and *one* redraw — pressing three times is one
-//! refresh, not three.
+//! [`Screen`] is which of them is up, and it is very nearly display-task-local
+//! state: the one thing published outward is [`screens`], a read-only
+//! announcement [`crate::nfc`] paces its RF duty cycle from and can do nothing
+//! else with. [`crate::button`] turns a BOOT press into a queued event and has
+//! no opinion beyond that; the task drains the queue when it wakes and folds
+//! however many presses it finds into that many [`Screen::next`] advances and
+//! *one* redraw — pressing three times is one refresh, not three.
+//!
+//! A card presented to the reader also selects [`Screen::Nfc`], on exactly the
+//! terms a press does — same arming, same [`AUTO_RETURN`] — because somebody
+//! holding a card at the board is asking the same question a press asks. Only
+//! a *card* does that: the reader publishes on its own failures and retries too
+//! (see the scan arm in [`run`]), and those arm a redraw without touching which
+//! screen is up.
 //!
 //! A switch is the one thing that always reaches the glass: [`Stamp`] carries
 //! the screen, so identical content on a different screen is still a change,
@@ -42,12 +56,16 @@
 //!
 //! # When the glass is refreshed
 //!
-//! Five inputs, one deadline. The task selects on the publish watch, the clock
-//! watch, the button queue and a timer, and every path ends in *arming* a
-//! redraw rather than performing one:
+//! Six inputs, one deadline. The task selects on the publish watch, the reader
+//! watch, the clock watch, the button queue and a timer — the first two share
+//! an arm, because `embassy_futures` stops at four — and every path ends in
+//! *arming* a redraw rather than performing one:
 //!
 //! - a publish arms one [`PUBLISH_DEBOUNCE`] out, and further publishes inside
 //!   that window do not re-arm it — a morning rush is one update;
+//! - a change in [`crate::nfc`]'s published state arms one [`SCAN_DEBOUNCE`]
+//!   out, which covers a card, a reader that failed to start and a reader that
+//!   stopped answering alike;
 //! - the alert mask is polled every [`ALERT_POLL`] and a change that survives
 //!   two consecutive polls arms one [`ALERT_DEBOUNCE`] out, which is what gets
 //!   "fill water" in front of a person at the machine without letting the
@@ -99,8 +117,9 @@ use coffee_core::snapshot::MachineId;
 use coffee_core::time::{self, SECS_PER_HOUR};
 use defmt::{Debug2Format, debug, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
-use embassy_futures::select::{Either4, select4};
-use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use embassy_futures::select::{Either, Either4, select, select4};
+use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
+use embassy_sync::watch::{self, Watch};
 use embassy_time::{Delay, Duration, Instant, Timer};
 use epd3in7::{BwFrame, Epd3in7, RefreshMode, Rotation};
 use esp_hal::Async;
@@ -112,6 +131,7 @@ use crate::status::SystemStatus;
 use crate::{clock, config, history, metrics, net, ota, storage};
 
 mod band;
+mod nfc;
 mod screen;
 mod status;
 
@@ -147,6 +167,15 @@ const ALERT_DEBOUNCE: Duration = Duration::from_secs(5);
 /// history task is re-anchoring on the same signal, and letting it republish
 /// first means one redraw instead of two.
 const CLOCK_DEBOUNCE: Duration = Duration::from_secs(3);
+
+/// How far out a change in [`crate::nfc`]'s published state arms a redraw.
+///
+/// Short, and for the same reason [`ALERT_DEBOUNCE`] is: whoever is looking at
+/// a card screen is standing at the board with a card in their hand. Not zero
+/// like a BOOT press, because unlike a press a reader-state change can also be
+/// the reader talking to itself — a bring-up that failed, a poll that errored,
+/// a backoff that expired — and none of those has anybody waiting on it.
+const SCAN_DEBOUNCE: Duration = Duration::from_secs(1);
 
 /// Longest the glass may go without a redraw. Bounds how stale the "updated
 /// HH:MM" stamp and the ages next to it can be.
@@ -205,12 +234,13 @@ fn badge_worthy(mask: u64) -> u64 {
 
 /// Which screen the BOOT button currently selects.
 ///
-/// Task-local: nothing outside [`run`] holds one, and [`crate::button`] emits
-/// presses, not screen names — so the cycle can grow without any other module
-/// being told. A third screen is one arm here, one arm in [`run`]'s render
-/// match, and one composition module beside [`screen`] and [`status`]; both
-/// matches are exhaustive, so the compiler names every place that still has to
-/// grow.
+/// Nearly task-local: [`crate::button`] emits presses, not screen names, so
+/// the cycle can grow without any other module being told. The one exception is
+/// [`screens`], a read-only announcement for [`crate::nfc`]'s poll pacing —
+/// which observes and never decides. A fourth screen is one arm here, one arm
+/// in [`run`]'s render match, and one composition module beside [`screen`],
+/// [`status`] and [`nfc`]; every match is exhaustive, so the compiler names
+/// each place that still has to grow.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Screen {
     /// The brew statistics — DISPLAY.md's screen, drawn by [`screen`].
@@ -218,6 +248,8 @@ pub(crate) enum Screen {
     /// Network, machine, firmware and data-quality diagnostics, drawn by
     /// [`status`].
     Status,
+    /// What the card reader last saw, drawn by [`nfc`].
+    Nfc,
 }
 
 impl Screen {
@@ -229,7 +261,8 @@ impl Screen {
     const fn next(self) -> Self {
         match self {
             Self::Dashboard => Self::Status,
-            Self::Status => Self::Dashboard,
+            Self::Status => Self::Nfc,
+            Self::Nfc => Self::Dashboard,
         }
     }
 
@@ -239,8 +272,32 @@ impl Screen {
         match self {
             Self::Dashboard => "dashboard",
             Self::Status => "status",
+            Self::Nfc => "nfc",
         }
     }
+}
+
+/// Receiver slots on [`SCREENS`]: exactly one, held by [`crate::nfc`].
+///
+/// Not a number with room to grow, on purpose. This watch exists for one
+/// consumer and one purpose — pacing a poll loop — and a second observer of
+/// "which screen is up" would almost certainly be a module making a rendering
+/// decision from outside the render task, which is the thing this shape is
+/// meant to prevent. Raising it should take an argument.
+const SCREEN_SLOTS: usize = 1;
+
+/// The selected screen, published for [`crate::nfc`].
+///
+/// Deliberately *not* a receiver on anything richer: pacing is not rendering,
+/// and handing the scan loop a view model would invite it to have opinions
+/// about what is drawn. A one-byte [`Screen`] also costs nothing to observe,
+/// where a view would cost a copy per poll.
+static SCREENS: Watch<CriticalSectionRawMutex, Screen, SCREEN_SLOTS> = Watch::new();
+
+/// Subscribes to screen changes. `None` once the one slot is taken.
+pub(crate) fn screens()
+-> Option<watch::Receiver<'static, CriticalSectionRawMutex, Screen, SCREEN_SLOTS>> {
+    SCREENS.receiver()
 }
 
 // -- the view model ----------------------------------------------------------
@@ -550,6 +607,85 @@ impl StatusView {
     }
 }
 
+/// Everything the NFC screen shows, as one flat `Copy` snapshot.
+///
+/// Thinner than its two siblings because [`crate::nfc`] has already done the
+/// work: its [`State`](crate::nfc::State) is designed to be copied whole by a
+/// renderer that must never wait on the reader, so this is that copy plus the
+/// two things only the display knows — the band, and the instant every age on
+/// the screen is measured from.
+pub(crate) struct NfcView {
+    /// The band across the top.
+    pub band: Band,
+    /// The reader's own published state, copied whole.
+    pub reader: crate::nfc::State,
+    /// Uptime at render. One instant for the whole screen, so the hero's age
+    /// and the recent list's ages cannot disagree by the microseconds it takes
+    /// to compose them.
+    pub now: Instant,
+}
+
+impl NfcView {
+    /// Seconds since `at`, from this render's single instant.
+    pub fn age(&self, at: Instant) -> u64 {
+        self.now.saturating_duration_since(at).as_secs()
+    }
+
+    /// The values on the glass, folded into one number (FNV-1a).
+    ///
+    /// Quantised where [`StatusView::content`] is, and for the same reason:
+    /// every age here is drawn through [`coffee_core::time::age_label`], which
+    /// does not resolve below a minute, so a minute is the resolution the gate
+    /// compares them at. A *new* scan changes the hash whatever the clock says
+    /// — the identifier itself is in here — and so does the end of a tag-hold,
+    /// which is what makes both halves of the hold reach the glass.
+    #[inline(never)]
+    fn content(&self) -> u64 {
+        let mut hash = Fnv::new();
+        self.band.hash(&mut hash);
+
+        match self.reader.health {
+            crate::nfc::Health::Starting => hash.byte(0),
+            crate::nfc::Health::Absent => hash.byte(1),
+            crate::nfc::Health::Ready { version, revision } => {
+                hash.byte(2);
+                hash.byte(version);
+                hash.byte(revision);
+            }
+        }
+        hash.word(u64::from(self.reader.scans));
+        hash.word(u64::from(self.reader.errors));
+        hash.byte(u8::from(self.reader.holding));
+
+        match self.reader.last {
+            Some(scan) => {
+                hash.byte(1);
+                hash.byte(scan.family as u8);
+                hash.bytes(scan.id.as_bytes());
+                hash.word(scan.atqa.map_or(u64::MAX, u64::from));
+                hash.word(scan.sak.map_or(u64::MAX, u64::from));
+                hash.bytes(scan.label.unwrap_or("").as_bytes());
+                hash.byte(u8::from(scan.certain));
+                hash.word(minutes(Some(self.age(scan.at))));
+            }
+            None => hash.byte(0),
+        }
+
+        for entry in &self.reader.recent {
+            match entry {
+                Some(seen) => {
+                    hash.byte(seen.family as u8);
+                    hash.bytes(seen.id.as_bytes());
+                    hash.word(u64::from(seen.count));
+                    hash.word(minutes(Some(self.age(seen.at))));
+                }
+                None => hash.byte(0xFF),
+            }
+        }
+        hash.0
+    }
+}
+
 /// An age in whole minutes, or a sentinel for "never".
 ///
 /// The resolution every age on the status screen is drawn at, so it is also
@@ -616,6 +752,9 @@ impl Stamp {
 
 /// What the status screen calls itself, in its band's left cluster.
 const STATUS_TITLE: &str = "SYSTEM";
+
+/// The same, for the card reader's screen.
+const NFC_TITLE: &str = "NFC";
 
 /// The machine-link facts every screen's band is built from.
 ///
@@ -824,6 +963,10 @@ pub async fn run(mut panel: Panel) {
     // is a cursor, and `crate::status`'s slot count is what decides whether
     // there is one to be had at all.
     let mut system = crate::status::receiver();
+    // The reader's wake half. Its *content* half is `crate::nfc::snapshot`,
+    // which is a non-blocking read taken at render time — so this receiver is
+    // only ever asked "has anything changed", never "what is it".
+    let mut scans = crate::nfc::receiver();
     let presses = crate::button::presses();
     if published.is_none() {
         // The screen still works — it just loses the publish debounce and
@@ -835,6 +978,16 @@ pub async fn run(mut panel: Panel) {
         // and everything else on it is unaffected.
         warn!("display: no status receiver left, the status screen loses its state row");
     }
+    if scans.is_none() {
+        // And again: the NFC screen still draws whatever `nfc::snapshot` says,
+        // it just does not wake for a scan and has to wait for the next redraw
+        // the schedule was going to do anyway.
+        warn!("display: no reader receiver left, scans will not wake a redraw");
+    }
+
+    // The one thing this task tells the rest of the firmware: which screen is
+    // up, for `crate::nfc`'s poll pacing. Sent here and at every change below.
+    let announce = SCREENS.sender();
 
     let mut panel_state = PanelState::Fresh;
     let mut painted: Option<Stamp> = None;
@@ -847,6 +1000,11 @@ pub async fn run(mut panel: Panel) {
     // from.
     let mut screen = Screen::Dashboard;
     let mut return_at: Option<Instant> = None;
+    announce.send(screen);
+    // What the reader looked like the last time this task considered it.
+    // Compared rather than remembered as a flag, so a card that lands while a
+    // refresh is on the wire is still noticed on the next pass round the loop.
+    let mut last_attention = Attention::of(&crate::nfc::snapshot());
 
     // The alert strip's two-poll hold: `seen` is the previous poll and `held`
     // is the intersection, i.e. exactly the bits that have survived both.
@@ -881,15 +1039,81 @@ pub async fn run(mut panel: Panel) {
                 None => core::future::pending().await,
             }
         };
+        let scan = async {
+            match scans.as_mut() {
+                Some(receiver) => {
+                    receiver.changed().await;
+                }
+                None => core::future::pending().await,
+            }
+        };
+        // Two watches on one arm, because `embassy_futures` stops at four and
+        // this is the pair that share a verb: both say "something upstream
+        // moved, arm a redraw" and differ only in how far out and, for a scan,
+        // in whether the screen should come to meet it. The other three arms
+        // are untouched.
+        let upstream = async {
+            match select(publish, scan).await {
+                Either::First(()) => Woke::Publish,
+                Either::Second(()) => Woke::Scan,
+            }
+        };
 
-        match select4(publish, step, presses.receive(), Timer::at(wake)).await {
+        match select4(upstream, step, presses.receive(), Timer::at(wake)).await {
             // Arming takes the *earlier* of the two deadlines, which is what
             // gives a publish its debounce for free: a second publish inside
             // the window asks for `now + 120 s`, which is always later than
             // what the first one asked for, so the window does not recede. A
             // morning rush is one update.
-            Either4::First(()) => {
+            Either4::First(Woke::Publish) => {
                 arm(&mut armed, Instant::now() + PUBLISH_DEBOUNCE);
+                continue;
+            }
+            // The reader published something. What that is worth is decided
+            // here, from a three-value projection rather than from the
+            // publication itself, and both halves of that matter.
+            //
+            // *Whether to redraw soon* is [`Attention`]: a card, a hold that
+            // expired, or the reader changing state. Deliberately not the whole
+            // record — a PN532 that comes up and dies in a loop publishes a
+            // rising error count every backoff cycle, and a panel that spent a
+            // flashing refresh on each of them would burn its refresh budget
+            // reporting a number nobody is waiting for. That number still
+            // reaches the glass on the next scheduled redraw, and at once if
+            // somebody presses BOOT to go and look.
+            //
+            // *Whether to switch screens* is narrower still: only a card. The
+            // same broken reader would otherwise take the kitchen's dashboard
+            // away every minute, forever.
+            Either4::First(Woke::Scan) => {
+                // Non-blocking, and never a wait on the reader task; see
+                // `crate::nfc`'s module docs.
+                let attention = Attention::of(&crate::nfc::snapshot());
+                if attention == last_attention {
+                    continue;
+                }
+                let presented = attention.scans != last_attention.scans;
+                last_attention = attention;
+
+                let now = Instant::now();
+                arm(&mut armed, now + SCAN_DEBOUNCE);
+                if !presented {
+                    continue;
+                }
+
+                // Auto-show, on exactly the terms a BOOT press gets: the same
+                // `arm`, the same `AUTO_RETURN`, so the kitchen still gets its
+                // dashboard back two minutes later with nobody touching the
+                // board. Restarted on every card, as a press restarts it —
+                // somebody working through a handful of cards should not have
+                // the screen taken away mid-stack.
+                if screen != Screen::Nfc {
+                    screen = Screen::Nfc;
+                    announce.send(screen);
+                    debug!("display: card presented, screen -> {}", screen.name());
+                }
+                return_at = Some(now + AUTO_RETURN);
+                arm(&mut armed, now + AUTO_RETURN);
                 continue;
             }
             // The clock changes the date, both day windows and every ticker
@@ -924,6 +1148,7 @@ pub async fn run(mut panel: Panel) {
                 if let Some(at) = return_at {
                     arm(&mut armed, at);
                 }
+                announce.send(screen);
                 debug!("display: screen -> {}", screen.name());
                 continue;
             }
@@ -951,6 +1176,7 @@ pub async fn run(mut panel: Panel) {
             screen = Screen::Dashboard;
             return_at = None;
             arm(&mut armed, now);
+            announce.send(screen);
             debug!("display: idle, back to the dashboard");
             continue;
         }
@@ -1009,6 +1235,21 @@ pub async fn run(mut panel: Panel) {
                 status::draw(&mut frame, &view);
                 stamp
             }
+            // No `build_` step and nothing awaited: `crate::nfc` publishes a
+            // record designed to be copied, so composing the view is the copy.
+            Screen::Nfc => {
+                let view = NfcView {
+                    band: Band::of(Some(NFC_TITLE), connected, machine_age),
+                    reader: crate::nfc::snapshot(),
+                    now,
+                };
+                let stamp = Stamp::new(Screen::Nfc, view.content(), now);
+                if painted == Some(stamp) {
+                    continue;
+                }
+                nfc::draw(&mut frame, &view);
+                stamp
+            }
         };
 
         // Full on the first draw, on entering a screen, and then on the
@@ -1042,6 +1283,53 @@ pub async fn run(mut panel: Panel) {
             _ => fast_since_full += 1,
         }
     }
+}
+
+/// The part of [`crate::nfc::State`] that is worth waking the panel for.
+///
+/// The reader publishes every time anything about it moves, which is right —
+/// it has no idea what a refresh costs. Deciding what a refresh is *worth*
+/// belongs here, and this is that decision, written as a projection so the
+/// comparison is one `==` and the rule is one struct to read.
+///
+/// What is in it: cards presented, whether one is currently being held up, and
+/// the reader's own state. What is not: the error count, the identifier, the
+/// timestamps. Those are all on the screen and all reach it through the
+/// ordinary schedule — the point is only that none of them, on their own,
+/// justifies a two-second flashing refresh in an empty kitchen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Attention {
+    /// [`crate::nfc::State::scans`]. The only field that also moves a screen.
+    scans: u32,
+    /// [`crate::nfc::State::holding`], so both ends of a tag hold are drawn.
+    holding: bool,
+    /// [`crate::nfc::State::health`], so "no reader found" does not wait out
+    /// the redraw floor.
+    health: crate::nfc::Health,
+}
+
+impl Attention {
+    /// Project a published reader state.
+    const fn of(state: &crate::nfc::State) -> Self {
+        Self {
+            scans: state.scans,
+            holding: state.holding,
+            health: state.health,
+        }
+    }
+}
+
+/// Which of the two watches sharing [`run`]'s first `select4` arm fired.
+///
+/// A named pair rather than a bare [`Either`] at the match site: `First` and
+/// `Second` nested two deep read as an index into nothing, and these two want
+/// visibly different handling — one arms a two-minute debounce, the other may
+/// change which screen is up.
+enum Woke {
+    /// A counter publication was accepted ([`metrics::published`]).
+    Publish,
+    /// The card reader's state changed ([`crate::nfc::receiver`]).
+    Scan,
 }
 
 /// Ask for a redraw no later than `at`.

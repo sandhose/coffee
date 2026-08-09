@@ -26,6 +26,7 @@ pub mod led;
 pub mod mdns;
 pub mod metrics;
 pub mod net;
+pub mod nfc;
 pub mod ota;
 #[cfg(feature = "sim")]
 pub mod sim;
