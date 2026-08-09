@@ -27,7 +27,7 @@ gates rendering, so a publish that changes nothing visible costs nothing.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ ██ machine · 5 m ago     FRI 8 AUG      updated 14:32  ▂▄▆ ██ │ inverted StatusBar
+│ ██ machine · 5 min ago   FRI 8 AUG      updated 14:32  ▂▄▆ ██ │ inverted StatusBar
 ├───────────────┬──────────────────────────────────────────────┤
 │ TODAY         │  TYPICAL WEEK                 avg of 56 days │
 │               │  ▄ █ ▅ ▆ ▂ ▁ ▁   (7 marks, today underlined) │
@@ -39,7 +39,7 @@ gates rendering, so a publish that changes nothing visible costs nothing.
 │ 128 since desc│                                              │
 ├───────────────┴──────────────────────────────────────────────┤
 │ 14:32 Espresso ×2 · ~13:10 Cappuccino · 12:01 Coffee         │ ticker
-│ [FILL WATER]                                 lifetime 8 423  │ alerts
+│ [FILL WATER]                                 lifetime 8,423  │ alerts
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -182,8 +182,8 @@ Mechanics, all of them in `firmware/src/display.rs`:
 - The status view's content hash quantises everything volatile — heap to
   KiB, RSSI to its `SignalBars` bucket, ages to minutes — so an idle
   board does not spend a refresh on noise. The NFC view's does the same:
-  every age on it is drawn through `time::age_label`, which does not
-  resolve below a minute, so a minute is what the gate compares. A new
+  every age on it is drawn through `coffee_l10n`'s `write_ago`, which
+  does not resolve below a minute, so a minute is what the gate compares. A new
   card changes the hash whatever the clock says (the identifier is in
   it), and so does the end of a tag hold — which is what gets both
   halves of the hold onto the glass.
@@ -383,8 +383,35 @@ middle of the screen and the right shape for the row along the bottom,
 which is empty whenever nothing is wrong with the machine. The badges
 that share the row are given a limit short of it, so a full alert strip
 crowds the counter out rather than overprinting it. Thousands are
-separated with a space, not a comma or a point, because both of those are
-somebody's decimal separator.
+separated with a comma, which is what en-GB does — the panel used to use a
+space on the theory that a comma is somebody's decimal separator, and that
+theory lost to the locale actually being read here.
+
+**Every word of prose comes out of CLDR.** The dates, clocks, ages,
+plurals and grouped counters are formatted by ICU4X 2.2 against baked
+en-GB data (`coffee-l10n`), not by tables written here. That is not
+internationalisation — there is one panel and one kitchen — it is that the
+tables were wrong in ways nobody had noticed: en-GB abbreviates September
+as `Sept` and no other month with four letters, its short relative-time
+units are `min`/`hr`/`day`, and "1 day" against "2 days" is a plural rule
+rather than an `if` (the first typical week used to read "avg of 1 days").
+What did **not** move is the calendar arithmetic: ICU4X deliberately ships
+no timezone transition rules, so `coffee_core::time` remains the CET/CEST
+engine and every rendering asks it for the local wall clock first. The
+band's date line is upper-cased on its way to the glass by a `Write`
+adapter, since the small caps are this panel's styling and CLDR quite
+correctly declines to have an opinion about them. The seven `M T W T F S S`
+chart captions stay hardcoded for the same reason in reverse: they are
+geometry keyed by position, and the column under the letter is what gives
+it meaning.
+
+**Ages read `now`, `5 min ago`, `3 hr ago`, `2 days ago`.** One unit, never
+two, always the coarsest that fits — the panel refreshes a few times an
+hour, so a second unit would be precision the display does not have.
+Under a minute is `now`, because CLDR has no zero form for a past relative
+time and would otherwise render `in 0 min`; days saturate at 999, which is
+past the point where the number means anything and inside the twelve-odd
+characters the age slots are drawn in.
 
 **Care line counts up, not down.** `cups_since_care` is cups *since* the
 last descale and there is no threshold in the aggregates to count down

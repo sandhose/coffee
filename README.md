@@ -7,7 +7,7 @@ counters over WiFi. Protocol details and firmware-path research:
 
 ## Layout
 
-Seven workspace members:
+Eight workspace members:
 
 - **`jura-protocol/`** — pure-`core` `#![no_std]` crate: obfuscation codec,
   advertisement/About parsing, statistics framing and parsing. No ESP
@@ -15,6 +15,12 @@ Seven workspace members:
 - **`coffee-core/`** — pure-`core` `#![no_std]` crate: the history aggregate,
   the Prometheus renderer and the counter/snapshot logic, all host-testable
   independently of any ESP dependency (`cd coffee-core && cargo test`).
+- **`coffee-l10n/`** — `#![no_std]` + `alloc`: every date, clock, age and
+  counter the panel draws, formatted by ICU4X 2.2 against baked single-locale
+  (en-GB) CLDR data committed in `coffee-l10n/data/`. ~62 KiB of `.text` in
+  the image, no heap allocation at runtime, and host-tested against exact
+  strings (`cargo test -p coffee-l10n`). The civil-calendar and CET/CEST math
+  stays in `coffee-core` — ICU4X ships no timezone transition rules.
 - **`firmware/`** — ESP32-C6 firmware (esp-hal 1.1 no_std + embassy +
   esp-radio + trouble-host, defmt logging). Generated with esp-generate 1.3.0
   (`unstable-hal alloc embassy wifi ble-trouble defmt esp-backtrace`).
