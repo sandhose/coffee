@@ -63,18 +63,17 @@
 //! ```
 //!
 //! The credentials and the hostname come from [`crate::config`], i.e. from the `nvs` partition
-//! if something has been stored there and from `WIFI_SSID` / `WIFI_PASSWORD` (baked in at
-//! compile time) otherwise:
+//! and from nowhere else — no build bakes an SSID in any more. They get there through the setup
+//! form (PROVISIONING.md) or over HTTP:
 //!
 //! ```sh
-//! WIFI_SSID=MyNetwork WIFI_PASSWORD=secret cargo build   # the bootstrap path
 //! ./config.sh set wifi_ssid MyNetwork wifi_password secret && ./config.sh reboot
 //! ```
 //!
-//! With neither, [`WifiConfig::from_config`] returns `None` and [`start`] never brings up a
-//! station at all — no association attempt, no `connection_task`. What it brings up instead is
+//! With nothing stored, [`WifiConfig::from_config`] returns `None` and [`start`] never brings up
+//! a station at all — no association attempt, no `connection_task`. What it brings up instead is
 //! the setup access point below, so that "which network?" is a question the board can be asked
-//! at the machine rather than only over `POST /config` or a rebuild.
+//! at the machine rather than only over `POST /config`.
 //! `firmware::config::load` must therefore have run before [`start`] is called — see `main.rs`
 //! for the boot order.
 //!
@@ -254,18 +253,16 @@ pub struct WifiConfig {
 
 impl WifiConfig {
     /// Builds a [`WifiConfig`] from the runtime configuration store, i.e. from the `nvs`
-    /// partition when a board has been configured over `POST /config` and from the
-    /// `WIFI_SSID` / `WIFI_PASSWORD` compile-time environment variables otherwise (see
-    /// [`crate::config`] and CONFIG.md).
+    /// partition — the only place credentials ever come from (see [`crate::config`] and
+    /// CONFIG.md).
     ///
-    /// `None` when [`crate::config::wifi_ssid`] is `None` — nothing anywhere has ever said which
+    /// `None` when [`crate::config::wifi_ssid`] is `None` — nothing has ever said which
     /// network to join, and [`start`] takes that as the instruction to skip station bring-up
     /// entirely rather than to associate with a network that does not exist. An SSID with no
     /// matching password collapses to an empty one, i.e. an open network, exactly as it always
     /// has.
     ///
-    /// Must be called after `firmware::config::load`; before it, this is the compile-time pair
-    /// unconditionally.
+    /// Must be called after `firmware::config::load`; before it, this is `None` unconditionally.
     pub fn from_config() -> Option<Self> {
         Some(Self {
             ssid: crate::config::wifi_ssid()?,
@@ -734,7 +731,8 @@ pub async fn start(
                 // leaves the mode at `WIFI_MODE_NULL` with the driver stopped, and
                 // there is no station configuration to fall back to on this path (that
                 // is what `None` means), so nothing is listening on any interface. The
-                // way out is a reflash over USB with `WIFI_SSID`/`WIFI_PASSWORD` set.
+                // way out is USB: a reflash, which gets a serial console and another
+                // go at the access point.
                 Err(e) => warn!(
                     "net: could not start the setup access point: {:?}; the radio is \
                      stopped and this board is off the network until it is reflashed",

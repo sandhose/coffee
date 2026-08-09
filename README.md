@@ -38,7 +38,7 @@ Eight workspace members:
 ```sh
 cd firmware
 cargo build                                  # riscv target set by .cargo/config.toml
-WIFI_SSID=... WIFI_PASSWORD=... cargo run    # flash + defmt monitor via espflash
+OTA_TOKEN=... cargo run                      # flash + defmt monitor via espflash
 ```
 
 The devkit (ESP32-C6-WROOM-1, 8 MB flash) enumerates as
@@ -58,17 +58,20 @@ answers.
 
 ```sh
 cargo build --release --features sim
-WIFI_SSID=... WIFI_PASSWORD=... cargo run --features sim
+OTA_TOKEN=... cargo run --features sim
 ```
 
 ### Configuration
 
-Those `WIFI_*` variables (and `OTA_TOKEN`, see `.envrc`) are the **bootstrap**
-path only. The hostname, the Wi-Fi credentials and the bearer token live on
-the `nvs` flash partition at runtime, so one OTA image is generic across
-boards and reconfiguring one does not mean rebuilding it — see
-[CONFIG.md](CONFIG.md). A value stored on flash wins over the compiled-in one;
-clearing it uncovers the compiled-in one again.
+The hostname, the Wi-Fi credentials and the bearer token live on the `nvs`
+flash partition at runtime, so one OTA image is generic across boards and
+reconfiguring one does not mean rebuilding it — see [CONFIG.md](CONFIG.md).
+
+**Wi-Fi credentials are not bakeable**: they come from the setup hotspot below
+or from `POST /config`, never from the build. `OTA_TOKEN` (see `.envrc`) is the
+one build-time value left, and only as a fallback — it gives a freshly flashed
+image an authenticated `/update` before anything has been stored, and a value
+stored on flash wins over it.
 
 A board that cannot get onto a network — no credentials at all, or credentials
 that have failed for five minutes — brings up a `coffee-setup` WPA2 hotspot,

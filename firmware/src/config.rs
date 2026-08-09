@@ -10,7 +10,7 @@
 //! board to a new network.
 //!
 //! ```text
-//! option_env!("WIFI_SSID"), "coffee", ...   the compile-time fallbacks
+//! "coffee", option_env!("OTA_TOKEN")     the compile-time fallbacks
 //!            |
 //!            v
 //!   Values (one fixed slot per key, in .bss)  <-- overridden per key by
@@ -46,10 +46,11 @@
 //!
 //! Neither argument applies here.
 //!
-//! - **The data is reconstructible.** Every key has a compile-time fallback, so
-//!   the worst case of misreading the whole partition is a board that comes up
-//!   on its baked-in credentials — exactly where it was before this module
-//!   existed. A ring's worst case is a year of history silently reinterpreted.
+//! - **The data is reconstructible.** The worst case of misreading the whole
+//!   partition is a board that comes up on its default hostname with no
+//!   credentials — i.e. one that puts up its setup access point and asks to be
+//!   told again (PROVISIONING.md), which is a five-minute round trip and not a
+//!   loss. A ring's worst case is a year of history silently reinterpreted.
 //! - **The map's per-item CRCs are the check.** An item whose header or data
 //!   CRC does not verify is not a value; it is skipped, or (for a half-written
 //!   page) repaired by erasure. Pre-existing app-image bytes cannot be mistaken
@@ -96,17 +97,19 @@
 //!
 //! # Bootstrap, and what is not here
 //!
-//! A board with an empty `nvs` uses its baked values, which is how it gets on
-//! the network in the first place: `.envrc` + `ota.sh` still work exactly as
-//! before, and `config.sh` is for what happens after.
+//! `OTA_TOKEN` is the one value still bakeable at build time, and that is the
+//! whole of what a build now decides: it is how a freshly USB-flashed image has
+//! an authenticated `/update` before anything has been stored. `.envrc` +
+//! `ota.sh` still supply it, and `config.sh` is for what happens after.
 //!
-//! A board with *no* usable credentials no longer needs a build with them:
-//! [`crate::net`] puts up a setup access point and [`crate::provisioning`]
-//! serves a form that writes these same four keys, through [`check`] and
-//! [`Config::set`]/[`Config::clear`] like every other writer (PROVISIONING.md).
-//! Nothing about this module changes for it — including the rule that an empty
-//! `wifi_password` is a *clear*, i.e. an open network, which the form says out
-//! loud beside the field.
+//! The Wi-Fi credentials are **not** bakeable — there is no `option_env!` for
+//! them and no per-board image. A board with an empty `nvs` therefore has none,
+//! which is exactly the case [`crate::net`] answers by putting up a setup
+//! access point while [`crate::provisioning`] serves a form that writes these
+//! same four keys, through [`check`] and [`Config::set`]/[`Config::clear`] like
+//! every other writer (PROVISIONING.md). Nothing about this module changes for
+//! it — including the rule that an empty `wifi_password` is a *clear*, i.e. an
+//! open network, which the form says out loud beside the field.
 
 use core::fmt::Write;
 
@@ -150,9 +153,10 @@ pub enum Key {
     Hostname = 0,
     /// Wi-Fi station SSID.
     WifiSsid = 1,
-    /// Wi-Fi station password. Empty means an open network — which can only be
-    /// expressed at build time, since an empty value *here* means "cleared"
-    /// (see [`Config::set`]).
+    /// Wi-Fi station password. Unset — never stored, or cleared with an empty
+    /// value (see [`Config::set`]) — is an open network:
+    /// [`crate::net::WifiConfig::from_config`] collapses it to an empty
+    /// password.
     WifiPassword = 2,
     /// Bearer token for `/update`, `/update/revert`, `/config` and `/reboot`.
     OtaToken = 3,
@@ -217,22 +221,24 @@ impl Key {
 
     /// What this key is worth when flash has nothing for it.
     ///
-    /// The one place the `option_env!` reads live, so that "which build-time
-    /// variables exist" is a question with a single answer. None of them is
-    /// wired to a `cargo:rerun-if-env-changed`, which is why `ota.sh` touches a
-    /// source file before building — see its comment.
+    /// The one place a build-time value can enter this firmware, so that "which
+    /// build-time variables exist" is a question with a single answer: exactly
+    /// one, `OTA_TOKEN`. It is not wired to a `cargo:rerun-if-env-changed`,
+    /// which is why `ota.sh` touches a source file before building — see its
+    /// comment.
     const fn fallback(self) -> Option<&'static str> {
         match self {
             Self::Hostname => Some(DEFAULT_HOSTNAME),
-            // `None` for both is what takes Wi-Fi station bring-up off the
-            // table entirely (see `crate::net::start`) instead of associating
-            // with a network that does not exist — the same reasoning that
-            // already applied to the token below.
-            Self::WifiSsid => option_env!("WIFI_SSID"),
-            Self::WifiPassword => option_env!("WIFI_PASSWORD"),
-            // No placeholder for the token either: `None` is what takes the
-            // guarded routes off the table entirely, which is the only safe
-            // default for remote code execution (see `crate::http`).
+            // The credentials are not bakeable. `None` here is what takes Wi-Fi
+            // station bring-up off the table entirely (see `crate::net::start`)
+            // instead of associating with a network that does not exist, and
+            // what the setup access point exists to fix (PROVISIONING.md) —
+            // a per-board image is no longer the answer to "which network?".
+            Self::WifiSsid | Self::WifiPassword => None,
+            // The token is, and is the only one: `None` takes the guarded
+            // routes off the table entirely (see `crate::http`), which is the
+            // only safe default for remote code execution, so baking one is how
+            // a fresh image gets an authenticated `/update` at all.
             Self::OtaToken => option_env!("OTA_TOKEN"),
         }
     }
@@ -266,10 +272,9 @@ pub enum Source {
     /// [`DEFAULT_HOSTNAME`].
     Baked,
     /// Neither — flash had nothing and the key has no compile-time fallback
-    /// either. True for the token whenever `OTA_TOKEN` was not set, and now
-    /// also true for the Wi-Fi credentials whenever `WIFI_SSID`/`WIFI_PASSWORD`
-    /// were not: unlike the token, that used to be impossible to express (see
-    /// [`wifi_configured`]).
+    /// either. True for the token whenever `OTA_TOKEN` was not set, and true
+    /// for the Wi-Fi credentials on any board nothing has provisioned yet:
+    /// they have no compile-time fallback at all (see [`wifi_configured`]).
     Unset,
 }
 
@@ -479,14 +484,15 @@ pub async fn load(partition: Option<FlashPartition>) -> Option<Config> {
     let _ = ACTIVE.init(values);
 
     // Said once and loudly, after the per-key lines above, because "unset" is
-    // not a state to have to notice in an info line: a board with no SSID
-    // anywhere — not flash, not the build — will not bring up its Wi-Fi
-    // station at all (see `crate::net::start`) and is reachable over USB
-    // alone until something says which network to join.
+    // not a state to have to notice in an info line: a board with no SSID will
+    // not bring up its Wi-Fi station at all (see `crate::net::start`), and the
+    // setup access point is the only way onto it until something says which
+    // network to join.
     if !wifi_configured() {
         warn!(
-            "config: Wi-Fi credentials are unset — the station will not be brought up until \
-             WIFI_SSID/WIFI_PASSWORD are baked in or POST /config stores credentials"
+            "config: Wi-Fi credentials are unset — the station will not be brought up; the \
+             setup access point is going up instead, and POST /config is the other way to \
+             store credentials"
         );
     }
     if ota_token().is_none() {
@@ -684,8 +690,9 @@ pub fn hostname() -> &'static str {
         .unwrap_or(DEFAULT_HOSTNAME)
 }
 
-/// The Wi-Fi station SSID, or `None` when nothing anywhere — not flash, not
-/// the build — has ever said which network to join.
+/// The Wi-Fi station SSID, or `None` when nothing has ever said which network
+/// to join — flash is the only thing that can, so that means an unprovisioned
+/// board.
 ///
 /// `None` here is what keeps [`crate::net::start`] from bringing up a station
 /// at all, rather than associating with a network that does not exist (see
@@ -697,9 +704,8 @@ pub fn wifi_ssid() -> Option<&'static str> {
 /// The Wi-Fi station password, or `None` when nothing set one.
 ///
 /// `None` reads exactly like an empty password — an open network — because an
-/// SSID with no matching `WIFI_PASSWORD` was always meant to mean "open", not
-/// "borrow the placeholder credential". [`crate::net::WifiConfig::from_config`]
-/// is where that collapsing happens.
+/// SSID with no matching password means "open", not "half-configured".
+/// [`crate::net::WifiConfig::from_config`] is where that collapsing happens.
 pub fn wifi_password() -> Option<&'static str> {
     values().and_then(|values| values.get(Key::WifiPassword))
 }
@@ -724,9 +730,9 @@ pub fn source(key: Key) -> Source {
 ///
 /// Keyed on the SSID alone, not the password: an SSID with no password is an
 /// open network, a real and useful configuration, not a half-set one. So a
-/// board built with only `WIFI_SSID` set is fully configured now — the old
-/// placeholder scheme could not express that and quietly gave such a board a
-/// literal fallback password instead of an empty (i.e. open-network) one.
+/// board given only an SSID — over `POST /config` or through the setup form —
+/// is fully configured, and nothing here waits for a password that is never
+/// coming.
 ///
 /// A predicate rather than a screen or a metric, so that whatever wants to
 /// surface it can, without this module knowing what that is — [`crate::net`]

@@ -83,8 +83,9 @@ pages holding four live items — a handful of reads, four times, once per boot.
 
 **Clearing a key is an empty stored value, not a removal.** `map::remove_item`
 requires `MultiwriteNorFlash`, which esp-storage's flash does not implement.
-An empty value reads back as "no value", so the compile-time fallback shows
-through again — which is what clearing means anyway. The cost is one more
+An empty value reads back as "no value", so whatever fallback the key has shows
+through again (for the credentials there is none, so cleared means unset) —
+which is what clearing means anyway. The cost is one more
 superseded item for the map to collect.
 
 ### No identity sector, and what that costs
@@ -98,10 +99,10 @@ newly appearing partition's range, so a queue handed raw app-image bytes would
 
 None of that argument survives being applied here:
 
-- **The data is reconstructible.** Every key has a compile-time fallback, so
-  the worst case of misreading the entire partition is a board running on its
-  baked-in values — precisely where it was before this feature existed. A
-  ring's worst case is a year of history silently reinterpreted.
+- **The data is reconstructible.** The worst case of misreading the entire
+  partition is a board on its default hostname with no credentials — i.e. one
+  that puts up its setup hotspot and asks to be told again (PROVISIONING.md).
+  A ring's worst case is a year of history silently reinterpreted.
 - **The per-item CRCs are the check.** The map CRCs each item's header and
   data separately. Pre-existing garbage does not become a hostname; it fails
   its CRC and is skipped, or (for a page that looks half-written) is repaired
@@ -136,9 +137,14 @@ the one way to get there and the log line would be the only clue.
 | key | max | secret | fallback |
 |---|---|---|---|
 | `hostname` | 32 | no | `"coffee"` |
-| `wifi_ssid` | 32 | no | `option_env!("WIFI_SSID")`, else unset |
-| `wifi_password` | 64 | yes | `option_env!("WIFI_PASSWORD")`, else unset |
+| `wifi_ssid` | 32 | no | none — unset until provisioned |
+| `wifi_password` | 64 | yes | none — unset until provisioned |
 | `ota_token` | 64 | yes | `option_env!("OTA_TOKEN")`, else unset |
+
+`ota_token` is the only key with a build-time fallback left, and the only
+`option_env!` in the firmware. The Wi-Fi credentials deliberately have none:
+a board without them puts up its setup hotspot and is told (PROVISIONING.md),
+which is a better answer to "which network?" than a per-board image.
 
 The limits are not arbitrary:
 
@@ -159,11 +165,12 @@ so a newline would silently become two settings; the rest are refused because
 nothing legitimate needs them and a terminal escape in a value that
 `GET /config` echoes back is not a trade worth making.
 
-**An open Wi-Fi network can be configured either way.** `wifi_password` unset
-— never stored, or cleared with `wifi_password=` — reads back as unset, and
-`WifiConfig::from_config` collapses that to an empty password exactly like
-`WIFI_PASSWORD=` at build time does. So `./config.sh set wifi_ssid MyOpenNet`
-with `wifi_password` left alone is enough; nothing needs clearing first.
+**An open Wi-Fi network needs nothing special.** `wifi_password` unset — never
+stored, or cleared with `wifi_password=` — reads back as unset, and
+`WifiConfig::from_config` collapses that to an empty password, i.e. an open
+network. So `./config.sh set wifi_ssid MyOpenNet` with `wifi_password` left
+alone is enough; nothing needs clearing first, and the setup form says the same
+thing beside its password field.
 
 ### One token, four routes
 
@@ -222,15 +229,16 @@ right after the per-key lines:
 
 ```
 WARN  config: Wi-Fi credentials are unset — the station will not be brought
-      up until WIFI_SSID/WIFI_PASSWORD are baked in or POST /config stores
-      credentials
+      up; the setup access point is going up instead, and POST /config is the
+      other way to store credentials
 WARN  config: no ota_token — /update, /update/revert, /config and /reboot are
       refused until one is stored
 ```
 
-A board with no `wifi_ssid` anywhere — not flash, not the build — has nothing
-to associate with, so `firmware::net::start` never brings the station up at
-all rather than trying and failing; such a board is reachable over USB alone.
+A board with no `wifi_ssid` has nothing to associate with, so
+`firmware::net::start` never brings the station up at all rather than trying
+and failing; what it brings up instead is the setup hotspot
+(PROVISIONING.md), which is how such a board gets told which network to join.
 `config::wifi_configured()` is that question as a predicate, keyed on the SSID
 alone (an SSID with no password is a deliberately open network, not a
 half-configured one), and `config::source(key)` is the per-key form, so a
@@ -304,13 +312,17 @@ one parked task.
 
 ## Bootstrap
 
-A board with an empty `nvs` runs on its baked-in values, which is how it gets
-onto a network in the first place. The existing workflow is untouched:
+A board with an empty `nvs` has a hostname and, if the build supplied one, a
+token — and no credentials at all. So the first boot is the setup hotspot: join
+`coffee-setup`, fill in the form, and the board reboots onto the network
+(PROVISIONING.md). `OTA_TOKEN` is baked in so that `./ota.sh` works the moment
+it gets there, without a USB round trip to store one first.
 
 ```sh
-# .envrc still supplies WIFI_SSID / WIFI_PASSWORD / OTA_TOKEN
+# .envrc supplies OTA_TOKEN; the credentials are not a build input any more
 direnv allow
 cd firmware && cargo run        # USB flash, first time
+# ... then provision over the coffee-setup hotspot ...
 ./ota.sh                        # every time after that
 ```
 
@@ -328,13 +340,10 @@ Two ways to lock yourself out, both worth saying out loud:
   `/update`) wants *after the reboot*. Write the new one down first.
 - **Changing the credentials to something wrong** no longer costs a USB cable,
   but it does cost five minutes: the board puts up its `coffee-setup` hotspot
-  and shows the way in on the panel (see below). Note that flash still wins
-  over the compile-time values — re-flashing an image with a correct
-  `WIFI_SSID` will *not* rescue a board whose stored SSID is wrong. What
-  rescues it is the setup form, or USB, which also gets you a serial console.
-
-Note the direction of that last one: the compile-time values are the bootstrap
-path, not a safety net.
+  and shows the way in on the panel (see below). Note that no reflash can
+  rescue a board whose stored SSID is wrong — an image carries no credentials
+  to rescue it with. What rescues it is the setup form, or USB, which also
+  gets you a serial console.
 
 ## The other writer: the setup form
 

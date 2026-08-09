@@ -39,22 +39,14 @@ if [ -z "${OTA_TOKEN:-}" ]; then
     exit 2
 fi
 
-# The image is about to become the only firmware on the board, and the
-# self-test that decides whether it stays requires Wi-Fi and a DHCP lease. An
-# image built without credentials cannot get either *unless the board has them
-# stored on flash* (CONFIG.md), in which case this check is a false alarm — and
-# on a board that does not, it would install, fail, and roll back, which is two
-# minutes to find out something checkable here. Hence a warning you can override
-# rather than a silent pass either way.
-if [ -z "${WIFI_SSID:-}" ] && [ -z "${OTA_ALLOW_NO_WIFI:-}" ]; then
-    echo "ota.sh: WIFI_SSID is not set, so the image would be built with the" >&2
-    echo "        placeholder credentials. That is fine if the board already" >&2
-    echo "        has credentials stored (check './config.sh get'), and a" >&2
-    echo "        failed self-test plus a rollback if it does not." >&2
-    echo "        Set WIFI_SSID/WIFI_PASSWORD, or OTA_ALLOW_NO_WIFI=1 if you" >&2
-    echo "        really mean it." >&2
-    exit 2
-fi
+# There used to be a Wi-Fi guard here, back when an image could carry baked-in
+# credentials and this script could tell from the environment whether it would.
+# It cannot any more: credentials live on the `nvs` partition and nowhere else
+# (CONFIG.md), so every image is credential-less and the only board that would
+# fail the self-test is one whose *stored* credentials are wrong — which is not
+# a question the build environment can answer. `./config.sh get` is, and a board
+# that has fallen off the network puts up its setup hotspot anyway
+# (PROVISIONING.md), so the failure mode this guarded against now self-rescues.
 
 curl_update() {
     # -f            so a 4xx/5xx is a non-zero exit rather than a printed body
@@ -78,15 +70,14 @@ fi
 # From firmware/, because that is where .cargo/config.toml sets the riscv32
 # target and build-std; from the repo root cargo would build for the host.
 #
-# The `touch` is load-bearing, not hygiene. None of the compile-time secrets
-# (OTA_TOKEN, WIFI_*) is wired to a `cargo:rerun-if-env-changed`, so cargo
-# happily reuses an object file built with a *different* token. Push
-# that and the board comes up with a token nobody knows — which, for OTA_TOKEN
-# specifically, means the next update has to be done over USB. Half a minute of
-# rebuild is the cheap side of that trade.
+# The `touch` is load-bearing, not hygiene. OTA_TOKEN — the one compile-time
+# value left — is not wired to a `cargo:rerun-if-env-changed`, so cargo happily
+# reuses an object file built with a *different* token. Push that and the board
+# comes up with a token nobody knows, which means the next update has to be done
+# over USB. Half a minute of rebuild is the cheap side of that trade.
 #
-# One file, because since CONFIG.md every `option_env!` in this firmware lives
-# in `config.rs` — that is half the reason they were gathered there.
+# One file, because since CONFIG.md the only `option_env!` in this firmware
+# lives in `config.rs` — that is half the reason they were gathered there.
 echo "ota.sh: building"
 touch firmware/src/config.rs
 (cd firmware && cargo build --release)
