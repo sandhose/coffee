@@ -336,6 +336,42 @@ edge-nal-embassy = { version = "0.9.0", default-features = false, features = [
   "udp",
 ] }
 
+# The Wi-Fi provisioning fallback's two servers on the softAP stack (see
+# `provisioning` and PROVISIONING.md). Both are from the same edge-net project
+# as edge-http/edge-mdns above and both are on the **0.8** line for the same
+# reason those are: 0.8 pins `edge-nal ^0.7`, and the 0.7.x releases of these
+# two want `edge-nal 0.6`, which would fork the trait layer the metrics server
+# and the mDNS responder already share.
+#
+# `default-features = false` + `io` is the pattern the other two use: `io` is
+# each crate's default feature and is what the socket-driven `io::server::run`
+# / `io::run` entry points live behind, so spelling it out is what keeps a
+# future default from arriving unnoticed.
+#
+# What they cost the tree: edge-dhcp brings `edge-raw`, `num_enum` and
+# `rand_core` (none of which the DHCP *server* path uses beyond type
+# definitions — the raw-socket mode is the client's), edge-captive brings
+# `domain`, which edge-mdns already resolves to the same 0.12 line. Neither
+# pulls a second `heapless`.
+edge-dhcp = { version = "0.8.0", default-features = false, features = [
+  "defmt",
+  "io",
+] }
+edge-captive = { version = "0.8.0", default-features = false, features = [
+  "defmt",
+  "io",
+] }
+# The QR encoder for the provisioning screen's two codes. An allocation-free
+# port of Nayuki's generator: it encodes into two caller-provided buffers
+# sized by `Version::buffer_len()` and returns `Result<QrCode, DataTooLong>`
+# rather than panicking on an oversized payload, which is what lets the screen
+# treat "this SSID does not fit" as a drawing decision.
+#
+# Known sharp edge: 1.8.1's `QrCode::error_correction_level()` getter decodes
+# the format bits through a permuted table and reports the wrong level. The
+# drawn code is correct — only the getter lies — so nothing here calls it.
+qrcodegen-no-heap = "1.8.1"
+
 critical-section = "1.2.0"
 heapless         = "0.9.3"
 static_cell      = "2.1.1"
