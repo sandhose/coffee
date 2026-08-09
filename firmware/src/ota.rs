@@ -719,7 +719,16 @@ async fn verify(
     buf: &mut Stage,
     len: u32,
 ) -> Result<(), Reject> {
-    let body = len - DIGEST_LEN as u32;
+    // The image without its trailing digest, and the *only* bound on the
+    // read-back loop below. Checked rather than assumed: `apply` runs
+    // `check_length` first, but a `len` under a digest's worth would wrap this
+    // subtraction into a four-gigabyte range and walk the loop over the whole
+    // partition — reading, hashing and feeding the watchdog for hundreds of
+    // sectors — before a read finally ran off the end and failed.
+    let Some(body) = len.checked_sub(DIGEST_LEN as u32) else {
+        warn!("ota: {=u32} B is shorter than the digest it must end with", len);
+        return Err(Reject::BadLength);
+    };
     let mut hasher = sha.start::<Sha256>();
 
     let mut at = 0u32;
