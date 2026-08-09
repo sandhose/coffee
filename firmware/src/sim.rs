@@ -10,7 +10,12 @@
 //! against fabricated but well-formed data.
 //!
 //! It reuses the publish path on purpose. If the sim ever needs a special path,
-//! the seam is wrong.
+//! the seam is wrong. The same rule applies to a synthetic brew: it runs
+//! through [`crate::brew::observe`] with a scripted alert mask and a
+//! [`jura_protocol::progress::BrewProgress`] built from bytes via
+//! [`BrewProgress::parse`] (never a hand-built struct), at the ~1 s cadence
+//! the real session polls at — see [`script_brew`] — so the now-brewing
+//! screen exercises exactly the seam it will see from a real machine.
 //!
 //! # Acceleration, and what is *not* accelerated
 //!
@@ -47,6 +52,7 @@
 use defmt::{info, warn};
 use embassy_time::{Duration, Timer};
 use heapless::Vec;
+use jura_protocol::progress::BrewProgress;
 
 use crate::metrics;
 
@@ -229,7 +235,7 @@ pub async fn run() {
         // days never happen.
         let weight = u32::from(OFFICE_DAY[hour]);
         let refreshes_per_hour = (3600 / SIM_STEP_SECS) as u32;
-        if weight > 0 && rng.below(refreshes_per_hour * 100) < weight * 100 {
+        let brewed_code = if weight > 0 && rng.below(refreshes_per_hour * 100) < weight * 100 {
             let draw = rng.below(16);
             let code = MIX
                 .iter()
@@ -247,7 +253,10 @@ pub async fn run() {
                 machine.since_clean = 0;
                 machine.care[0] = machine.care[0].saturating_add(1);
             }
-        }
+            Some(code)
+        } else {
+            None
+        };
 
         // Straight through the real seam, exactly as the BLE loop does it.
         let published = metrics::publish(
@@ -264,15 +273,152 @@ pub async fn run() {
 
         // The alerts strip is the single most useful thing on a display for
         // somebody standing at the machine, so give it something to render:
-        // "ready", plus an occasional water-fill nag.
-        // Bit numbers from `jura_protocol::status::alert_ef562`.
-        let mut mask = 1u64 << 13; // coffee_ready
-        if machine.total % 97 < 8 {
-            mask |= 1 << 1; // fill_water
+        // "ready", plus an occasional water-fill nag. Bit numbers from
+        // `jura_protocol::status::alert_ef562`.
+        let fill_water_nag = machine.total % 97 < 8;
+        match brewed_code {
+            Some(code) => script_brew(code, fill_water_nag).await,
+            None => {
+                let mut mask = 1u64 << 13; // coffee_ready
+                if fill_water_nag {
+                    mask |= 1 << 1; // fill_water
+                }
+                metrics::publish_alerts(mask);
+                // See `script_brew` for why this is `Some(idle)` rather than
+                // `None`: a real session that reads the characteristic
+                // successfully always has *a* payload, idle or not.
+                let idle = BrewProgress::parse(&idle_progress())
+                    .expect("a fixed 20-byte payload always parses");
+                crate::brew::observe(mask, Some(&idle));
+            }
         }
-        metrics::publish_alerts(mask);
-        // Keeps the seam uniform with the real BLE session; scripted sim
-        // brews are wired in by a later change.
-        crate::brew::observe(mask, None);
     }
+}
+
+/// Grinding lasts ~5 s in the captures; the rest of [`BREW_DISPENSE_SECS`] is
+/// pouring.
+const BREW_GRIND_SECS: u64 = 5;
+
+/// Dispensing time before the terminal payload, chosen inside the 20-30 s
+/// window the captured brews spanned end to end.
+const BREW_DISPENSE_SECS: u64 = 23;
+
+/// The two "not applicable strength" products in
+/// [`jura_protocol::stats::product_name_ef562`]'s table — everything else in
+/// [`MIX`] is a coffee product with a real strength.
+fn is_water(code: u8) -> bool {
+    matches!(code, 0x0D | 0x2D)
+}
+
+/// A plausible step target in 5 ml units for `code`. Not a real recipe table
+/// — just enough shape that the volume math (and a 115 ml Coffee matching the
+/// captures) has something believable to climb towards.
+fn plausible_target_5ml(code: u8) -> u8 {
+    match code {
+        0x01 => 5,          // Ristretto, 25 ml
+        0x02 => 8,          // Espresso, 40 ml
+        0x13 => 46,         // 2 Coffee, 230 ml
+        0x0D | 0x2D => 40,  // Hotwater Portion, 200 ml
+        _ => 23,            // Coffee, 115 ml — the captured value
+    }
+}
+
+/// Decoded PROGRESS bytes (post [`crate::codec`], see
+/// `jura_protocol::progress`'s module docs for the layout) for a brew that is
+/// actively dispensing.
+fn dispensing_progress(phase: u8, product: u8, water: bool, dispensed: u8, target: u8, percent: u8) -> [u8; 20] {
+    let strength = if water { 0xff } else { 0x08 };
+    let mut bytes = [0u8; 20];
+    bytes[1] = phase;
+    bytes[2] = product;
+    bytes[3] = strength;
+    bytes[4] = strength;
+    bytes[5] = dispensed;
+    bytes[6] = target;
+    bytes[7..15].fill(0xff); // step list, unmodelled — 0xff-padded like the real captures
+    bytes[16] = percent;
+    bytes
+}
+
+/// The terminal payload: phase 0x3e, product retained, every other recipe
+/// byte zeroed — matching the captured end-of-brew read.
+fn terminal_progress(product: u8) -> [u8; 20] {
+    let mut bytes = [0u8; 20];
+    bytes[1] = 0x3e;
+    bytes[2] = product;
+    bytes
+}
+
+/// The all-idle payload: everything zero but the idle flag.
+fn idle_progress() -> [u8; 20] {
+    let mut bytes = [0u8; 20];
+    bytes[15] = 1;
+    bytes
+}
+
+/// Runs one scripted brew through the real [`crate::brew::observe`] seam, at a
+/// 1 s cadence matching the real session's poll rate.
+///
+/// [`TICK`] compresses the *background* refresh cadence, not this: the
+/// now-brewing screen needs the same timeline a real capture has, so this
+/// function ignores `TICK` and sleeps in 1 s steps of its own for the
+/// duration of the brew, which delays the caller's next [`TICK`] by roughly
+/// that much — acceptable for a handful of brews an hour.
+///
+/// Mirrors the 2026-08-09 EF562M capture (see `jura_protocol::progress`):
+/// ~5 s grinding, then pouring to the target volume, then the terminal
+/// payload, then one idle payload with `coffee_ready` set again.
+/// `heating_up` (alert bit 12) is set for the first 3 s so the alerts strip's
+/// badge gets exercised too, even though none of [`MIX`]'s products reach
+/// [`jura_protocol::progress::Phase::Heating`] (hot water is not in the mix).
+///
+/// Every sample here has a payload, so every call passes `Some` — idle
+/// included, once the brew ends — the same as a real session, which only
+/// ever passes `None` for a dropped GATT read, something this scripted
+/// machine never suffers.
+async fn script_brew(code: u8, fill_water_nag: bool) {
+    let water = is_water(code);
+    let target = plausible_target_5ml(code);
+    let nag_mask: u64 = if fill_water_nag { 1 << 1 } else { 0 };
+
+    for t in 1..=BREW_DISPENSE_SECS {
+        let mut mask = nag_mask; // coffee_ready (bit 13) stays clear throughout
+        if t <= 3 {
+            mask |= 1 << 12; // heating_up
+        }
+
+        let (phase, dispensed) = if t <= BREW_GRIND_SECS {
+            (0x39, 0)
+        } else {
+            let poured = t - BREW_GRIND_SECS;
+            let pour_secs = BREW_DISPENSE_SECS - BREW_GRIND_SECS;
+            let dispensed = ((poured * u64::from(target)) / pour_secs).min(u64::from(target));
+            (0x3c, dispensed as u8)
+        };
+        let percent = (((t * 100 / BREW_DISPENSE_SECS) / 10) * 10).min(90) as u8;
+
+        let bytes = dispensing_progress(phase, code, water, dispensed, target, percent);
+        let progress =
+            BrewProgress::parse(&bytes).expect("a fixed 20-byte payload always parses");
+
+        metrics::publish_alerts(mask);
+        crate::brew::observe(mask, Some(&progress));
+
+        Timer::after(Duration::from_secs(1)).await;
+    }
+
+    // The terminal payload: recipe bytes clear, phase 0x3e, product retained.
+    let terminal_bytes = terminal_progress(code);
+    let terminal =
+        BrewProgress::parse(&terminal_bytes).expect("a fixed 20-byte payload always parses");
+    metrics::publish_alerts(nag_mask);
+    crate::brew::observe(nag_mask, Some(&terminal));
+    Timer::after(Duration::from_secs(1)).await;
+
+    // coffee_ready returns; the idle payload matches it.
+    let idle_bytes = idle_progress();
+    let idle = BrewProgress::parse(&idle_bytes).expect("a fixed 20-byte payload always parses");
+    let idle_mask = nag_mask | (1 << 13);
+    metrics::publish_alerts(idle_mask);
+    crate::brew::observe(idle_mask, Some(&idle));
 }
