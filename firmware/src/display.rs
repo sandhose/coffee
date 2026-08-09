@@ -669,8 +669,8 @@ async fn build_status(
 )]
 pub async fn run(mut panel: Panel) {
     let mut frame = BwFrame::with_rotation(Rotation::Rotate90);
-    // The brewing screen's animated band, as its own small buffer: 112 / 8 =
-    // 14 bytes per native row over 480 rows, so 6 720 bytes beside the frame's
+    // The brewing screen's animated band, as its own small buffer: 144 / 8 =
+    // 18 bytes per native row over 480 rows, so 8 640 bytes beside the frame's
     // 16.8 KiB, against a 128 KiB heap (`main`'s two `heap_allocator!` calls).
     // Taken once here rather than per brew, and here rather than anywhere
     // later, for the reason the `BwFrame` above is: this is the least
@@ -1250,7 +1250,7 @@ pub async fn run(mut panel: Panel) {
             // The one screen with two ways onto the glass. A repeat frame —
             // this screen was already up, the panel has a diff base to work
             // from, and the window budget is not spent — is drawn into
-            // `stage` and pushed as a partial window, which is 6.7 KiB of SPI
+            // `stage` and pushed as a partial window, which is 8.4 KiB of SPI
             // over one band of glass instead of 16.8 KiB over all of it, and
             // which is what makes a 1 Hz animation affordable at all. Nothing
             // outside that band can have moved: `brewing`'s layout puts every

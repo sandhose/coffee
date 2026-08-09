@@ -3,15 +3,17 @@
 //!
 //! # Why art pixels
 //!
-//! The stage is 480x112 of 1-bit e-paper (see [`super::STAGE_W`] and friends),
-//! watched for half a minute from across a kitchen. What reads at that size and
-//! that depth is not a finely stroked illustration — the panel has no greys to
-//! anti-alias with and a DU refresh has no patience for hairlines — but a
-//! coarse bitmap: every mark a whole 4x4 block, nothing thinner, nothing that
-//! can dither away. So each scene is authored on a **120x28 grid of art
-//! pixels**, which at [`SCALE`] 4 is exactly the stage, and every visible mark
-//! is either a sprite through [`blit`] or a solid run through
-//! [`Canvas::fill`] — nothing else in a scene touches the target.
+//! A scene gets 480x112 of 1-bit e-paper — the top of the brewing screen's
+//! stage (see [`super::STAGE_W`] and friends), the rest of which is the row of
+//! words underneath — and is watched for half a minute from across a kitchen.
+//! What reads at that size and that depth is not a finely stroked illustration
+//! — the panel has no greys to anti-alias with and a DU refresh has no patience
+//! for hairlines — but a coarse bitmap: every mark a whole 4x4 block, nothing
+//! thinner, nothing that can dither away. So each scene is authored on a
+//! **120x28 grid of art pixels**, which at [`SCALE`] 4 is exactly that band,
+//! and every visible mark is either a sprite through [`Canvas::blit`] or a
+//! solid run through [`Canvas::fill`] — nothing else in a scene touches the
+//! target.
 //!
 //! A sprite is `&[&str]`, one string per row, in a three-character alphabet:
 //!
@@ -50,23 +52,168 @@
 //! ([`units_of`] is the rounding, in one place), because the caller is the only
 //! one that knows whether there *is* a percentage — and [`super`]'s whole
 //! design rests on never drawing a number the data did not carry.
+//!
+//! [`Scene`] is where that conversion is written down, once per scene, so the
+//! brewing screen can pick a scene without knowing what a pipe or a mug is.
 
-// The scenes are drawn by nothing yet: this commit lands the sprites, the
-// blitter and their tests, and the next one gives the brewing stage a way to
-// choose between them. Every item below is exercised by the tests in these
-// modules in the meantime.
-#![allow(
-    dead_code,
-    reason = "the brewing screen picks a scene up in the next commit; until \
-    then these are reachable only from this module's own tests"
-)]
-
+use coffee_core::brew::{Brew, Phase};
+use coffee_core::clock::Uptime;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use epd_ui::{Tone, ToneColor};
 
 pub(crate) mod clawd;
 pub(crate) mod machine;
+
+/// Which pixel-art scene a brew is being told through.
+///
+/// The gallery, as a closed set. Adding one is a module beside `clawd` and
+/// `machine` plus a variant here: [`Scene::ALL`] is what [`Scene::for_brew`]
+/// chooses out of and what a harness sweeps, so nothing else has to be told
+/// the gallery grew.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scene {
+    /// `clawd`: a crab making the coffee by hand.
+    Clawd,
+    /// `machine`: a cutaway of a contraption making it.
+    Machine,
+}
+
+impl Scene {
+    /// Every scene, in the order they were drawn.
+    pub const ALL: [Self; 2] = [Self::Clawd, Self::Machine];
+
+    /// How many there are — the modulus [`Scene::for_brew`] picks with.
+    pub const COUNT: u64 = Self::ALL.len() as u64;
+
+    /// Which scene a brew that started at `since` is told through.
+    ///
+    /// The millisecond the brew was first seen on, modulo the gallery. Three
+    /// properties, and they are the whole reason it is arithmetic on a
+    /// timestamp rather than a counter somewhere:
+    ///
+    /// - **Stable for the brew.** `since` is fixed for as long as a brew
+    ///   exists ([`Brew::Active`] carries it unchanged and [`Brew::Done`]
+    ///   keeps it), so every frame of one coffee is the same scene — including
+    ///   the celebration, and including a frame the panel redraws whole after
+    ///   a hundred windowed ones.
+    /// - **Different between brews.** The last digit of a millisecond clock
+    ///   nobody is synchronised to is as good as a coin toss, so which crab or
+    ///   contraption somebody gets is a small surprise per coffee.
+    /// - **No stored state.** Nothing has to be persisted, seeded or reset;
+    ///   the board can reboot mid-brew and land on the same scene.
+    ///
+    /// Indexing [`Scene::ALL`] rather than matching, so a new variant is in
+    /// the rotation the moment it is in the array.
+    #[must_use]
+    pub const fn for_brew(since: Uptime) -> Self {
+        Self::ALL[(since.as_millis() % Self::COUNT) as usize]
+    }
+
+    /// Which scene a whole [`Brew`] is told through.
+    ///
+    /// [`Brew::Idle`] has no start instant and is not drawn by this screen
+    /// anyway (the display task leaves on the first idle sample); it lands on
+    /// the first scene rather than on a panic.
+    #[must_use]
+    pub const fn of(brew: Brew) -> Self {
+        match brew.started() {
+            Some(since) => Self::for_brew(since),
+            None => Self::ALL[0],
+        }
+    }
+
+    /// Where this scene sits in [`Scene::ALL`].
+    ///
+    /// What a content hash folds in, and what a fixture picks a `since` for.
+    #[must_use]
+    pub const fn index(self) -> u64 {
+        match self {
+            Self::Clawd => 0,
+            Self::Machine => 1,
+        }
+    }
+
+    /// A short name, for a filename or a test's failure message.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Clawd => "clawd",
+            Self::Machine => "machine",
+        }
+    }
+
+    /// Paint this scene into `area`.
+    ///
+    /// Static dispatch over two functions with the identical signature, which
+    /// is the whole interface a scene has: no trait, no vtable, and one place
+    /// where a new scene is wired in.
+    pub(crate) fn draw<D>(
+        self,
+        target: &mut D,
+        area: Rectangle,
+        phase: Phase,
+        beat: u32,
+        fill: Fill,
+    ) where
+        D: DrawTarget,
+        D::Color: ToneColor,
+    {
+        match self {
+            Self::Clawd => clawd::draw(target, area, phase, beat, fill),
+            Self::Machine => machine::draw(target, area, phase, beat, fill),
+        }
+    }
+
+    /// This scene's fill for a brew that carries a percentage.
+    ///
+    /// The per-scene half of [`units_of`]: each scene publishes what its units
+    /// are and this is the only place a percentage meets them. Clawd reads
+    /// [`Fill::volume`] alone, so his progress stays zero rather than being
+    /// handed a number he would ignore.
+    pub(crate) const fn measured_fill(self, percent: u8) -> Fill {
+        match self {
+            Self::Clawd => Fill {
+                progress: 0,
+                volume: units_of(percent, clawd::VOLUME_UNITS),
+            },
+            Self::Machine => Fill {
+                progress: units_of(percent, machine::PROGRESS_UNITS),
+                volume: units_of(percent, machine::VOLUME_UNITS),
+            },
+        }
+    }
+
+    /// This scene's fill for a brew that carries no percentage at all.
+    ///
+    /// **A constant, and required to stay one.** [`super`]'s honesty rule is
+    /// that the face drawn for a brew with no PROGRESS payload must not invent
+    /// the number it does not have: the mug holds the same
+    /// [`BLIND_DENOMINATOR`]th of a cup at the first second and at the
+    /// fortieth, and the pipe's front sits where it sat. Everything that moves
+    /// on that face — a crank, a flame, a dashed pour — cycles with the beat
+    /// and asserts only that the board is still watching. A fill derived from
+    /// the elapsed time would be a progress bar in a costume.
+    pub(crate) const fn blind_fill(self) -> Fill {
+        match self {
+            Self::Clawd => Fill {
+                progress: 0,
+                volume: clawd::VOLUME_UNITS / BLIND_DENOMINATOR,
+            },
+            Self::Machine => Fill {
+                progress: machine::PROGRESS_UNITS / BLIND_DENOMINATOR,
+                volume: machine::VOLUME_UNITS / BLIND_DENOMINATOR,
+            },
+        }
+    }
+}
+
+/// How full a blind face's scene is: one [`BLIND_DENOMINATOR`]th, always.
+///
+/// A third. Enough coffee that the scene reads as a coffee being made rather
+/// than as a machine standing idle, and far enough from both ends that nobody
+/// mistakes a level that never moves for a reading. See [`Scene::blind_fill`].
+const BLIND_DENOMINATOR: u16 = 3;
 
 /// Art-pixel columns across a scene.
 pub(crate) const ART_W: i32 = 120;
@@ -200,31 +347,13 @@ impl Canvas {
     }
 }
 
-/// Paint one sprite grid, its top-left art pixel at `at`, every art pixel a
-/// `scale`-square block.
+/// The blitter: one square per non-transparent character, in the idiom the
+/// rest of this crate draws its own marks with.
 ///
-/// `at` is in the target's own coordinates and nothing is clipped — for the
-/// art-grid coordinates and the clipping the scenes actually use, go through
-/// [`Canvas::blit`].
-pub(crate) fn blit<D>(target: &mut D, grid: &[&str], at: Point, scale: i32)
-where
-    D: DrawTarget,
-    D::Color: ToneColor,
-{
-    cells(target, grid, at, scale, None);
-}
-
-/// [`blit`], dropping every art pixel whose block is not wholly inside `keep`.
-pub(crate) fn blit_clipped<D>(target: &mut D, grid: &[&str], at: Point, scale: i32, keep: Rectangle)
-where
-    D: DrawTarget,
-    D::Color: ToneColor,
-{
-    cells(target, grid, at, scale, Some(keep));
-}
-
-/// The blitter both of the above are: one square per non-transparent
-/// character, in the idiom the rest of this crate draws its own marks with.
+/// `at` is in the target's own coordinates and `keep`, when given, drops every
+/// art pixel whose block is not wholly inside it. Scenes never call this
+/// directly — [`Canvas::blit`] is how they reach it, in the art-grid
+/// coordinates their sprites were placed in.
 #[inline(never)]
 fn cells<D>(target: &mut D, grid: &[&str], at: Point, scale: i32, keep: Option<Rectangle>)
 where
@@ -349,13 +478,18 @@ pub(crate) mod check {
         Rectangle::new(Point::zero(), Size::new(480, 280))
     }
 
-    /// Where the stage sits in that frame — [`crate::brewing`]'s own consts.
+    /// The rectangle a scene is actually handed, in that frame.
+    ///
+    /// Not the whole of [`crate::brewing`]'s stage: the band at the top of it
+    /// that the screen keeps for the picture, which is what
+    /// [`crate::brewing::draw_stage`] passes and therefore the only rectangle
+    /// a test asking "does anything escape" should be asking about.
     pub(crate) fn stage() -> Rectangle {
         Rectangle::new(
             Point::new(0, i32::from(crate::brewing::STAGE_Y)),
             Size::new(
                 u32::from(crate::brewing::STAGE_W),
-                u32::from(crate::brewing::STAGE_H),
+                u32::try_from(crate::brewing::SCENE_H).unwrap_or(0),
             ),
         )
     }
@@ -385,7 +519,17 @@ mod tests {
     use embedded_graphics::primitives::Rectangle;
 
     use super::harness::Recorder;
-    use super::{ART_H, ART_W, Canvas, SCALE, blit, blit_clipped, units_of};
+    use super::{ART_H, ART_W, Canvas, Fill, SCALE, Scene, cells, units_of};
+
+    /// [`cells`] with nothing clipped, which is what the free blitter was
+    /// before every scene went through a [`Canvas`].
+    fn blit<D>(target: &mut D, grid: &[&str], at: Point, scale: i32)
+    where
+        D: DrawTarget,
+        D::Color: epd_ui::ToneColor,
+    {
+        cells(target, grid, at, scale, None);
+    }
 
     /// A 3x2 sprite with one of each character.
     const SAMPLE: &[&str] = &["#o.", ".o#"];
@@ -446,7 +590,7 @@ mod tests {
         let keep = Rectangle::new(Point::zero(), Size::new(8, 8));
         let mut target = Recorder::new(super::check::frame());
         // Placed so that only the leftmost column of blocks is wholly inside.
-        blit_clipped(&mut target, &["###"], Point::new(0, 0), SCALE, keep);
+        cells(&mut target, &["###"], Point::new(0, 0), SCALE, Some(keep));
         assert_eq!(target.drawn(), 2 * u32::try_from(SCALE * SCALE).unwrap());
         assert!(target.stayed_within(keep));
     }
@@ -461,6 +605,58 @@ mod tests {
         canvas.fill(&mut target, ART_W - 2, ART_H - 2, 10, 10);
         assert!(target.stayed_within(stage));
         assert!(target.drawn() > 0);
+    }
+
+    #[test]
+    fn the_gallery_rotates_with_the_millisecond_a_brew_started_on() {
+        use coffee_core::clock::Uptime;
+
+        // Every scene comes up, and each one comes up on its own residue.
+        for (index, scene) in Scene::ALL.into_iter().enumerate() {
+            let index = index as u64;
+            assert_eq!(scene.index(), index, "{scene:?} is not at its own index");
+            assert_eq!(Scene::for_brew(Uptime::from_millis(index)), scene);
+            // Whole seconds and minutes are not special: the modulus is over
+            // milliseconds, so a brew starting a full second later rotates.
+            assert_eq!(
+                Scene::for_brew(Uptime::from_millis(1_000_000 + index)),
+                scene
+            );
+        }
+
+        // Stable for a brew: the same `since` is the same scene, always.
+        let since = Uptime::from_millis(9_876_543);
+        assert_eq!(Scene::for_brew(since), Scene::for_brew(since));
+    }
+
+    #[test]
+    fn a_blind_fill_is_the_same_whatever_is_asked_of_it() {
+        // The honesty rule, as arithmetic: `blind_fill` takes no argument, so
+        // there is nothing about the brew it could encode. What this checks is
+        // the other half — that it is not accidentally zero or full, either of
+        // which reads as a claim.
+        for scene in Scene::ALL {
+            let fill = scene.blind_fill();
+            let full = scene.measured_fill(100);
+            assert!(fill.volume > 0, "{scene:?}: a blind cup is empty");
+            assert!(fill.volume < full.volume, "{scene:?}: a blind cup is full");
+            assert!(fill.progress <= full.progress);
+        }
+    }
+
+    #[test]
+    fn a_measured_fill_is_the_percentage_in_each_scenes_own_units() {
+        for scene in Scene::ALL {
+            assert_eq!(scene.measured_fill(0), Fill::default());
+            let full = scene.measured_fill(100);
+            assert_eq!(full.volume, scene.measured_fill(u8::MAX).volume);
+            // Half a brew is half of everything the scene draws.
+            let half = scene.measured_fill(50);
+            assert_eq!(half.volume * 2, full.volume);
+        }
+        // Clawd has one mug and no second signal; the machine fills its pipe.
+        assert_eq!(Scene::Clawd.measured_fill(100).progress, 0);
+        assert!(Scene::Machine.measured_fill(100).progress > 0);
     }
 
     #[test]

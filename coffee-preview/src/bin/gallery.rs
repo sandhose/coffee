@@ -13,13 +13,15 @@
 //! - `dashboard-busy-gray4-linear.png`, the one calibration image: the same
 //!   frame through [`LINEAR`] instead of [`PANEL`], so the four levels can be
 //!   told apart by eye rather than admired.
-//! - `brewing/<variant>-<phase>-p<pct>-b<beat>.png`, the whole animation
-//!   space.
-//! - `brewing-<variant>-strip.png`, a contact sheet of one brew — and drawn
-//!   through the *partial window*, i.e. the 6.7 KiB the panel actually
+//! - `brewing/<scene>-<variant>-<phase>-p<pct>-b<beat>.png`, the whole
+//!   animation space — every scene in the gallery, both faces, every phase.
+//! - `brewing-<scene>-<variant>-strip.png`, a contact sheet of one brew — and
+//!   drawn through the *partial window*, i.e. the 8.4 KiB the panel actually
 //!   receives per tick.
-//! - `brewing-<variant>.gif`, the same brew at roughly the rate it happens.
-//! - `golden/brewing-blind-b0.png`, the candidate for the committed golden.
+//! - `brewing-<scene>-<variant>.gif`, the same brew at roughly the rate it
+//!   happens. One per scene, because a real brew only ever plays one of them.
+//! - `golden/brewing-clawd-blind-b0.png`, the candidate for the committed
+//!   golden.
 //!
 //! Everything lands under `target/`, which `.gitignore` already covers — the
 //! sole exception being the golden, which is copied into the repository by
@@ -35,7 +37,7 @@ use coffee_preview::{
     stage_window, window_to_image,
 };
 use coffee_screens::brewing;
-use coffee_screens::fixtures::BrewVariant;
+use coffee_screens::fixtures::{BrewVariant, Scene};
 // `RgbColor`'s channel accessors, for the contact sheet's separator colour.
 use embedded_graphics::prelude::RgbColor;
 use image::codecs::gif::{GifEncoder, Repeat};
@@ -98,42 +100,41 @@ fn main() {
         ));
     }
 
-    // -- one whole brew, twice over ------------------------------------------
-    for variant in BrewVariant::ALL {
-        let timeline = brew_timeline(variant);
+    // -- one whole brew, once per scene and face -----------------------------
+    for scene in Scene::ALL {
+        for variant in BrewVariant::ALL {
+            let timeline = brew_timeline(scene, variant);
+            let name = format!("{}-{}", scene.name(), variant.name());
 
-        // The GIF is full frames: the band and the footer are part of what a
-        // person is judging when they ask whether the animation reads.
-        let frames: Vec<RgbImage> = timeline
-            .iter()
-            .map(|view| {
-                let mut frame = bw_frame();
-                brewing::draw(&mut frame, &l10n, view);
-                bw_to_image(&frame, PANEL, NATIVE_SCALE)
-            })
-            .collect();
-        written.push(save_gif(
-            &out,
-            &format!("brewing-{}.gif", variant.name()),
-            &frames,
-        ));
+            // The GIF is full frames: the band and the footer are part of what
+            // a person is judging when they ask whether the animation reads.
+            let frames: Vec<RgbImage> = timeline
+                .iter()
+                .map(|view| {
+                    let mut frame = bw_frame();
+                    brewing::draw(&mut frame, &l10n, view);
+                    bw_to_image(&frame, PANEL, NATIVE_SCALE)
+                })
+                .collect();
+            written.push(save_gif(&out, &format!("brewing-{name}.gif"), &frames));
 
-        // The strip is windows: exactly the bytes the panel receives for a
-        // repeat frame, side by side, so a stage that drifts between ticks is
-        // visible as a step in the row.
-        let stages: Vec<RgbImage> = timeline
-            .iter()
-            .map(|view| {
-                let mut window = stage_window();
-                brewing::draw_window(&mut window, view);
-                window_to_image(&window, PANEL, NATIVE_SCALE)
-            })
-            .collect();
-        written.push(save(
-            &out,
-            &format!("brewing-{}-strip.png", variant.name()),
-            &strip(&stages, STRIP_GAP, PANEL),
-        ));
+            // The strip is windows: exactly the bytes the panel receives for a
+            // repeat frame, side by side, so a stage that drifts between ticks
+            // is visible as a step in the row.
+            let stages: Vec<RgbImage> = timeline
+                .iter()
+                .map(|view| {
+                    let mut window = stage_window();
+                    brewing::draw_window(&mut window, view);
+                    window_to_image(&window, PANEL, NATIVE_SCALE)
+                })
+                .collect();
+            written.push(save(
+                &out,
+                &format!("brewing-{name}-strip.png"),
+                &strip(&stages, STRIP_GAP, PANEL),
+            ));
+        }
     }
 
     // -- the golden's candidate ----------------------------------------------

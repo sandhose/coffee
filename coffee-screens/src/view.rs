@@ -15,6 +15,8 @@ use coffee_core::reader::{Health, State};
 use coffee_core::snapshot::MachineId;
 use heapless::String;
 
+use crate::brewing::Scene;
+
 // -- the view model ----------------------------------------------------------
 
 /// The inverted band across the top, which every screen wears.
@@ -558,6 +560,18 @@ impl BrewingView {
         self.brew.elapsed_secs(self.now).unwrap_or_default()
     }
 
+    /// Which of the gallery's scenes this brew is being told through.
+    ///
+    /// Not a field, for the reason [`BrewingView::beat`] is not one: it is a
+    /// function of the brew this view already carries — the millisecond it
+    /// started on, modulo the gallery ([`Scene::of`]) — and a field would be a
+    /// second copy of that fact for a builder to get wrong. Every frame of one
+    /// coffee therefore lands on the same scene without anything having to
+    /// remember which.
+    pub fn scene(&self) -> Scene {
+        Scene::of(self.brew)
+    }
+
     /// Where the indeterminate animation is in its [`BREW_BEATS`]-tick cycle.
     ///
     /// Derived from the elapsed time rather than counted, which has one
@@ -581,10 +595,18 @@ impl BrewingView {
     ///
     /// Everything inside the stage is here at the resolution it is drawn at:
     /// the variant, the phase word, the percentage, both millilitre counts, the
-    /// product behind the headline, the elapsed second, and the beat.
+    /// product behind the strip, the elapsed second, the beat — and the scene.
+    ///
+    /// The scene is in for completeness rather than because it moves. It cannot
+    /// change inside one brew ([`BrewingView::scene`] is a function of a `since`
+    /// that never moves), so the only thing it could ever separate is two
+    /// *different* brews that agree on every other field, which the elapsed
+    /// second already separates in practice. It is one byte, and hashing it
+    /// means nobody has to reason about that again.
     #[inline(never)]
     pub fn content(&self) -> u64 {
         let mut hash = Fnv::new();
+        hash.byte(self.scene().index() as u8);
         match self.brew {
             Brew::Idle => hash.byte(0),
             Brew::Active {

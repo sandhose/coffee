@@ -145,7 +145,7 @@ fn assert_ink(name: &str, depth: &str, ink: f64) {
 /// This is the property `brewing::draw_window`'s docs assert in prose and that
 /// nothing has ever checked. It matters because the two paths reach the glass
 /// completely differently — one is a 16.8 KiB full-frame push, the other is
-/// 6.7 KiB into a byte-addressed window at a different rotation offset — and
+/// 8.4 KiB into a byte-addressed window at a different rotation offset — and
 /// the only thing keeping them in step is that `stage()` and `window()` are
 /// the same four constants read twice. A drift here does not crash and does
 /// not show up in a single screenshot: it shows up as an animation that jumps
@@ -210,19 +210,19 @@ fn brewing_stage_agrees_between_full_frame_and_window() {
 /// bands above are far too coarse to see.
 ///
 /// **Regenerating it is deliberate.** Run the gallery, look at
-/// `target/screens/golden/brewing-blind-b0.png` with your own eyes, decide the
-/// difference is the one you meant to make, and only then copy it over
-/// `coffee-preview/golden/`. A golden refreshed without that look is a golden
-/// that asserts nothing.
+/// `target/screens/golden/brewing-clawd-blind-b0.png` with your own eyes,
+/// decide the difference is the one you meant to make, and only then copy it
+/// over `coffee-preview/golden/`. A golden refreshed without that look is a
+/// golden that asserts nothing.
 #[test]
-fn golden_brewing_blind_matches() {
+fn golden_brewing_scene_matches() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/golden/",
-        "brewing-blind-b0.png"
+        "brewing-clawd-blind-b0.png"
     );
     assert_eq!(
-        GOLDEN, "brewing-blind-b0",
+        GOLDEN, "brewing-clawd-blind-b0",
         "the golden's name and its committed file have drifted apart"
     );
 

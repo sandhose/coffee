@@ -8,30 +8,38 @@
 //! the whole design brief. A screen watched for thirty seconds has to *move*, or
 //! it reads as a photograph of a machine that has stopped.
 //!
-//! # Two faces, because there are two kinds of brew
+//! # A scene, and two faces over it
+//!
+//! What fills the stage is one of [`scenes`]' pixel-art scenes — Clawd cranking
+//! a burr grinder, or a glass machine plumbing coffee across the counter —
+//! picked per brew by [`Scene::of`] and playing the phase the machine is
+//! actually in. The screen's own drawing is one row under it: a phase badge, a
+//! data strip and the elapsed seconds.
 //!
 //! [`coffee_core::brew`] publishes every quantitative field as an `Option`, and
 //! the reason is not defensiveness: a dongle that does not serve the PROGRESS
 //! characteristic can say "something is being dispensed" and nothing else. So
-//! this screen has two stages, and which one it draws is decided by the data
-//! rather than by a setting:
+//! the numbers handed to a scene, and the strip printed beside it, have two
+//! faces, and which one is drawn is decided by the data rather than by a
+//! setting:
 //!
-//! - **Measured** — there is a percentage, so there is a [`Gauge`], a
-//!   millilitre count when the payload carries one, and a bar that is a real
-//!   claim about how far along the coffee is.
-//! - **Blind** — there is no percentage, so there is no bar. What goes there
-//!   instead is a drawn cup under a dashed pour stream whose dashes move down
-//!   the stream once a second, and steam that rises. **Nothing in that drawing
-//!   encodes progress**: the liquid sits at a fixed level, the dashes cycle with
-//!   a period of four seconds, and the only thing the animation asserts is that
-//!   the board is still watching. A spinner that quietly implied a percentage
-//!   the firmware does not have would be the one dishonest pixel on this panel.
+//! - **Measured** — there is a percentage, so the mug fills with it, the
+//!   machine's pipe carries a front that really is how far along the coffee is,
+//!   and the strip prints the figure and the millilitres behind it.
+//! - **Blind** — there is no percentage, so **nothing on the glass encodes
+//!   one**. The scene is handed `Scene::blind_fill`, a constant: the level
+//!   sits where it sat at the first second, the strip prints no figure, and
+//!   everything that moves — a crank, a flame, a dashed pour — cycles with the
+//!   four-beat [`BrewingView::beat`] and asserts only that the board is still
+//!   watching. A spinner that quietly implied a percentage the firmware does
+//!   not have would be the one dishonest pixel on this panel.
 //!
-//! [`Brew::Done`] is a third state rather than a third stage: it keeps whichever
-//! face the brew was being drawn with — full gauge or full cup — and swaps the
-//! phase badge for `ENJOY`. Which face that is comes from the product code
-//! [`Brew::Done`] carries, because a product code is exactly the thing only the
-//! PROGRESS payload knows (see [`stage_of`]).
+//! [`Brew::Done`] is a third state rather than a third face: it keeps whichever
+//! face the brew was being drawn with — a full fill, or the same constant one —
+//! plays the scene's own celebration, and swaps the phase badge for `ENJOY`.
+//! Which face that is comes from the product code [`Brew::Done`] carries,
+//! because a product code is exactly the thing only the PROGRESS payload knows
+//! (see [`stage_of`]).
 //!
 //! # The stage, and why its rectangle is a constant
 //!
@@ -50,9 +58,11 @@
 //! - Nothing outside the stage may move while this screen is up. The product
 //!   name is *inside* it for that reason and not because it changes often: a
 //!   second brew pressed during the celebration replaces it
-//!   ([`coffee_core::brew`]'s tracker allows exactly that), and a headline left
+//!   ([`coffee_core::brew`]'s tracker allows exactly that), and a name left
 //!   outside the window would then name the previous coffee until something else
-//!   forced a full refresh.
+//!   forced a full refresh. The scene is inside it for the same reason twice
+//!   over — it is the only thing here that animates, and a second brew picks a
+//!   new one.
 //!
 //! # Stack discipline
 //!
@@ -61,25 +71,30 @@
 
 use core::fmt::Write as _;
 
-use coffee_core::brew::Brew;
+use coffee_core::brew::{Brew, Phase};
 use coffee_core::label;
 use coffee_l10n::L10n;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{Arc, Line, PrimitiveStyle, Rectangle};
-use epd_ui::{Badge, Gauge, HorizontalAlignment, Rule, Theme, Tone, ToneColor, layout};
+use embedded_graphics::primitives::Rectangle;
+use epd_ui::{Badge, HorizontalAlignment, Rule, Theme, Tone, ToneColor, layout};
 use heapless::String;
 use jura_protocol::stats::product_name_ef562;
 
 use crate::band;
 use crate::view::BrewingView;
 
-/// The pixel-art scenes the stage is being given a gallery of.
+/// The pixel-art scenes the stage is drawn from.
 ///
-/// Nothing in this module draws one yet: what has landed is the sprite data,
-/// the blitter and their tests, and choosing between a scene and the two faces
-/// below is the next change. See [`scenes`] for what a scene is and why it is
-/// built out of 4x4 blocks.
+/// The gallery: what a scene is, why it is built out of blocks a panel cannot
+/// dither away, and [`Scene`] — which one a brew gets, and how a percentage
+/// becomes the units each scene fills itself in.
+///
+/// Private, like [`crate::band`], with one name re-exported: [`Scene`] is what
+/// a caller outside this crate names a scene with (a fixture asking for one, a
+/// gallery filing a picture under it), and a sprite grid is not.
 mod scenes;
+
+pub use scenes::Scene;
 
 // -- geometry ----------------------------------------------------------------
 //
@@ -112,14 +127,23 @@ pub const STAGE_Y: u16 = 96;
 pub const STAGE_W: u16 = 480;
 /// Height of the animated stage.
 ///
-/// **A multiple of 8, and required to stay one** — see the module docs. 112 is
-/// enough for a headline, a gauge and a figures row, or for a cup with steam
-/// over it, and leaves a footer's worth of glass underneath.
-pub const STAGE_H: u16 = 112;
+/// **A multiple of 8, and required to stay one** — see the module docs. It is
+/// `SCENE_H` plus the row of words under the scene, and it grew by 32 rows
+/// when the stage stopped being drawn by hand: what that bought is the art at
+/// the size it was drawn at, and what it cost is a windowed tick of 8.4 KiB
+/// rather than 6.6 — paid for out of the glass under the footer, which nothing
+/// was using.
+pub const STAGE_H: u16 = 144;
 
-/// Inset from the stage's own edges to its content, so nothing animated is
-/// drawn against the window's boundary.
-const STAGE_PAD_Y: i32 = 6;
+/// How much of the stage the scene gets, from its top.
+///
+/// The rest is [`draw_badge_row`]'s. Spelled as the art grid's own height
+/// times the scale it was drawn at rather than as 112, because that is what
+/// the number is and the alternative is not a judgement call:
+/// [`Canvas::fit`](scenes::Canvas::fit) takes the largest whole scale that
+/// fits, so a row less would drop every scene to three-quarter size and sit it
+/// in a 60 px frame of paper, and a row more would waste the row.
+pub(crate) const SCENE_H: i32 = scenes::ART_H * scenes::SCALE;
 
 /// Baseline of the prelude's first line, below the body's top.
 const PRELUDE_DY: i32 = 12;
@@ -128,17 +152,10 @@ const PRELUDE_PITCH: i32 = 17;
 /// Baseline of the footer's one line, below the rule it sits under.
 const FOOTER_DY: i32 = 26;
 
-/// Baseline of the measured stage's headline, below the stage content's top.
-const HEADLINE_DY: i32 = 22;
-/// Top of the gauge, below the stage content's top.
-const GAUGE_DY: i32 = 34;
-/// Track height of that gauge. Thicker than [`Gauge::TRACK_HEIGHT`] because
-/// this one is read from where somebody is standing at the machine, not from a
-/// column of instruments.
-const GAUGE_TRACK: i32 = 14;
-
-/// Top of the badge on the stage's bottom row, below the stage content's top.
-const BADGE_DY: i32 = 74;
+/// Top of the badge on the stage's bottom row, below that row's own top.
+///
+/// Centres a pill in the 32 rows left under the scene.
+const BADGE_DY: i32 = 8;
 /// How much of that row the phase badge is assumed to want.
 ///
 /// Fixed rather than measured, because the row's *other* occupants must not
@@ -150,53 +167,13 @@ const BADGE_ROOM: i32 = 96;
 /// Baseline of the figures sharing that row. Lines up with the badge's own
 /// label rather than with its box, which is what stops the row reading as two
 /// separate things.
-const FIGURES_DY: i32 = 85;
-
-/// Top of the cup's rim, below the stage content's top.
-const CUP_RIM_DY: i32 = 24;
-/// The cup's base, below the stage content's top.
-const CUP_BASE_DY: i32 = 58;
-/// The saucer, below the stage content's top.
-const CUP_SAUCER_DY: i32 = 62;
-/// Half the cup's width at the rim, and at the base. A wider mouth than foot is
-/// what makes a trapezoid read as a cup rather than as a bucket.
-const CUP_RIM_HALF: i32 = 38;
-/// See [`CUP_RIM_HALF`].
-const CUP_BASE_HALF: i32 = 26;
-/// Half the saucer's width. Wider than the cup, as a saucer is.
-const CUP_SAUCER_HALF: i32 = 58;
-/// Diameter of the circle the handle is the right half of.
-const CUP_HANDLE_D: i32 = 26;
-/// How far the liquid sits below the rim while a brew is running.
-///
-/// A fixed level, never a computed one: this face is only ever drawn when there
-/// is no percentage to compute from, and a cup that filled up as the seconds
-/// passed would be inventing the very number the module docs say it must not.
-const CUP_LIQUID_DY: i32 = 16;
-
-/// Width of the pour stream, and of a steam wisp.
-const STREAM_W: i32 = 3;
-/// See [`STREAM_W`].
-const WISP_W: i32 = 2;
-/// How far either side of the stream the two steam wisps rise.
-const WISP_X: i32 = 26;
-/// Length of one dash, and the pitch between two.
-///
-/// The pitch is four times the per-beat shift below, so the pattern returns to
-/// where it started every four ticks — which is exactly the cycle
-/// [`BrewingView::beat`] counts, and what keeps the animation from looking like
-/// it is counting something.
-const DASH_LEN: i32 = 6;
-/// See [`DASH_LEN`].
-const DASH_PITCH: i32 = 12;
-/// How far the dashes move per beat.
-const DASH_STEP: i32 = 3;
+const FIGURES_DY: i32 = 19;
 
 /// What a product code nobody has a name for is called.
 ///
 /// Not "product 0x2f", which is what the dashboard's ticker prints: the ticker
 /// is a log and a reader comparing it against a capture wants the code, whereas
-/// this is a headline over a cup that is filling up right now, and the honest
+/// this names the cup that is filling up on the glass right now, and the honest
 /// word for the thing in it is "coffee".
 const UNNAMED: &str = "coffee";
 
@@ -229,8 +206,8 @@ const fn window() -> Rectangle {
 /// percentage — the payload that would have held one has already cleared — so
 /// what stands in for it is the product code, which is the one field only a
 /// PROGRESS-driven brew ever has. A brew tracked off the status bits finishes
-/// with `product: None` and therefore finishes as a full cup, which is the same
-/// face it was being drawn with a second earlier.
+/// with `product: None` and therefore finishes on the blind face, which is the
+/// same face it was being drawn with a second earlier.
 #[derive(Clone, Copy)]
 enum Stage {
     /// A percentage, and millilitres when the payload carried them.
@@ -238,8 +215,23 @@ enum Stage {
         percent: u8,
         millilitres: Option<(u16, u16)>,
     },
-    /// No number at all. The cup.
+    /// No number at all.
     Blind,
+}
+
+impl Stage {
+    /// How full to draw `scene`, in that scene's own units.
+    ///
+    /// The whole of what this screen tells a scene about the brew, and the one
+    /// place the module's honesty rule is actually enforced: a measured face
+    /// converts its percentage, a blind one hands over a constant that no
+    /// argument of this function can move. See [`Scene::blind_fill`].
+    const fn fill(self, scene: Scene) -> scenes::Fill {
+        match self {
+            Self::Measured { percent, .. } => scene.measured_fill(percent),
+            Self::Blind => scene.blind_fill(),
+        }
+    }
 }
 
 /// See [`Stage`].
@@ -257,7 +249,7 @@ const fn stage_of(brew: Brew) -> Stage {
                 _ => None,
             },
         },
-        // Finished, and it was the payload that said so: a full bar.
+        // Finished, and it was the payload that said so: everything full.
         Brew::Done {
             product: Some(_), ..
         } => Stage::Measured {
@@ -305,7 +297,7 @@ where
 /// The animation's ordinary frame: the firmware's display task hands this a
 /// [`PartialFrame`](epd3in7::PartialFrame) built over [`STAGE_X`] and friends
 /// and pushes the result through the panel's windowed partial path, so a tick
-/// costs 6.7 KiB of SPI and a DU refresh of one band of glass rather than a
+/// costs 8.4 KiB of SPI and a DU refresh of one band of glass rather than a
 /// whole 480x280 frame.
 ///
 /// It clears to white first, and that is not a formality: a window is *not* a
@@ -336,22 +328,44 @@ where
 /// [`epd_ui`] uses throughout: `D: DrawTarget` with a `ToneColor` bound on its
 /// colour, so the same call composes into a 1bpp full frame and into a 1bpp
 /// window. `area` is the stage's rectangle *in that target's coordinates*; the
-/// padding inside it is applied here so neither caller can pad differently.
+/// split inside it is applied here so neither caller can split differently.
+///
+/// The scene is handed the raw top of that rectangle rather than an inset one:
+/// it centres its own art grid and clips at its own edges, so a margin here
+/// would only make the picture smaller. The row underneath is inset to
+/// [`MARGIN_X`], because it is words and words line up with the prelude's.
 #[inline(never)]
 fn draw_stage<D>(target: &mut D, theme: &Theme, area: Rectangle, view: &BrewingView)
 where
     D: DrawTarget,
     D::Color: ToneColor,
 {
-    let inner = layout::inset_xy(area, MARGIN_X, STAGE_PAD_Y);
-    match stage_of(view.brew) {
-        Stage::Measured {
-            percent,
-            millilitres,
-        } => draw_measured(target, theme, inner, view, percent, millilitres),
-        Stage::Blind => draw_blind(target, inner, view),
+    let stage = stage_of(view.brew);
+    let scene = view.scene();
+    let (art, row) = layout::take_top(area, SCENE_H);
+
+    scene.draw(
+        target,
+        art,
+        scene_phase(view.brew),
+        view.beat(),
+        stage.fill(scene),
+    );
+    draw_badge_row(target, theme, layout::inset_xy(row, MARGIN_X, 0), view, stage);
+}
+
+/// Which of a scene's four arrangements to play.
+///
+/// [`Brew::Done`] has no phase and borrows the last one, [`Phase::Finishing`],
+/// which is every scene's celebration — confetti, or a flag over a steaming
+/// cup. That is the same substitution [`phase_word`] makes for the badge, so
+/// the picture and the word cannot disagree about whether the coffee is ready.
+const fn scene_phase(brew: Brew) -> Phase {
+    match brew {
+        Brew::Active { phase, .. } => phase,
+        // Not reachable while this screen is up; see [`phase_word`].
+        Brew::Done { .. } | Brew::Idle => Phase::Finishing,
     }
-    draw_badge_row(target, theme, inner, view);
 }
 
 /// The two lines between the band and the stage: why this screen is up, and
@@ -395,235 +409,29 @@ where
     }
 }
 
-/// The stage with a number behind it: the product, a gauge, and the volume.
+/// The row under the scene: the phase as a solid badge, what is being made and
+/// how far along it is, and how long it has taken.
 ///
-/// The gauge is [`Gauge::untinted`] on purpose. This frame is one bit deep, so
-/// the [`Tone::Faint`] tint over the unfilled remainder is paper and the widget
-/// would look identical either way — but this same call is mirrored into a
-/// partial window, and a widget whose two renderings cannot disagree is one
-/// fewer thing to reconcile there.
+/// The badge is solid, which is the one weight in [`epd_ui`] that survives the
+/// fold to black and white unchanged — and this is the word somebody glances up
+/// from their cup to read.
+///
+/// **Every word this screen says is in this one row**, and the row is the same
+/// shape on both faces: badge, then a strip of prose at [`BADGE_ROOM`], then the
+/// seconds against the right edge. That is what stops the layout from shifting
+/// when a brew that had a percentage loses it — the strip loses its figures and
+/// the two things either side of it do not move. It is also why the numbers are
+/// here at all rather than over the art: the scene is 480 px of picture with a
+/// counter drawn across the bottom of it, and a gauge laid on top of that would
+/// be two progress readings arguing.
 #[inline(never)]
-fn draw_measured<D>(
+fn draw_badge_row<D>(
     frame: &mut D,
     theme: &Theme,
     area: Rectangle,
     view: &BrewingView,
-    percent: u8,
-    millilitres: Option<(u16, u16)>,
+    stage: Stage,
 ) where
-    D: DrawTarget,
-    D::Color: ToneColor,
-{
-    epd_ui::text(
-        frame,
-        theme.metric_small,
-        product_name(view.brew),
-        Point::new(area.top_left.x, area.top_left.y + HEADLINE_DY),
-        HorizontalAlignment::Left,
-        Tone::Ink,
-    );
-
-    // Under 1000 and a percentage besides, so `write!` rather than
-    // `L10n::write_grouped` — the same trade `super::dashboard` makes for its
-    // hour counts (grouping is for the lifetime counter, not for "40%").
-    let mut reading = String::<8>::new();
-    let _ = write!(reading, "{percent}%");
-    let _ = Gauge::new(u32::from(percent), 100)
-        .with_value_text(reading.as_str())
-        .with_track_height(GAUGE_TRACK)
-        .untinted()
-        .draw(frame, theme, layout::take_top(area, GAUGE_DY).1);
-
-    // The step's volume, when the payload carries it. Absent rather than
-    // guessed: `dispensed_ml` is per *step*, so a doppio's second shot restarts
-    // it, and a line that invented a whole-product total would be wrong exactly
-    // once per double.
-    let Some((dispensed, target)) = millilitres else {
-        return;
-    };
-    let mut volume = String::<16>::new();
-    let _ = write!(volume, "{dispensed} / {target} ml");
-    epd_ui::text(
-        frame,
-        theme.caption,
-        volume.as_str(),
-        Point::new(area.top_left.x + BADGE_ROOM, area.top_left.y + FIGURES_DY),
-        HorizontalAlignment::Left,
-        Tone::Ink,
-    );
-}
-
-/// The stage with nothing behind it: a cup, a stream and some steam.
-///
-/// Drawn by hand out of rectangles, two lines and an arc, in the same spirit as
-/// [`super::dashboard`]'s four bar marks — the kit has no cup, and a screen is
-/// allowed its own vocabulary as long as it is a small one.
-#[inline(never)]
-fn draw_blind<D>(frame: &mut D, area: Rectangle, view: &BrewingView)
-where
-    D: DrawTarget,
-    D::Color: ToneColor,
-{
-    let centre = layout::centre_x(area);
-    let rim = area.top_left.y + CUP_RIM_DY;
-    let done = !view.brew.active();
-
-    // No stream once the pouring is over; the steam stays, because the coffee
-    // is hot and that is the point of the celebration.
-    if !done {
-        draw_stream(frame, centre, area.top_left.y, rim, view.beat());
-    }
-    draw_steam(frame, centre, area.top_left.y, rim, view.beat());
-    draw_cup(frame, centre, area.top_left.y, done);
-}
-
-/// The cup itself: liquid, then the trapezoid over it, then the handle and the
-/// saucer.
-///
-/// The fill goes first so the outline cannot be bled over by it, which is the
-/// same ordering [`Gauge`] uses for its track and for the same reason.
-#[inline(never)]
-#[allow(
-    clippy::large_stack_frames,
-    reason = "already its own `#[inline(never)]` composition: the rim/base \
-    line array, the arc and its two styles, and the liquid fill loop's own \
-    points are its floor rather than something a further split would shrink. \
-    Not exercised while this crate lived in `firmware`, which never denied \
-    this lint at the library root — only individual heavy call sites did."
-)]
-fn draw_cup<D>(frame: &mut D, centre: i32, top: i32, full: bool)
-where
-    D: DrawTarget,
-    D::Color: ToneColor,
-{
-    let rim = top + CUP_RIM_DY;
-    let base = top + CUP_BASE_DY;
-
-    // A full cup is the finished state's whole statement, so it fills to just
-    // under the rim rather than to a level anybody could mistake for a reading.
-    let surface = if full { rim + 4 } else { rim + CUP_LIQUID_DY };
-    for y in surface..base {
-        let half = (cup_half(rim, base, y) - 1).max(0);
-        mark(frame, centre - half, y, 2 * half, 1);
-    }
-
-    let style = PrimitiveStyle::with_stroke(Tone::Ink.color(), 1);
-    for (from, to) in [
-        // The rim, then the two sides, then the foot.
-        (
-            Point::new(centre - CUP_RIM_HALF, rim),
-            Point::new(centre + CUP_RIM_HALF, rim),
-        ),
-        (
-            Point::new(centre - CUP_RIM_HALF, rim),
-            Point::new(centre - CUP_BASE_HALF, base),
-        ),
-        (
-            Point::new(centre + CUP_RIM_HALF, rim),
-            Point::new(centre + CUP_BASE_HALF, base),
-        ),
-        (
-            Point::new(centre - CUP_BASE_HALF, base),
-            Point::new(centre + CUP_BASE_HALF, base),
-        ),
-    ] {
-        let _ = Line::new(from, to).into_styled(style).draw(frame);
-    }
-
-    // The handle: the right half of a circle whose centre sits *on* the cup's
-    // wall at half height, so both ends of the arc meet the trapezoid instead
-    // of floating beside it. 2px, so it reads as a loop rather than as a
-    // scratch at this size.
-    let waist = (rim + base) / 2;
-    let _ = Arc::new(
-        Point::new(
-            centre + cup_half(rim, base, waist) - CUP_HANDLE_D / 2,
-            waist - CUP_HANDLE_D / 2,
-        ),
-        u32::try_from(CUP_HANDLE_D).unwrap_or(0),
-        (-90.0).deg(),
-        180.0.deg(),
-    )
-    .into_styled(PrimitiveStyle::with_stroke(Tone::Ink.color(), 2))
-    .draw(frame);
-
-    // The saucer is the kit's engraved [`Rule`], not a line of this module's
-    // own: it is the same mark the dashboard rules its footer with, and a cup
-    // standing on it reads as standing on the screen's own furniture.
-    Rule::new(
-        centre - CUP_SAUCER_HALF,
-        centre + CUP_SAUCER_HALF,
-        top + CUP_SAUCER_DY,
-    )
-    .draw(frame);
-}
-
-/// Half the cup's width at row `y`, interpolated between rim and base.
-const fn cup_half(rim: i32, base: i32, y: i32) -> i32 {
-    let span = if base > rim { base - rim } else { 1 };
-    CUP_RIM_HALF + (CUP_BASE_HALF - CUP_RIM_HALF) * (y - rim) / span
-}
-
-/// The pour stream: a dashed column from the top of the stage into the cup,
-/// whose dashes move *down* by [`DASH_STEP`] a beat.
-///
-/// Down, and by a divisor of the pitch, so four beats put every dash exactly
-/// where the first beat found it. See [`DASH_LEN`].
-#[inline(never)]
-fn draw_stream<D>(frame: &mut D, centre: i32, top: i32, rim: i32, beat: u32)
-where
-    D: DrawTarget,
-    D::Color: ToneColor,
-{
-    let offset = (i32::try_from(beat).unwrap_or(0) * DASH_STEP) % DASH_PITCH;
-    let mut y = top + offset - DASH_PITCH;
-    while y < rim {
-        let from = y.max(top);
-        let to = (y + DASH_LEN).min(rim);
-        if to > from {
-            mark(frame, centre - STREAM_W / 2, from, STREAM_W, to - from);
-        }
-        y += DASH_PITCH;
-    }
-}
-
-/// Two wisps of steam, one either side of the stream, rising a beat at a time.
-///
-/// Rising rather than falling is the whole difference between this and
-/// [`draw_stream`], and it is why they are two functions: a reader watching the
-/// screen should see the stream going one way and the steam the other, which is
-/// what a cup of coffee actually looks like.
-#[inline(never)]
-fn draw_steam<D>(frame: &mut D, centre: i32, top: i32, rim: i32, beat: u32)
-where
-    D: DrawTarget,
-    D::Color: ToneColor,
-{
-    let offset = (i32::try_from(beat).unwrap_or(0) * DASH_STEP) % DASH_PITCH;
-    let bottom = rim - 4;
-    for side in [-1, 1] {
-        let x = centre + side * WISP_X - WISP_W / 2;
-        let mut y = bottom - offset;
-        while y > top {
-            let from = (y - DASH_LEN).max(top);
-            if y > from {
-                mark(frame, x, from, WISP_W, y - from);
-            }
-            y -= DASH_PITCH;
-        }
-    }
-}
-
-/// The bottom row of the stage: the phase as a solid badge, and how long the
-/// brew has been running.
-///
-/// Solid, which is the one weight in [`epd_ui`] that survives the fold to black
-/// and white unchanged — and this is the word somebody glances up from their cup
-/// to read. Shared by both stages so that the row does not move when a brew that
-/// had a percentage loses it, or the other way round.
-#[inline(never)]
-fn draw_badge_row<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &BrewingView)
-where
     D: DrawTarget,
     D::Color: ToneColor,
 {
@@ -632,6 +440,15 @@ where
         frame,
         theme,
         Point::new(area.top_left.x, area.top_left.y + BADGE_DY),
+    );
+
+    epd_ui::text(
+        frame,
+        theme.caption,
+        strip(view.brew, stage).as_str(),
+        Point::new(area.top_left.x + BADGE_ROOM, area.top_left.y + FIGURES_DY),
+        HorizontalAlignment::Left,
+        Tone::Ink,
     );
 
     let mut elapsed = String::<16>::new();
@@ -644,6 +461,35 @@ where
         HorizontalAlignment::Right,
         Tone::Muted,
     );
+}
+
+/// The data strip: the product, and every number the payload actually carried.
+///
+/// One string rather than three placed fields, because what it holds depends on
+/// the face: a blind brew is a product name and nothing else, and a measured one
+/// grows a percentage and — only when the payload carried both figures — the
+/// millilitres. Written left to right, so the name stays put as the rest appears.
+///
+/// The step's volume is absent rather than guessed: `dispensed_ml` is per *step*,
+/// so a doppio's second shot restarts it, and a line that invented a whole-product
+/// total would be wrong exactly once per double. Under 1000 and a percentage
+/// besides, so `write!` rather than [`L10n::write_grouped`] — the same trade
+/// [`super::dashboard`] makes for its hour counts.
+fn strip(brew: Brew, stage: Stage) -> String<48> {
+    let mut strip = String::<48>::new();
+    let _ = strip.push_str(product_name(brew));
+
+    if let Stage::Measured {
+        percent,
+        millilitres,
+    } = stage
+    {
+        let _ = write!(strip, "   {percent}%");
+        if let Some((dispensed, target)) = millilitres {
+            let _ = write!(strip, "   {dispensed} / {target} ml");
+        }
+    }
+    strip
 }
 
 /// The footer: a rule under the stage and one line of provenance, in the place
@@ -692,23 +538,4 @@ fn product_name(brew: Brew) -> &'static str {
         Brew::Idle => None,
     };
     code.and_then(product_name_ef562).unwrap_or(UNNAMED)
-}
-
-/// One filled rectangle, the way [`super::dashboard`]'s `cell_mark` is one:
-/// every hand-drawn mark on this screen goes through it, so they cannot
-/// disagree about how a negative width or an oversized height is handled.
-fn mark<D>(frame: &mut D, x: i32, y: i32, width: i32, height: i32)
-where
-    D: DrawTarget,
-    D::Color: ToneColor,
-{
-    let _ = Rectangle::new(
-        Point::new(x, y),
-        Size::new(
-            u32::try_from(width).unwrap_or(0),
-            u32::try_from(height).unwrap_or(0),
-        ),
-    )
-    .into_styled(PrimitiveStyle::with_fill(Tone::Ink.color()))
-    .draw(frame);
 }

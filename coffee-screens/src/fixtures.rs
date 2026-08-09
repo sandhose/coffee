@@ -56,6 +56,13 @@ use crate::view::{
     STATUS_TITLE, SetupReason, Status, StatusView, View,
 };
 
+/// Which pixel-art scene a brewing fixture is drawn with.
+///
+/// The screen's own enum rather than a harness copy of it: a fixture picks a
+/// scene by picking the `since` that selects it (see [`brewing`]), so the two
+/// cannot drift.
+pub use crate::brewing::Scene;
+
 // -- the instant everything is measured from ---------------------------------
 
 /// Wall clock every fixture renders at: Friday 7 August 2026, 14:24 UTC.
@@ -560,21 +567,32 @@ impl BrewStage {
 /// deciles between because the payload rounds to them.
 pub const PERCENTS: [u8; 5] = [0, 10, 40, 70, 100];
 
-/// The brewing screen, for one point of the variant x stage x percentage x
-/// beat space.
+/// The brewing screen, for one point of the scene x variant x stage x
+/// percentage x beat space.
 ///
 /// `beat` selects where the indeterminate animation is in its [`BEATS`]-tick
 /// cycle. It is not a field — [`BrewingView::beat`] derives it from the
 /// elapsed time — so this picks an elapsed time that lands on it: twenty
 /// seconds (a whole number of cycles) plus the beat.
 ///
+/// `scene` is not a field either, for the same reason: the screen picks it off
+/// the millisecond the brew started on ([`Scene::for_brew`]), so this asks for
+/// one by starting the brew on a millisecond that selects it — see
+/// [`starting_on`].
+///
 /// `percent` is ignored for [`BrewVariant::Blind`], whose whole definition is
 /// that there is no number, and for [`BrewStage::Done`], which carries none;
 /// [`BrewStage::takes_percent`] is how a caller avoids asking for the same
 /// picture five times.
-pub fn brewing(variant: BrewVariant, stage: BrewStage, percent: u8, beat: u32) -> BrewingView {
+pub fn brewing(
+    scene: Scene,
+    variant: BrewVariant,
+    stage: BrewStage,
+    percent: u8,
+    beat: u32,
+) -> BrewingView {
     let elapsed = 20 + u64::from(beat % BEATS);
-    let since = ago(elapsed);
+    let since = starting_on(scene, elapsed);
 
     let brew = match (variant, stage) {
         (BrewVariant::Measured, BrewStage::Active(phase)) => Brew::Active {
@@ -617,3 +635,56 @@ pub fn brewing(variant: BrewVariant, stage: BrewStage, percent: u8, beat: u32) -
 /// The step volume the measured fixtures dispense towards: a double espresso's
 /// 60 ml, so the figures row has two-digit numbers on both sides of its slash.
 const TARGET_ML: u16 = 60;
+
+/// An [`Uptime`] `elapsed` seconds before [`NOW`] that [`Scene::for_brew`]
+/// reads as `scene`.
+///
+/// [`ago`] would do for the seconds, but every uptime it builds is a whole
+/// second and the gallery rotates on the *millisecond* — so every fixture
+/// would come out as the first scene. This rolls the start back by up to
+/// [`Scene::COUNT`] milliseconds until the residue is the one asked for, which
+/// is under a second and therefore leaves `elapsed` (and with it the beat, and
+/// every figure on the glass) exactly where the caller put it.
+///
+/// The arithmetic is written against [`Scene::COUNT`] rather than against two
+/// hard-coded parities, so a third scene needs nothing here.
+const fn starting_on(scene: Scene, elapsed: u64) -> Uptime {
+    let base = NOW.as_millis() - elapsed * 1000;
+    let back = (base % Scene::COUNT + Scene::COUNT - scene.index()) % Scene::COUNT;
+    Uptime::from_millis(base - back)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Asking for a scene gets that scene, and costs the fixture nothing else.
+    ///
+    /// The property [`starting_on`] exists for: a fixture that selected a
+    /// scene by moving the clock a whole second would be a fixture whose beat,
+    /// elapsed seconds and animation frame all moved with it.
+    #[test]
+    fn a_fixture_lands_on_the_scene_it_asked_for() {
+        for scene in Scene::ALL {
+            for beat in 0..BEATS {
+                for stage in BrewStage::ALL {
+                    for variant in BrewVariant::ALL {
+                        let view = brewing(scene, variant, stage, 40, beat);
+                        assert_eq!(view.scene(), scene, "{} beat {beat}", stage.name());
+                        assert_eq!(view.beat(), beat, "{} beat {beat}", stage.name());
+                        assert_eq!(view.elapsed(), 20 + u64::from(beat));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Two fixtures differing only in their scene are two different screens.
+    #[test]
+    fn the_scene_reaches_the_content_hash() {
+        let stage = BrewStage::Active(Phase::Pouring);
+        let first = brewing(Scene::ALL[0], BrewVariant::Measured, stage, 40, 0);
+        let second = brewing(Scene::ALL[1], BrewVariant::Measured, stage, 40, 0);
+        assert_ne!(first.content(), second.content());
+    }
+}

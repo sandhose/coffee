@@ -33,7 +33,7 @@
 //! never obtained by `.into()`.
 
 use coffee_l10n::L10n;
-use coffee_screens::fixtures::{self, BrewStage, BrewVariant};
+use coffee_screens::fixtures::{self, BrewStage, BrewVariant, Scene};
 use coffee_screens::provisioning::{BUFFER_LEN, Codes};
 use coffee_screens::view::{BrewingView, NfcView, ProvisioningView, StatusView, View};
 use coffee_screens::{brewing, dashboard, nfc, provisioning, status};
@@ -393,30 +393,44 @@ where
     }
 }
 
-/// Every brewing fixture worth a picture: variant x stage x percentage x beat.
+/// Every brewing fixture worth a picture: scene x variant x stage x percentage
+/// x beat.
+///
+/// The scene dimension is swept whole rather than sampled, because a scene is
+/// not a skin over one composition: Clawd reads a volume and the machine reads
+/// a volume *and* a pipe front, they animate different regions on different
+/// beats, and each one has its own way of running off the edge of the stage.
+/// Every property the render suite asserts is a property of a scene as much as
+/// of the screen around it.
 ///
 /// Two combinations are collapsed rather than swept, because they provably
 /// cannot reach the glass and five identical PNGs are worse than one:
 /// [`BrewVariant::Blind`] has no percentage by definition, and
-/// [`BrewStage::Done`] carries none. Beats are always swept, including for the
-/// measured stage — which does not animate, so those four frames being
-/// identical is itself the assertion.
+/// [`BrewStage::Done`] carries none. Beats are always swept, including where
+/// nothing moves — those frames coming out identical is itself the assertion.
 #[must_use]
 pub fn brewing_matrix() -> Vec<(String, BrewingView)> {
     let mut frames = Vec::new();
 
-    for variant in BrewVariant::ALL {
-        for stage in BrewStage::ALL {
-            let percents: &[u8] = match (variant, stage.takes_percent()) {
-                (BrewVariant::Measured, true) => &fixtures::PERCENTS,
-                _ => &fixtures::PERCENTS[..1],
-            };
-            for percent in percents {
-                for beat in 0..fixtures::BEATS {
-                    frames.push((
-                        format!("{}-{}-p{percent:03}-b{beat}", variant.name(), stage.name()),
-                        fixtures::brewing(variant, stage, *percent, beat),
-                    ));
+    for scene in Scene::ALL {
+        for variant in BrewVariant::ALL {
+            for stage in BrewStage::ALL {
+                let percents: &[u8] = match (variant, stage.takes_percent()) {
+                    (BrewVariant::Measured, true) => &fixtures::PERCENTS,
+                    _ => &fixtures::PERCENTS[..1],
+                };
+                for percent in percents {
+                    for beat in 0..fixtures::BEATS {
+                        frames.push((
+                            format!(
+                                "{}-{}-{}-p{percent:03}-b{beat}",
+                                scene.name(),
+                                variant.name(),
+                                stage.name()
+                            ),
+                            fixtures::brewing(scene, variant, stage, *percent, beat),
+                        ));
+                    }
                 }
             }
         }
@@ -429,10 +443,15 @@ pub fn brewing_matrix() -> Vec<(String, BrewingView)> {
 ///
 /// Scripted rather than swept: grind, heat, pour up the deciles, finish, and
 /// linger on the celebration. The beat advances with the frame index, which is
-/// what the panel's own clock does to it — so the blind variant's stream and
-/// steam cycle at the rate a person standing at the machine would see.
+/// what the panel's own clock does to it — so a scene's cranks, flames and
+/// dashes cycle at the rate a person standing at the machine would see.
+///
+/// One timeline per scene as well as per variant, because a real brew only
+/// ever shows one scene: [`Scene::for_brew`] reads a start instant that does
+/// not change, so a GIF that switched scenes halfway would be a picture of
+/// something the panel cannot do.
 #[must_use]
-pub fn brew_timeline(variant: BrewVariant) -> Vec<BrewingView> {
+pub fn brew_timeline(scene: Scene, variant: BrewVariant) -> Vec<BrewingView> {
     use coffee_core::brew::Phase;
 
     let mut script: Vec<(BrewStage, u8)> = Vec::new();
@@ -446,23 +465,34 @@ pub fn brew_timeline(variant: BrewVariant) -> Vec<BrewingView> {
         .into_iter()
         .enumerate()
         .map(|(index, (stage, percent))| {
-            fixtures::brewing(variant, stage, percent, index as u32 % fixtures::BEATS)
+            fixtures::brewing(
+                scene,
+                variant,
+                stage,
+                percent,
+                index as u32 % fixtures::BEATS,
+            )
         })
         .collect()
 }
 
 /// The one screen kept as a committed golden image, by name.
 ///
-/// The blind stage at the top of its cycle: hand-drawn geometry (a cup, a
-/// stream, an arc of steam) rather than text through a font, which makes it
-/// the frame where a rounding change in the drawing code shows up as something
-/// a person can see rather than as a hinting difference nobody can judge.
-pub const GOLDEN: &str = "brewing-blind-b0";
+/// Clawd pouring, on the blind face, at the top of his cycle: a scene is
+/// thousands of whole blocks placed by arithmetic rather than text through a
+/// font, which makes it the frame where a rounding change in the drawing code
+/// shows up as something a person can see rather than as a hinting difference
+/// nobody can judge. The blind face because its fill is a constant, so the
+/// golden asserts the composition rather than a percentage somebody may want
+/// to retune; the pouring phase because it is the busiest arrangement either
+/// scene draws.
+pub const GOLDEN: &str = "brewing-clawd-blind-b0";
 
 /// The view behind [`GOLDEN`].
 #[must_use]
 pub fn golden_view() -> BrewingView {
     fixtures::brewing(
+        Scene::Clawd,
         BrewVariant::Blind,
         BrewStage::Active(coffee_core::brew::Phase::Pouring),
         0,

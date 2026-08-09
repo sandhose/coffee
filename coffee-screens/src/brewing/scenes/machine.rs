@@ -83,7 +83,10 @@ const CHUTE_H: i32 = 3;
 const CHAMBER_X: i32 = 17;
 /// See [`CHAMBER_X`].
 const CHAMBER_Y: i32 = 10;
-/// See [`CHAMBER_X`].
+/// See [`CHAMBER_X`]. Nothing draws with it — [`CHAMBER_BOX`] carries its own
+/// width — so it lives with the test that checks the pipe leaves the chamber's
+/// right-hand wall rather than somewhere near it.
+#[cfg(test)]
 const CHAMBER_W: i32 = 24;
 /// See [`CHAMBER_X`].
 const CHAMBER_H: i32 = 14;
