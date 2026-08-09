@@ -129,13 +129,6 @@ const INIT_BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// radio, and a scheduling delay must never be mistaken for a dead reader.
 const IRQ_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How many identifiers the recently-seen ring remembers.
-///
-/// Four, because the ring is a memory aid for a person holding a handful of
-/// cards ("did it see the other one?"), not a log. `/metrics` is where a
-/// history would belong if one is ever wanted.
-pub const RECENT: usize = 4;
-
 // -- plumbing ----------------------------------------------------------------
 
 /// The reader's slice of the shared SPI2 bus: its own CS and its own `Config`,
@@ -246,118 +239,22 @@ impl Wait for Irq {
     }
 }
 
-// -- what a scan is ----------------------------------------------------------
+// -- the reader's record ------------------------------------------------------
 
-/// Which of the three card families answered the poll.
-#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
-pub enum Family {
-    /// ISO/IEC 14443 Type A at 106 kbps: MIFARE, NTAG, DESFire, most access
-    /// badges, every blank tag in a hobbyist's drawer.
-    TypeA,
-    /// FeliCa at 212 kbps: Japanese transit and payment, Octopus, some campus
-    /// cards.
-    Felica,
-    /// ISO/IEC 14443 Type B at 106 kbps: several national ID cards, some
-    /// transit, some banking.
-    TypeB,
-}
+/// [`Family`], [`Health`], [`Id`], [`Scan`], [`Seen`] and [`State`] — what a
+/// poll found, the recently-seen ring built from it, and the flat record the
+/// display copies whole — now live in `coffee_core::reader`, the same move
+/// `crate::brew` made for the brew-tracking state machine: it is the crate
+/// that can host-test [`State::record`]'s ring behaviour, and it carries the
+/// `Uptime` seam this file converts through in [`poll`] below. Re-exported
+/// here so every call site in this crate keeps compiling against
+/// `crate::nfc::*` without knowing the record moved.
+pub use coffee_core::reader::{Family, Health, Id, MAX_ID_LEN, Scan, Seen, State};
 
-impl Family {
-    /// A name for a badge.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::TypeA => "type A",
-            Self::Felica => "FeliCa",
-            Self::TypeB => "type B",
-        }
-    }
-
-    /// What this family calls the bytes in [`Scan::id`].
-    ///
-    /// They are not the same kind of thing and the screen must not pretend they
-    /// are: a Type A NFCID1 is a chip identifier (fixed, or randomised per
-    /// activation on some cards), a FeliCa IDm is the manufacture ID, and a
-    /// Type B PUPI is explicitly *pseudo*-unique — a card is free to hand out a
-    /// different one every poll, which is exactly what makes it useless as a
-    /// key and worth labelling honestly.
-    #[must_use]
-    pub const fn id_key(self) -> &'static str {
-        match self {
-            Self::TypeA => "UID",
-            Self::Felica => "IDm",
-            Self::TypeB => "PUPI",
-        }
-    }
-}
-
-/// The identifying bytes a poll came back with, stored inline.
-///
-/// [`MAX_UID_LEN`] covers all three families: a triple-size NFCID1 is 10 bytes,
-/// a FeliCa IDm 8, a Type B PUPI 4.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Id {
-    bytes: [u8; MAX_UID_LEN],
-    len: u8,
-}
-
-impl Id {
-    /// Copy up to [`MAX_UID_LEN`] bytes in, truncating anything longer — which
-    /// no family can produce, and which is still not worth a panic here.
-    fn new(bytes: &[u8]) -> Self {
-        let len = bytes.len().min(MAX_UID_LEN);
-        let mut id = Self {
-            bytes: [0; MAX_UID_LEN],
-            // Bounded by `MAX_UID_LEN` just above, so this cannot truncate.
-            len: len as u8,
-        };
-        id.bytes[..len].copy_from_slice(&bytes[..len]);
-        id
-    }
-
-    /// The significant bytes, most significant first — the order the card puts
-    /// them on the air.
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes[..usize::from(self.len)]
-    }
-
-    /// How many of them there are.
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.len as usize
-    }
-
-    /// Always `false` in practice; present so the type reads naturally beside
-    /// [`len`](Self::len).
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-}
-
-/// What one poll found.
-#[derive(Clone, Copy)]
-pub struct Scan {
-    /// Which family answered.
-    pub family: Family,
-    /// The card's identifying bytes; see [`Family::id_key`] for what they mean.
-    pub id: Id,
-    /// `SENS_RES`, the ATQA. Type A only — the other two families have no such
-    /// field, and `None` says so rather than `0x0000`, which is a real value.
-    pub atqa: Option<u16>,
-    /// `SEL_RES`, the SAK. Type A only, as [`Scan::atqa`].
-    pub sak: Option<u8>,
-    /// A human name for what this looks like, or `None` when nothing here
-    /// recognises it. **Inferred, never read off the card** — see
-    /// [`Scan::certain`].
-    pub label: Option<&'static str>,
-    /// Whether [`Scan::label`] identifies one chip or a set of chips that
-    /// answer anticollision identically. See [`certain`].
-    pub certain: bool,
-    /// When the poll came back.
-    pub at: Instant,
-}
+// `Id` is sized by `MAX_ID_LEN`, chosen to match `pn532_async::MAX_UID_LEN`
+// (see that constant's doc comment). A future bump of either must not let the
+// two silently drift apart and start truncating UIDs.
+const _: () = assert!(MAX_ID_LEN >= MAX_UID_LEN);
 
 /// Whether a fingerprint names one chip or a family of chips that anticollision
 /// cannot tell apart.
@@ -392,134 +289,6 @@ const fn certain(kind: CardKind) -> bool {
         // Nothing was claimed, so there is nothing to be uncertain about; the
         // screen shows no label at all for this one.
         CardKind::Unknown => true,
-    }
-}
-
-/// One entry of the recently-seen ring.
-#[derive(Clone, Copy)]
-pub struct Seen {
-    /// Which family it answered as.
-    pub family: Family,
-    /// Its identifying bytes.
-    pub id: Id,
-    /// How many scans have reported this identifier since boot.
-    ///
-    /// A card left lying on the reader counts *once*: [`run`] only reports an
-    /// identifier that differs from the one it last reported, so this counts
-    /// presentations rather than polls.
-    pub count: u32,
-    /// When it was last reported.
-    pub at: Instant,
-}
-
-/// How far the chip has got.
-///
-/// Three states rather than a `bool` because the first paint happens long
-/// before the chip has answered anything, and "not answered yet" and "answered
-/// with silence" are different facts on a screen that is up within a second of
-/// power-on.
-#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
-pub enum Health {
-    /// [`run`] has not finished its first bring-up. Normally over within a
-    /// couple of hundred milliseconds.
-    Starting,
-    /// The chip answered `GetFirmwareVersion` and is being polled.
-    Ready {
-        /// Firmware major version, as reported.
-        version: u8,
-        /// Firmware minor revision.
-        revision: u8,
-    },
-    /// The chip is not talking. Covers both "never did" and "stopped": the two
-    /// are told apart by [`State::scans`], which is zero in the first case and
-    /// not in the second, and by whether [`State::recent`] has anything in it.
-    /// Nothing is being polled; [`run`] is waiting out its backoff.
-    Absent,
-}
-
-/// Everything this module knows, as one flat `Copy` record.
-///
-/// Small on purpose: the display copies the whole thing on every render rather
-/// than borrowing it, which is what keeps the reader and the panel from ever
-/// having to wait on each other.
-#[derive(Clone, Copy)]
-pub struct State {
-    /// The chip's own state.
-    pub health: Health,
-    /// The most recent scan, kept after its hold expires — it is the record of
-    /// what was last seen, not what is currently being shouted about.
-    pub last: Option<Scan>,
-    /// Whether [`State::last`] is still inside its [`TAG_HOLD`], i.e. whether
-    /// the screen should lead with the card or with the waiting presentation.
-    pub holding: bool,
-    /// The last [`RECENT`] *distinct* identifiers, most recent first.
-    pub recent: [Option<Seen>; RECENT],
-    /// Cards presented since boot, counted the same way [`Seen::count`] is.
-    pub scans: u32,
-    /// Failed exchanges since boot, each of which cost a full re-bring-up.
-    pub errors: u32,
-}
-
-impl State {
-    /// The state before anything has happened, and what [`snapshot`] answers
-    /// with on a board where [`run`] was never spawned at all — which is the
-    /// honest answer there: `Starting`, nothing seen, nothing failed.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            health: Health::Starting,
-            last: None,
-            holding: false,
-            recent: [None; RECENT],
-            scans: 0,
-            errors: 0,
-        }
-    }
-
-    /// Fold a fresh scan in: it becomes [`State::last`], and its identifier
-    /// moves to the front of the ring, bumping the count if it was already
-    /// there and pushing the oldest entry off the end if it was not.
-    fn record(&mut self, scan: Scan) {
-        self.scans = self.scans.saturating_add(1);
-        self.last = Some(scan);
-        self.holding = true;
-
-        let previous = self.recent.iter().enumerate().find_map(|(index, entry)| {
-            entry
-                .filter(|seen| seen.family == scan.family && seen.id == scan.id)
-                .map(|seen| (index, seen))
-        });
-
-        let entry = match previous {
-            // Already known: keep its count and move it to the front.
-            Some((index, mut seen)) => {
-                seen.count = seen.count.saturating_add(1);
-                seen.at = scan.at;
-                self.recent.copy_within(..index, 1);
-                seen
-            }
-            // New: everything shifts down one and the last falls off.
-            None => {
-                self.recent.rotate_right(1);
-                Seen {
-                    family: scan.family,
-                    id: scan.id,
-                    count: 1,
-                    at: scan.at,
-                }
-            }
-        };
-        self.recent[0] = Some(entry);
-    }
-}
-
-/// The same value [`State::new`] returns, for callers who reach for the trait.
-///
-/// There is nothing to choose between them: "nothing has happened yet" is both
-/// the natural default and the state this module genuinely starts in.
-impl Default for State {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -751,7 +520,10 @@ async fn scan_once(reader: &mut Reader) -> Result<Option<Scan>, ReaderError> {
 /// two-target table can never fill up. The RF field is assumed already up.
 #[inline(never)]
 async fn poll(reader: &mut Reader) -> Result<Option<Scan>, ReaderError> {
-    let at = Instant::now();
+    // The one place a poll is stamped: everything downstream (`State::record`,
+    // the display's `NfcView::age`) works in `Uptime`, coffee-core's
+    // embassy-free clock — see `coffee_core::reader`'s module docs.
+    let at = crate::clock::uptime(Instant::now());
 
     if let Some(target) = reader.detect_card().await? {
         reader.release_target(target.tg).await?;

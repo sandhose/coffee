@@ -767,16 +767,18 @@ pub(crate) struct NfcView {
     pub band: Band,
     /// The reader's own published state, copied whole.
     pub reader: crate::nfc::State,
-    /// Uptime at render. One instant for the whole screen, so the hero's age
-    /// and the recent list's ages cannot disagree by the microseconds it takes
-    /// to compose them.
-    pub now: Instant,
+    /// Uptime at render, converted once at the build site — `crate::nfc`'s
+    /// `Scan::at` and `Seen::at` are both [`Uptime`] now, so this is that same
+    /// clock rather than `Instant`. One instant for the whole screen, so the
+    /// hero's age and the recent list's ages cannot disagree by the
+    /// microseconds it takes to compose them.
+    pub now: Uptime,
 }
 
 impl NfcView {
     /// Seconds since `at`, from this render's single instant.
-    pub fn age(&self, at: Instant) -> u64 {
-        self.now.saturating_duration_since(at).as_secs()
+    pub fn age(&self, at: Uptime) -> u64 {
+        self.now.saturating_secs_since(at)
     }
 
     /// The values on the glass, folded into one number (FNV-1a).
@@ -1735,7 +1737,7 @@ pub async fn run(mut panel: Panel) {
                 let view = NfcView {
                     band: Band::of(Some(NFC_TITLE), connected, machine_age),
                     reader: crate::nfc::snapshot(),
-                    now,
+                    now: clock::uptime(now),
                 };
                 let stamp = Stamp::new(Screen::Nfc, view.content(), now);
                 if painted == Some(stamp) {

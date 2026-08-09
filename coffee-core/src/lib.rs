@@ -24,6 +24,7 @@ pub mod brew;
 pub mod clock;
 pub mod history;
 pub mod label;
+pub mod reader;
 pub mod record;
 pub mod render;
 pub mod setup;

@@ -63,6 +63,16 @@ impl Uptime {
             minutes as u32
         }
     }
+
+    /// Whole seconds between an earlier uptime and this one, saturating to
+    /// zero rather than wrapping if `earlier` is actually later — a renderer
+    /// comparing its own "now" against a stamp is trusted to have captured
+    /// them in order, but this is the same defensive shape as
+    /// [`crate::brew`]'s `secs_between` for the case where it has not.
+    #[must_use]
+    pub const fn saturating_secs_since(self, earlier: Self) -> u64 {
+        self.0.saturating_sub(earlier.0) / 1000
+    }
 }
 
 /// A single `(unix, uptime)` pair: everything the firmware keeps of the clock.
@@ -269,6 +279,18 @@ mod tests {
         assert_eq!(up.as_minutes_u32(), 62);
         assert_eq!(Uptime(u64::MAX).as_minutes_u32(), u32::MAX);
         assert_eq!(Uptime::ZERO, Uptime::default());
+    }
+
+    #[test]
+    fn saturating_secs_since_floors_and_never_wraps() {
+        let earlier = Uptime::from_secs(10);
+        let later = Uptime::from_millis(15_999);
+        assert_eq!(later.saturating_secs_since(earlier), 5);
+        // Sub-second remainder is floored away, not rounded up.
+        assert_eq!(Uptime::from_secs(10).saturating_secs_since(earlier), 0);
+        // A caller that hands over an "earlier" that is actually later gets 0
+        // instead of wrapping into a huge duration.
+        assert_eq!(earlier.saturating_secs_since(later), 0);
     }
 
     #[test]
