@@ -42,7 +42,7 @@
 
 use core::fmt::Write as _;
 
-use coffee_core::time;
+use coffee_l10n::L10n;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use epd_ui::{Badge, HeroPanel, HorizontalAlignment, ListRow, Theme, Tone, layout};
@@ -94,24 +94,24 @@ const GUESS: &str = "?";
 ///
 /// Always paints all of it, for the reason [`super::screen::draw`] does: the
 /// [`Stamp`](super::Stamp) gate upstream has already decided something moved.
-pub(crate) fn draw(frame: &mut BwFrame, view: &NfcView) {
+pub(crate) fn draw(frame: &mut BwFrame, l10n: &L10n, view: &NfcView) {
     frame.fill(Tone::Paper.color());
 
     let theme = &epd_ui::SERIF;
     let (top, rest) = layout::take_top(frame.bounding_box(), band::height(theme));
-    band::draw(frame, theme, top, &view.band);
+    band::draw(frame, theme, l10n, top, &view.band);
 
     let body = layout::inset_xy(rest, MARGIN_X, MARGIN_Y);
     let (hero, rest) = layout::take_top(body, HERO_H);
     let (badges, columns) = layout::take_top(rest, BADGE_H);
 
-    draw_hero(frame, theme, hero, view);
+    draw_hero(frame, theme, l10n, hero, view);
     draw_badges(frame, theme, badges, view);
 
     let [left, right] = layout::columns::<2>(columns, GUTTER);
-    draw_anticollision(frame, theme, left, view);
+    draw_anticollision(frame, theme, l10n, left, view);
     let rest = draw_reader(frame, theme, right, view);
-    draw_recent(frame, theme, rest, view);
+    draw_recent(frame, theme, l10n, rest, view);
 
     draw_divider(frame, columns);
 }
@@ -152,7 +152,7 @@ fn draw_divider(frame: &mut BwFrame, body: Rectangle) {
 /// the panel — and a card screen that clipped the last two bytes of a UID would
 /// be worse than useless.
 #[inline(never)]
-fn draw_hero(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &NfcView) {
+fn draw_hero(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &NfcView) {
     // A card is on the reader, or was within the last few seconds.
     if let Some(scan) = view.reader.last
         && view.reader.holding
@@ -160,7 +160,7 @@ fn draw_hero(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &NfcView
         let mut value = String::<32>::new();
         let mut caption = String::<40>::new();
         hex_spaced(&mut value, scan.id.as_bytes());
-        seen_caption(&mut caption, view, &scan);
+        seen_caption(&mut caption, l10n, view, &scan);
         HeroPanel::new(value.as_str())
             .compact()
             .with_label(scan.family.id_key())
@@ -194,8 +194,8 @@ const fn waiting(health: Health) -> (&'static str, &'static str) {
     }
 }
 
-/// `seen 3 times \u{b7} just now`, the hero's caption under a held card.
-fn seen_caption(out: &mut String<40>, view: &NfcView, scan: &Scan) {
+/// `seen 3 times \u{b7} now`, the hero's caption under a held card.
+fn seen_caption(out: &mut String<40>, l10n: &L10n, view: &NfcView, scan: &Scan) {
     // The count comes from the ring rather than from the scan, because that is
     // where it is kept — and the ring's newest entry is always this card.
     let count = view.reader.recent[0].map_or(1, |seen| seen.count);
@@ -207,11 +207,8 @@ fn seen_caption(out: &mut String<40>, view: &NfcView, scan: &Scan) {
             let _ = write!(out, "seen {n} times");
         }
     }
-    let _ = write!(
-        out,
-        " \u{b7} {}",
-        time::age_label(view.age(scan.at)).as_str()
-    );
+    let _ = out.push_str(" \u{b7} ");
+    l10n.write_ago(out, view.age(scan.at));
 }
 
 // -- the badges --------------------------------------------------------------
@@ -277,7 +274,13 @@ fn draw_badges(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &NfcVi
 /// docs). `ATQA` and `SAK` are Type A fields and print as `-` for the other two
 /// families — a missing field, not a zero.
 #[inline(never)]
-fn draw_anticollision(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &NfcView) {
+fn draw_anticollision(
+    frame: &mut BwFrame,
+    theme: &Theme,
+    l10n: &L10n,
+    area: Rectangle,
+    view: &NfcView,
+) {
     let rest = heading(frame, theme, area, "ANTICOLLISION");
 
     let mut atqa = String::<12>::new();
@@ -304,7 +307,7 @@ fn draw_anticollision(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view:
                 }
             }
             let _ = write!(length, "{} \u{d7} {}", scan.id.len(), scan.family.id_key());
-            let _ = age.push_str(time::age_label(view.age(scan.at)).as_str());
+            l10n.write_ago(&mut age, view.age(scan.at));
         }
         // Never seen a card. Every row still draws, for the reason
         // `super::status`'s DATA block draws its zeros: a screen that only
@@ -407,7 +410,7 @@ fn draw_reader(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &NfcVi
 /// identifier, presentation count, age — which is the same trade
 /// [`super::status`]'s DATA block makes for the same reason.
 #[inline(never)]
-fn draw_recent(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &NfcView) {
+fn draw_recent(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &NfcView) {
     let rest = heading(frame, theme, area, "RECENT");
 
     let mut drawn = 0i32;
@@ -418,7 +421,7 @@ fn draw_recent(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &NfcVi
             break;
         }
         let mut line = String::<48>::new();
-        recent_line(&mut line, view, seen);
+        recent_line(&mut line, l10n, view, seen);
         epd_ui::text(
             frame,
             theme.caption,
@@ -445,21 +448,17 @@ fn draw_recent(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &NfcVi
     }
 }
 
-/// `04a224b25c6a80 \u{d7}3 \u{b7} 2 m ago`.
+/// `04a224b25c6a80 \u{d7}3 \u{b7} 2 min ago`.
 ///
 /// Tight hex rather than the hero's spaced form: this column is 224px wide and
 /// a ten-byte identifier with separators would not leave room for the two facts
 /// beside it, which are the reason the line exists.
-fn recent_line(out: &mut String<48>, view: &NfcView, seen: &Seen) {
+fn recent_line(out: &mut String<48>, l10n: &L10n, view: &NfcView, seen: &Seen) {
     for byte in seen.id.as_bytes() {
         let _ = write!(out, "{byte:02x}");
     }
-    let _ = write!(
-        out,
-        " \u{d7}{} \u{b7} {}",
-        seen.count,
-        time::age_label(view.age(seen.at)).as_str()
-    );
+    let _ = write!(out, " \u{d7}{} \u{b7} ", seen.count);
+    l10n.write_ago(out, view.age(seen.at));
 }
 
 /// `04 A2 24 B2 5C 6A 80` — uppercase, space separated, for the hero.

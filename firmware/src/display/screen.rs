@@ -71,6 +71,7 @@ use coffee_core::history::TickerEntry;
 use coffee_core::label;
 use coffee_core::record::CARE_CODE_BASE;
 use coffee_core::time;
+use coffee_l10n::L10n;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use epd_ui::{
@@ -200,31 +201,31 @@ const ABSENT: &str = "-";
 /// Always paints all of it: there is no diffing inside the frame, because the
 /// [`Stamp`](super::Stamp) gate upstream has already decided that something on
 /// it changed, and a full-frame Fast refresh costs the same either way.
-pub(crate) fn draw(frame: &mut BwFrame, view: &View) {
+pub(crate) fn draw(frame: &mut BwFrame, l10n: &L10n, view: &View) {
     frame.fill(Tone::Paper.color());
 
     let theme = &epd_ui::SERIF;
     let (top, rest) = layout::take_top(frame.bounding_box(), band::height(theme));
-    band::draw(frame, theme, top, &view.band);
+    band::draw(frame, theme, l10n, top, &view.band);
 
     let content = layout::inset_xy(rest, MARGIN_X, MARGIN_Y);
     let (body, footer) = layout::take_bottom(content, FOOTER_H);
 
     let (left, right) = split(body);
-    draw_today(frame, theme, left, view);
+    draw_today(frame, theme, l10n, left, view);
     let (week, hours) = layout::take_top(right, WEEK_H);
     // The one branch in the whole layout: a board that has never completed a
     // day has nothing to put in a week row, and an empty week row is what makes
     // a working display look broken. See this module's docs.
     if recorded_days(view) == 0 {
-        draw_first_day(frame, theme, week, view);
+        draw_first_day(frame, theme, l10n, week, view);
     } else {
-        draw_week(frame, theme, week, view);
+        draw_week(frame, theme, l10n, week, view);
     }
     draw_hours(frame, theme, hours, view);
     draw_divider(frame, body);
 
-    draw_footer(frame, theme, footer, view);
+    draw_footer(frame, theme, l10n, footer, view);
 }
 
 /// Split the body into the fixed-width left column and whatever is left.
@@ -271,7 +272,7 @@ fn is_typical(view: &View) -> bool {
 
 /// The TODAY card and the three caption lines under it.
 #[inline(never)]
-fn draw_today(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
+fn draw_today(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View) {
     let (card, captions) = layout::take_top(area, CARD_H);
 
     let mut metric = String::<8>::new();
@@ -309,7 +310,7 @@ fn draw_today(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) 
     }
 
     StatCard::new("TODAY", metric.as_str(), caption.as_str()).draw(frame, theme, card);
-    draw_captions(frame, theme, captions, view);
+    draw_captions(frame, theme, l10n, captions, view);
 }
 
 /// The three lines under the card: how long ago the last coffee was, the week,
@@ -324,7 +325,7 @@ fn draw_today(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) 
 /// normal value is a lie about the kitchen is worth less than the eighteen
 /// pixels it costs, and it is still in `/metrics` for anyone who wants it.
 #[inline(never)]
-fn draw_captions(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
+fn draw_captions(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View) {
     // The one thing on the screen that answers "has anyone been here recently",
     // and the only *relative* reading on it — which is exactly why it earns its
     // line beside a ticker that already prints the same brew's clock time.
@@ -341,7 +342,7 @@ fn draw_captions(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &Vie
             if approx {
                 let _ = last.push('~');
             }
-            let _ = last.push_str(time::age_label(age).as_str());
+            l10n.write_ago(&mut last, age);
         }
         None => {
             let _ = last.push_str("no brew recorded");
@@ -364,7 +365,8 @@ fn draw_captions(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &Vie
     let mut descale = String::<32>::new();
     match view.since_descale {
         Some(cups) => {
-            let _ = write!(descale, "{cups} since descale");
+            l10n.write_grouped(&mut descale, i64::from(cups));
+            let _ = descale.push_str(" since descale");
         }
         None => {
             let _ = descale.push_str("descale unknown");
@@ -392,7 +394,7 @@ fn draw_captions(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &Vie
 /// How long ago the newest *coffee* in the ticker was, and whether that age is
 /// a ceiling rather than a reading.
 ///
-/// Care events are skipped: a descale is not a coffee, and "last brew 4 m ago"
+/// Care events are skipped: a descale is not a coffee, and "last brew 4 min ago"
 /// pointing at somebody emptying the grounds tray would be wrong in the one
 /// direction this screen cannot afford. Entries the clock could not date are
 /// skipped for the same reason — there is no age to compute from them.
@@ -430,7 +432,7 @@ fn draw_divider(frame: &mut BwFrame, body: Rectangle) {
 /// carry, and the columns themselves never invent one: a weekday with no day
 /// behind it is a hollow box, not a zero-height bar.
 #[inline(never)]
-fn draw_week(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
+fn draw_week(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View) {
     let typical = is_typical(view);
     let days = recorded_days(view);
 
@@ -447,13 +449,14 @@ fn draw_week(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
         Tone::Muted,
     );
 
+    // `day` against `days` by CLDR's cardinal rule rather than by an `if`,
+    // which is what used to render the first typical week as "avg of 1 days".
     let mut basis = String::<20>::new();
+    let unit = l10n.days_unit(u32::from(days));
     if typical {
-        let _ = write!(basis, "avg of {days} days");
-    } else if days == 1 {
-        let _ = basis.push_str("1 day so far");
+        let _ = write!(basis, "avg of {days} {unit}");
     } else {
-        let _ = write!(basis, "{days} days so far");
+        let _ = write!(basis, "{days} {unit} so far");
     }
     epd_ui::text(
         frame,
@@ -519,12 +522,12 @@ fn draw_week(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
 /// The note under it is what turns an absence into a plan — the screen saying
 /// what it is doing rather than looking like it has failed to do it.
 #[inline(never)]
-fn draw_first_day(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
+fn draw_first_day(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View) {
     let (panel, note) = layout::take_top(area, FIRST_DAY_PANEL_H);
 
     let mut value = String::<16>::new();
     match view.machine_total {
-        Some(total) => grouped(&mut value, total),
+        Some(total) => l10n.write_grouped(&mut value, i64::from(total)),
         None => {
             let _ = value.push_str(ABSENT);
         }
@@ -727,10 +730,10 @@ fn cell_mark(frame: &mut BwFrame, x: i32, base: i32, width: i32, height: i32, so
 
 /// The ticker line, the alert strip and the lifetime figure, under a rule.
 #[inline(never)]
-fn draw_footer(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
+fn draw_footer(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View) {
     Rule::across(area, area.top_left.y).draw(frame);
-    draw_ticker(frame, theme, area, view);
-    let reserved = draw_lifetime(frame, theme, area, view);
+    draw_ticker(frame, theme, l10n, area, view);
+    let reserved = draw_lifetime(frame, theme, l10n, area, view);
     draw_alerts(frame, theme, area, view, reserved);
 }
 
@@ -741,7 +744,7 @@ fn draw_footer(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View)
 /// back. Truncating mid-entry would leave half a product name on the glass for
 /// twenty minutes.
 #[inline(never)]
-fn draw_ticker(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
+fn draw_ticker(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View) {
     let width = i32::try_from(area.size.width).unwrap_or(0);
     let mut line = String::<160>::new();
 
@@ -750,7 +753,7 @@ fn draw_ticker(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View)
         if !line.is_empty() {
             let _ = piece.push_str(" \u{b7} ");
         }
-        write_entry(&mut piece, entry);
+        write_entry(&mut piece, l10n, entry);
 
         let committed = line.len();
         if line.push_str(piece.as_str()).is_err() {
@@ -788,7 +791,13 @@ fn draw_ticker(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View)
 /// most of the time anyway — the alert badges it shares a row with only exist
 /// while something is actually wrong.
 #[inline(never)]
-fn draw_lifetime(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) -> i32 {
+fn draw_lifetime(
+    frame: &mut BwFrame,
+    theme: &Theme,
+    l10n: &L10n,
+    area: Rectangle,
+    view: &View,
+) -> i32 {
     // No `-` fallback: an absent lifetime counter is not a fact worth a line at
     // the bottom of the screen, and the band already says there is no machine.
     let Some(total) = view.machine_total else {
@@ -797,7 +806,7 @@ fn draw_lifetime(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &Vie
 
     let mut line = String::<24>::new();
     let _ = line.push_str("lifetime ");
-    grouped(&mut line, total);
+    l10n.write_grouped(&mut line, i64::from(total));
 
     epd_ui::text(
         frame,
@@ -810,36 +819,18 @@ fn draw_lifetime(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &Vie
     epd_ui::text_width(theme.caption, line.as_str()) + BADGE_GAP
 }
 
-/// A counter with its thousands separated: `8423` as `8 423`.
-///
-/// A space rather than a comma or a point, because this panel is read in a
-/// kitchen where both of those mean the decimal separator to somebody. Written
-/// digit by digit rather than with a formatting trick so that the grouping is
-/// the same on every value, four digits or seven.
-fn grouped<const N: usize>(out: &mut String<N>, value: u32) {
-    let mut digits = String::<10>::new();
-    let _ = write!(digits, "{value}");
-    let len = digits.len();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (len - index).is_multiple_of(3) {
-            let _ = out.push(' ');
-        }
-        let _ = out.push(digit);
-    }
-}
-
 /// One ticker entry: `~14:32 Espresso ×2`.
 ///
 /// The tilde is the aggregate's own `approx` flag — a catch-up entry covering a
 /// wider interval than one reading — and `--:--` is an entry the clock could
 /// not date, which is the same shape the status bar's stamp degrades to.
-fn write_entry(out: &mut String<48>, entry: &TickerEntry) {
+fn write_entry(out: &mut String<48>, l10n: &L10n, entry: &TickerEntry) {
     if entry.approx {
         let _ = out.push('~');
     }
     match entry.at_unix {
         Some(unix) => {
-            let _ = out.push_str(time::clock_hhmm(unix).as_str());
+            l10n.write_clock_hhmm(out, unix);
         }
         None => {
             let _ = out.push_str("--:--");

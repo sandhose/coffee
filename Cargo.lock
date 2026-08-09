@@ -1415,6 +1415,7 @@ version = "0.1.0"
 dependencies = [
  "bt-hci",
  "coffee-core",
+ "coffee-l10n",
  "critical-section",
  "defmt 1.1.1",
  "edge-http",

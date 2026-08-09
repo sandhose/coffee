@@ -10,7 +10,7 @@
 //! Inverted because this is the one widget the fold to 1-bit makes *better*
 //! (see [`epd_ui`]), and because the band is worth the ink.
 
-use coffee_core::time;
+use coffee_l10n::{L10n, Upper};
 use embedded_graphics::primitives::Rectangle;
 use embedded_iconoir::icons::size12px::actions::Refresh;
 use embedded_iconoir::icons::size12px::connectivity::{AntennaOff, Bluetooth};
@@ -33,7 +33,7 @@ pub(super) fn height(theme: &Theme) -> i32 {
 /// reader who just pressed BOOT sees what they landed on without having to
 /// infer it from the body.
 #[inline(never)]
-pub(super) fn draw(frame: &mut BwFrame, theme: &Theme, area: Rectangle, band: &Band) {
+pub(super) fn draw(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, band: &Band) {
     // All three strings outlive the painter, which borrows the frame for as
     // long as the bar is being filled.
     let mut machine = String::<24>::new();
@@ -43,17 +43,21 @@ pub(super) fn draw(frame: &mut BwFrame, theme: &Theme, area: Rectangle, band: &B
         }
         (false, Some(age)) => {
             let _ = machine.push_str("seen ");
-            let _ = machine.push_str(time::age_label(age).as_str());
+            l10n.write_ago(&mut machine, age);
         }
         (false, None) => {
             let _ = machine.push_str("no machine yet");
         }
     }
 
+    // Small caps, which is what keeps the one *word* in the band from reading
+    // as body text — CLDR gives `Sun 9 Aug`, so the case is applied here. The
+    // fallback beside it stays lower-case on purpose: it is a state, not a
+    // date, and the difference is worth seeing from across the room.
     let mut date = String::<16>::new();
     match band.now_unix {
         Some(unix) => {
-            let _ = date.push_str(time::date_line(unix).as_str());
+            l10n.write_date_line(&mut Upper::new(&mut date), unix);
         }
         None => {
             let _ = date.push_str("clock syncing");
@@ -67,7 +71,7 @@ pub(super) fn draw(frame: &mut BwFrame, theme: &Theme, area: Rectangle, band: &B
     let _ = updated.push_str("updated ");
     match band.now_unix {
         Some(unix) => {
-            let _ = updated.push_str(time::clock_hhmm(unix).as_str());
+            l10n.write_clock_hhmm(&mut updated, unix);
         }
         None => {
             let _ = updated.push_str("--:--");

@@ -286,6 +286,12 @@ jura-protocol = { path = "../jura-protocol", features = ["defmt"] }
 # false`), so anything with an edge case worth arguing about lives there and is
 # reached through a thin adapter here (see `metrics`).
 coffee-core = { path = "../coffee-core", features = ["defmt"] }
+# Every string on the glass that is a date, a time, an age or a counter, in
+# en-GB, out of ICU4X against baked single-locale data. It brings the `icu_*`
+# family into the image (~62 KiB of .text, ~6 KiB of .rodata, measured) and no
+# other transitive dependency; `alloc` is the only thing it needs from the
+# firmware, which the binary's `esp_alloc::heap_allocator!` already provides.
+coffee-l10n = { path = "../coffee-l10n" }
 
 # mDNS responder (`coffee.local`) and the `/metrics` HTTP server, both from the
 # edge-net project. `edge-nal` is the trait layer, `edge-nal-embassy` the

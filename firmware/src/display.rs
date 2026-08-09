@@ -115,6 +115,7 @@ use core::net::Ipv4Addr;
 use coffee_core::history::{TICKER_LEN, TickerEntry, WeekdayStat};
 use coffee_core::snapshot::MachineId;
 use coffee_core::time::{self, SECS_PER_HOUR};
+use coffee_l10n::L10n;
 use defmt::{Debug2Format, debug, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
 use embassy_futures::select::{Either, Either4, select, select4};
@@ -560,7 +561,7 @@ impl StatusView {
     ///
     /// - the heap in KiB, since that is what the row says and a single
     ///   allocation must not cost a two-second refresh;
-    /// - the two ages in minutes, since [`coffee_core::time::age_label`] does
+    /// - the two ages in minutes, since [`coffee_l10n::L10n::write_ago`] does
     ///   not resolve below one;
     /// - the RSSI only through [`Band::bars`], i.e. the staircase step, so the
     ///   dBm figure beside it is allowed to wobble within its 10 dB band —
@@ -634,7 +635,7 @@ impl NfcView {
     /// The values on the glass, folded into one number (FNV-1a).
     ///
     /// Quantised where [`StatusView::content`] is, and for the same reason:
-    /// every age here is drawn through [`coffee_core::time::age_label`], which
+    /// every age here is drawn through [`coffee_l10n::L10n::write_ago`], which
     /// does not resolve below a minute, so a minute is the resolution the gate
     /// compares them at. A *new* scan changes the hash whatever the clock says
     /// — the identifier itself is in here — and so does the end of a tag-hold,
@@ -957,6 +958,15 @@ async fn build_status(
 )]
 pub async fn run(mut panel: Panel) {
     let mut frame = BwFrame::with_rotation(Rotation::Rotate90);
+    // Every date, clock, age and counter on the glass comes out of this, and
+    // it is built exactly once: construction parses the baked en-GB patterns,
+    // formatting through it allocates nothing.
+    //
+    // `expect` rather than a degraded mode, and it is not a gamble: the only
+    // way this fails is an image whose `coffee-l10n/data` does not carry the
+    // locale the code asks for, which every host test run already proves it
+    // does. A screen that silently drew no dates would be the worse outcome.
+    let l10n = L10n::new().expect("display: coffee-l10n has no en-GB data in this image");
     let mut published = metrics::published();
     let mut clock_steps = clock::receiver();
     // Held for the whole task rather than taken per render: a `Watch` receiver
@@ -1214,7 +1224,7 @@ pub async fn run(mut panel: Panel) {
                 if painted == Some(stamp) {
                     continue;
                 }
-                screen::draw(&mut frame, &view);
+                screen::draw(&mut frame, &l10n, &view);
                 stamp
             }
             Screen::Status => {
@@ -1232,7 +1242,7 @@ pub async fn run(mut panel: Panel) {
                 if painted == Some(stamp) {
                     continue;
                 }
-                status::draw(&mut frame, &view);
+                status::draw(&mut frame, &l10n, &view);
                 stamp
             }
             // No `build_` step and nothing awaited: `crate::nfc` publishes a
@@ -1247,7 +1257,7 @@ pub async fn run(mut panel: Panel) {
                 if painted == Some(stamp) {
                     continue;
                 }
-                nfc::draw(&mut frame, &view);
+                nfc::draw(&mut frame, &l10n, &view);
                 stamp
             }
         };

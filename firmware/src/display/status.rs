@@ -43,7 +43,7 @@
 
 use core::fmt::Write as _;
 
-use coffee_core::time;
+use coffee_l10n::L10n;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use epd_ui::{Badge, HorizontalAlignment, ListRow, SignalBars, Theme, Tone, layout};
@@ -89,20 +89,20 @@ const ABSENT: &str = "-";
 ///
 /// Always paints all of it, for the reason [`super::screen::draw`] does: the
 /// [`Stamp`](super::Stamp) gate upstream has already decided something moved.
-pub(crate) fn draw(frame: &mut BwFrame, view: &StatusView) {
+pub(crate) fn draw(frame: &mut BwFrame, l10n: &L10n, view: &StatusView) {
     frame.fill(Tone::Paper.color());
 
     let theme = &epd_ui::SERIF;
     let (top, rest) = layout::take_top(frame.bounding_box(), band::height(theme));
-    band::draw(frame, theme, top, &view.band);
+    band::draw(frame, theme, l10n, top, &view.band);
 
     let body = layout::inset_xy(rest, MARGIN_X, MARGIN_Y);
     let [left, right] = layout::columns::<2>(body, GUTTER);
 
     let rest = draw_network(frame, theme, left, view);
-    draw_link(frame, theme, rest, view);
+    draw_link(frame, theme, l10n, rest, view);
 
-    let rest = draw_system(frame, theme, right, view);
+    let rest = draw_system(frame, theme, l10n, right, view);
     draw_data(frame, theme, rest, view);
 
     draw_divider(frame, body);
@@ -224,7 +224,13 @@ fn draw_signal(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &Statu
 /// The BLE half: what the board is doing, which machine it has met, and how
 /// long ago it last heard from it.
 #[inline(never)]
-fn draw_link(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &StatusView) -> Rectangle {
+fn draw_link(
+    frame: &mut BwFrame,
+    theme: &Theme,
+    l10n: &L10n,
+    area: Rectangle,
+    view: &StatusView,
+) -> Rectangle {
     let rest = heading(frame, theme, area, "BLE");
 
     // The state badge sits on the heading's own line, right-aligned, so the
@@ -264,7 +270,7 @@ fn draw_link(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &StatusV
     let mut last = String::<16>::new();
     match view.publish_age {
         Some(age) => {
-            let _ = last.push_str(time::age_label(age).as_str());
+            l10n.write_ago(&mut last, age);
         }
         None => {
             let _ = last.push_str("never");
@@ -286,7 +292,13 @@ fn draw_link(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &StatusV
 
 /// The firmware's own vital signs.
 #[inline(never)]
-fn draw_system(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &StatusView) -> Rectangle {
+fn draw_system(
+    frame: &mut BwFrame,
+    theme: &Theme,
+    l10n: &L10n,
+    area: Rectangle,
+    view: &StatusView,
+) -> Rectangle {
     let rest = heading(frame, theme, area, "SYSTEM");
 
     // Version *and* build id: the version is what a human says out loud and
@@ -304,7 +316,7 @@ fn draw_system(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &Statu
     let mut clock = String::<20>::new();
     match (view.synced, view.sync_age) {
         (true, Some(age)) => {
-            let _ = clock.push_str(time::age_label(age).as_str());
+            l10n.write_ago(&mut clock, age);
         }
         // Synced, but the anchor predates any recorded sync — a clock restored
         // from RTC memory across a soft reset before SNTP has answered again.
