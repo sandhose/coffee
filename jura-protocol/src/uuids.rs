@@ -7,8 +7,14 @@ pub const SERVICE: u128 = 0x5a401523_ab2e_2548_c435_08c300000710;
 pub const STATUS: u128 = 0x5a401524_ab2e_2548_c435_08c300000710;
 /// Start-product command (encoded, key in first and last byte).
 pub const START_PRODUCT: u128 = 0x5a401525_ab2e_2548_c435_08c300000710;
-/// Brew progress (encoded; poll-only as far as public RE goes).
+/// Brew progress (encoded, key-echo in byte 0 like [`STATUS`] — verified on
+/// hardware 2026-08-09, see [`crate::progress`]; despite this crate's older
+/// note here, it is not poll-only, `decode_read` applies).
 pub const PROGRESS: u128 = 0x5a401527_ab2e_2548_c435_08c300000710;
+/// Unidentified BlueFrog characteristic: served by the dongle (write-only),
+/// seen in a 2026-08-09 GATT enumeration alongside [`PROGRESS`]; purpose
+/// unknown.
+pub const UNKNOWN_28: u128 = 0x5a401528_ab2e_2548_c435_08c300000710;
 /// "P-Mode": heartbeat / goodbye / shutdown commands (encoded).
 pub const P_MODE: u128 = 0x5a401529_ab2e_2548_c435_08c300000710;
 /// Barista-mode lock/unlock (encoded).

@@ -1,0 +1,328 @@
+//! Brew progress: the live dispensing state of characteristic `5a401527`.
+//!
+//! Like [`crate::status`], this is a plain encoded read: decode with the key
+//! ([`crate::decode_read`], which verifies the key echo in byte 0) — despite
+//! the stale "poll-only" note this crate used to carry on
+//! [`crate::uuids::PROGRESS`], the characteristic *does* echo the key. Decoded
+//! live on the co-working X300 (EF562M, article 15154) on 2026-08-09, across
+//! three products: Coffee (115 ml), Hotwater Portion (250 ml adjusted down to
+//! 120 ml mid-pour), and Espresso Doppio (90 ml, strength adjusted 4 -> 1
+//! beans mid-brew). See docs/archive/RESEARCH.md for the capture notes.
+//!
+//! Byte layout of the decoded payload (byte 0 is the key echo):
+//!
+//! - byte 1: phase, the machine XML's `PROGRESS_STATE_INTAKE`. The full
+//!   ~70-state enum is not mapped; see [`Phase`] for the conservative subset
+//!   this crate does classify.
+//! - byte 2: product code, the same code space as the statistics counters
+//!   ([`crate::stats::product_name_ef562`]).
+//! - bytes 3, 4: strength for shot 1 / shot 2, in half-bean units (value =
+//!   beans x 2, so 0x08 = 4 beans, 0x02 = 1 bean); 0xff means not applicable
+//!   (hot water). These track the machine's rotary strength knob live,
+//!   mid-brew.
+//! - byte 5: current step's dispensed volume, in 5 ml units. Resets to 0 for
+//!   the second shot of a double.
+//! - byte 6: current step's *target* volume, in 5 ml units. Tracks the volume
+//!   knob live (observed 48 -> 24 as a user turned 240 ml down to 120 ml
+//!   mid-pour).
+//! - bytes 7-14: step list, 0xff-padded, only partially understood (byte 14's
+//!   low nibble was seen incrementing 1 -> 2 at a doppio's second shot).
+//!   Exposed raw only via [`BrewProgress::steps`].
+//! - byte 15: idle flag, 0x01 idle / 0x00 active. **Caveat**: during a
+//!   rinse-prompt (phase 0x70) this flag blinks at ~2 s period in sync with
+//!   the `coffee_ready` alert, with byte 6 (target) staying 0 throughout — so
+//!   [`BrewProgress::active`] is `idle == 0 && target != 0`, never the idle
+//!   flag alone.
+//! - byte 16: whole-product percent, 0..100, decile-rounded, spanning *all*
+//!   steps of a multi-shot product (a doppio's first shot ends at 50%). It
+//!   may never visibly reach 100 before the payload clears, so brew end is
+//!   the terminal phase or the payload clearing, never `percent == 100`.
+//!
+//! All-idle payload: bytes 1..20 all zero except byte 15 == 0x01. After a
+//! brew, bytes 1-2 keep the last phase/product (0x3e + product) until the
+//! next brew rewrites them.
+
+/// A conservative classification of the phase byte (decoded byte 1).
+///
+/// The machine XML's `PROGRESS_STATE_INTAKE` enum has on the order of 70
+/// states; only a handful were seen and are named here. Anything else is
+/// [`Phase::Other`] rather than a guess — an unknown value must never cause a
+/// panic, it just does not get a friendly name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Phase {
+    /// 0x39: grinding beans (coffee products).
+    Grinding,
+    /// 0x3c (coffee) or 0x41 (hot water): pouring.
+    Pouring,
+    /// 0x40: heating (hot water).
+    Heating,
+    /// 0x3e: terminal "finished" state for all products — recipe/progress
+    /// bytes go back to zero at the same time.
+    Finished,
+    /// Anything else, raw. Includes 0x70, the rinse-prompt "please press
+    /// rinse" blink, which is not a brew at all.
+    Other(u8),
+}
+
+impl Phase {
+    fn classify(raw: u8) -> Self {
+        match raw {
+            0x39 => Self::Grinding,
+            0x3c | 0x41 => Self::Pouring,
+            0x40 => Self::Heating,
+            0x3e => Self::Finished,
+            other => Self::Other(other),
+        }
+    }
+}
+
+/// Decoded `5a401527` (PROGRESS) payload: the machine's live dispensing state.
+///
+/// Byte-faithful fields, matching [`crate::MachineInfo::parse`]'s idiom;
+/// see the module docs for the layout and provenance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct BrewProgress {
+    /// Raw phase byte (decoded byte 1), before [`Phase`] classification.
+    pub raw_phase: u8,
+    /// Conservative classification of `raw_phase`.
+    pub phase: Phase,
+    /// Product code, the same space as [`crate::stats::product_name_ef562`].
+    pub product: u8,
+    /// Shot 1 strength in half-bean units (value = beans x 2), `None` for
+    /// 0xff ("not applicable", e.g. hot water).
+    pub strength1: Option<u8>,
+    /// Shot 2 strength, same units; `None` for a single-shot product.
+    pub strength2: Option<u8>,
+    /// Current step's dispensed volume, in 5 ml units.
+    pub step_dispensed: u8,
+    /// Current step's target volume, in 5 ml units. Zero while idle.
+    pub step_target: u8,
+    /// Raw step list (decoded bytes 7..14 inclusive), 0xff-padded and only
+    /// partially understood. See [`Self::steps`].
+    steps: [u8; 8],
+    /// Idle flag (decoded byte 15): `true` means the machine reports idle —
+    /// but see [`Self::active`] for why this alone is not "a brew is
+    /// running".
+    pub idle: bool,
+    /// Whole-product percent, 0..100, decile-rounded, spanning all steps of a
+    /// multi-shot product. See the module docs for why it may never reach
+    /// 100 before the payload clears.
+    pub percent: u8,
+}
+
+impl BrewProgress {
+    /// Parse a *decoded* PROGRESS payload (post [`crate::decode_read`]).
+    ///
+    /// Needs at least 17 bytes (byte 0's key echo plus bytes 1..=16); shorter
+    /// input is `None` rather than a panic. Hardware sends 20 bytes; anything
+    /// past byte 16 is currently unused and ignored.
+    pub fn parse(decoded: &[u8]) -> Option<Self> {
+        if decoded.len() < 17 {
+            return None;
+        }
+        let half_bean = |raw: u8| (raw != 0xff).then_some(raw);
+        Some(Self {
+            raw_phase: decoded[1],
+            phase: Phase::classify(decoded[1]),
+            product: decoded[2],
+            strength1: half_bean(decoded[3]),
+            strength2: half_bean(decoded[4]),
+            step_dispensed: decoded[5],
+            step_target: decoded[6],
+            steps: [
+                decoded[7],
+                decoded[8],
+                decoded[9],
+                decoded[10],
+                decoded[11],
+                decoded[12],
+                decoded[13],
+                decoded[14],
+            ],
+            idle: decoded[15] != 0,
+            percent: decoded[16],
+        })
+    }
+
+    /// Raw step list (decoded bytes 7..14 inclusive), 0xff-padded. Not yet
+    /// decoded beyond byte 14's low nibble incrementing at a doppio's second
+    /// shot; exposed raw for callers who want to track that themselves.
+    pub fn steps(&self) -> [u8; 8] {
+        self.steps
+    }
+
+    /// Current step's dispensed volume in ml (`step_dispensed` x 5).
+    pub fn step_dispensed_ml(&self) -> u16 {
+        u16::from(self.step_dispensed) * 5
+    }
+
+    /// Current step's target volume in ml (`step_target` x 5).
+    pub fn step_target_ml(&self) -> u16 {
+        u16::from(self.step_target) * 5
+    }
+
+    /// Whether a brew is actually running.
+    ///
+    /// **Not** just `!idle`: during a rinse-prompt (phase 0x70) the idle flag
+    /// blinks at ~2 s period while `step_target` stays 0 throughout, so a
+    /// target of zero is required too — see the module docs.
+    pub fn active(&self) -> bool {
+        !self.idle && self.step_target != 0
+    }
+
+    /// Whether the payload reports the terminal "finished" phase (0x3e).
+    ///
+    /// This, not `percent == 100`, is the correct end-of-brew signal — see
+    /// the module docs on why percent may never visibly reach 100.
+    pub fn finished(&self) -> bool {
+        self.raw_phase == 0x3e
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All-idle payload: everything zero except the idle flag.
+    #[test]
+    fn parses_idle_payload() {
+        let decoded = [
+            0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let p = BrewProgress::parse(&decoded).unwrap();
+        assert!(p.idle);
+        assert!(!p.active());
+        assert!(!p.finished());
+    }
+
+    /// Coffee, 115 ml, mid-pour at 40%.
+    #[test]
+    fn parses_coffee_pouring_at_40_percent() {
+        let decoded = [
+            0x2a, 0x3c, 0x03, 0x08, 0x08, 0x09, 0x17, 0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff,
+            0x11, 0x00, 0x28, 0x00, 0x00, 0x00,
+        ];
+        let p = BrewProgress::parse(&decoded).unwrap();
+        assert!(p.active());
+        assert_eq!(p.phase, Phase::Pouring);
+        assert_eq!(p.raw_phase, 0x3c);
+        assert_eq!(p.product, 0x03);
+        assert_eq!(p.strength1, Some(8));
+        assert_eq!(p.strength2, Some(8));
+        assert_eq!(p.step_dispensed_ml(), 45);
+        assert_eq!(p.step_target_ml(), 115);
+        assert_eq!(p.percent, 40);
+        assert!(!p.finished());
+    }
+
+    /// Same product, grind start: dispensed and percent both at zero.
+    #[test]
+    fn parses_coffee_grinding_at_start() {
+        let decoded = [
+            0x2a, 0x39, 0x03, 0x08, 0x08, 0x00, 0x17, 0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff,
+            0x11, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let p = BrewProgress::parse(&decoded).unwrap();
+        assert!(p.active());
+        assert_eq!(p.phase, Phase::Grinding);
+        assert_eq!(p.step_dispensed_ml(), 0);
+        assert_eq!(p.percent, 0);
+    }
+
+    /// Hot water: strengths not applicable (0xff -> None), phase 0x41.
+    #[test]
+    fn parses_hot_water_pouring() {
+        let decoded = [
+            0x2a, 0x41, 0x0d, 0xff, 0xff, 0x09, 0x18, 0xff, 0xff, 0xff, 0xff, 0x22, 0xff, 0xff,
+            0x00, 0x00, 0x28, 0x00, 0x00, 0x00,
+        ];
+        let p = BrewProgress::parse(&decoded).unwrap();
+        assert!(p.active());
+        assert_eq!(p.phase, Phase::Pouring);
+        assert_eq!(p.product, 0x0d);
+        assert_eq!(p.strength1, None);
+        assert_eq!(p.strength2, None);
+        assert_eq!(p.step_dispensed_ml(), 45);
+        assert_eq!(p.step_target_ml(), 120);
+        assert_eq!(p.percent, 40);
+    }
+
+    /// Espresso Doppio, second shot starting: dispensed resets to 0, percent
+    /// carries over at 50 (the first shot's end), and step byte 14's low
+    /// nibble has ticked from 1 to 2.
+    #[test]
+    fn parses_doppio_second_shot_start() {
+        let decoded = [
+            0x2a, 0x39, 0x30, 0x02, 0x02, 0x00, 0x09, 0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff,
+            0x22, 0x00, 0x32, 0x00, 0x00, 0x00,
+        ];
+        let p = BrewProgress::parse(&decoded).unwrap();
+        assert!(p.active());
+        assert_eq!(p.phase, Phase::Grinding);
+        assert_eq!(p.product, 0x30);
+        assert_eq!(p.strength1, Some(2));
+        assert_eq!(p.strength2, Some(2));
+        assert_eq!(p.step_dispensed_ml(), 0);
+        assert_eq!(p.step_target_ml(), 45);
+        assert_eq!(p.percent, 50);
+        assert_eq!(p.steps()[7] & 0x0F, 2);
+    }
+
+    /// Terminal phase: recipe/progress bytes zero simultaneously, so
+    /// `active()` is false even though the idle flag itself is 0.
+    #[test]
+    fn parses_terminal_payload() {
+        let decoded = [
+            0x2a, 0x3e, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let p = BrewProgress::parse(&decoded).unwrap();
+        assert!(p.finished());
+        assert!(!p.active());
+        assert!(!p.idle);
+    }
+
+    /// Rinse-prompt blink: the idle flag can read 0 here (its "active-looking
+    /// half" of the ~2 s blink), but `step_target` stays 0 throughout, so
+    /// `active()` must still be false. This is the test that pins the blink
+    /// caveat down.
+    #[test]
+    fn rinse_prompt_blink_is_never_active() {
+        let decoded = [
+            0x2a, 0x70, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let p = BrewProgress::parse(&decoded).unwrap();
+        assert!(!p.idle);
+        assert_eq!(p.phase, Phase::Other(0x70));
+        assert!(!p.active());
+    }
+
+    #[test]
+    fn too_short_or_empty_is_none() {
+        assert_eq!(BrewProgress::parse(&[]), None);
+        assert_eq!(BrewProgress::parse(&[0x2a; 16]), None);
+    }
+
+    /// The real codec composes with this parser: encode a decoded vector with
+    /// the key, then run it back through [`crate::decode_read`] and confirm
+    /// the key echo and the parsed fields both come back unchanged.
+    #[test]
+    fn round_trips_through_the_real_codec() {
+        let original = [
+            0x2a, 0x3c, 0x03, 0x08, 0x08, 0x09, 0x17, 0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff,
+            0x11, 0x00, 0x28, 0x00, 0x00, 0x00,
+        ];
+        let mut buf = original;
+        crate::codec::enc_dec(&mut buf, 0x2a);
+        crate::decode_read(&mut buf, 0x2a).unwrap();
+        assert_eq!(buf, original);
+        assert_eq!(
+            BrewProgress::parse(&buf).unwrap(),
+            BrewProgress::parse(&original).unwrap()
+        );
+    }
+}

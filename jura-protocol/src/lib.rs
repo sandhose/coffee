@@ -11,6 +11,7 @@
 
 pub mod adv;
 pub mod codec;
+pub mod progress;
 pub mod stats;
 pub mod status;
 pub mod uuids;
