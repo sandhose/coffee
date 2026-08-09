@@ -271,5 +271,8 @@ pub async fn run() {
             mask |= 1 << 1; // fill_water
         }
         metrics::publish_alerts(mask);
+        // Keeps the seam uniform with the real BLE session; scripted sim
+        // brews are wired in by a later change.
+        crate::brew::observe(mask, None);
     }
 }

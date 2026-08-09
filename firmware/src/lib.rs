@@ -16,6 +16,7 @@ pub const BUILD_ID: &str = env!("BUILD_ID");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod ble;
+pub mod brew;
 pub mod button;
 pub mod clock;
 pub mod config;

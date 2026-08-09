@@ -48,10 +48,15 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(6);
 /// tolerance and long enough not to be a busy loop.
 const HEARTBEAT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 /// How often the machine status (the alert bitfield) is re-read inside a
-/// session. It is a single plain encoded read, so it is cheap enough to run at
-/// roughly the scrape rate: "fill water" or "no beans" then shows up while
-/// somebody is still standing in front of the machine.
-const STATUS_INTERVAL: Duration = Duration::from_secs(3);
+/// session.
+///
+/// This is now the sample rate the live brew screen is built on, not just an
+/// alert-freshness knob: [`crate::brew::observe`] runs off every read, and a
+/// slower poll would show a pour catching up in jumps rather than sliding.
+/// 1 Hz is what the Jutta-Proto reference implementation's heartbeat thread
+/// polls at, and it was validated for ~12 min against this dongle on
+/// 2026-08-09 without a single dropped or malformed read.
+const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 /// How often the lifetime (per-product) counters are re-read when nothing
 /// happens at the machine. Each handshake occupies the link for ~10 s and the
 /// counters only move when somebody brews — which the alert bitfield now
@@ -666,6 +671,10 @@ where
         }
 
         metrics::publish_alerts(mask);
+        // No PROGRESS payload yet: the progress-polling change wires the
+        // second argument in, once this session also reads that
+        // characteristic.
+        crate::brew::observe(mask, None);
 
         // Event-triggered refreshes: the machine announces the end of a
         // dispense and its care routines in this bitfield, so the counters can
