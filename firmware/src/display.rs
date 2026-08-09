@@ -112,6 +112,13 @@
 //! (DU, no flash) normally, [`RefreshMode::Full`] on the first draw and then
 //! every [`FULL_EVERY`] refreshes or [`FULL_AFTER`], whichever comes first.
 //!
+//! [`Screen::Brewing`]'s repeat frames are the one exception, and they are a
+//! different *shape* of refresh rather than a different waveform: a tick that
+//! stays on the screen redraws [`brewing::stage`] alone, through
+//! [`show_window`], and does not count towards [`FULL_EVERY`] at all. Its own
+//! bound is [`WINDOWS_PER_FULL`], which explains why the two are separate
+//! counters.
+//!
 //! # Why the panel stays awake between renders
 //!
 //! No [`Epd3in7::sleep`] between renders: [`init_bw`](Epd3in7::init_bw) only
@@ -150,7 +157,7 @@ use embassy_futures::select::{Either4, select4};
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::watch::{self, Watch};
 use embassy_time::{Delay, Duration, Instant, Timer};
-use epd3in7::{BwFrame, Epd3in7, RefreshMode, Rotation};
+use epd3in7::{BwFrame, Epd3in7, PartialFrame, RefreshMode, Rotation};
 use esp_hal::Async;
 use esp_hal::gpio::{Input, Output};
 use esp_hal::spi::master::SpiDmaBus;
@@ -277,6 +284,32 @@ const FULL_EVERY: u32 = 5;
 
 /// Longest a fast refresh may follow the last full one.
 const FULL_AFTER: Duration = Duration::from_secs(60 * 60);
+
+/// Windowed animation ticks between two full-screen refreshes.
+///
+/// The brewing screen's own hygiene bound, and deliberately *not* [`FULL_EVERY`]
+/// — a windowed tick does not touch that counter at all. The two are answers to
+/// different questions:
+///
+/// - [`FULL_EVERY`] bounds ghosting on screens that hold the glass for hours. A
+///   dashboard is entered once and then refreshed by a schedule with no end, so
+///   the only thing that can ever clear it is a count of its own refreshes.
+/// - This one bounds ghosting on a screen that lives for about a minute and is
+///   bracketed by two flashing `Full`s it cannot avoid: entering it is a screen
+///   change and so is leaving it, and the "entering" rule forces `Full` on
+///   both. Everything in between is one small band of glass being redrawn at
+///   1 Hz, which is exactly the pattern the driver's "roughly every 5 partials"
+///   note is written about — but the note is about a panel that may never see a
+///   full frame again, and here one is at most a minute away by construction.
+///
+/// Forty, i.e. about a minute of [`BREW_TICK`]s (the effective period is nearer
+/// 1.5 s — a 1 s arm plus the DU refresh's ~0.5 s — so the real bound is a
+/// minute of glass rather than of ticks). A normal brew never reaches it; what
+/// does is the pathological one the tracker's own
+/// [`MAX_BREW_SECS`](coffee_core::brew::MAX_BREW_SECS) and [`BREW_SCREEN_MAX`]
+/// exist for, and those brews get a mid-pour flash rather than four minutes of
+/// accumulating partials.
+const WINDOWS_PER_FULL: u32 = 40;
 
 /// Alert bits worth a badge, as a mask over [`alert_ef562`]'s table.
 ///
@@ -882,10 +915,10 @@ impl BrewingView {
     /// The one projection on this panel that leaves the [`Band`] out entirely.
     /// That is not an oversight and not the usual "it moves every second"
     /// argument the other three make: this screen lives for about a minute, the
-    /// band cannot meaningfully change inside it, and — the real reason — the
-    /// next commit refreshes only [`brewing::stage`], which does not contain
-    /// the band. A gate that could fire on a band change would then be a gate
-    /// that promised a redraw the window cannot deliver.
+    /// band cannot meaningfully change inside it, and — the real reason — a
+    /// repeat frame refreshes only [`brewing::stage`], which does not contain
+    /// the band. A gate that could fire on a band change would be a gate that
+    /// promised a redraw the window cannot deliver.
     ///
     /// Everything inside the stage is here at the resolution it is drawn at:
     /// the variant, the phase word, the percentage, both millilitre counts, the
@@ -1198,6 +1231,29 @@ async fn build_status(
 )]
 pub async fn run(mut panel: Panel) {
     let mut frame = BwFrame::with_rotation(Rotation::Rotate90);
+    // The brewing screen's animated band, as its own small buffer: 112 / 8 =
+    // 14 bytes per native row over 480 rows, so 6 720 bytes beside the frame's
+    // 16.8 KiB, against a 128 KiB heap (`main`'s two `heap_allocator!` calls).
+    // Taken once here rather than per brew, and here rather than anywhere
+    // later, for the reason the `BwFrame` above is: this is the least
+    // fragmented the heap will ever be, and the moment somebody is standing at
+    // the machine watching coffee pour is the worst possible time to discover
+    // otherwise.
+    //
+    // `expect` on exactly the same bargain as `L10n::new` below. The four
+    // arguments are compile-time constants; `new_landscape` refuses a window
+    // that is empty, out of bounds, or whose `y` and `h` are not multiples of 8
+    // (the byte-granular RAM addressing this rotation maps `y` onto), and
+    // `brewing`'s own docs pin all three properties to those consts. A failure
+    // here is an edit to `brewing`'s geometry that the next build would carry
+    // into a screen that silently stopped animating instead.
+    let mut stage = PartialFrame::new_landscape(
+        brewing::STAGE_X,
+        brewing::STAGE_Y,
+        brewing::STAGE_W,
+        brewing::STAGE_H,
+    )
+    .expect("display: the brewing stage is not a byte-aligned, in-bounds window");
     // Every date, clock, age and counter on the glass comes out of this, and
     // it is built exactly once: construction parses the baked en-GB patterns,
     // formatting through it allocates nothing.
@@ -1266,6 +1322,11 @@ pub async fn run(mut panel: Panel) {
     let mut panel_state = PanelState::Fresh;
     let mut painted: Option<Stamp> = None;
     let mut fast_since_full = 0u32;
+    // Consecutive windowed pushes since the glass last saw a whole frame. Its
+    // own counter beside `fast_since_full` rather than a share of it — see
+    // `WINDOWS_PER_FULL` for why the two bounds are different bounds — and
+    // reset by *any* full-screen refresh, whichever screen paid for it.
+    let mut windows_since_full = 0u32;
     let mut last_full = Instant::now();
     let mut last_draw = Instant::now();
 
@@ -1706,10 +1767,25 @@ pub async fn run(mut panel: Panel) {
                 stamp
             }
             // Like the NFC screen, no `build_` step and nothing awaited: the
-            // brew watch already publishes the whole view model. Drawn
-            // full-screen through `show` like every other screen here — the
-            // stage's own rectangle exists (`brewing::stage`) but nothing uses
-            // it until the windowed refresh lands.
+            // brew watch already publishes the whole view model.
+            //
+            // The one screen with two ways onto the glass. A repeat frame —
+            // this screen was already up, the panel has a diff base to work
+            // from, and the window budget is not spent — is drawn into
+            // `stage` and pushed as a partial window, which is 6.7 KiB of SPI
+            // over one band of glass instead of 16.8 KiB over all of it, and
+            // which is what makes a 1 Hz animation affordable at all. Nothing
+            // outside that band can have moved: `brewing`'s layout puts every
+            // animated thing inside the stage, and `BrewingView::content`
+            // leaves the band out of the gate precisely so that the gate
+            // cannot promise a change the window is unable to deliver.
+            //
+            // Every other case falls through to the full-screen path below:
+            // entering the screen (no diff base for *this* composition), a
+            // panel that is not `Ready`, a windowed push that failed, and the
+            // `WINDOWS_PER_FULL`-th tick. That path resets the window budget,
+            // and — through `WINDOWS_PER_FULL` in the mode decision — the last
+            // of those cases is a flashing `Full` rather than a quiet one.
             Screen::Brewing => {
                 let view = BrewingView {
                     band: Band::of(Some(BREWING_TITLE), connected, machine_age),
@@ -1719,6 +1795,23 @@ pub async fn run(mut panel: Panel) {
                 let stamp = Stamp::new(Screen::Brewing, view.content(), now);
                 if painted == Some(stamp) {
                     continue;
+                }
+                if painted.is_some_and(|painted| painted.screen == Screen::Brewing)
+                    && panel_state == PanelState::Ready
+                    && windows_since_full < WINDOWS_PER_FULL
+                {
+                    brewing::draw_window(&mut stage, &view);
+                    if show_window(&mut panel, &mut panel_state, &stage)
+                        .await
+                        .is_some()
+                    {
+                        windows_since_full += 1;
+                        painted = Some(stamp);
+                        // Deliberately without touching `fast_since_full` or
+                        // `last_full`: a windowed tick is not one of the
+                        // refreshes those two bound. See `WINDOWS_PER_FULL`.
+                        continue;
+                    }
                 }
                 brewing::draw(&mut frame, &l10n, &view);
                 stamp
@@ -1733,6 +1826,7 @@ pub async fn run(mut panel: Panel) {
         // they happen to agree.
         let entering = painted.is_none_or(|painted| painted.screen != stamp.screen);
         let mode = if entering
+            || windows_since_full >= WINDOWS_PER_FULL
             || fast_since_full >= FULL_EVERY
             || now.saturating_duration_since(last_full) >= FULL_AFTER
         {
@@ -1748,6 +1842,9 @@ pub async fn run(mut panel: Panel) {
         };
 
         painted = Some(stamp);
+        // A whole frame has been on the wire, whichever waveform carried it, so
+        // the animation's budget starts again from here.
+        windows_since_full = 0;
         match ran {
             RefreshMode::Full => {
                 fast_since_full = 0;
@@ -1902,4 +1999,60 @@ async fn show(
     *state = PanelState::Ready;
     debug!("display: frame on the glass ({})", Debug2Format(&mode));
     Some(mode)
+}
+
+/// Push one partial window, or refuse.
+///
+/// [`show`]'s small sibling, and the animation's ordinary path: it refreshes
+/// the rectangle `window` describes and leaves the rest of the glass entirely
+/// alone. Returns the mode that ran, or `None` if the window never reached the
+/// panel — the caller's cue to compose a whole frame and go through [`show`]
+/// instead.
+///
+/// Two things it will not do, both deliberate:
+///
+/// - **It refuses a panel that is not [`PanelState::Ready`].** Every waveform
+///   a window can use drives the *difference* between the controller's two RAM
+///   banks, and a `Fresh` panel's banks hold whatever `init_bw` auto-filled
+///   them with. [`show`] can rescue that case by upgrading itself to a full
+///   frame; a window covering one band of the glass cannot create a diff base
+///   for the rest of it, so it declines and lets the caller do it properly.
+/// - **It uses [`RefreshMode::Fast`] (DU), never [`RefreshMode::Turbo`] (A2).**
+///   A2 is the obvious choice for a 1 Hz animation and it is the wrong one: the
+///   driver's own hygiene note calls the fastest waveform the worst for
+///   ghosting, and everything else on this panel is tuned around DU. The cost
+///   is that a tick settles in about half a second, so the animation's real
+///   period is nearer 1.5 s than the 1 s [`BREW_TICK`] arms — which is fine for
+///   dashes moving down a pour stream, and would not be for anything claiming
+///   to be a clock.
+///
+/// `#[inline(never)]` for the reason [`show`] is: the DMA transaction futures
+/// inside it are around a kilobyte each and must not land in [`run`]'s frame.
+#[inline(never)]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "as `show`: the figure is the async state machine's, and the SPI \
+    transaction futures dominate it — a windowed refresh writes the window \
+    three times over (the update, then both banks)."
+)]
+async fn show_window(
+    panel: &mut Panel,
+    state: &mut PanelState,
+    window: &PartialFrame,
+) -> Option<RefreshMode> {
+    if *state != PanelState::Ready {
+        return None;
+    }
+
+    if let Err(error) = panel.display_partial_frame(window, RefreshMode::Fast).await {
+        // The same error path `show` takes, and it has to be: a controller that
+        // failed mid-window is in an unknown state, and dropping to `Fresh` is
+        // what makes the next render re-run `init_bw` and repaint all of it.
+        warn!("display: window refresh failed ({})", Debug2Format(&error));
+        *state = PanelState::Fresh;
+        return None;
+    }
+
+    debug!("display: stage window on the glass");
+    Some(RefreshMode::Fast)
 }

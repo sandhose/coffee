@@ -306,7 +306,9 @@ fn per screen section; main.rs's `deny(large_stack_frames)` stays.
 ## Open questions parked for later
 
 - Partial-window updates (ticker/count only) if Fast full-frame ever
-  feels busy.
+  feels busy. No longer parked for the *brewing* screen, which is where
+  a 1 Hz animation forced the question — see "As built" — but still open
+  for the dashboard, which redraws too rarely to need it.
 - A year heatmap screen (it needs the HTML dashboard's density anyway).
   The carousel itself is no longer parked — see "Screens" above.
 - Reading cards rather than only identifying them. The NFC screen stops
@@ -493,6 +495,39 @@ back to a flashing Full. The 20-minute redraw floor already provides the
 periodic refresh that the deep-sleep hygiene advice exists to protect;
 a `Fresh` (or failed) panel's first refresh is upgraded to Full so a
 diff base always exists before the first DU.
+
+**The brewing screen animates in a window, and keeps its own hygiene
+counter.** Its repeat frames do not go through the full-screen path at
+all: the band of glass anything moves in is nailed down as consts
+(`x=0, y=96, 480x112`, `y` and `h` multiples of 8 because the landscape
+rotation maps `y` onto the controller's byte-granular RAM axis), one
+6,720-byte `PartialFrame` is allocated over exactly those four numbers at
+task start beside the 16.8 KiB frame, and a tick draws the stage into it
+and pushes it with `display_partial_frame`. The full-screen composition
+and the windowed one share a single `draw_stage` — generic over the draw
+target, in epd-ui's own `D: DrawTarget, D::Color: ToneColor` idiom —
+called at the stage's rectangle in one case and at the origin in the
+other, so a windowed frame and a whole frame cannot disagree about where
+a pixel goes. `RefreshMode::Fast` (DU), never `Turbo` (A2): the driver
+calls the fastest waveform the worst for ghosting and the whole module is
+tuned around DU. The cost is that a tick settles in ~0.5 s, so the
+animation's real period is nearer 1.5 s than the 1 s it arms — accepted,
+for dashes moving down a pour stream.
+
+**Windowed ticks deliberately do not count towards `FULL_EVERY`.** That
+counter bounds ghosting on screens that hold the glass for hours, where
+the only thing that can ever clear them is a count of their own
+refreshes. The brewing screen is the opposite case: it lives for about a
+minute and is bracketed by two flashing `Full`s it cannot avoid, because
+entering it is a screen change and so is leaving it. What bounds it
+instead is `WINDOWS_PER_FULL = 40` — roughly a minute of ticks — which
+falls back to the ordinary full-screen path *and* forces `Full` there, so
+the pathological brew the tracker's own `MAX_BREW_SECS` and
+`BREW_SCREEN_MAX` exist for gets a mid-pour flash rather than four
+minutes of accumulating partials. Entering the screen, a panel that is
+not `Ready` (a window covering one band cannot create the diff base DU
+needs for the rest of the glass), and a windowed push that errored all
+fall back the same way; any full-screen refresh resets the budget.
 
 **`BUSY` gets a pull-down.** The driver's busy wait deliberately has no
 timeout, so a floating input on a board with no panel attached — which is
