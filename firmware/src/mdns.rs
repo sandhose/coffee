@@ -61,7 +61,7 @@
 
 use core::net::{Ipv4Addr, Ipv6Addr};
 
-use defmt::{debug, info, warn};
+use defmt::{info, warn};
 use edge_mdns::HostAnswersMdnsHandler;
 use edge_mdns::buf::VecBufAccess;
 use edge_mdns::domain::base::Ttl;
@@ -76,7 +76,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
 use static_cell::ConstStaticCell;
 
-use crate::net::hostname;
+use crate::net::{self, hostname};
 
 /// DNS-SD instance name, i.e. what a service browser shows in its list. Free
 /// text (spaces and all), unlike the hostname.
@@ -155,11 +155,9 @@ pub async fn respond(stack: Stack<'static>) {
     let udp = Udp::new(stack, SOCKET_BUFS.take());
 
     loop {
-        // Nothing to advertise without an address, and `wait_config_up` is also
+        // Nothing to advertise without an address, and waiting for one is also
         // what gates the responder on the Wi-Fi link being up at all.
-        let Some(addresses) = wait_for_addresses(&stack).await else {
-            continue;
-        };
+        let addresses = wait_for_addresses(&stack).await;
 
         if addresses.ipv6.is_unspecified() {
             info!(
@@ -297,20 +295,21 @@ fn current_addresses(stack: &Stack<'static>) -> Option<Addresses> {
 
 /// Waits for the stack to have the addresses to advertise and returns them.
 ///
-/// `None` means the stack is up but has no IPv4 configuration — either it was
-/// gone again by the time we looked, or, far more commonly at boot, SLAAC
-/// finished before the DHCPv4 handshake did and `wait_config_up` resolved on
-/// the IPv6 address alone. The caller retries.
-async fn wait_for_addresses(stack: &Stack<'static>) -> Option<Addresses> {
-    stack.wait_config_up().await;
-
-    match current_addresses(stack) {
-        Some(addresses) => Some(addresses),
-        None => {
-            debug!("mdns: stack is up but has no IPv4 address yet, waiting again");
-            Timer::after(ADDRESS_POLL_INTERVAL).await;
-            None
-        }
+/// The IPv4 wait is [`net::wait_ipv4`] because the reason it cannot just be
+/// `wait_config_up` is not this module's: at boot SLAAC routinely finishes
+/// before the DHCPv4 handshake does, and there is no `A` record to publish
+/// until it has. IPv6 is read afterwards rather than waited for, since a
+/// missing `AAAA` is not a reason to withhold the `A`.
+async fn wait_for_addresses(stack: &Stack<'static>) -> Addresses {
+    let ipv4 = net::wait_ipv4(stack, ADDRESS_POLL_INTERVAL)
+        .await
+        .address
+        .address();
+    Addresses {
+        ipv4,
+        ipv6: stack
+            .config_v6()
+            .map_or(Ipv6Addr::UNSPECIFIED, |config| config.address.address()),
     }
 }
 

@@ -8,7 +8,9 @@
 //! - [`start`] configures STA mode, builds the `embassy-net` stack over the Wi-Fi station
 //!   device, and spawns the two background tasks that keep it alive (Wi-Fi
 //!   connect/reconnect, and the `embassy-net` packet-processing runner).
-//! - [`wait_for_ip`] is a small helper to await link + DHCP completion and log the result.
+//! - [`wait_for_ip`] is a small helper to await link + DHCP completion and log the result;
+//!   [`wait_ipv4`] is the silent form of the same wait, for the tasks that need a lease
+//!   before they can do anything but have nothing to say about it.
 //! - [`hostname`] is the name the board goes by, both in the DHCP request (option 12) and over
 //!   mDNS as `<hostname>.local` (see [`crate::mdns`]).
 //!
@@ -124,11 +126,12 @@
 use core::net::Ipv4Addr;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
-use defmt::{info, warn};
+use defmt::{debug, info, warn};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
 use embassy_net::{
     Config as NetConfig, ConfigV6, DhcpConfig, Ipv6Cidr, Runner, Stack, StackResources,
+    StaticConfigV4,
 };
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::rng::Rng;
@@ -351,25 +354,15 @@ pub async fn wait_for_ip(stack: &Stack<'static>) {
         info!("net: IPv6 link-local {}", link_local);
     }
 
-    let mut have_v6 = false;
+    // SLAAC normally beats DHCPv4 to it, so this usually logs before the IPv4 line below;
+    // when it does not, the grace period at the end of this function catches it.
+    let mut have_v6 = log_ipv6(stack);
 
-    loop {
-        stack.wait_config_up().await;
-
-        // SLAAC normally beats DHCPv4 to it, so this usually logs on the first pass, before
-        // the IPv4 line below.
-        have_v6 = have_v6 || log_ipv6(stack);
-
-        if let Some(config) = stack.config_v4() {
-            info!(
-                "net: got IP {} (gateway {:?})",
-                config.address, config.gateway
-            );
-            break;
-        }
-
-        Timer::after(CONFIG_POLL_INTERVAL).await;
-    }
+    let config = wait_ipv4(stack, CONFIG_POLL_INTERVAL).await;
+    info!(
+        "net: got IP {} (gateway {:?})",
+        config.address, config.gateway
+    );
 
     // ...but not always, hence the grace period.
     let deadline = Instant::now() + SLAAC_GRACE;
@@ -381,6 +374,33 @@ pub async fn wait_for_ip(stack: &Stack<'static>) {
     if !have_v6 {
         // Not a warning: a v4-only LAN is a perfectly good LAN, and nothing here needs v6.
         info!("net: no global IPv6 address (no router advertisements?), IPv4 only");
+    }
+}
+
+/// Waits until the stack has an **IPv4** configuration and returns it, re-checking every
+/// `poll` for as long as some other family is already up.
+///
+/// The one place that shape lives. Every task that waits for the network really waits for
+/// *this* — a DHCP lease is what carries the resolver list, what the scrape config names and
+/// what mDNS advertises — and [`Stack::wait_config_up`] is not it: that future resolves on
+/// whichever family arrives first, which on this LAN is usually SLAAC (see the module docs).
+/// So each caller had to re-check `config_v4` behind the wait, and each one had rewritten the
+/// same four lines.
+///
+/// `poll` is a parameter rather than [`CONFIG_POLL_INTERVAL`] because it is only reached
+/// once IPv6 is already up: it is a "has the other family landed yet?" cadence, and how
+/// impatient a given caller is about that is the caller's business.
+///
+/// Never times out — the AP may simply never grant a lease. Callers that need a bound race
+/// this against `embassy_time::Timer`.
+pub async fn wait_ipv4(stack: &Stack<'static>, poll: Duration) -> StaticConfigV4 {
+    loop {
+        stack.wait_config_up().await;
+        if let Some(config) = stack.config_v4() {
+            return config;
+        }
+        debug!("net: the stack is up but has no IPv4 address yet, waiting again");
+        Timer::after(poll).await;
     }
 }
 
