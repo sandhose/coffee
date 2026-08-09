@@ -80,8 +80,8 @@ use crate::record::{
 };
 use crate::snapshot::{Accepted, Snapshot};
 use crate::time::{
-    self, HEATMAP_DAYS, SECS_PER_HOUR, civil_from_days, day_of_year, local_day_number,
-    local_day_start,
+    self, HEATMAP_DAYS, SECS_PER_HOUR, civil_from_days, day_of_year, days_from_civil,
+    local_day_number, local_day_start,
 };
 
 /// Hours in a heatmap row. A local day can be 23 or 25 hours long; the heatmap
@@ -748,8 +748,6 @@ pub struct Detail {
     daily_epoch: [u16; HEATMAP_DAYS],
     /// Local weekday (0 = Monday) × local hour, summed over every week seen.
     typical: [[u16; HOURS_PER_DAY]; DAYS_PER_WEEK],
-    /// Distinct ISO weeks contributing to [`Detail::typical`].
-    weeks_seen: u16,
     /// The last [`RECENT_HOURS`] hourly windows.
     recent_hours: Recent<HourWindow, RECENT_HOURS>,
     /// The last [`RECENT_DAYS`] daily baselines.
@@ -789,7 +787,6 @@ impl Detail {
             daily: [0; HEATMAP_DAYS],
             daily_epoch: [0; HEATMAP_DAYS],
             typical: [[0; HOURS_PER_DAY]; DAYS_PER_WEEK],
-            weeks_seen: 0,
             recent_hours: Recent::new(HourWindow::EMPTY),
             recent_days: Recent::new(DayWindow::EMPTY),
             ticker: Recent::new(TickerEntry::EMPTY),
@@ -853,9 +850,70 @@ impl Detail {
         self.typical[weekday][hour]
     }
 
-    /// Distinct ISO weeks behind [`Detail::typical`].
+    /// Distinct ISO weeks the rolling-year daily totals hold data for — how
+    /// much evidence is behind [`Detail::typical`].
+    ///
+    /// Derived from [`Detail::daily`] rather than tallied as the weeks go by,
+    /// and that is what makes it survive a reboot. A tally can only be
+    /// incremented where a week is observed to turn over, which is a local
+    /// midnight tick — and replay sees no midnights, only records, arriving in
+    /// no order. So a stored count came back as 1 after every boot, however many
+    /// weeks the rings held, and there is no flash record to rebuild it from
+    /// short of adding one. The daily totals *are* rebuilt by replay, so
+    /// counting weeks off them costs no state and cannot drift from what the
+    /// heatmap and the weekday profile were built out of.
+    ///
+    /// The window ends at the newest day with data rather than at "today": this
+    /// type has no clock, and the daily slots the rolling year has already
+    /// reused are exactly the ones older than a year behind that day.
+    ///
+    /// A week whose every watched day was quiet still counts live and does not
+    /// after a replay, because an all-zero day leaves no hourly delta to credit
+    /// — the same asymmetry [`Detail::daily`] itself has, not one this adds.
     pub fn weeks_seen(&self) -> u16 {
-        self.weeks_seen
+        let Some(newest) = self.newest_daily_day() else {
+            return 0;
+        };
+        let mut weeks = 0u16;
+        let mut last = None;
+        // Days descend one at a time, so a week is left behind for good once it
+        // changes: counting the changes counts the distinct weeks, with no set
+        // to hold and no order to assume.
+        for back in 0..HEATMAP_DAYS as i64 {
+            let day = newest - back;
+            if self.daily(day).is_none() {
+                continue;
+            }
+            let (year, month, day_of_month) = civil_from_days(day);
+            let week = time::iso_week(year, month, day_of_month);
+            if last != Some(week) {
+                last = Some(week);
+                weeks = weeks.saturating_add(1);
+            }
+        }
+        weeks
+    }
+
+    /// The most recent local day the daily totals hold, or `None` while they
+    /// hold nothing.
+    fn newest_daily_day(&self) -> Option<i64> {
+        let mut newest: Option<i64> = None;
+        for (index, &epoch) in self.daily_epoch.iter().enumerate() {
+            // Year 0 is the never-written slot — no real local date lands in it,
+            // which is what lets the all-zero `Detail::new` stay in `.bss`.
+            if epoch == 0 {
+                continue;
+            }
+            let day = days_from_civil(i32::from(epoch), 1, 1) + index as i64;
+            // A slot index is `day_of_year - 1`, so index 365 of a common year
+            // names a date that does not exist; the round trip rejects it rather
+            // than reading it as the next January.
+            if daily_slot(day) != (index, epoch) {
+                continue;
+            }
+            newest = Some(newest.map_or(day, |seen| seen.max(day)));
+        }
+        newest
     }
 
     /// The typical week: one [`WeekdayStat`] per local weekday, Monday first,
@@ -1342,8 +1400,6 @@ pub struct History {
     covered_from: Option<i64>,
     /// The bucket the next hourly record will describe.
     bucket: Bucket,
-    /// The ISO week the typical-week aggregate last counted.
-    last_iso_week: Option<(i32, u8)>,
     /// Set by a discontinuity or an implausible bucket, cleared at local
     /// midnight; surfaces as [`Summary::epoch_uncertain`].
     epoch_uncertain: bool,
@@ -1449,7 +1505,6 @@ impl History {
             last_publish_uptime: None,
             covered_from: None,
             bucket: Bucket::EMPTY,
-            last_iso_week: None,
             epoch_uncertain: false,
             generation: 0,
             replayed: Recent::new(ReplayKey::EMPTY),
@@ -1682,13 +1737,6 @@ impl History {
             // Whatever made the counts unreliable belonged to the day that just
             // ended; the new one starts clean.
             self.epoch_uncertain = false;
-
-            let (year, month, day) = civil_from_days(local_day_number(unix));
-            let week = time::iso_week(year, month, day);
-            if self.last_iso_week != Some(week) {
-                self.last_iso_week = Some(week);
-                self.detail.weeks_seen = self.detail.weeks_seen.saturating_add(1);
-            }
         }
 
         batch
@@ -2362,12 +2410,6 @@ impl History {
             .records
             .longest_streak
             .max(self.detail.records.streak);
-
-        if self.last_iso_week.is_none() {
-            let (year, month, day) = civil_from_days(local_day);
-            self.last_iso_week = Some(time::iso_week(year, month, day));
-            self.detail.weeks_seen = self.detail.weeks_seen.max(1);
-        }
     }
 
     /// Diffs the maintenance counters, remembers where each kind last moved, and
@@ -2762,7 +2804,9 @@ mod tests {
         // records — all of it fixed-size and all of it dead once
         // `finish_replay` has run. Kept in the same struct rather than handed
         // in per call because the firmware has exactly one of these, in `.bss`.
-        assert_eq!(history, 18_240, "History grew; is that deliberate?");
+        // 18_240 before `weeks_seen` became derived, which retired the `u16`
+        // tally and the `Option<(i32, u8)>` last-week marker beside it.
+        assert_eq!(history, 18_224, "History grew; is that deliberate?");
         assert!(history <= 18 * 1024, "over docs/archive/STATS.md's ~18 KiB budget");
 
         // The Summary crosses a critical section on every republish and is
@@ -4003,6 +4047,11 @@ mod tests {
                 );
             }
         }
+        assert_eq!(
+            bridge.history.detail().weeks_seen(),
+            replayed.detail().weeks_seen(),
+            "and so does the count of weeks behind it"
+        );
 
         // An uninterrupted run also agrees about *coverage*: every hour had a
         // record, none of them approximate, and the live path watched all of
@@ -4052,6 +4101,41 @@ mod tests {
             time::heatmap_slot(utc_at(2026, 2, 2, 21, 0)).index as usize,
             21
         ));
+    }
+
+    /// [`Detail::weeks_seen`] has to come back after a reboot, and a reboot
+    /// leaves nothing but the rings.
+    ///
+    /// This is the shape of the bug it was: a tally incremented once per local
+    /// midnight is unreconstructable by definition, because replay sees records
+    /// and not midnights — so however many weeks the rings held, the count came
+    /// back as one and every consumer of it read a fortnight of evidence as a
+    /// day's worth.
+    #[test]
+    fn weeks_seen_survives_a_replay_of_the_records() {
+        // Monday 2026-02-02 00:00 local, then a fortnight and a day of one
+        // coffee each morning: three ISO weeks, the last of them one day long.
+        let midnight = utc_at(2026, 2, 1, 23, 0);
+        assert!(is_local_midnight(midnight));
+        let mut bridge = Bridge::new(midnight);
+        bridge.refresh();
+        for day in 0..14i64 {
+            let day_start = midnight + day * SECS_PER_DAY;
+            bridge.poll_until(day_start + 9 * SECS_PER_HOUR);
+            bridge.machine.brew(ESPRESSO);
+            bridge.poll_until(day_start + SECS_PER_DAY);
+        }
+        bridge.poll_until(midnight + 14 * SECS_PER_DAY + 12 * SECS_PER_HOUR);
+        bridge.machine.brew(ESPRESSO);
+        bridge.poll_until(midnight + 14 * SECS_PER_DAY + 13 * SECS_PER_HOUR);
+        assert_eq!(bridge.history.detail().weeks_seen(), 3);
+
+        let replayed = replay_hourly(&bridge.hourly);
+        assert_eq!(
+            replayed.detail().weeks_seen(),
+            3,
+            "a reboot must not shrink the evidence behind the typical week"
+        );
     }
 
     /// The same exclusive end, one boundary up: a record stamped at local
