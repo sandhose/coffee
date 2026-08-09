@@ -1,0 +1,37 @@
+[package]
+edition      = "2024"
+name         = "coffee-l10n"
+rust-version = "1.88"
+version      = "0.1.0"
+description  = "Every human-readable date, time, age and number the e-paper panel draws, formatted by ICU4X against baked en-GB data"
+
+[dependencies]
+# The civil-calendar and CET/CEST engine. ICU4X ships no timezone transition
+# rules on purpose, so the unix -> local-wall-clock step stays ours and only
+# the *rendering* of the result is ICU's.
+coffee-core = { path = "../coffee-core" }
+
+# ICU4X 2.2. `default-features = false` is what turns *off* `compiled_data`,
+# i.e. the full CLDR blob every one of these crates would otherwise link in;
+# `data/` below supplies a single locale instead. Dropping it from any one of
+# these lines silently adds hundreds of KiB.
+icu_calendar     = { version = "2.2.0", default-features = false }
+icu_datetime     = { version = "2.2.0", default-features = false }
+icu_decimal      = { version = "2.2.0", default-features = false }
+icu_locale_core  = { version = "2.2.0", default-features = false }
+icu_plurals      = { version = "2.2.0", default-features = false }
+icu_time         = { version = "2.2.0", default-features = false }
+# Relative-time formatting ("5 min ago") is still an experimental component and
+# therefore versioned separately from the 2.x line.
+icu_experimental = { version = "0.5.0", default-features = false }
+# `baked` is the feature the generated `data/` code is written against.
+icu_provider     = { version = "2.2.0", default-features = false, features = ["baked"] }
+# The number type `DecimalFormatter` and `RelativeTimeFormatter` format.
+fixed_decimal    = { version = "0.7.2", default-features = false }
+# `Writeable::write_to`, i.e. how every formatted value reaches a sink without
+# an intermediate `String`.
+writeable        = { version = "0.6.1", default-features = false }
+# Not used by name anywhere in `src/`, and not removable: the macros in `data/`
+# expand to paths rooted at `zerovec::` and `icu_provider::`, so both have to be
+# nameable from this crate.
+zerovec          = { version = "0.11.4", default-features = false }
