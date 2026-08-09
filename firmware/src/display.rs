@@ -118,7 +118,7 @@ use coffee_core::time::{self, SECS_PER_HOUR};
 use coffee_l10n::L10n;
 use defmt::{Debug2Format, debug, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
-use embassy_futures::select::{Either, Either4, select, select4};
+use embassy_futures::select::{Either3, Either4, select3, select4};
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::watch::{self, Watch};
 use embassy_time::{Delay, Duration, Instant, Timer};
@@ -133,6 +133,7 @@ use crate::{clock, config, history, metrics, net, ota, storage};
 
 mod band;
 mod nfc;
+mod provisioning;
 mod screen;
 mod status;
 
@@ -251,19 +252,29 @@ pub(crate) enum Screen {
     Status,
     /// What the card reader last saw, drawn by [`nfc`].
     Nfc,
+    /// How to get the board onto a network, drawn by [`provisioning`]. Not a
+    /// member of the button cycle — see [`Screen::next`] and [`home`].
+    Provisioning,
 }
 
 impl Screen {
     /// The next screen in the cycle: what one BOOT press selects.
     ///
-    /// The cycle always comes back round to [`Screen::Dashboard`], which is
-    /// also where [`AUTO_RETURN`] sends it — so a reader who keeps pressing
-    /// and a reader who walks away both end up in the same place.
+    /// The cycle always comes back round to [`Screen::Dashboard`], and
+    /// [`AUTO_RETURN`] sends it to whatever [`home`] is — so a reader who
+    /// keeps pressing and a reader who walks away both end up in the same
+    /// place.
+    ///
+    /// [`Screen::Provisioning`] is deliberately **not** in the cycle: it is
+    /// selected by the board, not by a press. Pressing while it is up leaves
+    /// it, which is the point — the status screen is exactly what somebody
+    /// debugging a board that will not join a network wants next — and the
+    /// auto-return brings it back.
     const fn next(self) -> Self {
         match self {
             Self::Dashboard => Self::Status,
             Self::Status => Self::Nfc,
-            Self::Nfc => Self::Dashboard,
+            Self::Nfc | Self::Provisioning => Self::Dashboard,
         }
     }
 
@@ -274,7 +285,23 @@ impl Screen {
             Self::Dashboard => "dashboard",
             Self::Status => "status",
             Self::Nfc => "nfc",
+            Self::Provisioning => "provisioning",
         }
+    }
+}
+
+/// The screen the panel returns to when nobody has pressed anything for
+/// [`AUTO_RETURN`].
+///
+/// The dashboard, except while the setup access point is up — a board asking
+/// to be given a network has to keep asking, and a kitchen dashboard that ate
+/// the instructions two minutes after somebody walked over to read them would
+/// be the panel actively getting in the way. Provisioning never turns itself
+/// off (see [`crate::net`]), so this only ever changes once, in one direction.
+const fn home(provisioning: Option<net::Provisioning>) -> Screen {
+    match provisioning {
+        Some(_) => Screen::Provisioning,
+        None => Screen::Dashboard,
     }
 }
 
@@ -692,6 +719,45 @@ impl NfcView {
     }
 }
 
+/// Everything the setup screen shows, as one flat snapshot.
+///
+/// Every field is effectively constant for the life of the boot — the reason
+/// never changes (provisioning is one-way, see [`crate::net`]), and both SSIDs
+/// are read-only after `config::load`. It is a view all the same, so that
+/// [`provisioning`] is handed its data the way every other screen module is
+/// and cannot reach for an accessor mid-paint.
+pub(crate) struct ProvisioningView {
+    /// The band across the top.
+    pub band: Band,
+    /// Why the hotspot is up. Printed, in words.
+    pub reason: net::Provisioning,
+    /// The network the *station* cannot reach, when that is the reason.
+    pub ssid: Option<&'static str>,
+    /// The hotspot's own name, i.e. what the join QR advertises.
+    pub ap_ssid: heapless::String<32>,
+}
+
+impl ProvisioningView {
+    /// The values on the glass, folded into one number (FNV-1a).
+    ///
+    /// Constant in practice, which is the point: once this screen is up the
+    /// only thing that moves it is [`REDRAW_FLOOR`] through [`Stamp::epoch`],
+    /// so a board sitting in a hallway waiting to be configured spends three
+    /// refreshes an hour rather than one per wake.
+    #[inline(never)]
+    fn content(&self) -> u64 {
+        let mut hash = Fnv::new();
+        self.band.hash(&mut hash);
+        hash.byte(match self.reason {
+            net::Provisioning::NoCredentials => 0,
+            net::Provisioning::Unreachable => 1,
+        });
+        hash.bytes(self.ssid.unwrap_or("").as_bytes());
+        hash.bytes(self.ap_ssid.as_bytes());
+        hash.0
+    }
+}
+
 /// An age in whole minutes, or a sentinel for "never".
 ///
 /// The resolution every age on the status screen is drawn at, so it is also
@@ -761,6 +827,9 @@ const STATUS_TITLE: &str = "SYSTEM";
 
 /// The same, for the card reader's screen.
 const NFC_TITLE: &str = "NFC";
+
+/// The same, for the setup screen.
+const SETUP_TITLE: &str = "SETUP";
 
 /// The machine-link facts every screen's band is built from.
 ///
@@ -1010,10 +1079,15 @@ pub async fn run(mut panel: Panel) {
     let mut last_full = Instant::now();
     let mut last_draw = Instant::now();
 
+    // Whether the board is asking to be given a network, and why. Read once
+    // here rather than only awaited below, because the no-credentials path
+    // sets it inside `net::start` — long before this task is spawned.
+    let mut provisioning = net::provisioning();
+
     // Which screen is up, and when it gives up on being up. `return_at` is
-    // `None` on the dashboard, which is the screen there is nothing to return
-    // from.
-    let mut screen = Screen::Dashboard;
+    // `None` on whatever `home` is, which is the screen there is nothing to
+    // return from.
+    let mut screen = home(provisioning);
     let mut return_at: Option<Instant> = None;
     announce.send(screen);
     // What the reader looked like the last time this task considered it.
@@ -1062,15 +1136,25 @@ pub async fn run(mut panel: Panel) {
                 None => core::future::pending().await,
             }
         };
-        // Two watches on one arm, because `embassy_futures` stops at four and
-        // this is the pair that share a verb: both say "something upstream
-        // moved, arm a redraw" and differ only in how far out and, for a scan,
-        // in whether the screen should come to meet it. The other three arms
-        // are untouched.
+        // Provisioning's wake, which resolves once and then never again —
+        // hence the guard, which turns an already-fired signal into a
+        // `pending` rather than into a spin.
+        let setup = async {
+            match provisioning {
+                None => net::provisioning_active().await,
+                Some(_) => core::future::pending().await,
+            }
+        };
+        // Three watches on one arm, because `embassy_futures` stops at four
+        // and these are the ones that share a verb: each says "something
+        // upstream moved, arm a redraw" and they differ only in how far out
+        // and in whether the screen should come to meet it. The other three
+        // arms are untouched.
         let upstream = async {
-            match select(publish, scan).await {
-                Either::First(()) => Woke::Publish,
-                Either::Second(()) => Woke::Scan,
+            match select3(publish, scan, setup).await {
+                Either3::First(()) => Woke::Publish,
+                Either3::Second(()) => Woke::Scan,
+                Either3::Third(reason) => Woke::Provisioning(reason),
             }
         };
 
@@ -1131,6 +1215,20 @@ pub async fn run(mut panel: Panel) {
                 arm(&mut armed, now + AUTO_RETURN);
                 continue;
             }
+            // The board has put up its setup hotspot. That is the one event
+            // that takes the screen without asking and does not give it back
+            // on a timer: `home` moves with it, so a press still leaves and
+            // the auto-return still comes back here. Armed for *now* because
+            // whoever is going to fix this is standing at the machine.
+            Either4::First(Woke::Provisioning(reason)) => {
+                provisioning = Some(reason);
+                screen = Screen::Provisioning;
+                return_at = None;
+                arm(&mut armed, Instant::now());
+                announce.send(screen);
+                info!("display: provisioning started, screen -> {}", screen.name());
+                continue;
+            }
             // The clock changes the date, both day windows and every ticker
             // stamp at once, so it is worth its own short debounce.
             Either4::Second(()) => {
@@ -1152,13 +1250,15 @@ pub async fn run(mut panel: Panel) {
                 // button, so this arms for *now*; the auto-return goes through
                 // the same earliest-wins schedule, so nothing has to poll for it.
                 arm(&mut armed, now);
-                // A wildcard on purpose, unlike every other match on `Screen`
-                // in this file: the rule is "anything that is not the
-                // dashboard comes back to it", and a third screen should
-                // inherit that rather than be asked.
-                return_at = match screen {
-                    Screen::Dashboard => None,
-                    _ => Some(now + AUTO_RETURN),
+                // Keyed on `home` rather than on a variant, unlike every
+                // other match on `Screen` in this file: the rule is "anything
+                // that is not the screen this panel belongs on comes back to
+                // it", and which screen that is depends on whether the board
+                // is waiting to be configured.
+                return_at = if screen == home(provisioning) {
+                    None
+                } else {
+                    Some(now + AUTO_RETURN)
                 };
                 if let Some(at) = return_at {
                     arm(&mut armed, at);
@@ -1188,11 +1288,11 @@ pub async fn run(mut panel: Panel) {
         // here, so the deadline this iteration computed cannot be the stale
         // one a switch has just invalidated.
         if return_at.is_some_and(|at| now >= at) {
-            screen = Screen::Dashboard;
+            screen = home(provisioning);
             return_at = None;
             arm(&mut armed, now);
             announce.send(screen);
-            debug!("display: idle, back to the dashboard");
+            debug!("display: idle, back to {}", screen.name());
             continue;
         }
 
@@ -1263,6 +1363,28 @@ pub async fn run(mut panel: Panel) {
                     continue;
                 }
                 nfc::draw(&mut frame, &l10n, &view);
+                stamp
+            }
+            Screen::Provisioning => {
+                // Only `home` and the wake arm above select this screen, and
+                // both hold a reason; the fall-back exists so that the match
+                // is total rather than because it can be reached.
+                let Some(reason) = provisioning else {
+                    screen = Screen::Dashboard;
+                    announce.send(screen);
+                    continue;
+                };
+                let view = ProvisioningView {
+                    band: Band::of(Some(SETUP_TITLE), connected, machine_age),
+                    reason,
+                    ssid: config::wifi_ssid(),
+                    ap_ssid: net::ap_ssid(),
+                };
+                let stamp = Stamp::new(Screen::Provisioning, view.content(), now);
+                if painted == Some(stamp) {
+                    continue;
+                }
+                provisioning::draw(&mut frame, &l10n, &view);
                 stamp
             }
         };
@@ -1345,6 +1467,9 @@ enum Woke {
     Publish,
     /// The card reader's state changed ([`crate::nfc::receiver`]).
     Scan,
+    /// The setup access point came up ([`crate::net::provisioning_active`]),
+    /// carrying why. Fires at most once per boot.
+    Provisioning(net::Provisioning),
 }
 
 /// Ask for a redraw no later than `at`.
