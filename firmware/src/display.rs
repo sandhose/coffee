@@ -5,13 +5,15 @@
 //! [`BwFrame`], and it reads the rest of the firmware through the seams
 //! docs/archive/STATS.md already reserved for it: [`crate::history`]'s two
 //! statics, [`crate::metrics`]'s publish watch, [`crate::clock`]'s receiver,
-//! and [`crate::net::rssi_dbm`].
-//! It writes nothing anywhere.
+//! and [`crate::net::rssi_dbm`] — plus, for the status screen, the accessors
+//! [`crate::config`], [`crate::ota`], [`crate::storage`] and [`crate::status`]
+//! already expose to `/metrics`. It writes nothing anywhere.
 //!
 //! # One pass over the data, then no locks at all
 //!
-//! [`View`] is the whole screen as plain `Copy` data. It is built in one
-//! [`build`] call — a ~200-byte [`history::summary`] clone, one short
+//! A screen is one plain `Copy` snapshot — [`View`] for the dashboard,
+//! [`StatusView`] for the status screen — built in one call ([`build_dashboard`],
+//! [`build_status`]): a ~200-byte [`history::summary`] clone, one short
 //! [`history::with_detail`] closure that *copies out* the seven typical-week
 //! sums, the twenty-four hour cells and the ticker, plus a
 //! [`metrics::snapshot`] and a clock read — and everything after that draws
@@ -19,11 +21,30 @@
 //! near an SPI transfer, which is the one hard rule the read API has: a panel
 //! refresh is two seconds of DMA and the history task must not wait on it.
 //!
+//! # Two screens, one button
+//!
+//! [`Screen`] is which of them is up, and it is display-task-local state: no
+//! other module knows or can ask. [`crate::button`] turns a BOOT press into a
+//! queued event and has no opinion beyond that; the task drains the queue when
+//! it wakes and folds however many presses it finds into that many
+//! [`Screen::next`] advances and *one* redraw — pressing three times is one
+//! refresh, not three.
+//!
+//! A switch is the one thing that always reaches the glass: [`Stamp`] carries
+//! the screen, so identical content on a different screen is still a change,
+//! and the refresh that follows is forced to [`RefreshMode::Full`] (the
+//! esp32-epaper "entering" rule — a DU diff between two unrelated screens is
+//! what leaves the previous one ghosting under the new one). Everything else
+//! about the schedule below is unchanged by which screen is up.
+//!
+//! [`AUTO_RETURN`] then brings any other screen back to
+//! [`Screen::Dashboard`] on its own.
+//!
 //! # When the glass is refreshed
 //!
-//! Four inputs, one deadline. The task selects on the publish watch, the clock
-//! watch and a timer, and every path ends in *arming* a redraw rather than
-//! performing one:
+//! Five inputs, one deadline. The task selects on the publish watch, the clock
+//! watch, the button queue and a timer, and every path ends in *arming* a
+//! redraw rather than performing one:
 //!
 //! - a publish arms one [`PUBLISH_DEBOUNCE`] out, and further publishes inside
 //!   that window do not re-arm it — a morning rush is one update;
@@ -33,6 +54,8 @@
 //!   dongle's documented-noisy first seconds flicker the strip;
 //! - a clock step arms one immediately, because the date, every ticker stamp
 //!   and both day windows appear at once when it lands;
+//! - a BOOT press arms one for *now*, because the reader is standing there
+//!   with their finger on the button;
 //! - and [`REDRAW_FLOOR`] bounds how stale the "updated HH:MM" stamp and the
 //!   ages beside it can get.
 //!
@@ -69,11 +92,14 @@
 //! every driver error is logged and retried from a fresh `init_bw` on the next
 //! render rather than ending the task.
 
+use core::net::Ipv4Addr;
+
 use coffee_core::history::{TICKER_LEN, TickerEntry};
+use coffee_core::snapshot::MachineId;
 use coffee_core::time::{self, SECS_PER_HOUR};
 use defmt::{Debug2Format, debug, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
-use embassy_futures::select::{Either3, select3};
+use embassy_futures::select::{Either4, select4};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_time::{Delay, Duration, Instant, Timer};
 use epd3in7::{BwFrame, Epd3in7, RefreshMode, Rotation};
@@ -82,11 +108,12 @@ use esp_hal::gpio::{Input, Output};
 use esp_hal::spi::master::SpiDmaBus;
 use jura_protocol::status::{AlertKind, alert_ef562};
 
-use crate::clock;
-use crate::history;
-use crate::metrics;
+use crate::status::SystemStatus;
+use crate::{clock, config, history, metrics, net, ota, storage};
 
+mod band;
 mod screen;
+mod status;
 
 /// The shared SPI2 bus, as `main` builds it.
 ///
@@ -130,6 +157,20 @@ const REDRAW_FLOOR: Duration = Duration::from_secs(20 * 60);
 /// firing must always be a stamp change rather than something the gate skips.
 const EPOCH_SECS: u64 = REDRAW_FLOOR.as_secs();
 
+/// How long a non-dashboard screen stays up with nobody pressing anything.
+///
+/// Two minutes. The dashboard is what this panel is *for* — it is what the
+/// kitchen sees all day — and every other screen is something somebody walked
+/// over to check. A status check should therefore not need undoing: the reader
+/// presses BOOT, reads the address or the build id, walks away, and the glass
+/// is back to brews before they have finished their coffee. Long enough to read
+/// twenty rows twice without the screen moving under you, short enough that
+/// nobody comes back to a board that "is showing the wrong thing".
+///
+/// Any press restarts it, so holding a screen means pressing the whole way
+/// round the cycle rather than waiting.
+const AUTO_RETURN: Duration = Duration::from_secs(120);
+
 /// Fast refreshes between two flashing full ones (driver's hygiene note).
 const FULL_EVERY: u32 = 5;
 
@@ -160,7 +201,108 @@ fn badge_worthy(mask: u64) -> u64 {
     out
 }
 
+// -- screens -----------------------------------------------------------------
+
+/// Which screen the BOOT button currently selects.
+///
+/// Task-local: nothing outside [`run`] holds one, and [`crate::button`] emits
+/// presses, not screen names — so the cycle can grow without any other module
+/// being told. A third screen is one arm here, one arm in [`run`]'s render
+/// match, and one composition module beside [`screen`] and [`status`]; both
+/// matches are exhaustive, so the compiler names every place that still has to
+/// grow.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Screen {
+    /// The brew statistics — DISPLAY.md's screen, drawn by [`screen`].
+    Dashboard,
+    /// Network, machine, firmware and data-quality diagnostics, drawn by
+    /// [`status`].
+    Status,
+}
+
+impl Screen {
+    /// The next screen in the cycle: what one BOOT press selects.
+    ///
+    /// The cycle always comes back round to [`Screen::Dashboard`], which is
+    /// also where [`AUTO_RETURN`] sends it — so a reader who keeps pressing
+    /// and a reader who walks away both end up in the same place.
+    const fn next(self) -> Self {
+        match self {
+            Self::Dashboard => Self::Status,
+            Self::Status => Self::Dashboard,
+        }
+    }
+
+    /// This screen's name for the log, so a trace reads as a sequence of
+    /// screens rather than of enum discriminants.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Dashboard => "dashboard",
+            Self::Status => "status",
+        }
+    }
+}
+
 // -- the view model ----------------------------------------------------------
+
+/// The inverted band across the top, which every screen wears.
+///
+/// The one part of the glass that is the same on all of them, and deliberately
+/// so: it is what says how much the rest of the screen can be trusted (is
+/// there a machine, is there a clock, is there a network), and that question
+/// does not change because the reader pressed a button. [`band`] paints it.
+#[derive(Clone, Copy)]
+pub(crate) struct Band {
+    /// A short screen name at the head of the left cluster, or `None` on the
+    /// dashboard — which needs no label, being what the panel shows by
+    /// default.
+    pub title: Option<&'static str>,
+    /// A machine is in range right now.
+    pub connected: bool,
+    /// Seconds since the last successful read, when there has ever been one.
+    pub machine_age: Option<u64>,
+    /// Wall clock, or `None` before the first sync.
+    pub now_unix: Option<i64>,
+    /// Wi-Fi staircase height, 0-4.
+    pub bars: u8,
+}
+
+impl Band {
+    /// The band as it looks right now, for `title`.
+    ///
+    /// Every field here is read from a cheap accessor except the machine link,
+    /// which the caller has already paid a [`metrics::snapshot`] for and hands
+    /// in rather than making this take a second one.
+    fn of(title: Option<&'static str>, connected: bool, machine_age: Option<u64>) -> Self {
+        Self {
+            title,
+            connected,
+            machine_age,
+            now_unix: clock::now_unix(),
+            bars: coffee_core::label::signal_bars(net::rssi_dbm()),
+        }
+    }
+
+    /// Folds the band into a content hash.
+    ///
+    /// [`Band::machine_age`] and the *value* of [`Band::now_unix`] stay out,
+    /// for the reason [`View::content`] gives: both move every second, and the
+    /// band already discloses that it is a render stamp rather than a clock.
+    /// The RSSI enters only as [`Band::bars`], i.e. quantised to the staircase
+    /// step actually on the glass.
+    fn hash(&self, hash: &mut Fnv) {
+        hash.byte(match self.title {
+            // The titles are `&'static str` chosen from a closed set here, so
+            // their *presence* plus the screen already in the stamp identifies
+            // them; hashing the bytes would be spelling out a constant.
+            Some(_) => 1,
+            None => 0,
+        });
+        hash.byte(u8::from(self.connected));
+        hash.byte(u8::from(self.now_unix.is_some()));
+        hash.byte(self.bars);
+    }
+}
 
 /// What one hour of today turned out to be.
 ///
@@ -180,18 +322,13 @@ pub(crate) enum HourCell {
 
 /// Everything the screen shows, as one flat `Copy` snapshot.
 ///
-/// Built once per render by [`build`] and never re-read from a lock afterwards.
+/// Built once per render by [`build_dashboard`] and never re-read from a lock
+/// afterwards.
 /// Every field here is on the glass; nothing on the glass comes from anywhere
 /// else. That equivalence is what makes [`Stamp`] able to gate a whole refresh.
 pub(crate) struct View {
-    /// A machine is in range right now.
-    pub connected: bool,
-    /// Seconds since the last successful read, when there has ever been one.
-    pub machine_age: Option<u64>,
-    /// Wall clock, or `None` before the first sync.
-    pub now_unix: Option<i64>,
-    /// Wi-Fi staircase height, 0-4.
-    pub bars: u8,
+    /// The band across the top.
+    pub band: Band,
     /// Alert bits that have held across two polls *and* are worth a badge.
     /// Always zero while disconnected: a stale alert about a machine we cannot
     /// see is a lie.
@@ -230,7 +367,7 @@ pub(crate) struct View {
 impl View {
     /// The values on the glass, folded into one number (FNV-1a).
     ///
-    /// Deliberately omits [`View::machine_age`] and [`View::now_unix`]: both
+    /// Deliberately omits [`Band::machine_age`] and [`Band::now_unix`]: both
     /// change every second, and letting them into the gate would make it
     /// useless. What they render to is bounded by [`Stamp::epoch`] instead —
     /// which is exactly the trade the "updated HH:MM" stamp on the status bar
@@ -238,9 +375,7 @@ impl View {
     #[inline(never)]
     fn content(&self) -> u64 {
         let mut hash = Fnv::new();
-        hash.byte(u8::from(self.connected));
-        hash.byte(u8::from(self.now_unix.is_some()));
-        hash.byte(self.bars);
+        self.band.hash(&mut hash);
         hash.word(self.alerts);
         hash.byte(u8::from(self.warming));
         hash.word(self.today.map_or(u64::MAX, u64::from));
@@ -280,6 +415,137 @@ impl View {
     }
 }
 
+/// Everything the status screen shows, as one flat `Copy` snapshot.
+///
+/// The same contract [`View`] has — every field is on the glass and nothing on
+/// the glass comes from anywhere else — with one documented exception:
+/// [`crate::BUILD_ID`] and [`crate::VERSION`] are compile-time constants and
+/// are read straight from [`status`], for the same reason `screen`'s `SIM` tag
+/// is. A constant cannot change between two renders, so putting it through the
+/// gate would only be spelling it out twice.
+///
+/// This is the first consumer of the counters the aggregates have been keeping
+/// all along ([`StatusView::implausible_deltas`] and its three neighbours).
+/// They are shown whatever they read, zeros included: a row of zeros is the
+/// good state, and a screen that only showed the counters once they were
+/// non-zero would be a screen nobody could trust when they were.
+pub(crate) struct StatusView {
+    /// The band across the top.
+    pub band: Band,
+
+    /// The name this board answers to over DHCP and mDNS.
+    pub hostname: &'static str,
+    /// The network it is configured to join, up or not.
+    pub ssid: &'static str,
+    /// The DHCPv4 address, or `None` with no lease.
+    pub ip: Option<Ipv4Addr>,
+    /// Link strength in dBm, or `None` while the link is down. The staircase
+    /// beside it is [`Band::bars`], i.e. the same reading quantised.
+    pub rssi: Option<i32>,
+
+    /// What the rest of the firmware last said it was doing, or `None` before
+    /// anything has (which cannot outlast `main`'s first line).
+    pub system: Option<SystemStatus>,
+    /// The machine's own identity, once a session has ever published one.
+    pub machine: Option<MachineId>,
+    /// Seconds since the last accepted counter read.
+    pub publish_age: Option<u64>,
+
+    /// What otadata says about the running image.
+    pub ota: ota::State,
+    /// Which app slot this boot came out of.
+    pub slot: Option<storage::Slot>,
+    /// Whether the wall clock has ever been set from the network.
+    pub synced: bool,
+    /// Seconds since the last SNTP answer.
+    pub sync_age: Option<u64>,
+    /// Boots since the counter was last lost (i.e. since a power cycle).
+    pub boots: u32,
+    /// Allocator usage and size, in bytes.
+    pub heap_used: usize,
+    /// See [`StatusView::heap_used`].
+    pub heap_total: usize,
+    /// Whether the on-flash history is usable.
+    pub health: storage::Health,
+    /// Records written across all three rings since boot.
+    pub pushes: u32,
+    /// Failed pushes across all reasons since boot.
+    pub push_errors: u32,
+
+    /// Counter movements the aggregates refused as impossible.
+    pub implausible_deltas: u32,
+    /// Hour buckets refused for the same reason.
+    pub implausible_buckets: u32,
+    /// Ticker entries dropped because the ring was already full.
+    pub dropped_events: u32,
+    /// Times the clock moved far enough to break the aggregates' epoch.
+    pub epoch_breaks: u32,
+}
+
+impl StatusView {
+    /// The values on the glass, folded into one number (FNV-1a).
+    ///
+    /// Quantised where [`View::content`] merely omits, because this screen is
+    /// made of numbers that never sit still. Every volatile value enters at
+    /// the resolution it is *drawn* at and no finer:
+    ///
+    /// - the heap in KiB, since that is what the row says and a single
+    ///   allocation must not cost a two-second refresh;
+    /// - the two ages in minutes, since [`coffee_core::time::age_label`] does
+    ///   not resolve below one;
+    /// - the RSSI only through [`Band::bars`], i.e. the staircase step, so the
+    ///   dBm figure beside it is allowed to wobble within its 10 dB band —
+    ///   which it does, constantly, on a board nobody has moved.
+    ///
+    /// The strings are hashed rather than skipped even though they are
+    /// effectively constant: they come from [`config`], which a `POST /config`
+    /// can change under a running board, and the point of the gate is that it
+    /// never has to be told what changed.
+    #[inline(never)]
+    fn content(&self) -> u64 {
+        let mut hash = Fnv::new();
+        self.band.hash(&mut hash);
+
+        hash.bytes(self.hostname.as_bytes());
+        hash.bytes(self.ssid.as_bytes());
+        hash.word(self.ip.map_or(u64::MAX, |ip| u64::from(ip.to_bits())));
+
+        hash.bytes(self.system.map_or("", SystemStatus::label).as_bytes());
+        hash.word(match self.machine {
+            Some(id) => {
+                (u64::from(id.article) << 32) | (u64::from(id.machine) << 16) | u64::from(id.serial)
+            }
+            None => u64::MAX,
+        });
+        hash.word(minutes(self.publish_age));
+
+        hash.byte(self.ota as u8);
+        hash.byte(self.slot.map_or(0xFF, |slot| slot as u8));
+        hash.byte(u8::from(self.synced));
+        hash.word(minutes(self.sync_age));
+        hash.word(u64::from(self.boots));
+        hash.word((self.heap_used / 1024) as u64);
+        hash.word((self.heap_total / 1024) as u64);
+        hash.byte(self.health as u8);
+        hash.word(u64::from(self.pushes));
+        hash.word(u64::from(self.push_errors));
+
+        hash.word(u64::from(self.implausible_deltas));
+        hash.word(u64::from(self.implausible_buckets));
+        hash.word(u64::from(self.dropped_events));
+        hash.word(u64::from(self.epoch_breaks));
+        hash.0
+    }
+}
+
+/// An age in whole minutes, or a sentinel for "never".
+///
+/// The resolution every age on the status screen is drawn at, so it is also
+/// the resolution the gate compares them at.
+fn minutes(age: Option<u64>) -> u64 {
+    age.map_or(u64::MAX, |secs| secs / 60)
+}
+
 /// FNV-1a, 64-bit. Three lines of hashing rather than a dependency, and no
 /// cryptographic claim: a collision costs one skipped refresh out of a few
 /// thousand a year.
@@ -299,29 +565,68 @@ impl Fnv {
             self.byte(byte);
         }
     }
+
+    /// A string's bytes, length included — so `"ab"` followed by `"c"` and
+    /// `"a"` followed by `"bc"` are different hashes, which is what keeps two
+    /// adjacent configuration fields from swapping unnoticed.
+    fn bytes(&mut self, value: &[u8]) {
+        self.word(value.len() as u64);
+        for byte in value {
+            self.byte(*byte);
+        }
+    }
 }
 
 /// The projection a refresh is decided on.
 ///
-/// `epoch` is the [`REDRAW_FLOOR`]-wide slot the render falls in, so the floor
-/// is expressed as part of the gate rather than as a second rule beside it;
-/// `content` is [`View::content`].
+/// `screen` is what makes a switch always reach the glass: two screens can
+/// hash to the same `content` (an empty dashboard and an empty anything do),
+/// and skipping *that* refresh would leave the reader pressing a button that
+/// visibly does nothing. `epoch` is the [`REDRAW_FLOOR`]-wide slot the render
+/// falls in, so the floor is expressed as part of the gate rather than as a
+/// second rule beside it; `content` is the selected screen's own projection.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
+    screen: Screen,
     epoch: u64,
     content: u64,
 }
 
 impl Stamp {
-    fn of(view: &View, at: Instant) -> Self {
+    const fn new(screen: Screen, content: u64, at: Instant) -> Self {
         Self {
+            screen,
             epoch: at.as_secs() / EPOCH_SECS,
-            content: view.content(),
+            content,
         }
     }
 }
 
-/// Builds the whole screen's data in one pass.
+/// What the status screen calls itself, in its band's left cluster.
+const STATUS_TITLE: &str = "SYSTEM";
+
+/// The machine-link facts every screen's band is built from.
+///
+/// Its own `#[inline(never)]` function so the ~600-byte [`metrics::Snapshot`]
+/// clone lives in a frame that is gone before anything in the render path is
+/// on one — the reason the previous shape of this code scoped it inside a
+/// block, kept now that there are two builders wanting the same three values.
+///
+/// Returns `(connected, seconds since the last accepted read, identity)`.
+#[inline(never)]
+fn link() -> (bool, Option<u64>, Option<MachineId>) {
+    let snapshot = metrics::snapshot();
+    let now_uptime = clock::now_uptime();
+    (
+        snapshot.connected,
+        snapshot
+            .last_success
+            .map(|at| now_uptime.as_secs().saturating_sub(at.as_secs())),
+        snapshot.machine,
+    )
+}
+
+/// Builds the whole dashboard's data in one pass.
 ///
 /// The `with_detail` closure is the only place the 17 KiB aggregate is touched,
 /// it copies rather than borrows, and it awaits nothing inside — which is the
@@ -332,33 +637,17 @@ impl Stamp {
     clippy::large_stack_frames,
     reason = "the figure is the size of the generated async state machine, not \
     of a stack frame: it holds the `View` being filled in plus the mutex-lock \
-    future for the duration of one `await`. The parts that really would sit on \
-    a stack — the 632-byte `Snapshot` clone — are scoped out above."
+    future for the duration of one `await`. The part that really would sit on \
+    a stack — the 632-byte `Snapshot` clone — is scoped out into `link`."
 )]
-async fn build(alerts: u64) -> View {
-    // Scoped so the ~600-byte `Snapshot` clone is gone before the `await`
-    // below rather than riding the whole task future across it: two `bool`s and
-    // an age are all the screen wants from it.
-    let (connected, machine_age) = {
-        let snapshot = metrics::snapshot();
-        let now_uptime = clock::now_uptime();
-        (
-            snapshot.connected,
-            snapshot
-                .last_success
-                .map(|at| now_uptime.as_secs().saturating_sub(at.as_secs())),
-        )
-    };
+async fn build_dashboard(band: Band, alerts: u64) -> View {
     let summary = history::summary();
-    let now_unix = clock::now_unix();
+    let now_unix = band.now_unix;
 
     let mut view = View {
-        connected,
-        machine_age,
-        now_unix,
-        bars: coffee_core::label::signal_bars(crate::net::rssi_dbm()),
         // Only ever shown while a machine is in range; see [`View::alerts`].
-        alerts: if connected { alerts } else { 0 },
+        alerts: if band.connected { alerts } else { 0 },
+        band,
         warming: summary.is_none(),
         today: summary.and_then(|s| s.today),
         gap_hours: summary.map_or(0, |s| s.gap_hours_today),
@@ -426,13 +715,72 @@ async fn build(alerts: u64) -> View {
 /// one care counter the screen has room for.
 const DESCALE: usize = 2;
 
+/// Builds the status screen's data in one pass.
+///
+/// Every figure here comes from an accessor that is a load off an atomic or a
+/// `&'static str`, with one exception: the four data-quality counters live
+/// behind the same 17 KiB lock the dashboard reads, so they are copied out in
+/// one short closure that awaits nothing — the contract
+/// [`history::with_detail`] documents, and the reason the lock cannot end up
+/// held across an SPI transfer.
+#[inline(never)]
+async fn build_status(
+    band: Band,
+    system: Option<SystemStatus>,
+    machine: Option<MachineId>,
+    publish_age: Option<u64>,
+) -> StatusView {
+    let heap = esp_alloc::HEAP.stats();
+
+    let mut view = StatusView {
+        band,
+        hostname: config::hostname(),
+        ssid: config::wifi_ssid(),
+        ip: net::ip_v4(),
+        rssi: net::rssi_dbm(),
+        system,
+        machine,
+        publish_age,
+        ota: ota::state(),
+        slot: storage::booted_slot(),
+        synced: clock::is_synced(),
+        sync_age: clock::last_sync_age_secs(),
+        boots: metrics::boot_count(),
+        heap_used: heap.current_usage,
+        heap_total: heap.size,
+        health: storage::health(),
+        // Summed across rings and across reasons: the per-ring and per-reason
+        // breakdowns are what `/metrics` is for, and what this screen has to
+        // answer is "did anything fail to be written down".
+        pushes: storage::pushes().iter().copied().sum(),
+        push_errors: storage::push_errors().iter().copied().sum(),
+        implausible_deltas: 0,
+        implausible_buckets: 0,
+        dropped_events: 0,
+        epoch_breaks: 0,
+    };
+
+    history::with_detail(|history| {
+        let detail = history.detail();
+        view.implausible_deltas = detail.implausible_deltas();
+        view.implausible_buckets = detail.implausible_buckets();
+        view.dropped_events = detail.dropped_events();
+        view.epoch_breaks = detail.epoch_breaks();
+    })
+    .await;
+
+    view
+}
+
 // -- the task ----------------------------------------------------------------
 
-/// Draws the stats screen, forever.
+/// Draws whichever screen is selected, forever.
 ///
 /// Spawn once with a constructed [`Panel`]; it needs neither radio, waits for
 /// nothing at start-up, and paints its first frame (an honest "warming up" one,
-/// if that is all it has) before the network is up.
+/// if that is all it has) before the network is up. The BOOT presses it reacts
+/// to come from [`crate::button`], which may or may not have been spawned — a
+/// board with no button task simply never leaves [`Screen::Dashboard`].
 #[embassy_executor::task]
 #[allow(
     clippy::large_stack_frames,
@@ -444,10 +792,20 @@ pub async fn run(mut panel: Panel) {
     let mut frame = BwFrame::with_rotation(Rotation::Rotate90);
     let mut published = metrics::published();
     let mut clock_steps = clock::receiver();
+    // Held for the whole task rather than taken per render: a `Watch` receiver
+    // is a cursor, and `crate::status`'s slot count is what decides whether
+    // there is one to be had at all.
+    let mut system = crate::status::receiver();
+    let presses = crate::button::presses();
     if published.is_none() {
         // The screen still works — it just loses the publish debounce and
         // falls back to the redraw floor. Worth a line, not worth returning.
         warn!("display: no publish receiver left, falling back to the redraw floor");
+    }
+    if system.is_none() {
+        // Same bargain: the status screen's state row degrades to "unknown"
+        // and everything else on it is unaffected.
+        warn!("display: no status receiver left, the status screen loses its state row");
     }
 
     let mut panel_state = PanelState::Fresh;
@@ -455,6 +813,12 @@ pub async fn run(mut panel: Panel) {
     let mut fast_since_full = 0u32;
     let mut last_full = Instant::now();
     let mut last_draw = Instant::now();
+
+    // Which screen is up, and when it gives up on being up. `return_at` is
+    // `None` on the dashboard, which is the screen there is nothing to return
+    // from.
+    let mut screen = Screen::Dashboard;
+    let mut return_at: Option<Instant> = None;
 
     // The alert strip's two-poll hold: `seen` is the previous poll and `held`
     // is the intersection, i.e. exactly the bits that have survived both.
@@ -490,24 +854,52 @@ pub async fn run(mut panel: Panel) {
             }
         };
 
-        match select3(publish, step, Timer::at(wake)).await {
+        match select4(publish, step, presses.receive(), Timer::at(wake)).await {
             // Arming takes the *earlier* of the two deadlines, which is what
             // gives a publish its debounce for free: a second publish inside
             // the window asks for `now + 120 s`, which is always later than
             // what the first one asked for, so the window does not recede. A
             // morning rush is one update.
-            Either3::First(()) => {
+            Either4::First(()) => {
                 arm(&mut armed, Instant::now() + PUBLISH_DEBOUNCE);
                 continue;
             }
             // The clock changes the date, both day windows and every ticker
             // stamp at once, so it is worth its own short debounce.
-            Either3::Second(()) => {
+            Either4::Second(()) => {
                 debug!("display: clock stepped, redrawing shortly");
                 arm(&mut armed, Instant::now() + CLOCK_DEBOUNCE);
                 continue;
             }
-            Either3::Third(()) => {}
+            // A press, plus whatever else has queued up behind it while the
+            // last refresh was on the wire. Every one of them advances the
+            // cycle — three presses land three screens on — but only one
+            // redraw follows, because the loop arms rather than draws.
+            Either4::Third(()) => {
+                screen = screen.next();
+                while presses.try_receive().is_ok() {
+                    screen = screen.next();
+                }
+                let now = Instant::now();
+                // The reader is standing at the panel with a finger on the
+                // button, so this arms for *now*; the auto-return goes through
+                // the same earliest-wins schedule, so nothing has to poll for it.
+                arm(&mut armed, now);
+                // A wildcard on purpose, unlike every other match on `Screen`
+                // in this file: the rule is "anything that is not the
+                // dashboard comes back to it", and a third screen should
+                // inherit that rather than be asked.
+                return_at = match screen {
+                    Screen::Dashboard => None,
+                    _ => Some(now + AUTO_RETURN),
+                };
+                if let Some(at) = return_at {
+                    arm(&mut armed, at);
+                }
+                debug!("display: screen -> {}", screen.name());
+                continue;
+            }
+            Either4::Fourth(()) => {}
         }
 
         let now = Instant::now();
@@ -523,24 +915,80 @@ pub async fn run(mut panel: Panel) {
             }
         }
 
+        // Nobody has pressed anything for two minutes: back to what the
+        // kitchen expects to see. Re-armed and looped rather than drawn from
+        // here, so the deadline this iteration computed cannot be the stale
+        // one a switch has just invalidated.
+        if return_at.is_some_and(|at| now >= at) {
+            screen = Screen::Dashboard;
+            return_at = None;
+            arm(&mut armed, now);
+            debug!("display: idle, back to the dashboard");
+            continue;
+        }
+
         if now < due {
             continue;
         }
         armed = None;
+        // Except the auto-return, which survives the render it may well have
+        // caused: without this the pending deadline would be thrown away with
+        // everything else here, and the return would only be noticed at the
+        // next `ALERT_POLL` — a two-minute promise kept up to thirty seconds
+        // late. Re-arming is enough because `arm` is earliest-wins.
+        if let Some(at) = return_at {
+            arm(&mut armed, at);
+        }
         // Set before the stamp gate below, not after it: a redraw that turns
         // out to change nothing has still *been considered*, and re-arming the
         // floor from here is what keeps the loop from spinning on a deadline
         // that has already passed.
         last_draw = now;
 
-        let view = build(held).await;
-        let stamp = Stamp::of(&view, now);
-        if painted == Some(stamp) {
-            continue;
-        }
+        // One arm per screen, each of them build, gate and draw. Written out
+        // rather than routed through one `enum` of views, because the two
+        // views differ by 250 bytes and a union of them would carry the larger
+        // one through every render of the smaller — and because neither view
+        // ever crosses an `await` this way.
+        let (connected, machine_age, machine) = link();
+        let stamp = match screen {
+            Screen::Dashboard => {
+                let view = build_dashboard(Band::of(None, connected, machine_age), held).await;
+                let stamp = Stamp::new(Screen::Dashboard, view.content(), now);
+                if painted == Some(stamp) {
+                    continue;
+                }
+                screen::draw(&mut frame, &view);
+                stamp
+            }
+            Screen::Status => {
+                // The status read is non-blocking, and `None` only before
+                // `main`'s very first `set` — which the screen prints honestly
+                // rather than guessing a state.
+                let view = build_status(
+                    Band::of(Some(STATUS_TITLE), connected, machine_age),
+                    system.as_mut().and_then(|receiver| receiver.try_get()),
+                    machine,
+                    machine_age,
+                )
+                .await;
+                let stamp = Stamp::new(Screen::Status, view.content(), now);
+                if painted == Some(stamp) {
+                    continue;
+                }
+                status::draw(&mut frame, &view);
+                stamp
+            }
+        };
 
-        // Full on the first draw, then on the driver's hygiene schedule.
-        let mode = if painted.is_none()
+        // Full on the first draw, on entering a screen, and then on the
+        // driver's hygiene schedule. "Entering" is the esp32-epaper rule and it
+        // is not optional: DU drives only the pixels where the panel's two RAM
+        // banks differ, so a Fast refresh between two unrelated compositions
+        // leaves the outgoing screen ghosting under the incoming one wherever
+        // they happen to agree.
+        let entering = painted.is_none_or(|painted| painted.screen != stamp.screen);
+        let mode = if entering
             || fast_since_full >= FULL_EVERY
             || now.saturating_duration_since(last_full) >= FULL_AFTER
         {
@@ -549,7 +997,6 @@ pub async fn run(mut panel: Panel) {
             RefreshMode::Fast
         };
 
-        screen::draw(&mut frame, &view);
         // `show` may upgrade a Fast render to Full (a fresh panel has no diff
         // base) — the hygiene counters track what actually ran on the glass.
         let Some(ran) = show(&mut panel, &mut panel_state, &frame, mode).await else {

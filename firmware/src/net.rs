@@ -121,7 +121,8 @@
 //! its own next transition anyway, so overwriting `WifiDown` here would just
 //! race whichever side happens to run last.
 
-use core::sync::atomic::{AtomicI32, Ordering};
+use core::net::Ipv4Addr;
+use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use defmt::{info, warn};
 use embassy_executor::Spawner;
@@ -303,8 +304,13 @@ pub async fn start(
     let (stack, runner) = embassy_net::new(interfaces.station, net_config(), resources, seed);
 
     spawner.spawn(net_task(runner).expect("Failed to spawn embassy-net runner task"));
+    // The stack goes to the connection manager as well as to the caller: it is
+    // the one task that already sits idle with a live link in hand every few
+    // seconds, which is where both cached readings come from (see [`rssi_dbm`]
+    // and [`ip_v4`]).
     spawner.spawn(
-        connection_task(controller, config).expect("Failed to spawn Wi-Fi connection-manager task"),
+        connection_task(controller, config, stack)
+            .expect("Failed to spawn Wi-Fi connection-manager task"),
     );
 
     info!("net: embassy-net stack and Wi-Fi tasks spawned");
@@ -419,7 +425,11 @@ pub fn link_local_address(stack: &Stack<'static>) -> Option<Ipv6Cidr> {
 /// for [`STABLE_LINK`] counts as a success now; anything shorter is treated exactly like a
 /// failed connect.
 #[embassy_executor::task]
-async fn connection_task(mut controller: WifiController<'static>, config: WifiConfig) {
+async fn connection_task(
+    mut controller: WifiController<'static>,
+    config: WifiConfig,
+    stack: Stack<'static>,
+) {
     const INITIAL_BACKOFF_SECS: u64 = 1;
     const MAX_BACKOFF_SECS: u64 = 30;
 
@@ -441,7 +451,7 @@ async fn connection_task(mut controller: WifiController<'static>, config: WifiCo
                 // Block here until the link drops, then loop back around to reconnect. See the
                 // module docs for why this stamps the watchdog heartbeat periodically rather
                 // than just once.
-                match wait_for_disconnect_with_heartbeat(&controller).await {
+                match wait_for_disconnect_with_heartbeat(&controller, &stack).await {
                     Ok(info) => {
                         warn!(
                             "net: Wi-Fi disconnected (reason {:?}), reconnecting...",
@@ -532,11 +542,42 @@ pub fn rssi_dbm() -> Option<i32> {
     }
 }
 
+/// Sentinel for "no address": no lease, or the link is down.
+///
+/// `0.0.0.0` is the unspecified address and can never be a host's own, so it
+/// doubles as the empty value without an `Option` beside it — the same bargain
+/// [`RSSI_NONE`] strikes, and for the same reason: one word of shared state
+/// with one writer and one reader does not need a lock.
+const IP_NONE: u32 = 0;
+
+/// Last DHCPv4 address of the station link (see [`ip_v4`]).
+static IP_V4: AtomicU32 = AtomicU32::new(IP_NONE);
+
+/// The board's IPv4 address, or `None` while there is no lease.
+///
+/// IPv4 only, because IPv4 is the primary path (see the module docs): it is
+/// what the DHCP reservation, the router's client list and the scrape config
+/// are built on, and it is the one a person standing at the board would type.
+///
+/// Sampled every [`NET_HEARTBEAT_INTERVAL`] alongside [`rssi_dbm`] and cleared
+/// the moment the link drops, so it degrades the same way the signal does
+/// rather than leaving a plausible-looking address on the glass after the
+/// network has gone. [`wait_for_ip`] is not the writer, deliberately: it
+/// returns after the first lease and would never see a renewal that changed
+/// the address.
+pub fn ip_v4() -> Option<Ipv4Addr> {
+    match IP_V4.load(Ordering::Relaxed) {
+        IP_NONE => None,
+        bits => Some(Ipv4Addr::from_bits(bits)),
+    }
+}
+
 /// Waits for the Wi-Fi link to drop, like [`WifiController::wait_for_disconnect_async`], but
 /// stamps the net watchdog heartbeat every [`NET_HEARTBEAT_INTERVAL`] while waiting. See the
 /// module docs for why a healthy, idle connection otherwise never revisits a checkpoint.
 async fn wait_for_disconnect_with_heartbeat(
     controller: &WifiController<'static>,
+    stack: &Stack<'static>,
 ) -> Result<DisconnectedStationInfo, WifiError> {
     loop {
         wdt::stamp_net();
@@ -545,6 +586,15 @@ async fn wait_for_disconnect_with_heartbeat(
         // the "not a station" one) reads as no signal rather than as a stale
         // number.
         RSSI_DBM.store(controller.rssi().unwrap_or(RSSI_NONE), Ordering::Relaxed);
+        // Cheap: `config_v4` copies the stack's current configuration out from
+        // behind its own lock. Up to one heartbeat behind the lease, which is
+        // fresher than anything that reads it.
+        IP_V4.store(
+            stack
+                .config_v4()
+                .map_or(IP_NONE, |config| config.address.address().to_bits()),
+            Ordering::Relaxed,
+        );
         match select(
             controller.wait_for_disconnect_async(),
             Timer::after(NET_HEARTBEAT_INTERVAL),
@@ -553,6 +603,7 @@ async fn wait_for_disconnect_with_heartbeat(
         {
             Either::First(result) => {
                 RSSI_DBM.store(RSSI_NONE, Ordering::Relaxed);
+                IP_V4.store(IP_NONE, Ordering::Relaxed);
                 return result;
             }
             Either::Second(()) => continue,

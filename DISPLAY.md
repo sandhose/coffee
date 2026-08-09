@@ -77,6 +77,44 @@ gates rendering, so a publish that changes nothing visible costs nothing.
   without `at_unix` render relative ("today"), today/week show what the
   aggregates honestly know.
 
+## Screens
+
+Two, cycled by the devkit's BOOT button (GPIO9, active-low, `Pull::Up` —
+WIRING.md), with a third (NFC) reserved:
+
+- **Dashboard** — the layout above. What the panel shows by default and
+  what it goes back to on its own.
+- **Status** — the board rather than the coffee: hostname, SSID, IPv4
+  address and RSSI (with the same `SignalBars` the band carries); BLE
+  state as a `Badge`, machine identity and last-read age; firmware
+  version + `git describe` build id, OTA state + booted slot, clock
+  sync, boot count, heap, storage health; and a DATA block with the
+  aggregates' own honesty counters (`implausible_deltas`,
+  `implausible_buckets`, `dropped_events`, `epoch_breaks`) plus records
+  written/failed. **Zeros are drawn.** A screen that only showed those
+  counters once they were non-zero could not be trusted when they were
+  zero, and "all four are zero" is the fact worth checking.
+
+Mechanics, all of them in `firmware/src/display.rs`:
+
+- A press is queued by `firmware::button` (a depth-4 channel, so a press
+  landing during a two-second refresh is not lost) and folded by the
+  display task: N queued presses are N screen advances and **one**
+  redraw.
+- The `Stamp` carries the screen, so a switch always reaches the glass
+  even when the content hash matches.
+- Entering a screen forces `RefreshMode::Full`. Not optional: DU drives
+  only the pixels where the panel's two RAM banks differ, so a Fast
+  refresh between two unrelated compositions leaves the outgoing screen
+  ghosting under the incoming one wherever they agree.
+- **Auto-return**: two minutes without a press goes back to the
+  dashboard, through the same earliest-wins `arm()` deadline every other
+  redraw path uses. The dashboard is what the kitchen is meant to see;
+  a status check should not need undoing.
+- The status view's content hash quantises everything volatile — heap to
+  KiB, RSSI to its `SignalBars` bucket, ages to minutes — so an idle
+  board does not spend a refresh on noise.
+
 ## Data flow
 
 One view-model struct, built in one pass — a cheap `history::summary()`
@@ -131,8 +169,8 @@ fn per screen section; main.rs's `deny(large_stack_frames)` stays.
 
 - Partial-window updates (ticker/count only) if Fast full-frame ever
   feels busy.
-- A second screen / carousel (year heatmap needs the HTML dashboard's
-  density anyway).
+- A year heatmap screen (it needs the HTML dashboard's density anyway).
+  The carousel itself is no longer parked — see "Screens" above.
 - PN532 wiring (bus is ready; product is not defined).
 
 ## As built
@@ -225,6 +263,36 @@ display task in an await nothing can cancel. Every driver error is logged
 and retried from a fresh `init_bw` on the next render; nothing here
 panics and nothing here can reboot the board (the display task is not on
 the watchdog's list).
+
+**The band is its own module.** The moment there was a second screen the
+inverted status bar became shared composition, so it lives in
+`display/band.rs` and both screens hand it a `Band` (link state, machine
+age, clock, signal bars, and an optional screen title). One composition,
+one set of words: the band is the panel's answer to "how much of this can
+I believe", and that answer must not depend on which button was last
+pressed. The status screen's band leads its left cluster with `SYSTEM`;
+the dashboard's carries no title, being the default.
+
+**No view enum.** The obvious shape — one `enum` of both screens' view
+models, matched on to hash and draw — is 250 bytes of union carried
+through every render of the smaller screen, and clippy's
+`large_enum_variant` says so. `run` instead has one match arm per screen
+that builds, gates and draws in place, which also means no view model
+ever crosses an `await`.
+
+**Two accessors were missing and are now there.** `net::ip_v4` caches the
+DHCPv4 address in an atomic beside `RSSI_DBM`, written by the same
+connection-manager heartbeat and cleared on the same link drop — not by
+`wait_for_ip`, which returns after the first lease and would never see a
+renewal. `firmware::BUILD_ID` comes from `git describe --always --dirty`
+in `firmware/build.rs`, falling back to `unknown` with no `.git` or no
+`git`; its `rerun-if-changed` watches `../.git/HEAD` and the ref that
+names, so the `-dirty` suffix follows commits rather than every
+uncommitted edit.
+
+**`status::STATUS` grew a slot.** It reserved two receivers, one of which
+the LED bridge holds; the display's status screen takes the second, so
+the count went to three to keep a spare for the next consumer.
 
 Cost: ~90 KiB of flash (1,280 KiB of the 2 MiB slot with the display on,
 1,190 KiB with it off) and the documented 16.8 KiB of heap.

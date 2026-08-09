@@ -45,17 +45,15 @@ use coffee_core::record::CARE_CODE_BASE;
 use coffee_core::time;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
-use embedded_iconoir::icons::size12px::actions::Refresh;
-use embedded_iconoir::icons::size12px::connectivity::{AntennaOff, Bluetooth};
 use epd_ui::{
-    Badge, BarChart, BarGeometry, HorizontalAlignment, Rule, SignalBars, StatCard, StatusBar,
-    Theme, Tone, layout,
+    Badge, BarChart, BarGeometry, HorizontalAlignment, Rule, StatCard, Theme, Tone, layout,
 };
 use epd3in7::BwFrame;
 use heapless::String;
 use jura_protocol::stats::{MAINTENANCE_KINDS, product_name_ef562};
 use jura_protocol::status::alert_ef562;
 
+use super::band;
 use super::{HourCell, View};
 
 // -- geometry ----------------------------------------------------------------
@@ -159,8 +157,8 @@ pub(crate) fn draw(frame: &mut BwFrame, view: &View) {
     frame.fill(Tone::Paper.color());
 
     let theme = &epd_ui::SERIF;
-    let (band, rest) = layout::take_top(frame.bounding_box(), StatusBar::height(theme));
-    draw_status(frame, theme, band, view);
+    let (top, rest) = layout::take_top(frame.bounding_box(), band::height(theme));
+    band::draw(frame, theme, top, &view.band);
 
     let content = layout::inset_xy(rest, MARGIN_X, MARGIN_Y);
     let (body, footer) = layout::take_bottom(content, FOOTER_H);
@@ -200,71 +198,6 @@ fn split(body: Rectangle) -> (Rectangle, Rectangle) {
     (left, right)
 }
 
-// -- status bar --------------------------------------------------------------
-
-/// The inverted band: machine link on the left, date in the middle, render
-/// stamp and Wi-Fi staircase on the right.
-///
-/// Inverted because this is the one widget the fold to 1-bit makes *better*
-/// (see [`epd_ui`]) — and because the band is the only thing on the screen that
-/// says how much the rest of it can be trusted, which is worth the ink.
-#[inline(never)]
-fn draw_status(frame: &mut BwFrame, theme: &Theme, band: Rectangle, view: &View) {
-    // Both strings outlive the painter, which borrows the frame for as long as
-    // the bar is being filled.
-    let mut machine = String::<24>::new();
-    match (view.connected, view.machine_age) {
-        (true, _) => {
-            let _ = machine.push_str("machine");
-        }
-        (false, Some(age)) => {
-            let _ = machine.push_str("seen ");
-            let _ = machine.push_str(time::age_label(age).as_str());
-        }
-        (false, None) => {
-            let _ = machine.push_str("no machine yet");
-        }
-    }
-
-    let mut date = String::<16>::new();
-    match view.now_unix {
-        Some(unix) => {
-            let _ = date.push_str(time::date_line(unix).as_str());
-        }
-        None => {
-            let _ = date.push_str("clock syncing");
-        }
-    }
-
-    // The same wording `epd_ui::status::updated` uses, built here because the
-    // painter owns the right cluster's cursor and that helper draws at an
-    // anchor the caller has to have computed itself.
-    let mut updated = String::<16>::new();
-    let _ = updated.push_str("updated ");
-    match view.now_unix {
-        Some(unix) => {
-            let _ = updated.push_str(time::clock_hhmm(unix).as_str());
-        }
-        None => {
-            let _ = updated.push_str("--:--");
-        }
-    }
-
-    let mut painter = StatusBar::new(band).inverted().at_top().draw(frame, theme);
-    if view.connected {
-        painter.left(Bluetooth, machine.as_str());
-    } else {
-        painter.left(AntennaOff, machine.as_str());
-    }
-    // So a screen full of fabricated brews can never be mistaken for real data.
-    if cfg!(feature = "sim") {
-        painter.left_text("SIM");
-    }
-    painter.center_text(date.as_str());
-    painter.right_signal(SignalBars::new(view.bars));
-    painter.right(Refresh, updated.as_str());
-}
-
 // -- left column -------------------------------------------------------------
 
 /// The TODAY card and the three caption lines under it.
@@ -295,7 +228,7 @@ fn draw_today(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) 
         (Some(_), _) => {
             let _ = write!(caption, "{} h observed", view.observed_hours);
         }
-        (None, _) if view.now_unix.is_none() => {
+        (None, _) if view.band.now_unix.is_none() => {
             let _ = caption.push_str("no clock yet");
         }
         (None, _) => {

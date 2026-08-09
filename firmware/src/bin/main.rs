@@ -301,6 +301,25 @@ async fn main(spawner: Spawner) -> ! {
             rst,
         );
         spawner.spawn(firmware::display::run(panel).expect("Failed to spawn the display task"));
+
+        // The BOOT button (GPIO9), which cycles the display's screens. A
+        // strapping pin — it is what the ROM samples at reset to decide
+        // between the download loader and the app — and therefore off
+        // WIRING.md's list of pins to give a peripheral. That restriction is
+        // about *reset*: once the app is running the pin is an ordinary input
+        // with an onboard pull-up and a button to ground, and reading it costs
+        // nothing and changes nothing. This code never drives it.
+        //
+        // `Pull::Up` all the same, so a devkit whose button is not populated
+        // reads high (released) rather than floating into a stream of phantom
+        // presses.
+        spawner.spawn(
+            firmware::button::run(Input::new(
+                peripherals.GPIO9,
+                InputConfig::default().with_pull(Pull::Up),
+            ))
+            .expect("Failed to spawn the BOOT button task"),
+        );
     }
 
     // find more examples https://github.com/embassy-rs/trouble/tree/main/examples/esp32

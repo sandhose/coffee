@@ -1,8 +1,55 @@
+use std::process::Command;
+
 fn main() {
     linker_be_nice();
+    build_identity();
     println!("cargo:rustc-link-arg=-Tdefmt.x");
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
     println!("cargo:rustc-link-arg=-Tlinkall.x");
+}
+
+/// Exports `BUILD_ID`: `git describe --always --dirty`, or `unknown`.
+///
+/// Read back as `firmware::BUILD_ID` and shown on the display's status screen,
+/// which is the only consumer — so every way this can fail is "say `unknown`
+/// and carry on": a source tarball with no `.git`, a machine with no `git` on
+/// `PATH`, a checkout whose `.git` is a file rather than a directory. None of
+/// them may fail a build, and none of them is worth a warning either.
+///
+/// The `rerun-if-changed` lines below *replace* cargo's default "re-run this
+/// script when any file in the package changes", which is why `build.rs` names
+/// itself first — nothing else this script emits depends on the crate's
+/// sources. The trade is deliberate but not free: the `-dirty` suffix then
+/// follows commits rather than every uncommitted edit, so an id without it is a
+/// claim about the last checkout change, not about the working tree this second.
+fn build_identity() {
+    println!("cargo:rerun-if-changed=build.rs");
+    // `../.git`, because a build script runs in its own package directory. A
+    // commit moves HEAD *or* the ref HEAD names, so both are watched; a branch
+    // whose loose ref has been packed away leaves `packed-refs` as the only
+    // file that moves.
+    println!("cargo:rerun-if-changed=../.git/HEAD");
+    println!("cargo:rerun-if-changed=../.git/packed-refs");
+    if let Ok(head) = std::fs::read_to_string("../.git/HEAD") {
+        // `ref: refs/heads/main` on a branch, a bare object id when detached —
+        // which is the state a jj-colocated checkout leaves the repo in, and
+        // the one where there is no second file to watch at all.
+        if let Some(reference) = head.trim().strip_prefix("ref: ") {
+            println!("cargo:rerun-if-changed=../.git/{reference}");
+        }
+    }
+
+    let described = Command::new("git")
+        .args(["describe", "--always", "--dirty"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| "unknown".to_owned());
+
+    println!("cargo:rustc-env=BUILD_ID={described}");
 }
 
 fn linker_be_nice() {

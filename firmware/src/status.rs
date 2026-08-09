@@ -44,6 +44,44 @@ pub enum SystemStatus {
     MachineAlert,
 }
 
+impl SystemStatus {
+    /// A short, lowercase name for a human — the display's status screen puts
+    /// it in a badge.
+    ///
+    /// Not [`defmt::Format`]'s rendering: that produces the variant's Rust
+    /// name, which is right for a log and wrong on glass ("`NoDongle`" reads
+    /// as an identifier, "no dongle" reads as a fact). Kept here rather than
+    /// in the screen because the wording belongs to the state, not to one
+    /// renderer of it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Booting => "booting",
+            Self::WifiDown => "wifi down",
+            Self::BleDown => "ble down",
+            Self::Scanning => "scanning",
+            Self::NoDongle => "no dongle",
+            Self::Connecting => "connecting",
+            Self::Connected => "connected",
+            Self::Degraded => "degraded",
+            Self::MachineAlert => "alert",
+        }
+    }
+
+    /// Whether this state is one somebody should do something about.
+    ///
+    /// Drives the badge's weight on the status screen: a solid pill for a
+    /// state worth noticing across a kitchen, a quiet outline for one that is
+    /// simply what the board does all day. `NoDongle` is not in here on
+    /// purpose — no machine in range is the normal state at home, and DISPLAY.md
+    /// already treats it as such everywhere else.
+    pub const fn alarming(self) -> bool {
+        matches!(
+            self,
+            Self::WifiDown | Self::BleDown | Self::Degraded | Self::MachineAlert
+        )
+    }
+}
+
 /// The status of a live session, from the two things that can spoil it.
 ///
 /// Precedence is `MachineAlert > Degraded > Connected`, and it is a pure
@@ -64,10 +102,17 @@ pub const fn session_status(blocking_alert: bool, refresh_failed: bool) -> Syste
     }
 }
 
-/// Two slots: [`crate::led::status_bridge`] takes one; a second is spare for
-/// a future consumer (e.g. exposing status on `/metrics`) without having to
-/// touch this module again.
-static STATUS: Watch<CriticalSectionRawMutex, SystemStatus, 2> = Watch::new();
+/// Three slots: [`crate::led::status_bridge`] takes one, [`crate::display`]'s
+/// status screen takes the second, and the third stays spare for a future
+/// consumer (e.g. exposing status on `/metrics`) so that adding one is not
+/// also an edit here.
+///
+/// A slot is a *receiver*, not a subscriber count: [`Watch::receiver`] hands
+/// out `None` past this number rather than failing loudly, so a build that
+/// outgrows it degrades to a consumer that never sees a status — which is why
+/// the count is raised with the consumer that takes the slot, in the same
+/// change.
+static STATUS: Watch<CriticalSectionRawMutex, SystemStatus, 3> = Watch::new();
 
 /// Publishes the current system status. Never blocks, never fails: any
 /// number of callers can call this from anywhere, at any time, whether or
@@ -78,6 +123,6 @@ pub fn set(status: SystemStatus) {
 
 /// Subscribes to status changes. Returns `None` if more than two receivers
 /// are already registered (see [`STATUS`]'s slot count).
-pub fn receiver() -> Option<Receiver<'static, CriticalSectionRawMutex, SystemStatus, 2>> {
+pub fn receiver() -> Option<Receiver<'static, CriticalSectionRawMutex, SystemStatus, 3>> {
     STATUS.receiver()
 }

@@ -31,11 +31,22 @@ the e-paper is write-only. Everything is 3.3 V; no level shifters.
 | BUSY          | GPIO21   | BUSY            | —                  |
 | CS (NFC)      | GPIO22   | —               | SS/NSS             |
 | IRQ (optional)| GPIO23   | —               | IRQ                |
+| BOOT button   | GPIO9    | —               | —                  |
 
-All of these are exposed on the v1.2 headers (GPIO2/6/7 on J1, GPIO18–23 on J3).
-The C6 GPIO matrix means any pin can move if the layout prefers it — just avoid:
+**BOOT** is the devkit's own button, wired on-board to GPIO9 and to ground —
+nothing is soldered for it. The firmware reads it as an ordinary active-low
+input with `Pull::Up` and uses it to cycle the display's screens (see
+DISPLAY.md). It is a strapping pin, which is exactly why it appears in the
+"avoid" list below and *not* in the SPI rows: the restriction is about the
+level the ROM samples at reset, and a runtime input that is never driven does
+not change that. Nothing in this firmware ever configures GPIO9 as an output.
 
-- GPIO4, 5, 8, 9, 15 — strapping pins (GPIO8 also drives the onboard WS2812)
+All of the peripheral pins are exposed on the v1.2 headers (GPIO2/6/7 on J1,
+GPIO18–23 on J3). The C6 GPIO matrix means any pin can move if the layout
+prefers it — just avoid:
+
+- GPIO4, 5, 8, 9, 15 — strapping pins (GPIO8 also drives the onboard WS2812,
+  GPIO9 the BOOT button above)
 - GPIO12/13 — native USB-JTAG port
 - GPIO16/17 — UART0 to the CP2102N flashing/console bridge
 - GPIO14, GPIO24–30 — not bonded out on the WROOM-1 module at all
