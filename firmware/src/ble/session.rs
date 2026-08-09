@@ -28,6 +28,7 @@ use core::cell::Cell;
 use defmt::{debug, info, warn};
 use embassy_time::{Duration, Instant, Timer};
 use jura_protocol as jura;
+use jura_protocol::progress::BrewProgress;
 use trouble_host::prelude::*;
 
 use crate::ble::{MAX_SERVICES, Peer, log_machine_info, uuid};
@@ -118,6 +119,9 @@ const STATS_BUF_LEN: usize = 256;
 /// Largest machine-status value we are prepared to read (the EF562 answers
 /// with 8 bytes; only the first 9 can carry alerts anyway).
 const STATUS_BUF_LEN: usize = 32;
+/// Largest PROGRESS value we are prepared to read (hardware sends 20 bytes,
+/// see `jura_protocol::progress`); sized like [`STATUS_BUF_LEN`] for headroom.
+const PROGRESS_BUF_LEN: usize = 32;
 
 /// Whether an error from a GATT call ends the session, or is just this one
 /// request failing.
@@ -309,6 +313,10 @@ pub struct Session<'a, 'd, C: Controller, P: PacketPool> {
     status: Characteristic<[u8]>,
     stats_cmd: Characteristic<[u8]>,
     stats_data: Characteristic<[u8]>,
+    /// PROGRESS characteristic, when this dongle serves it (see
+    /// [`Session::open`]'s discovery). `None` on a dongle that doesn't, in
+    /// which case brew tracking runs on the status bitfield alone.
+    progress: Option<Characteristic<[u8]>>,
     /// Who we are talking to, as `/metrics` labels it. Fixed for the session:
     /// About wins over the advertisement, and neither changes underneath us.
     machine: Option<MachineId>,
@@ -327,6 +335,17 @@ pub struct Session<'a, 'd, C: Controller, P: PacketPool> {
     /// neither call site can clobber the other's finding.
     blocking_alert: bool,
     refresh_failed: bool,
+    /// Set once a PROGRESS read or decode has failed non-fatally, so repeats
+    /// warn only once per session instead of at the 1 Hz status cadence.
+    progress_warned: bool,
+    /// Last decoded PROGRESS payload, for the change-only capture log in
+    /// [`Session::read_progress`] (byte 1's phase enum is only partially
+    /// mapped; this is how future values get captured).
+    last_progress: [u8; PROGRESS_BUF_LEN],
+    last_progress_len: usize,
+    /// Whether `last_progress` was an active brew, so the payload that
+    /// finally goes idle still gets logged once.
+    last_progress_active: bool,
     sched: Schedule,
 }
 
@@ -384,6 +403,36 @@ where
             .characteristic_by_uuid(service, &uuid(jura::uuids::STATS_DATA))
             .await?;
 
+        // PROGRESS is optional: older dongles/firmware may not serve it, and
+        // discovery for it runs last so a dongle that lacks it never delays
+        // the heartbeat above. A missing characteristic surfaces as
+        // `BleHostError::BleHost(Error::NotFound)`, which `is_fatal` treats
+        // as fatal (rightly, for the required characteristics) — so this is
+        // handled here rather than routed through it.
+        let progress: Option<Characteristic<[u8]>> = match client
+            .characteristic_by_uuid(service, &uuid(jura::uuids::PROGRESS))
+            .await
+        {
+            Ok(characteristic) => {
+                info!("[progress] characteristic present");
+                Some(characteristic)
+            }
+            Err(BleHostError::BleHost(Error::NotFound)) => {
+                info!(
+                    "[progress] not served by this dongle, brew tracking falls back to status bits"
+                );
+                None
+            }
+            Err(e) if !is_fatal(&e) => {
+                warn!(
+                    "[progress] discovery failed: {:?}, brew tracking falls back to status bits",
+                    e
+                );
+                None
+            }
+            Err(e) => return Err(e),
+        };
+
         // -----------------------------------------------------------
         // 4. About (not encoded, authoritative key source).
         // -----------------------------------------------------------
@@ -423,6 +472,7 @@ where
             status,
             stats_cmd,
             stats_data,
+            progress,
             machine: about_info
                 .or(peer.info)
                 .map(|info| MachineId::new(info, peer.addr.into_inner())),
@@ -433,6 +483,10 @@ where
             last_trusted: None,
             blocking_alert: false,
             refresh_failed: false,
+            progress_warned: false,
+            last_progress: [0u8; PROGRESS_BUF_LEN],
+            last_progress_len: 0,
+            last_progress_active: false,
             sched: Schedule::new(),
         }))
     }
@@ -681,10 +735,14 @@ where
         }
 
         metrics::publish_alerts(mask);
-        // No PROGRESS payload yet: the progress-polling change wires the
-        // second argument in, once this session also reads that
-        // characteristic.
-        crate::brew::observe(mask, None);
+        // Every status poll also reads PROGRESS when this dongle serves it:
+        // it costs the same as the status read already happening at this
+        // 1 Hz cadence, and was validated for ~12 min against the EF562M on
+        // 2026-08-09 with zero failures. A dongle that doesn't serve it, or
+        // a poll whose read/decode fails, falls back to the status bits
+        // alone (`progress` stays `None` for that sample).
+        let progress = self.read_progress().await?;
+        crate::brew::observe(mask, progress.as_ref());
 
         // Event-triggered refreshes: the machine announces the end of a
         // dispense and its care routines in this bitfield, so the counters can
@@ -731,6 +789,72 @@ where
         self.blocking_alert = jura::status::mask_has_blocking(mask);
         self.publish_status();
         Ok(())
+    }
+
+    /// Reads and decodes PROGRESS, when this dongle serves it (5a's
+    /// companion read). Same shape as [`Self::read_status`]'s plain encoded
+    /// read: a non-fatal read failure or a key mismatch degrades to `None`
+    /// for this poll rather than ending the session, and is only warned once
+    /// per session (`progress_warned`) so a dongle stuck in that state does
+    /// not spam a log line every second.
+    async fn read_progress(&mut self) -> Result<Option<BrewProgress>, BleHostError<C::Error>> {
+        let Some(characteristic) = &self.progress else {
+            return Ok(None);
+        };
+
+        let mut buf = [0u8; PROGRESS_BUF_LEN];
+        let read = self
+            .client
+            .read_characteristic(characteristic, &mut buf)
+            .await;
+        let n = match read {
+            Ok(n) => n,
+            Err(e) if !is_fatal(&e) => {
+                if !self.progress_warned {
+                    warn!(
+                        "[progress] read failed: {:?}, brew tracking falls back to status bits",
+                        e
+                    );
+                    self.progress_warned = true;
+                }
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        if n == 0 {
+            return Ok(None);
+        }
+
+        if let Err(e) = jura::decode_read(&mut buf[..n], self.key) {
+            if !self.progress_warned {
+                warn!(
+                    "[progress] {:?}, brew tracking falls back to status bits",
+                    e
+                );
+                self.progress_warned = true;
+            }
+            return Ok(None);
+        }
+
+        let parsed = BrewProgress::parse(&buf[..n]);
+
+        // Change-only capture log: byte 1's phase enum is only partially
+        // mapped (see `jura_protocol::progress::Phase`), so this is how
+        // future values get captured for it. Idle payloads must not log —
+        // only when the decoded bytes moved *and* the payload is active or
+        // was active a moment ago (a brew going idle still gets its final
+        // frame logged).
+        let active = parsed.is_some_and(|p| p.active());
+        if buf[..n] != self.last_progress[..self.last_progress_len]
+            && (active || self.last_progress_active)
+        {
+            info!("[progress] {=[u8]:02x}", &buf[..n]);
+        }
+        self.last_progress[..n].copy_from_slice(&buf[..n]);
+        self.last_progress_len = n;
+        self.last_progress_active = active;
+
+        Ok(parsed)
     }
 
     /// One statistics handshake (5c's query through 5f's verdict): writes the
