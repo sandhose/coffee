@@ -145,7 +145,10 @@ async fn main(spawner: Spawner) -> ! {
         esp_radio::wifi::new(peripherals.WIFI, Default::default())
             .expect("Failed to initialize Wi-Fi controller");
 
-    let net_stack = firmware::net::start(
+    // Two stacks come back: the station's, which everything below uses, and the setup
+    // hotspot's, which is idle until the board finds it cannot join a network at all (see
+    // `firmware::net`'s access-point docs and PROVISIONING.md).
+    let stacks = firmware::net::start(
         &spawner,
         wifi_controller,
         wifi_interfaces,
@@ -153,6 +156,7 @@ async fn main(spawner: Spawner) -> ! {
         esp_hal::rng::Rng::new(),
     )
     .await;
+    let net_stack = stacks.station;
     // The BLE loop below must never wait on Wi-Fi: both the metrics server and
     // the address logging run as their own tasks, and answer/log whenever the
     // link happens to be up.

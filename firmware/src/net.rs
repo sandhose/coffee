@@ -51,7 +51,7 @@
 //!     esp_radio::wifi::new(peripherals.WIFI, Default::default())
 //!         .expect("Failed to initialize Wi-Fi controller");
 //!
-//! let stack = firmware::net::start(
+//! let stacks = firmware::net::start(
 //!     &spawner,
 //!     wifi_controller,
 //!     wifi_interfaces,
@@ -59,7 +59,7 @@
 //!     esp_hal::rng::Rng::new(),
 //! )
 //! .await;
-//! firmware::net::wait_for_ip(&stack).await;
+//! firmware::net::wait_for_ip(&stacks.station).await;
 //! ```
 //!
 //! The credentials and the hostname come from [`crate::config`], i.e. from the `nvs` partition
@@ -72,9 +72,9 @@
 //! ```
 //!
 //! With neither, [`WifiConfig::from_config`] returns `None` and [`start`] never brings up a
-//! station at all — no association attempt, no `connection_task`, just the `embassy-net` stack
-//! and its packet-processing runner sitting idle for whatever eventually configures the board
-//! (`POST /config` plus a reboot, or a rebuild with `WIFI_SSID`/`WIFI_PASSWORD` set).
+//! station at all — no association attempt, no `connection_task`. What it brings up instead is
+//! the setup access point below, so that "which network?" is a question the board can be asked
+//! at the machine rather than only over `POST /config` or a rebuild.
 //! `firmware::config::load` must therefore have run before [`start`] is called — see `main.rs`
 //! for the boot order.
 //!
@@ -115,6 +115,44 @@
 //! accepted as negligible, in the same spirit as the 200 ms link-liveness
 //! poll in `main.rs`'s BLE session loop.
 //!
+//! # The setup access point
+//!
+//! A board that cannot join a network is not a board somebody can configure
+//! over `POST /config`, so this module also owns the way *out* of that: a
+//! WPA2 softAP called `<hostname>-setup`, a second `embassy-net` stack over
+//! [`Interfaces::access_point`], and a one-way switch ([`provisioning`]) the
+//! panel, the setup server and the AP-side mDNS responder all read. The whole
+//! design is PROVISIONING.md; what belongs in these docs is the radio part of
+//! it.
+//!
+//! **The access point is only ever brought up when there is no association to
+//! protect.** [`WifiController::set_config`] stops and restarts the Wi-Fi
+//! driver whenever the *mode* changes, so switching a healthy station to
+//! `AccessPointStation` would drop the very link it is meant to rescue. Hence
+//! exactly two entry points, and no others:
+//!
+//! - **No credentials at all** ([`start`]'s `None` arm): there is no station
+//!   to disturb, so the AP goes up at boot, in plain
+//!   [`wifi::Config::AccessPoint`] mode.
+//! - **Credentials that do not work** ([`connection_task`]): after
+//!   [`PROVISIONING_AFTER`] of *consecutive* failures the controller is moved
+//!   to [`wifi::Config::AccessPointStation`] — and the same loop keeps
+//!   retrying the station afterwards, because by then the stop/start dropped
+//!   nothing that was alive.
+//!
+//! It is **one-way until reboot**: [`PROVISIONING`] is an
+//! [`OnceLock`], which is the rule made structural rather than remembered.
+//! There are two ways back to an ordinary station, and both are a boot — the
+//! form saving credentials, and the station coming back on its own (a link
+//! that holds [`STABLE_LINK`] while provisioning asks
+//! [`crate::ota::request_reset`] for a restart). Tearing the AP down with
+//! another `set_config` would mean a third mode change under a live BLE
+//! session for no gain.
+//!
+//! BLE keeps running throughout — `esp-radio`'s `coex` feature supports
+//! BLE + AP + STA on this chip — so the machine-polling loop is not paused and
+//! the panel has no "stats paused" line to print.
+//!
 //! # System status
 //!
 //! [`connection_task`] calls [`crate::status::set`] with
@@ -137,11 +175,14 @@ use defmt::{debug, info, warn};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
 use embassy_net::{
-    Config as NetConfig, ConfigV6, DhcpConfig, Ipv6Cidr, Runner, Stack, StackResources,
+    Config as NetConfig, ConfigV6, DhcpConfig, Ipv4Cidr, Ipv6Cidr, Runner, Stack, StackResources,
     StaticConfigV4,
 };
+use embassy_sync::once_lock::OnceLock;
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::rng::Rng;
+use esp_radio::wifi::ap::AccessPointConfig;
+use esp_radio::wifi::sta::StationConfig;
 use esp_radio::wifi::{
     self, AuthenticationMethod, DisconnectedStationInfo, Interfaces, WifiController, WifiError,
 };
@@ -149,7 +190,7 @@ use heapless::String as HeaplessString;
 use static_cell::StaticCell;
 
 use crate::status::{self, SystemStatus};
-use crate::wdt;
+use crate::{ota, wdt};
 
 extern crate alloc;
 use alloc::string::String;
@@ -232,23 +273,261 @@ impl WifiConfig {
     }
 }
 
-/// Builds the `esp-radio` station configuration for the given credentials.
+/// Builds the `esp-radio` station settings for the given credentials.
 ///
 /// Uses [`AuthenticationMethod::None`] (open network) when `password` is empty, and
 /// [`AuthenticationMethod::Wpa2Personal`] otherwise.
-fn station_config(config: &WifiConfig) -> wifi::Config {
+///
+/// The settings and the [`wifi::Config`] wrapping them are separate functions
+/// because the station appears in two different modes: on its own, and beside
+/// the setup access point (see [`provisioning_config`]).
+fn station_settings(config: &WifiConfig) -> StationConfig {
     let auth_method = if config.password.is_empty() {
         AuthenticationMethod::None
     } else {
         AuthenticationMethod::Wpa2Personal
     };
 
-    wifi::Config::Station(
-        wifi::sta::StationConfig::default()
-            .with_ssid(config.ssid)
-            .with_password(String::from(config.password))
-            .with_auth_method(auth_method),
-    )
+    StationConfig::default()
+        .with_ssid(config.ssid)
+        .with_password(String::from(config.password))
+        .with_auth_method(auth_method)
+}
+
+/// [`station_settings`] as a whole-radio configuration: station only.
+fn station_config(config: &WifiConfig) -> wifi::Config {
+    wifi::Config::Station(station_settings(config))
+}
+
+// -- the setup access point --------------------------------------------------
+
+/// Why the board is running its setup access point.
+///
+/// Both variants are shown on the panel, in those words, because "there is a
+/// hotspot" is only half the fact somebody standing at the machine needs: the
+/// remedy for a board that was never configured and the remedy for a board
+/// whose network moved are different (PROVISIONING.md).
+#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
+pub enum Provisioning {
+    /// Nothing anywhere — not flash, not the build — says which network to
+    /// join, so there was never a station to bring up.
+    NoCredentials,
+    /// There are credentials and they have not worked for
+    /// [`PROVISIONING_AFTER`]. The SSID being failed against is
+    /// [`crate::config::wifi_ssid`].
+    Unreachable,
+}
+
+/// How long a *run* of consecutive station failures has to last before the
+/// setup access point comes up.
+///
+/// Elapsed time rather than a failure count, and five minutes rather than one:
+/// a coworking-space power blip takes the AP away for a minute or two and must
+/// not flip the board into a hotspot that nobody asked for. A count would have
+/// been the wrong unit — [`connection_task`]'s backoff means "ten failures"
+/// is anywhere between ten seconds and five minutes depending on where in the
+/// 1 s -> 30 s ramp they fall.
+///
+/// What makes the run *consecutive* is that [`connection_task`] clears its
+/// timer whenever a link has held [`STABLE_LINK`], which is the same test that
+/// resets the backoff: an association that held for half a minute and then
+/// dropped is a network having a bad day, not credentials that do not work.
+const PROVISIONING_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// Why the setup access point is up, once it is.
+///
+/// A [`OnceLock`] rather than a `Watch`: provisioning is one-way until reboot
+/// (see the module docs), and this is that rule written as a type — there is
+/// no `set` that could turn it off, and no receiver-slot budget to ration
+/// between the panel, the setup server, the DHCP server and the AP-side mDNS
+/// responder.
+static PROVISIONING: OnceLock<Provisioning> = OnceLock::new();
+
+/// Why the setup access point is up, or `None` while the board is an ordinary
+/// station. A plain non-blocking read, for the render path.
+pub fn provisioning() -> Option<Provisioning> {
+    PROVISIONING.try_get().copied()
+}
+
+/// Resolves when the setup access point comes up — immediately if it already
+/// has.
+///
+/// What every AP-side task waits on before it binds anything: the softAP stack
+/// has a *static* address, so `wait_ipv4` would return instantly on a stack
+/// with no radio behind it.
+pub async fn provisioning_active() -> Provisioning {
+    *PROVISIONING.get().await
+}
+
+/// Records that the setup access point is up. The first reason wins; a second
+/// call cannot happen (both call sites are one-shot) and would be ignored.
+fn entered_provisioning(reason: Provisioning) {
+    let _ = PROVISIONING.init(reason);
+}
+
+/// What `-setup` is appended to [`crate::config::hostname`] to make the
+/// hotspot's name: the default board answers as `coffee-setup`.
+const AP_SSID_SUFFIX: &str = "-setup";
+
+/// `esp_radio::wifi::Ssid`'s capacity, and the 802.11 maximum. Spelled out
+/// because `Ssid::new` *truncates* silently at this length, and a truncated
+/// suffix would leave the panel's QR code advertising a network name that is
+/// not the one being broadcast.
+const AP_SSID_MAX: usize = 32;
+
+/// The hotspot's WPA2 passphrase, printed on the glass as text and as a QR
+/// code.
+///
+/// A compile-time constant, and not a secret in any strong sense: anyone who
+/// can read it is standing at the machine, which is the same authorization
+/// model the BOOT button has (PROVISIONING.md). WPA2 rather than an open
+/// network only because phones nag about open ones.
+///
+/// Only `[a-z0-9-]`, deliberately: those are exactly the characters that need
+/// no escaping in the `WIFI:` QR payload (see
+/// [`coffee_core::setup::wifi_qr_payload`], which escapes anyway), so the
+/// code stays short and the string stays typeable.
+pub const AP_PASSPHRASE: &str = "pour-me-a-cup";
+
+/// The address the board answers on while provisioning, and the gateway it
+/// hands out.
+///
+/// `10.67.31.0/24` is picked to be unlikely to collide with whatever the phone
+/// was on a moment ago; nothing routes between the two.
+pub const AP_ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 67, 31, 1);
+
+/// The netmask that goes with [`AP_ADDRESS`].
+const AP_PREFIX_LEN: u8 = 24;
+
+/// [`AP_ADDRESS`] as the URL the panel's second QR code carries.
+///
+/// A literal IP rather than `http://coffee.local/`: Android's `.local`
+/// resolution is unreliable and a literal address works with no services
+/// running at all. The mDNS name is offered beside it, in small type, for the
+/// devices that do resolve it.
+pub const AP_URL: &str = "http://10.67.31.1/";
+
+// `AP_URL` spells `AP_ADDRESS`. Two constants because neither `format!` nor
+// `Ipv4Addr`'s `Display` exists at compile time, and one of them is on glass.
+const _: () = {
+    let octets = AP_ADDRESS.octets();
+    assert!(
+        octets[0] == 10 && octets[1] == 67 && octets[2] == 31 && octets[3] == 1,
+        "AP_URL must spell AP_ADDRESS"
+    );
+};
+
+/// The 2.4 GHz channel the hotspot beacons on while there is no station.
+///
+/// Fixed rather than scanned: with no association to coexist with there is
+/// nothing to match, and 6 is one of the three non-overlapping channels. In
+/// `AccessPointStation` mode the radio has one PHY, so the AP follows the
+/// station's channel the moment it associates — that is not a conflict to
+/// resolve, it is how a single-radio ApSta works.
+const AP_CHANNEL: u8 = 6;
+
+/// Stations the hotspot accepts at once. One phone is the use case; four
+/// leaves room for a second person and a laptop without letting a busy café
+/// fill the association table.
+const AP_MAX_CONNECTIONS: u16 = 4;
+
+/// The hotspot's SSID: [`crate::config::hostname`] plus [`AP_SSID_SUFFIX`].
+///
+/// Derived from the hostname rather than fixed so that two boards in one
+/// kitchen are told apart on the phone's network list — which is also why the
+/// *suffix* is what survives a hostname long enough to overflow
+/// [`AP_SSID_MAX`]: a truncated `coffee-setu` reads as a typo, a truncated
+/// hostname reads as a name.
+pub fn ap_ssid() -> HeaplessString<AP_SSID_MAX> {
+    let mut ssid = HeaplessString::new();
+    let keep = AP_SSID_MAX - AP_SSID_SUFFIX.len();
+    // Character by character rather than a slice, so a hostname that is not
+    // the plain DNS label `config::check` enforces still cannot panic on a
+    // byte index that is not a char boundary.
+    for c in crate::config::hostname().chars() {
+        if ssid.len() + c.len_utf8() > keep {
+            break;
+        }
+        let _ = ssid.push(c);
+    }
+    // Infallible: `keep` is exactly what the suffix needs left over.
+    let _ = ssid.push_str(AP_SSID_SUFFIX);
+    ssid
+}
+
+/// The `esp-radio` settings for the hotspot.
+fn access_point_settings() -> AccessPointConfig {
+    AccessPointConfig::default()
+        .with_ssid(ap_ssid().as_str())
+        .with_password(String::from(AP_PASSPHRASE))
+        .with_auth_method(AuthenticationMethod::Wpa2Personal)
+        .with_channel(AP_CHANNEL)
+        .with_max_connections(AP_MAX_CONNECTIONS)
+}
+
+/// The hotspot on its own — the mode a board with no credentials boots into.
+fn access_point_config() -> wifi::Config {
+    wifi::Config::AccessPoint(access_point_settings())
+}
+
+/// The hotspot *beside* the station — the mode a board with credentials that
+/// do not work switches to, so that it keeps trying to join while somebody
+/// stands at it with a phone.
+fn provisioning_config(config: &WifiConfig) -> wifi::Config {
+    wifi::Config::AccessPointStation(station_settings(config), access_point_settings())
+}
+
+/// Number of `embassy-net` socket slots to provision on the softAP stack.
+///
+/// Much smaller than [`SOCKET_COUNT`], because the AP serves one phone and a
+/// four-route HTTP server rather than a LAN:
+///
+/// - 4 for the setup server's socket queue, on the same "one live socket per
+///   queue slot" arithmetic [`SOCKET_COUNT`] explains.
+/// - 1 for the DHCP server's UDP socket.
+/// - 1 for the captive-portal DNS responder's.
+/// - 1 for the AP-side mDNS responder's.
+/// - 1 spare.
+///
+/// No DHCP *client* slot and no DNS resolver slot, unlike the station: this
+/// stack is statically addressed (see [`ap_net_config`]) and never resolves
+/// anything. The `dns` feature adds its socket to every stack all the same, so
+/// the spare above is what covers it.
+const AP_SOCKET_COUNT: usize = 4 + 1 + 1 + 1 + 1;
+
+/// The softAP stack's configuration: one static IPv4 address, no IPv6.
+///
+/// Static because there is nobody to ask — this side *is* the DHCP server. The
+/// gateway is the board itself, which is what makes a phone that "has no
+/// internet" still route the setup page to us; the resolver list is empty here
+/// because DHCP option 6 is the DHCP server's to send (see
+/// [`crate::provisioning`]), not the interface's to hold.
+///
+/// No IPv6 at all: the station's dual stack exists because a LAN may prefer
+/// it, and a two-minute hotspot serving one phone one form has nothing to gain
+/// from a second family.
+fn ap_net_config() -> NetConfig {
+    NetConfig::ipv4_static(StaticConfigV4 {
+        address: Ipv4Cidr::new(AP_ADDRESS, AP_PREFIX_LEN),
+        gateway: Some(AP_ADDRESS),
+        dns_servers: heapless::Vec::new(),
+    })
+}
+
+/// The two `embassy-net` stacks [`start`] brings up.
+///
+/// Both exist on every boot, and both are `Copy`. The access-point one is
+/// spawned and idle on a board that never needs it: an `embassy-net` stack
+/// over an interface whose radio is not beaconing simply never sees a packet,
+/// and paying for it unconditionally is what keeps the AP-side tasks out of
+/// the business of being spawned from inside another task.
+#[derive(Clone, Copy)]
+pub struct Stacks {
+    /// The Wi-Fi station: the board's ordinary network, dual stack, DHCP.
+    pub station: Stack<'static>,
+    /// The setup hotspot: `10.67.31.1/24`, static, live only while
+    /// [`provisioning`] is `Some`.
+    pub access_point: Stack<'static>,
 }
 
 /// Builds the DHCPv4 client configuration, which is the default one plus a hostname.
@@ -290,38 +569,60 @@ fn net_config() -> NetConfig {
 /// Configures Wi-Fi station mode, brings up the `embassy-net` stack over it, and spawns the
 /// background tasks that keep both running.
 ///
-/// `config` being `None` skips station bring-up entirely — no [`WifiController::set_config`]
-/// call, no [`connection_task`] — but the stack and [`net_task`] are spawned exactly as they
-/// would be otherwise. That is deliberate: every stack consumer (`crate::http`, `crate::mdns`,
-/// `crate::clock`, `crate::ota`'s self-test) already waits for a lease on its own rather than
-/// assuming one exists by the time it runs, so there is nothing for an unconfigured board to
-/// special-case downstream of this function. See the module docs for why `config` can be `None`
-/// at all.
+/// `config` being `None` skips station bring-up entirely — no [`connection_task`], no
+/// association attempt — and brings up the **setup access point** instead, since a board that
+/// does not know which network to join is exactly the board somebody has to be able to tell.
+/// The station stack and [`net_task`] are spawned regardless. That is deliberate: every stack
+/// consumer (`crate::http`, `crate::mdns`, `crate::clock`, `crate::ota`'s self-test) already
+/// waits for a lease on its own rather than assuming one exists by the time it runs, so there
+/// is nothing for an unconfigured board to special-case downstream of this function. See the
+/// module docs for why `config` can be `None` at all, and for the rules the access point comes
+/// up under.
 ///
 /// Call this once, right after `esp_radio::wifi::new(..)`, then await [`wait_for_ip`] on the
-/// returned stack before using it. See the module-level docs for the exact wiring snippet.
+/// returned station stack before using it. See the module-level docs for the exact wiring
+/// snippet.
 ///
 /// # Panics
 ///
 /// Panics if applying the Wi-Fi station configuration fails, or if any background task fails to
-/// spawn (all are considered unrecoverable init-time errors).
+/// spawn (all are considered unrecoverable init-time errors). A *failure to bring up the setup
+/// access point* is not in that list: it is the recovery path, and a board that cannot beacon
+/// should still go on retrying its station.
 pub async fn start(
     spawner: &Spawner,
     mut controller: WifiController<'static>,
     interfaces: Interfaces<'static>,
     config: Option<WifiConfig>,
     rng: Rng,
-) -> Stack<'static> {
+) -> Stacks {
     // Combine two 32-bit HWRNG reads into the 64-bit seed embassy-net wants for randomizing
-    // local ports and DHCP transaction IDs (see module-level TODO re: RNG quality).
-    let seed = ((rng.random() as u64) << 32) | rng.random() as u64;
+    // local ports and DHCP transaction IDs (see module-level TODO re: RNG quality). One per
+    // stack: the two share an executor and would otherwise pick identical local ports.
+    let seed = || ((rng.random() as u64) << 32) | rng.random() as u64;
 
     static RESOURCES: StaticCell<StackResources<SOCKET_COUNT>> = StaticCell::new();
     let resources = RESOURCES.init(StackResources::new());
 
-    let (stack, runner) = embassy_net::new(interfaces.station, net_config(), resources, seed);
+    let (stack, runner) = embassy_net::new(interfaces.station, net_config(), resources, seed());
 
     spawner.spawn(net_task(runner).expect("Failed to spawn embassy-net runner task"));
+
+    // The access-point interface used to be dropped on the floor here. It is a `Driver` in its
+    // own right — the two interfaces are independent at the `embassy-net` layer and share only
+    // the driver's TX queue underneath — so it gets its own stack and its own runner, sized and
+    // addressed for the one job it has (see `AP_SOCKET_COUNT` and `ap_net_config`).
+    static AP_RESOURCES: StaticCell<StackResources<AP_SOCKET_COUNT>> = StaticCell::new();
+    let ap_resources = AP_RESOURCES.init(StackResources::new());
+
+    let (ap_stack, ap_runner) = embassy_net::new(
+        interfaces.access_point,
+        ap_net_config(),
+        ap_resources,
+        seed(),
+    );
+
+    spawner.spawn(ap_task(ap_runner).expect("Failed to spawn the softAP embassy-net runner task"));
 
     match config {
         Some(config) => {
@@ -340,11 +641,26 @@ pub async fn start(
         }
         None => {
             warn!(
-                "net: no Wi-Fi credentials configured; station stays down until credentials \
-                 are set"
+                "net: no Wi-Fi credentials configured; bringing up the setup access point \
+                 instead of a station"
             );
             status::set(SystemStatus::WifiDown);
-            // The controller is parked rather than dropped — see `park_controller`.
+            match controller.set_config(&access_point_config()) {
+                Ok(()) => {
+                    info!(
+                        "net: setup access point '{}' up on {}",
+                        ap_ssid().as_str(),
+                        AP_ADDRESS
+                    );
+                    entered_provisioning(Provisioning::NoCredentials);
+                }
+                // Not a panic: the board still runs, still counts coffee over BLE and
+                // still takes a `POST /config` over USB-serial-flashed credentials. It
+                // just has no way to be told over the air.
+                Err(e) => warn!("net: could not start the setup access point: {:?}", e),
+            }
+            // The controller is parked rather than dropped — see `park_controller`. It is
+            // holding the access point up from in there.
             spawner.spawn(
                 park_controller(controller)
                     .expect("Failed to spawn the parked Wi-Fi controller task"),
@@ -352,13 +668,16 @@ pub async fn start(
         }
     }
 
-    info!("net: embassy-net stack and Wi-Fi tasks spawned");
+    info!("net: embassy-net stacks and Wi-Fi tasks spawned");
 
-    stack
+    Stacks {
+        station: stack,
+        access_point: ap_stack,
+    }
 }
 
-/// Holds an unused [`WifiController`] alive for the rest of the program's life, never
-/// configuring, connecting or dropping it.
+/// Holds a [`WifiController`] nothing else will touch alive for the rest of the program's life,
+/// never configuring, connecting or dropping it.
 ///
 /// Dropping it is the tempting alternative and the wrong one: `WifiController`'s `Drop`
 /// deinitializes the whole `esp-radio` Wi-Fi driver (`esp_wifi_stop` plus
@@ -368,6 +687,9 @@ pub async fn start(
 /// BLE session is not a combination `esp-radio` documents as safe. Parking the controller in a
 /// task that never touches it keeps the driver initialized and the radio state exactly where
 /// [`crate::ble`]'s coexistence expects it, at the cost of one task that never wakes.
+///
+/// On the no-credentials path that is not merely a nicety: the controller parked here is the one
+/// beaconing the setup access point, and dropping it would take the hotspot down with the driver.
 #[embassy_executor::task]
 async fn park_controller(_controller: WifiController<'static>) {
     core::future::pending::<()>().await
@@ -496,6 +818,11 @@ pub fn link_local_address(stack: &Stack<'static>) -> Option<Ipv6Cidr> {
 /// delay at all, so the "success" path was the one that could spin. Only a link that has *held*
 /// for [`STABLE_LINK`] counts as a success now; anything shorter is treated exactly like a
 /// failed connect.
+///
+/// That same test is what makes a *run* of failures countable, and this is therefore also where
+/// the setup access point is brought up: once one run has lasted [`PROVISIONING_AFTER`] the
+/// controller moves to `AccessPointStation` and the loop carries on retrying the station beside
+/// the hotspot. See the module docs for why that switch is safe here and nowhere else.
 #[embassy_executor::task]
 async fn connection_task(
     mut controller: WifiController<'static>,
@@ -506,6 +833,9 @@ async fn connection_task(
     const MAX_BACKOFF_SECS: u64 = 30;
 
     let mut backoff_secs = INITIAL_BACKOFF_SECS;
+    // When the current run of consecutive failures began, or `None` while the station is
+    // healthy. Cleared by exactly the same condition that resets the backoff.
+    let mut failing_since: Option<Instant> = None;
 
     loop {
         wdt::stamp_net();
@@ -523,7 +853,7 @@ async fn connection_task(
                 // Block here until the link drops, then loop back around to reconnect. See the
                 // module docs for why this stamps the watchdog heartbeat periodically rather
                 // than just once.
-                match wait_for_disconnect_with_heartbeat(&controller, &stack).await {
+                match hold_link(&controller, &stack).await {
                     Ok(info) => {
                         warn!(
                             "net: Wi-Fi disconnected (reason {:?}), reconnecting...",
@@ -542,8 +872,10 @@ async fn connection_task(
                 let held = up_since.elapsed();
                 if held >= STABLE_LINK {
                     // A link that lasted this long was a real one; whatever took it down is
-                    // unrelated to the last connect attempt, so start over from 1 s.
+                    // unrelated to the last connect attempt, so start over from 1 s — and the
+                    // run of failures that might have been building towards a hotspot is over.
                     backoff_secs = INITIAL_BACKOFF_SECS;
+                    failing_since = None;
                     false
                 } else {
                     warn!(
@@ -566,9 +898,41 @@ async fn connection_task(
         };
 
         if back_off {
+            // The *first* failure of this run is what the threshold is measured from, so this
+            // records rather than overwrites.
+            let since = *failing_since.get_or_insert_with(Instant::now);
+            if provisioning().is_none() && since.elapsed() >= PROVISIONING_AFTER {
+                start_access_point(&mut controller, &config);
+            }
             Timer::after(Duration::from_secs(backoff_secs)).await;
             backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
         }
+    }
+}
+
+/// Adds the setup access point beside the (failing) station.
+///
+/// Synchronous and quick — `set_config` stops the driver, applies both halves and starts it
+/// again, all without awaiting — which matters because [`connection_task`] must not outlast
+/// `wdt::NET_GRACE_SECS` between stamps.
+///
+/// Only ever reached with no association to lose: see the module docs.
+fn start_access_point(controller: &mut WifiController<'static>, config: &WifiConfig) {
+    warn!(
+        "net: {} has been unreachable for {=u64} s; bringing up the setup access point '{}' on \
+         {} and carrying on retrying",
+        config.ssid,
+        PROVISIONING_AFTER.as_secs(),
+        ap_ssid().as_str(),
+        AP_ADDRESS
+    );
+    match controller.set_config(&provisioning_config(config)) {
+        // Deliberately after the call: the panel must never claim a hotspot the radio refused.
+        Ok(()) => entered_provisioning(Provisioning::Unreachable),
+        Err(e) => warn!(
+            "net: could not add the setup access point: {:?}, staying a station",
+            e
+        ),
     }
 }
 
@@ -644,6 +1008,49 @@ pub fn ip_v4() -> Option<Ipv4Addr> {
     }
 }
 
+/// Waits for the Wi-Fi link to drop — and, while the setup access point is up, asks for a
+/// reboot as soon as the link has *held* for [`STABLE_LINK`].
+///
+/// That is the second of provisioning's two exits (the first is the form saving credentials).
+/// It has to be measured here rather than after the fact, in [`connection_task`]'s `held`
+/// branch, because a link that recovers and then stays up never reaches that branch at all —
+/// which is precisely the case worth reacting to.
+///
+/// A reboot rather than another `set_config` back to station-only: provisioning is one-way by
+/// design (see the module docs), and a boot is also what puts a freshly stored hostname or
+/// token into effect.
+async fn hold_link(
+    controller: &WifiController<'static>,
+    stack: &Stack<'static>,
+) -> Result<DisconnectedStationInfo, WifiError> {
+    if provisioning().is_none() {
+        return wait_for_disconnect_with_heartbeat(controller, stack).await;
+    }
+
+    match select(
+        wait_for_disconnect_with_heartbeat(controller, stack),
+        Timer::after(STABLE_LINK),
+    )
+    .await
+    {
+        Either::First(result) => result,
+        Either::Second(()) => {
+            info!(
+                "net: the station has been back for {=u64} s while provisioning; rebooting out \
+                 of setup mode",
+                STABLE_LINK.as_secs()
+            );
+            ota::request_reset("wifi recovered during provisioning");
+            // The reset lands in `ota::RESET_DELAY`. Going back into the ordinary wait is what
+            // keeps the watchdog stamped until it does — the disconnect future dropped above
+            // could have missed an event in that window, which is the same trade the module
+            // docs already accept for the heartbeat's own recreation of it, once instead of
+            // every five seconds.
+            wait_for_disconnect_with_heartbeat(controller, stack).await
+        }
+    }
+}
+
 /// Waits for the Wi-Fi link to drop, like [`WifiController::wait_for_disconnect_async`], but
 /// stamps the net watchdog heartbeat every [`NET_HEARTBEAT_INTERVAL`] while waiting. See the
 /// module docs for why a healthy, idle connection otherwise never revisits a checkpoint.
@@ -687,5 +1094,16 @@ async fn wait_for_disconnect_with_heartbeat(
 /// used.
 #[embassy_executor::task]
 async fn net_task(mut runner: Runner<'static, wifi::Interface<'static>>) {
+    runner.run().await
+}
+
+/// The same, for the softAP stack.
+///
+/// A second task rather than a second instance of [`net_task`] because
+/// `embassy_executor::task` allocates a fixed pool per declaration, and the two stacks must
+/// never contend for one slot. It runs from boot even on a board that never provisions: an
+/// interface whose radio is not beaconing hands it nothing to do.
+#[embassy_executor::task]
+async fn ap_task(mut runner: Runner<'static, wifi::Interface<'static>>) {
     runner.run().await
 }
