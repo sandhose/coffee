@@ -205,6 +205,12 @@ async fn main(spawner: Spawner) -> ! {
     // Makes the board reachable as `coffee.local` on the same LAN, so the
     // metrics endpoint does not depend on knowing the DHCP address.
     spawner.spawn(firmware::mdns::respond(net_stack).expect("Failed to spawn the mDNS responder"));
+    // The same name on the setup hotspot, so the `http://coffee.local` the panel prints under
+    // its QR code is not a name that only works on the network the board cannot reach.
+    spawner.spawn(
+        firmware::mdns::respond_setup(stacks.access_point)
+            .expect("Failed to spawn the setup mDNS responder"),
+    );
     // Keeps the wall clock set. Like the two above, it waits for the stack on
     // its own; nothing here blocks on it having succeeded.
     spawner.spawn(firmware::clock::sync(net_stack).expect("Failed to spawn the SNTP client task"));

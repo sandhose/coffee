@@ -25,6 +25,21 @@
 //!   `/metrics` is the canonical path even though [`crate::http`] also serves
 //!   metrics at `/`: it is what a scrape config wants pasted in.
 //!
+//! # Two responders
+//!
+//! One per interface: [`respond`] on the station, [`respond_setup`] on the
+//! setup access point (see [`crate::net`] and PROVISIONING.md). They advertise
+//! the same host name and differ only in their DNS-SD instance name and
+//! `path` TXT key, because the port 80 behind each is a different server —
+//! `/metrics` on the station, the setup form on the hotspot.
+//!
+//! The second one exists for one sentence on the panel: the provisioning
+//! screen prints `coffee.local` under its literal-IP QR code, and a name that
+//! only resolved on the network the board *cannot reach* would be worse than
+//! not printing it. It costs a second set of buffers rather than sharing the
+//! first's, because both can be live at once — the ApSta mode a failing
+//! station provisions into never stops retrying.
+//!
 //! # AAAA over an IPv4 socket
 //!
 //! The responder owns exactly one UDP socket, bound to `0.0.0.0:5353` and
@@ -81,6 +96,10 @@ use crate::net::{self, hostname};
 /// DNS-SD instance name, i.e. what a service browser shows in its list. Free
 /// text (spaces and all), unlike the hostname.
 pub const SERVICE_INSTANCE: &str = "Jura coffee counter";
+/// The same, for the responder on the setup access point. A different name
+/// because it is a different service: that instance's port 80 answers a form,
+/// not an exposition.
+const SETUP_INSTANCE: &str = "Jura coffee setup";
 /// DNS-SD service type. The metrics endpoint is plain HTTP.
 const SERVICE_TYPE: &str = "_http";
 /// DNS-SD transport label, paired with [`SERVICE_TYPE`].
@@ -109,6 +128,24 @@ const ADDRESS_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// failure.
 const BIND_RETRY_DELAY: Duration = Duration::from_secs(5);
 
+/// What one responder says about itself.
+///
+/// The two responders in this module differ in exactly these three strings and
+/// in which stack they run on; everything below is shared. Keeping the
+/// difference in a value rather than in a second copy of the loop is what
+/// stops the two from drifting — an `embassy_executor::task` cannot be
+/// generic, so the tasks are thin wrappers around one inner function and this
+/// is what they hand it.
+#[derive(Clone, Copy)]
+struct Announcement {
+    /// Which responder this is, for the log lines.
+    label: &'static str,
+    /// DNS-SD instance name.
+    instance: &'static str,
+    /// The `path` TXT key: where on port 80 the interesting thing lives.
+    path: &'static str,
+}
+
 /// The addresses the responder advertises, i.e. everything a rebuild keys on.
 ///
 /// `ipv6` is [`Ipv6Addr::UNSPECIFIED`] when the stack has no global IPv6
@@ -121,20 +158,10 @@ struct Addresses {
     ipv6: Ipv6Addr,
 }
 
-/// Answers mDNS queries for `coffee.local` forever.
+/// Answers mDNS queries for `coffee.local` on the station, forever.
 ///
 /// Runs independently of the BLE polling loop and of the HTTP server: it only
 /// needs the stack to have an address.
-///
-/// The advertised `A`/`AAAA` records have to match the addresses we actually
-/// hold, and a DHCP renewal or a changed SLAAC prefix can move either. Rather
-/// than mutating the running responder (the addresses are baked into the
-/// [`Host`] it borrows), the whole responder is torn down and rebuilt around
-/// the new ones: [`run_until_address_changes`] owns one [`Addresses`]' worth of
-/// responder, and this loop restarts it. Rebuilds happen at most once per
-/// address change, so the churn is irrelevant — including the extra one at
-/// boot, when SLAAC's global address typically lands a moment after the DHCPv4
-/// lease.
 #[embassy_executor::task]
 pub async fn respond(stack: Stack<'static>) {
     // `ConstStaticCell` rather than plain `static`s, as in `http`: the buffers
@@ -152,7 +179,85 @@ pub async fn respond(stack: Stack<'static>) {
     static RECV_BUF: VecBufAccess<CriticalSectionRawMutex, PACKET_LEN> = VecBufAccess::new();
     static SEND_BUF: VecBufAccess<CriticalSectionRawMutex, PACKET_LEN> = VecBufAccess::new();
 
-    let udp = Udp::new(stack, SOCKET_BUFS.take());
+    run(
+        stack,
+        SOCKET_BUFS.take(),
+        &RECV_BUF,
+        &SEND_BUF,
+        Announcement {
+            label: "mdns",
+            instance: SERVICE_INSTANCE,
+            path: "/metrics",
+        },
+    )
+    .await;
+}
+
+/// The same, on the setup access point.
+///
+/// This is what makes `http://coffee.local/` genuinely reach the setup form on
+/// an Apple device that has joined the hotspot — the panel prints that name
+/// under the literal-IP QR code, and without a responder on *this* interface
+/// it would be a name that only ever worked on the network the board cannot
+/// reach.
+///
+/// Its own buffers rather than the station responder's, because both can be
+/// live at once: the ApSta mode a failing station provisions into keeps
+/// retrying, and a station that comes back stays up for `net::STABLE_LINK`
+/// before the reboot.
+///
+/// Parked in [`net::provisioning_active`] until the access point exists. That
+/// gate is what stands in for the address wait everywhere else in this module:
+/// the softAP stack is statically addressed, so [`net::wait_ipv4`] below
+/// returns immediately whether or not anything is beaconing.
+#[embassy_executor::task]
+pub async fn respond_setup(stack: Stack<'static>) {
+    net::provisioning_active().await;
+
+    static SOCKET_BUFS: ConstStaticCell<UdpBuffers<1, PACKET_LEN, PACKET_LEN, PACKET_METADATA>> =
+        ConstStaticCell::new(UdpBuffers::new());
+    static RECV_BUF: VecBufAccess<CriticalSectionRawMutex, PACKET_LEN> = VecBufAccess::new();
+    static SEND_BUF: VecBufAccess<CriticalSectionRawMutex, PACKET_LEN> = VecBufAccess::new();
+
+    run(
+        stack,
+        SOCKET_BUFS.take(),
+        &RECV_BUF,
+        &SEND_BUF,
+        Announcement {
+            label: "mdns/setup",
+            instance: SETUP_INSTANCE,
+            // The setup server has no `/metrics`; `/` is its whole point.
+            path: "/",
+        },
+    )
+    .await;
+}
+
+/// One responder, forever: wait for an address, advertise it, rebuild when it
+/// moves.
+///
+/// The advertised `A`/`AAAA` records have to match the addresses we actually
+/// hold, and a DHCP renewal or a changed SLAAC prefix can move either. Rather
+/// than mutating the running responder (the addresses are baked into the
+/// [`Host`] it borrows), the whole responder is torn down and rebuilt around
+/// the new ones: [`run_until_address_changes`] owns one [`Addresses`]' worth of
+/// responder, and this loop restarts it. Rebuilds happen at most once per
+/// address change, so the churn is irrelevant — including the extra one at
+/// boot, when SLAAC's global address typically lands a moment after the DHCPv4
+/// lease.
+///
+/// A plain `async fn` rather than a task because `embassy_executor::task`
+/// cannot be generic *and* cannot be instantiated twice from one declaration:
+/// the two wrappers above own the statics, this owns the behaviour.
+async fn run(
+    stack: Stack<'static>,
+    socket_bufs: &'static UdpBuffers<1, PACKET_LEN, PACKET_LEN, PACKET_METADATA>,
+    recv_buf: &'static VecBufAccess<CriticalSectionRawMutex, PACKET_LEN>,
+    send_buf: &'static VecBufAccess<CriticalSectionRawMutex, PACKET_LEN>,
+    announcement: Announcement,
+) {
+    let udp = Udp::new(stack, socket_bufs);
 
     loop {
         // Nothing to advertise without an address, and waiting for one is also
@@ -161,19 +266,21 @@ pub async fn respond(stack: Stack<'static>) {
 
         if addresses.ipv6.is_unspecified() {
             info!(
-                "mdns: advertising {}.local as {}",
+                "{}: advertising {}.local as {}",
+                announcement.label,
                 hostname(),
                 addresses.ipv4
             );
         } else {
             info!(
-                "mdns: advertising {}.local as {} / {}",
+                "{}: advertising {}.local as {} / {}",
+                announcement.label,
                 hostname(),
                 addresses.ipv4,
                 addresses.ipv6
             );
         }
-        run_until_address_changes(&stack, &udp, addresses, &RECV_BUF, &SEND_BUF).await;
+        run_until_address_changes(&stack, &udp, addresses, recv_buf, send_buf, announcement).await;
     }
 }
 
@@ -188,6 +295,7 @@ async fn run_until_address_changes(
     addresses: Addresses,
     recv_buf: &VecBufAccess<CriticalSectionRawMutex, PACKET_LEN>,
     send_buf: &VecBufAccess<CriticalSectionRawMutex, PACKET_LEN>,
+    announcement: Announcement,
 ) {
     // Binds 0.0.0.0:5353 and joins 224.0.0.251 on the stack
     // (`Stack::join_multicast_group` under the hood — smoltcp then emits the
@@ -201,7 +309,10 @@ async fn run_until_address_changes(
         match io::bind(udp, IPV4_DEFAULT_SOCKET, Some(Ipv4Addr::UNSPECIFIED), None).await {
             Ok(socket) => socket,
             Err(e) => {
-                warn!("mdns: could not bind/join the multicast group: {}", e);
+                warn!(
+                    "{}: could not bind/join the multicast group: {}",
+                    announcement.label, e
+                );
                 Timer::after(BIND_RETRY_DELAY).await;
                 return;
             }
@@ -218,7 +329,7 @@ async fn run_until_address_changes(
         ttl: RECORD_TTL,
     };
     let service = Service {
-        name: SERVICE_INSTANCE,
+        name: announcement.instance,
         priority: 0,
         weight: 0,
         service: SERVICE_TYPE,
@@ -228,7 +339,7 @@ async fn run_until_address_changes(
         // Conventional for `_http._tcp`: browsers that understand it land on
         // the canonical metrics path. `/` serves the same body, so a browser
         // that ignores the key is not left staring at a 404 either.
-        txt_kvs: &[("path", "/metrics")],
+        txt_kvs: &[("path", announcement.path)],
     };
 
     // `edge-mdns` uses this to be told the host data changed under it. We never
@@ -264,17 +375,20 @@ async fn run_until_address_changes(
         // the stack keeps refusing, say) would be a tight rebind/rejoin loop —
         // the same reason the bind path above backs off, and the same remedy.
         Either::First(Ok(())) => {
-            warn!("mdns: responder stopped");
+            warn!("{}: responder stopped", announcement.label);
             Timer::after(BIND_RETRY_DELAY).await;
         }
         Either::First(Err(e)) => {
-            warn!("mdns: responder failed: {}", e);
+            warn!("{}: responder failed: {}", announcement.label, e);
             Timer::after(BIND_RETRY_DELAY).await;
         }
         // Not a failure and not rate-limited: an address change is bounded by
         // ADDRESS_POLL_INTERVAL already, and the new records should go out at
         // once.
-        Either::Second(()) => info!("mdns: addresses changed, restarting the responder"),
+        Either::Second(()) => info!(
+            "{}: addresses changed, restarting the responder",
+            announcement.label
+        ),
     }
 }
 
