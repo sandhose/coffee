@@ -12,13 +12,18 @@
 //!   which is what makes iOS and Android notice they are behind a portal and
 //!   open the form without anybody typing a URL.
 //! - [`serve`] is the form: `GET /` and `POST /save`, and a `302` back to `/`
-//!   for everything else.
+//!   for everything else. A `HEAD` is routed as the `GET` it asks about and
+//!   answered with that response's status line and headers and none of its
+//!   body — `edge-http` does not suppress the body for a `HEAD` on its own,
+//!   and a portal sheet does probe with one.
 //!
 //! All three wait on [`crate::net::provisioning_active`] before they bind
 //! anything. That gate is not a nicety: the softAP stack is *statically*
 //! addressed, so it is "up" from the moment `embassy-net` starts, and a
 //! responder that keyed on an address would be answering on an interface whose
-//! radio is not beaconing.
+//! radio is not beaconing. It is a real waker rather than a poll — see
+//! [`crate::net`]'s `PROVISIONING`, which each of these tasks takes a slot on
+//! while it is parked.
 //!
 //! # Deliberately open
 //!
@@ -66,7 +71,7 @@ use heapless::{String, Vec};
 use static_cell::ConstStaticCell;
 
 use crate::config::{self, Key};
-use crate::http::Heartbeat;
+use crate::http::{self, Heartbeat, Response, respond};
 use crate::net::{self, AP_ADDRESS, AP_URL, Provisioning};
 use crate::{ota, wdt};
 
@@ -91,7 +96,13 @@ const RX_BUF_LEN: usize = 1024;
 /// TCP transmit buffer per queued socket, comfortably past the whole page.
 const TX_BUF_LEN: usize = 2048;
 /// Per-worker work area `edge-http` parses the request head into.
-const HEADER_BUF_LEN: usize = 1024;
+///
+/// The same 2 KiB [`crate::http`] uses, and for the same reason: the whole
+/// request head must fit or the connection is closed with nothing sent, and a
+/// phone's captive-portal sheet sends a browser's full header block —
+/// Chrome's runs 600-750 bytes before any cookie. The cost is [`WORKERS`] x
+/// this in `.bss`, i.e. 4 KiB instead of 2.
+const HEADER_BUF_LEN: usize = 2048;
 /// Per-worker header table. A phone's portal browser sends ~15 headers.
 const MAX_HEADERS: usize = 24;
 
@@ -115,14 +126,47 @@ const SAVE_PATH: &str = "/save";
 
 /// Largest `POST /save` body accepted.
 ///
-/// The same 512 bytes `POST /config` allows, and for the same reason: four
-/// keys at their maximum spelled out with their names is under 400 bytes even
-/// once percent-encoding has had its way with a passphrase.
-const SAVE_BODY_MAX: usize = 512;
+/// Bigger than `POST /config`'s 512, because this body is percent-encoded and
+/// that one is not. The worst case a browser can send that the store would
+/// still accept is every field at its [`Key::max_len`] — 32 + 32 + 64 + 64 =
+/// 192 bytes — with every one of those bytes escaped as `%XX`, i.e. 576, plus
+/// 39 bytes of field names and 7 of `=`/`&`: 622. UTF-8 does not make that
+/// worse (the limits are byte limits, and a `%XX` per byte is already the
+/// ceiling), but a portal browser is entitled to add fields of its own, so the
+/// cap is 2048 rather than 640: the rule is that any submission whose
+/// *decoded* fields could pass [`config::check`] must reach the parser and get
+/// a per-field answer, never a 413 it cannot comply with.
+///
+/// The cost is [`SAVE_BODY_MAX`] of `.bss` in [`SUBMISSION`], once for the
+/// whole firmware.
+const SAVE_BODY_MAX: usize = 2048;
 
 /// Longest decoded field name kept. Every name this form uses is a
-/// [`Key::name`], and the longest of those is 13 characters.
+/// [`Key::name`], and the longest of those is 13 characters — so a name that
+/// does not fit is by construction not one of ours, and [`save`] skips it
+/// exactly as it skips an unknown one.
 const NAME_MAX: usize = 32;
+
+// The by-construction half of that: every `Key::name` fits `NAME_MAX` and
+// percent-decodes to itself, so "a field name that will not decode cannot be
+// one of ours" is a fact and not a hope. `%` would start an escape and `+`
+// would decode to a space; the names are `[a-z_]` and neither can appear.
+const _: () = {
+    let mut i = 0;
+    while i < Key::ALL.len() {
+        let name = Key::ALL[i].name().as_bytes();
+        assert!(name.len() <= NAME_MAX, "a Key::name does not fit NAME_MAX");
+        let mut j = 0;
+        while j < name.len() {
+            assert!(
+                name[j] != b'%' && name[j] != b'+',
+                "a Key::name would not survive percent-decoding unchanged"
+            );
+            j += 1;
+        }
+        i += 1;
+    }
+};
 
 /// Longest decoded field value kept: the largest [`Key::max_len`], because a
 /// value longer than every key's limit cannot be stored under any of them.
@@ -149,7 +193,35 @@ const PAGE_MAX: usize = 2048;
 
 const NOT_FOUND_BODY: &str = "not found; the setup form is at /\n";
 const NOT_ALLOWED_BODY: &str = "method not allowed\n";
+/// What the catch-all `302` says for a client that does not follow the
+/// `Location` header. It spells out [`AP_URL`], which is checked below rather
+/// than derived: neither `concat!` nor `format!` can build a `&'static str`
+/// out of another constant here.
 const REDIRECT_BODY: &str = "the setup form is at http://10.67.31.1/\n";
+/// The part of [`REDIRECT_BODY`] before the URL.
+const REDIRECT_PREFIX: &str = "the setup form is at ";
+
+// `REDIRECT_BODY` spells `AP_URL`, which `net` in turn asserts spells
+// `AP_ADDRESS`. Both halves of the chain have to hold: a phone that ignores
+// the `Location` header reads this body, and a URL that drifted from the
+// address the DHCP server hands out would be a dead link on the one page whose
+// job is to be reachable.
+const _: () = {
+    let body = REDIRECT_BODY.as_bytes();
+    let url = AP_URL.as_bytes();
+    assert!(
+        body.len() == REDIRECT_PREFIX.len() + url.len() + 1,
+        "REDIRECT_BODY must be REDIRECT_PREFIX, AP_URL and a newline"
+    );
+    let mut i = 0;
+    while i < url.len() {
+        assert!(
+            body[REDIRECT_PREFIX.len() + i] == url[i],
+            "REDIRECT_BODY must spell AP_URL"
+        );
+        i += 1;
+    }
+};
 const NO_LENGTH_BODY: &str = "a Content-Length is required\n";
 const TOO_LARGE_BODY: &str = "the form body is larger than this page accepts\n";
 const TRUNCATED_BODY: &str = "the body ended before Content-Length\n";
@@ -161,7 +233,10 @@ const STORAGE_BODY: &str = "the config partition could not be written\n";
 const PAGE_TOO_LONG_BODY: &str = "the setup page does not fit its buffer\n";
 
 const HTML: &str = "text/html; charset=utf-8";
-const PLAIN: &str = "text/plain; charset=utf-8";
+
+/// This server's log prefix, so its lines read `setup[..]` where the metrics
+/// server's read `http[..]`. See [`crate::http::Response`].
+const TAG: &str = "setup";
 
 /// Where a `POST /save` body is read and decoded.
 ///
@@ -298,18 +373,25 @@ impl Handler for Routes {
             )
         };
 
+        // A `HEAD` is routed exactly like the `GET` it asks about — a portal
+        // sheet probes with one — and answered with that `GET`'s status line
+        // and headers and none of its body. `edge-http` does not suppress the
+        // body itself, so every response below that a `HEAD` can reach carries
+        // the flag.
+        let head = matches!(method, Method::Head);
+
         match (path, method) {
-            (Some(FORM_PATH), Method::Get) => serve_form(task_id, conn, self.reason).await,
+            (Some(FORM_PATH), Method::Get | Method::Head) => {
+                serve_form(task_id, conn, self.reason, head).await
+            }
             (Some(SAVE_PATH), Method::Post) => save(task_id, conn, self.config, length).await,
             (Some(FORM_PATH), _) => {
                 respond(
                     task_id,
                     conn,
-                    405,
-                    "Method Not Allowed",
-                    &[("Allow", "GET")],
-                    PLAIN,
-                    NOT_ALLOWED_BODY,
+                    Response::new(TAG, 405, "Method Not Allowed", NOT_ALLOWED_BODY)
+                        .with_headers(&[("Allow", "GET, HEAD")])
+                        .head_only(head),
                 )
                 .await
             }
@@ -320,11 +402,9 @@ impl Handler for Routes {
                 respond(
                     task_id,
                     conn,
-                    405,
-                    "Method Not Allowed",
-                    &[("Allow", "POST")],
-                    PLAIN,
-                    NOT_ALLOWED_BODY,
+                    Response::new(TAG, 405, "Method Not Allowed", NOT_ALLOWED_BODY)
+                        .with_headers(&[("Allow", "POST")])
+                        .head_only(head),
                 )
                 .await
             }
@@ -336,11 +416,9 @@ impl Handler for Routes {
                 respond(
                     task_id,
                     conn,
-                    302,
-                    "Found",
-                    &[("Location", AP_URL)],
-                    PLAIN,
-                    REDIRECT_BODY,
+                    Response::new(TAG, 302, "Found", REDIRECT_BODY)
+                        .with_headers(&[("Location", AP_URL)])
+                        .head_only(head),
                 )
                 .await
             }
@@ -351,11 +429,14 @@ impl Handler for Routes {
     }
 }
 
-/// Renders and writes the setup form.
+/// Renders and writes the setup form. `head` suppresses the body, not the
+/// rendering: a `HEAD` is answered with the `Content-Length` the `GET` would
+/// have had, so it has to be rendered all the same.
 async fn serve_form<T, const N: usize>(
     task_id: impl Display + Copy,
     conn: &mut Connection<'_, T, N>,
     reason: Provisioning,
+    head: bool,
 ) -> Result<(), HttpError<T::Error>>
 where
     T: Read + Write + TcpSplit,
@@ -374,16 +455,19 @@ where
         return respond(
             task_id,
             conn,
-            500,
-            "Internal Server Error",
-            &[],
-            PLAIN,
-            PAGE_TOO_LONG_BODY,
+            Response::new(TAG, 500, "Internal Server Error", PAGE_TOO_LONG_BODY).head_only(head),
         )
         .await;
     }
 
-    respond(task_id, conn, 200, "OK", &[], HTML, &page).await
+    respond(
+        task_id,
+        conn,
+        Response::new(TAG, 200, "OK", &page)
+            .with_content_type(HTML)
+            .head_only(head),
+    )
+    .await
 }
 
 /// Writes the whole setup page into `out`.
@@ -396,6 +480,14 @@ where
 /// layer out — but whether one is *set* is printed, because "there is a
 /// password stored and I am about to clear it" is exactly what somebody
 /// deciding whether to retype it needs to know.
+///
+/// Each field carries `maxlength={Key::max_len()}`, which is a **hint and not
+/// the rule**: `max_len` is a byte limit and HTML's `maxlength` counts UTF-16
+/// code units, so a passphrase of accented characters can satisfy the browser
+/// and still be too long for the store. That is fine and deliberate — the
+/// authoritative check is [`config::check`] in [`save`], which answers with a
+/// per-field 400 naming the reason. The attribute is here to stop a typing
+/// mistake early, not to decide anything.
 fn render_form(out: &mut String<PAGE_MAX>, reason: Provisioning) -> core::fmt::Result {
     let hostname = config::hostname();
     let ap_ssid = net::ap_ssid();
@@ -498,20 +590,34 @@ where
     // From here the body has been read to the last byte, so the ordinary
     // response path is free.
     let Ok(text) = core::str::from_utf8(body) else {
-        return respond(task_id, conn, 400, "Bad Request", &[], PLAIN, NOT_UTF8_BODY).await;
+        return respond(
+            task_id,
+            conn,
+            Response::new(TAG, 400, "Bad Request", NOT_UTF8_BODY),
+        )
+        .await;
     };
 
     let fields = &mut submission.fields;
     fields.clear();
     for field in setup::fields(text) {
         let mut name: String<NAME_MAX> = String::new();
-        if let Err(e) = setup::percent_decode(field.name, &mut name) {
-            return reject(task_id, conn, e.message()).await;
-        }
+        // A name that will not decode, or will not fit `NAME_MAX`, is skipped
+        // on exactly the terms an unrecognised one is — and for the same
+        // reason. No `Key::name` is longer than 13 ASCII bytes or contains an
+        // escape, so a name this fails on cannot be one of ours, and 400ing
+        // the whole submission over it would let one hidden autofill field a
+        // portal browser added kill a save that is otherwise perfect. The
+        // *value* half below still refuses, because there the field is one we
+        // were asked to store.
+        let named = match setup::percent_decode(field.name, &mut name) {
+            Ok(()) => Key::from_name(&name),
+            Err(_) => None,
+        };
         // An unrecognised field is ignored rather than refused: a portal
         // browser is entitled to add one, and the four this form asks for are
         // the four that exist.
-        let Some(key) = Key::from_name(&name) else {
+        let Some(key) = named else {
             debug!(
                 "setup[{}]: ignoring an unknown field",
                 Display2Format(&task_id)
@@ -519,7 +625,12 @@ where
             continue;
         };
         if fields.iter().any(|(seen, _)| *seen == key) {
-            return respond(task_id, conn, 400, "Bad Request", &[], PLAIN, REPEATED_BODY).await;
+            return respond(
+                task_id,
+                conn,
+                Response::new(TAG, 400, "Bad Request", REPEATED_BODY),
+            )
+            .await;
         }
 
         let mut value: String<VALUE_MAX> = String::new();
@@ -537,7 +648,12 @@ where
         .iter()
         .any(|(key, value)| *key == Key::WifiSsid && !value.is_empty())
     {
-        return respond(task_id, conn, 400, "Bad Request", &[], PLAIN, NO_SSID_BODY).await;
+        return respond(
+            task_id,
+            conn,
+            Response::new(TAG, 400, "Bad Request", NO_SSID_BODY),
+        )
+        .await;
     }
 
     // Validation is the store's, so this page and `POST /config` can never
@@ -555,11 +671,7 @@ where
         return respond(
             task_id,
             conn,
-            503,
-            "Service Unavailable",
-            &[],
-            PLAIN,
-            NO_CONFIG_BODY,
+            Response::new(TAG, 503, "Service Unavailable", NO_CONFIG_BODY),
         )
         .await;
     };
@@ -584,11 +696,7 @@ where
             return respond(
                 task_id,
                 conn,
-                500,
-                "Internal Server Error",
-                &[],
-                PLAIN,
-                STORAGE_BODY,
+                Response::new(TAG, 500, "Internal Server Error", STORAGE_BODY),
             )
             .await;
         }
@@ -601,7 +709,12 @@ where
         stored
     );
     ota::request_reset("provisioning saved");
-    respond(task_id, conn, 200, "OK", &[], HTML, SAVED_PAGE).await
+    respond(
+        task_id,
+        conn,
+        Response::new(TAG, 200, "OK", SAVED_PAGE).with_content_type(HTML),
+    )
+    .await
 }
 
 /// What a successful save answers with.
@@ -634,101 +747,28 @@ where
     let mut body: String<128> = String::new();
     // Infallible: every message in both sets is well under this.
     let _ = writeln!(body, "{reason}");
-    respond(task_id, conn, 400, "Bad Request", &[], PLAIN, &body).await
+    respond(task_id, conn, Response::new(TAG, 400, "Bad Request", &body)).await
 }
 
-/// Sends a short response with an explicit status and content type.
+/// [`crate::http::refuse`] plus this server's log line.
 ///
-/// [`crate::http::respond`](crate::http)'s smaller cousin: same shape, one
-/// extra parameter, and no `detail` — the request line is already logged and
-/// the bodies here say what they are.
-async fn respond<T, const N: usize>(
-    task_id: impl Display + Copy,
-    conn: &mut Connection<'_, T, N>,
-    status: u16,
-    reason: &str,
-    extra_headers: &[(&str, &str)],
-    content_type: &str,
-    body: &str,
-) -> Result<(), HttpError<T::Error>>
-where
-    T: Read + Write + TcpSplit,
-{
-    let mut content_length: String<20> = String::new();
-    // Infallible: 20 digits is more than a `usize` on this chip can need.
-    let _ = write!(content_length, "{}", body.len());
-
-    let mut headers: Vec<(&str, &str), 4> = Vec::new();
-    // Infallible: three fixed headers plus at most one extra.
-    let _ = headers.push(("Content-Type", content_type));
-    let _ = headers.push(("Content-Length", &content_length));
-    let _ = headers.push(("Connection", "Close"));
-    let _ = headers.extend_from_slice(extra_headers);
-
-    conn.initiate_response(status, Some(reason), &headers)
-        .await?;
-    conn.write_all(body.as_bytes()).await?;
-
-    if status >= 400 {
-        warn!(
-            "setup[{}]: {=u16} {}",
-            Display2Format(&task_id),
-            status,
-            reason
-        );
-    } else {
-        debug!(
-            "setup[{}]: {=u16} {}",
-            Display2Format(&task_id),
-            status,
-            reason
-        );
-    }
-
-    Ok(())
-}
-
-/// Writes a complete response straight to the socket, bypassing the body drain
-/// [`Connection::initiate_response`] performs first.
-///
-/// Verbatim in spirit from [`crate::http`], whose module docs explain why that
-/// matters and why it is sound. Only for requests whose body is (or may be)
-/// unwanted.
+/// The writer is shared — its `unbind` soundness argument is
+/// [`crate::http`]'s module docs and lives there — but the logging is not:
+/// [`crate::http::respond`] logs and `refuse` deliberately does not, because
+/// on that side every caller has already said why it is refusing. Here they
+/// have not, and a request that never reached a route is exactly the one worth
+/// a line.
 async fn refuse<T, const N: usize>(
     conn: &mut Connection<'_, T, N>,
     status: u16,
-    reason: &str,
+    reason: &'static str,
     body: &str,
 ) -> Result<(), HttpError<T::Error>>
 where
     T: Read + Write + TcpSplit,
 {
-    let socket = conn.unbind()?;
-
-    let mut head: String<192> = String::new();
-    // Infallible for every (status, reason) pair in this module.
-    let _ = write!(
-        head,
-        "HTTP/1.1 {status} {reason}\r\n\
-         Content-Type: {PLAIN}\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
-    );
-
-    socket
-        .write_all(head.as_bytes())
-        .await
-        .map_err(HttpError::Io)?;
-    socket
-        .write_all(body.as_bytes())
-        .await
-        .map_err(HttpError::Io)?;
-    socket.flush().await.map_err(HttpError::Io)?;
-
     warn!("setup: {=u16} {} (body not drained)", status, reason);
-
-    Ok(())
+    http::refuse(conn, Response::new(TAG, status, reason, body)).await
 }
 
 // -- DHCP --------------------------------------------------------------------
