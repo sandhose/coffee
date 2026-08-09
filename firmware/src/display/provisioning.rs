@@ -40,8 +40,7 @@ use core::fmt::Write as _;
 use coffee_l10n::L10n;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
-use epd_ui::{HorizontalAlignment, Theme, Tone, layout};
-use epd3in7::BwFrame;
+use epd_ui::{HorizontalAlignment, Theme, Tone, ToneColor, layout};
 use heapless::String;
 use qrcodegen_no_heap::{DataTooLong, QrCode, QrCodeEcc, Version};
 
@@ -93,13 +92,16 @@ const QUIET: i32 = 4;
 /// boot; `None` means the encoder refused a payload and the text column below
 /// is the whole of the screen's answer.
 #[inline(never)]
-pub(crate) fn draw(
-    frame: &mut BwFrame,
+pub(crate) fn draw<D>(
+    frame: &mut D,
     l10n: &L10n,
     view: &ProvisioningView,
     codes: Option<&Codes<'_>>,
-) {
-    frame.fill(Tone::Paper.color());
+) where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
+    let _ = frame.clear(Tone::Paper.color());
 
     let theme = &epd_ui::SERIF;
     let (top, rest) = layout::take_top(frame.bounding_box(), band::height(theme));
@@ -153,7 +155,11 @@ const fn panel_at(row: Rectangle, index: i32) -> Rectangle {
 /// walked over to a coffee machine that is showing them a QR code, and the
 /// question they have is "why", not "what".
 #[inline(never)]
-fn draw_reason(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &ProvisioningView) {
+fn draw_reason<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &ProvisioningView)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     // Short on purpose: one line of `theme.caption` across the body is about
     // eighty characters, and a sentence that runs off the glass is worse than
     // a terse one. ASCII only, for the reason `super::screen` documents at
@@ -185,13 +191,16 @@ fn draw_reason(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &Provi
 
 /// One numbered code panel: the code, then its caption underneath.
 #[inline(never)]
-fn draw_panel(
-    frame: &mut BwFrame,
+fn draw_panel<D>(
+    frame: &mut D,
     theme: &Theme,
     area: Rectangle,
     code: Option<&QrCode<'_>>,
     caption: &str,
-) {
+) where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let (box_area, caption_area) = layout::take_top(area, QR_BOX);
     match code {
         Some(code) => draw_code(frame, box_area, code),
@@ -219,7 +228,11 @@ fn draw_panel(
 
 /// Paints one QR code, centred in `area`, at whole pixels per module.
 #[inline(never)]
-fn draw_code(frame: &mut BwFrame, area: Rectangle, code: &QrCode<'_>) {
+fn draw_code<D>(frame: &mut D, area: Rectangle, code: &QrCode<'_>)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let modules = code.size() + 2 * QUIET;
     // At least one pixel per module: a code drawn at zero is nothing at all,
     // and one that overruns its box is still a code somebody can point a
@@ -257,7 +270,11 @@ fn draw_code(frame: &mut BwFrame, area: Rectangle, code: &QrCode<'_>) {
 /// The address is formatted from [`ProvisioningView::ap_address`] rather than
 /// written out, so the glass cannot disagree with the radio.
 #[inline(never)]
-fn draw_details(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &ProvisioningView) {
+fn draw_details<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &ProvisioningView)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let mut address = String::<16>::new();
     let _ = write!(address, "{}", view.ap_address);
 

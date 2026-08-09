@@ -48,8 +48,7 @@ use coffee_core::reader::{Health, Scan, Seen};
 use coffee_l10n::L10n;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
-use epd_ui::{Badge, HeroPanel, HorizontalAlignment, ListRow, Theme, Tone, layout};
-use epd3in7::BwFrame;
+use epd_ui::{Badge, HeroPanel, HorizontalAlignment, ListRow, Theme, Tone, ToneColor, layout};
 use heapless::String;
 
 use super::{NfcView, band};
@@ -96,8 +95,12 @@ const GUESS: &str = "?";
 ///
 /// Always paints all of it, for the reason [`super::screen::draw`] does: the
 /// [`Stamp`](super::Stamp) gate upstream has already decided something moved.
-pub(crate) fn draw(frame: &mut BwFrame, l10n: &L10n, view: &NfcView) {
-    frame.fill(Tone::Paper.color());
+pub(crate) fn draw<D>(frame: &mut D, l10n: &L10n, view: &NfcView)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
+    let _ = frame.clear(Tone::Paper.color());
 
     let theme = &epd_ui::SERIF;
     let (top, rest) = layout::take_top(frame.bounding_box(), band::height(theme));
@@ -122,7 +125,11 @@ pub(crate) fn draw(frame: &mut BwFrame, l10n: &L10n, view: &NfcView) {
 ///
 /// The same small-caps label the other two screens put over their sections, so
 /// all three read as one design rather than as three.
-fn heading(frame: &mut BwFrame, theme: &Theme, area: Rectangle, label: &str) -> Rectangle {
+fn heading<D>(frame: &mut D, theme: &Theme, area: Rectangle, label: &str) -> Rectangle
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     epd_ui::text(
         frame,
         theme.label,
@@ -136,7 +143,11 @@ fn heading(frame: &mut BwFrame, theme: &Theme, area: Rectangle, label: &str) -> 
 
 /// The hairline between the two columns.
 #[inline(never)]
-fn draw_divider(frame: &mut BwFrame, body: Rectangle) {
+fn draw_divider<D>(frame: &mut D, body: Rectangle)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let width = i32::try_from(body.size.width).unwrap_or(0);
     let x = body.top_left.x + (width - GUTTER) / 2 + GUTTER / 2;
     let height = body.size.height.saturating_sub(8);
@@ -154,7 +165,11 @@ fn draw_divider(frame: &mut BwFrame, body: Rectangle) {
 /// the panel — and a card screen that clipped the last two bytes of a UID would
 /// be worse than useless.
 #[inline(never)]
-fn draw_hero(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &NfcView) {
+fn draw_hero<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &NfcView)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     // A card is on the reader, or was within the last few seconds.
     if let Some(scan) = view.reader.last
         && view.reader.holding
@@ -221,7 +236,11 @@ fn seen_caption(out: &mut String<40>, l10n: &L10n, view: &NfcView, scan: &Scan) 
 /// this screen is ever an alert. What separates them here is the wording, not
 /// the weight.
 #[inline(never)]
-fn draw_badges(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &NfcView) {
+fn draw_badges<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &NfcView)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let Some(scan) = view.reader.last else {
         return;
     };
@@ -276,13 +295,11 @@ fn draw_badges(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &NfcVi
 /// (see the module docs). `ATQA` and `SAK` are Type A fields and print as `-`
 /// for the other two families — a missing field, not a zero.
 #[inline(never)]
-fn draw_anticollision(
-    frame: &mut BwFrame,
-    theme: &Theme,
-    l10n: &L10n,
-    area: Rectangle,
-    view: &NfcView,
-) {
+fn draw_anticollision<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &NfcView)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let rest = heading(frame, theme, area, "ANTICOLLISION");
 
     let mut atqa = String::<12>::new();
@@ -346,7 +363,11 @@ fn draw_anticollision(
 /// for the BLE link — the one value on this screen somebody might want to catch
 /// from across the room is whether there is a reader at all.
 #[inline(never)]
-fn draw_reader(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &NfcView) -> Rectangle {
+fn draw_reader<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &NfcView) -> Rectangle
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let rest = heading(frame, theme, area, "READER");
 
     let state = match view.reader.health {
@@ -412,7 +433,11 @@ fn draw_reader(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &NfcVi
 /// identifier, presentation count, age — which is the same trade
 /// [`super::status`]'s DATA block makes for the same reason.
 #[inline(never)]
-fn draw_recent(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &NfcView) {
+fn draw_recent<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &NfcView)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let rest = heading(frame, theme, area, "RECENT");
 
     let mut drawn = 0i32;

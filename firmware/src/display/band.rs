@@ -11,11 +11,11 @@
 //! (see [`epd_ui`]), and because the band is worth the ink.
 
 use coffee_l10n::{L10n, Upper};
+use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use embedded_iconoir::icons::size12px::actions::Refresh;
 use embedded_iconoir::icons::size12px::connectivity::{AntennaOff, Bluetooth};
-use epd_ui::{SignalBars, StatusBar, Theme};
-use epd3in7::BwFrame;
+use epd_ui::{SignalBars, StatusBar, Theme, ToneColor};
 use heapless::String;
 
 use super::Band;
@@ -33,7 +33,11 @@ pub(super) fn height(theme: &Theme) -> i32 {
 /// reader who just pressed BOOT sees what they landed on without having to
 /// infer it from the body.
 #[inline(never)]
-pub(super) fn draw(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, band: &Band) {
+pub(super) fn draw<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, band: &Band)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     // All three strings outlive the painter, which borrows the frame for as
     // long as the bar is being filled.
     let mut machine = String::<24>::new();

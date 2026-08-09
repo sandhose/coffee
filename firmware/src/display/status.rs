@@ -46,8 +46,9 @@ use core::fmt::Write as _;
 use coffee_l10n::L10n;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
-use epd_ui::{Badge, HorizontalAlignment, ListRow, SignalBars, Theme, Tone, layout, status};
-use epd3in7::BwFrame;
+use epd_ui::{
+    Badge, HorizontalAlignment, ListRow, SignalBars, Theme, Tone, ToneColor, layout, status,
+};
 use heapless::String;
 
 use super::{StatusView, band};
@@ -87,8 +88,12 @@ const ABSENT: &str = "-";
 ///
 /// Always paints all of it, for the reason [`super::screen::draw`] does: the
 /// [`Stamp`](super::Stamp) gate upstream has already decided something moved.
-pub(crate) fn draw(frame: &mut BwFrame, l10n: &L10n, view: &StatusView) {
-    frame.fill(Tone::Paper.color());
+pub(crate) fn draw<D>(frame: &mut D, l10n: &L10n, view: &StatusView)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
+    let _ = frame.clear(Tone::Paper.color());
 
     let theme = &epd_ui::SERIF;
     let (top, rest) = layout::take_top(frame.bounding_box(), band::height(theme));
@@ -110,7 +115,11 @@ pub(crate) fn draw(frame: &mut BwFrame, l10n: &L10n, view: &StatusView) {
 ///
 /// The same small-caps label [`super::screen`] puts over its two charts, so the
 /// two screens read as one design rather than as two.
-fn heading(frame: &mut BwFrame, theme: &Theme, area: Rectangle, label: &str) -> Rectangle {
+fn heading<D>(frame: &mut D, theme: &Theme, area: Rectangle, label: &str) -> Rectangle
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     epd_ui::text(
         frame,
         theme.label,
@@ -124,7 +133,11 @@ fn heading(frame: &mut BwFrame, theme: &Theme, area: Rectangle, label: &str) -> 
 
 /// The hairline between the two columns.
 #[inline(never)]
-fn draw_divider(frame: &mut BwFrame, body: Rectangle) {
+fn draw_divider<D>(frame: &mut D, body: Rectangle)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let width = i32::try_from(body.size.width).unwrap_or(0);
     let x = body.top_left.x + (width - GUTTER) / 2 + GUTTER / 2;
     let height = body.size.height.saturating_sub(8);
@@ -138,12 +151,11 @@ fn draw_divider(frame: &mut BwFrame, body: Rectangle) {
 /// Name, network, address and signal — in that order, because that is the
 /// order somebody debugging a board asks for them.
 #[inline(never)]
-fn draw_network(
-    frame: &mut BwFrame,
-    theme: &Theme,
-    area: Rectangle,
-    view: &StatusView,
-) -> Rectangle {
+fn draw_network<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &StatusView) -> Rectangle
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let rest = heading(frame, theme, area, "NETWORK");
 
     let mut address = String::<24>::new();
@@ -176,7 +188,11 @@ fn draw_network(
 /// switches with `view.ssid`, and `wifi_link` already carries both the glyph
 /// and the wording for the `None` case.
 #[inline(never)]
-fn draw_ssid(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &StatusView) -> Rectangle {
+fn draw_ssid<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &StatusView) -> Rectangle
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let rest = ListRow::new("ssid").draw(frame, theme, area);
     if i32::try_from(area.size.height).unwrap_or(0) < ListRow::height(theme) {
         // The row did not fit and drew nothing; neither does its overlay.
@@ -208,7 +224,11 @@ fn draw_ssid(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &StatusV
 /// what a glance reads and the number is what a second board can be compared
 /// against.
 #[inline(never)]
-fn draw_signal(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &StatusView) -> Rectangle {
+fn draw_signal<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &StatusView) -> Rectangle
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let rest = ListRow::new("signal").draw(frame, theme, area);
     if i32::try_from(area.size.height).unwrap_or(0) < ListRow::height(theme) {
         // The row did not fit and drew nothing; neither does its overlay.
@@ -248,13 +268,17 @@ fn draw_signal(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &Statu
 /// The BLE half: what the board is doing, which machine it has met, and how
 /// long ago it last heard from it.
 #[inline(never)]
-fn draw_link(
-    frame: &mut BwFrame,
+fn draw_link<D>(
+    frame: &mut D,
     theme: &Theme,
     l10n: &L10n,
     area: Rectangle,
     view: &StatusView,
-) -> Rectangle {
+) -> Rectangle
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let rest = heading(frame, theme, area, "BLE");
 
     // The state badge sits on the heading's own line, right-aligned, so the
@@ -316,13 +340,17 @@ fn draw_link(
 
 /// The firmware's own vital signs.
 #[inline(never)]
-fn draw_system(
-    frame: &mut BwFrame,
+fn draw_system<D>(
+    frame: &mut D,
     theme: &Theme,
     l10n: &L10n,
     area: Rectangle,
     view: &StatusView,
-) -> Rectangle {
+) -> Rectangle
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let rest = heading(frame, theme, area, "SYSTEM");
 
     // Version *and* build id: the version is what a human says out loud and
@@ -392,7 +420,11 @@ fn draw_system(
 /// long names, and six more [`ListRow`]s would be a table of mostly whitespace.
 /// See the module docs for why they are drawn at all when they read zero.
 #[inline(never)]
-fn draw_data(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &StatusView) {
+fn draw_data<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &StatusView)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let rest = heading(frame, theme, area, "DATA");
 
     let mut refused = String::<40>::new();

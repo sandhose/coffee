@@ -75,9 +75,9 @@ use coffee_l10n::L10n;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use epd_ui::{
-    Badge, BarGeometry, HeroPanel, HorizontalAlignment, Rule, StatCard, Theme, Tone, layout,
+    Badge, BarGeometry, HeroPanel, HorizontalAlignment, Rule, StatCard, Theme, Tone, ToneColor,
+    layout,
 };
-use epd3in7::BwFrame;
 use heapless::String;
 use jura_protocol::stats::{MAINTENANCE_KINDS, product_name_ef562};
 use jura_protocol::status::alert_ef562;
@@ -201,8 +201,12 @@ const ABSENT: &str = "-";
 /// Always paints all of it: there is no diffing inside the frame, because the
 /// [`Stamp`](super::Stamp) gate upstream has already decided that something on
 /// it changed, and a full-frame Fast refresh costs the same either way.
-pub(crate) fn draw(frame: &mut BwFrame, l10n: &L10n, view: &View) {
-    frame.fill(Tone::Paper.color());
+pub(crate) fn draw<D>(frame: &mut D, l10n: &L10n, view: &View)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
+    let _ = frame.clear(Tone::Paper.color());
 
     let theme = &epd_ui::SERIF;
     let (top, rest) = layout::take_top(frame.bounding_box(), band::height(theme));
@@ -272,7 +276,11 @@ fn is_typical(view: &View) -> bool {
 
 /// The TODAY card and the three caption lines under it.
 #[inline(never)]
-fn draw_today(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View) {
+fn draw_today<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let (card, captions) = layout::take_top(area, CARD_H);
 
     let mut metric = String::<8>::new();
@@ -325,7 +333,11 @@ fn draw_today(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, 
 /// normal value is a lie about the kitchen is worth less than the eighteen
 /// pixels it costs, and it is still in `/metrics` for anyone who wants it.
 #[inline(never)]
-fn draw_captions(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View) {
+fn draw_captions<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     // The one thing on the screen that answers "has anyone been here recently",
     // and the only *relative* reading on it — which is exactly why it earns its
     // line beside a ticker that already prints the same brew's clock time.
@@ -412,7 +424,11 @@ fn last_brew(view: &View) -> Option<(u64, bool)> {
 
 /// The hairline between the two columns.
 #[inline(never)]
-fn draw_divider(frame: &mut BwFrame, body: Rectangle) {
+fn draw_divider<D>(frame: &mut D, body: Rectangle)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let x = body.top_left.x + LEFT_W + GUTTER / 2;
     let height = body.size.height.saturating_sub(8);
     let _ = Rectangle::new(Point::new(x, body.top_left.y + 4), Size::new(1, height))
@@ -432,7 +448,11 @@ fn draw_divider(frame: &mut BwFrame, body: Rectangle) {
 /// carry, and the columns themselves never invent one: a weekday with no day
 /// behind it is a hollow box, not a zero-height bar.
 #[inline(never)]
-fn draw_week(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View) {
+fn draw_week<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let typical = is_typical(view);
     let days = recorded_days(view);
 
@@ -522,7 +542,11 @@ fn draw_week(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, v
 /// The note under it is what turns an absence into a plan — the screen saying
 /// what it is doing rather than looking like it has failed to do it.
 #[inline(never)]
-fn draw_first_day(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View) {
+fn draw_first_day<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let (panel, note) = layout::take_top(area, FIRST_DAY_PANEL_H);
 
     let mut value = String::<16>::new();
@@ -570,7 +594,11 @@ fn draw_first_day(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectang
 /// Real from the board's first hour, which is what makes it the section the
 /// hour-zero screen keeps rather than replaces.
 #[inline(never)]
-fn draw_hours(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
+fn draw_hours<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &View)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     epd_ui::text(
         frame,
         theme.label,
@@ -660,7 +688,11 @@ fn busiest_hour(view: &View) -> Option<(usize, u16)> {
 /// Drawn by the caller rather than by [`draw_cells`] because a row can want its
 /// axis without its cells — see the clockless hour row.
 #[inline(never)]
-fn row_axis(frame: &mut BwFrame, base: Point, bars: BarGeometry, slots: usize) {
+fn row_axis<D>(frame: &mut D, base: Point, bars: BarGeometry, slots: usize)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let span = i32::try_from(slots).unwrap_or(0) * (bars.width + bars.gap) - bars.gap;
     Rule::new(base.x, base.x + span, base.y).draw(frame);
 }
@@ -674,7 +706,11 @@ fn row_axis(frame: &mut BwFrame, base: Point, bars: BarGeometry, slots: usize) {
 ///
 /// [`BarChart`]: epd_ui::BarChart
 #[inline(never)]
-fn draw_cells(frame: &mut BwFrame, cells: &[Cell], bars: BarGeometry, base: Point) {
+fn draw_cells<D>(frame: &mut D, cells: &[Cell], bars: BarGeometry, base: Point)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let pitch = bars.width + bars.gap;
     let peak = cells
         .iter()
@@ -709,7 +745,11 @@ fn draw_cells(frame: &mut BwFrame, cells: &[Cell], bars: BarGeometry, base: Poin
 /// through one function to keep them exactly the same width and to keep both
 /// standing on the same axis row.
 #[inline(never)]
-fn cell_mark(frame: &mut BwFrame, x: i32, base: i32, width: i32, height: i32, solid: bool) {
+fn cell_mark<D>(frame: &mut D, x: i32, base: i32, width: i32, height: i32, solid: bool)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let style = if solid {
         PrimitiveStyle::with_fill(Tone::Ink.color())
     } else {
@@ -730,7 +770,11 @@ fn cell_mark(frame: &mut BwFrame, x: i32, base: i32, width: i32, height: i32, so
 
 /// The ticker line, the alert strip and the lifetime figure, under a rule.
 #[inline(never)]
-fn draw_footer(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View) {
+fn draw_footer<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     Rule::across(area, area.top_left.y).draw(frame);
     draw_ticker(frame, theme, l10n, area, view);
     let reserved = draw_lifetime(frame, theme, l10n, area, view);
@@ -744,7 +788,11 @@ fn draw_footer(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle,
 /// back. Truncating mid-entry would leave half a product name on the glass for
 /// twenty minutes.
 #[inline(never)]
-fn draw_ticker(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View) {
+fn draw_ticker<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let width = i32::try_from(area.size.width).unwrap_or(0);
     let mut line = String::<160>::new();
 
@@ -791,13 +839,11 @@ fn draw_ticker(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectangle,
 /// most of the time anyway — the alert badges it shares a row with only exist
 /// while something is actually wrong.
 #[inline(never)]
-fn draw_lifetime(
-    frame: &mut BwFrame,
-    theme: &Theme,
-    l10n: &L10n,
-    area: Rectangle,
-    view: &View,
-) -> i32 {
+fn draw_lifetime<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View) -> i32
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     // No `-` fallback: an absent lifetime counter is not a fact worth a line at
     // the bottom of the screen, and the band already says there is no machine.
     let Some(total) = view.machine_total else {
@@ -869,7 +915,11 @@ fn write_entry(out: &mut String<48>, l10n: &L10n, entry: &TickerEntry) {
 /// The strip is empty whenever no machine is in range — [`View::alerts`] is
 /// forced to zero there — because an alert is a statement about right now.
 #[inline(never)]
-fn draw_alerts(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View, reserved: i32) {
+fn draw_alerts<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &View, reserved: i32)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     let limit = layout::right(area) - reserved;
     let y = area.top_left.y + ALERTS_DY;
     let mut x = area.top_left.x;

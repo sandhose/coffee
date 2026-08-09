@@ -39,8 +39,9 @@
 //! in. They are consts, and public to the display module, because that module
 //! refreshes *only* that rectangle through the panel's windowed partial path
 //! instead of pushing all 480x280 once a second: [`super::run`] allocates one
-//! [`PartialFrame`] over exactly these four numbers and [`draw_window`] fills
-//! it. Two rules follow from that and are enforced here rather than there:
+//! [`PartialFrame`](epd3in7::PartialFrame) over exactly these four numbers and
+//! [`draw_window`] fills it. Two rules follow from that and are enforced here
+//! rather than there:
 //!
 //! - [`STAGE_Y`] and [`STAGE_H`] are multiples of 8. The panel addresses its RAM
 //!   a byte at a time along the axis the frame's 90-degree rotation maps `y` to,
@@ -66,7 +67,6 @@ use coffee_l10n::L10n;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Arc, Line, PrimitiveStyle, Rectangle};
 use epd_ui::{Badge, Gauge, HorizontalAlignment, Rule, Theme, Tone, ToneColor, layout};
-use epd3in7::{BwFrame, PartialFrame};
 use heapless::String;
 use jura_protocol::stats::product_name_ef562;
 
@@ -206,7 +206,7 @@ pub(crate) const fn stage() -> Rectangle {
 
 /// The stage's rectangle, in the partial window's own coordinates.
 ///
-/// [`Point::zero`], because a [`PartialFrame`] built with
+/// [`Point::zero`], because a [`PartialFrame`](epd3in7::PartialFrame) built with
 /// `new_landscape(STAGE_X, STAGE_Y, ...)` draws with its origin at the top-left
 /// of the window — so window-local `(0, 0)` *is* screen `(STAGE_X, STAGE_Y)`,
 /// and the same [`draw_stage`] call lands on the same glass either way.
@@ -266,8 +266,12 @@ const fn stage_of(brew: Brew) -> Stage {
 /// own ghosting hygiene, or a windowed push that failed. Every repeat frame in
 /// between is [`draw_window`], which paints the stage and nothing else.
 #[inline(never)]
-pub(crate) fn draw(frame: &mut BwFrame, l10n: &L10n, view: &BrewingView) {
-    frame.fill(Tone::Paper.color());
+pub(crate) fn draw<D>(frame: &mut D, l10n: &L10n, view: &BrewingView)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
+    let _ = frame.clear(Tone::Paper.color());
 
     let theme = &epd_ui::SERIF;
     let band_h = band::height(theme);
@@ -290,9 +294,10 @@ pub(crate) fn draw(frame: &mut BwFrame, l10n: &L10n, view: &BrewingView) {
 /// Paint the stage, and only the stage, into a window-local frame.
 ///
 /// The animation's ordinary frame: [`super::run`] hands this a
-/// [`PartialFrame`] built over [`STAGE_X`] and friends and pushes the result
-/// through the panel's windowed partial path, so a tick costs 6.7 KiB of SPI
-/// and a DU refresh of one band of glass rather than a whole 480x280 frame.
+/// [`PartialFrame`](epd3in7::PartialFrame) built over [`STAGE_X`] and friends
+/// and pushes the result through the panel's windowed partial path, so a tick
+/// costs 6.7 KiB of SPI and a DU refresh of one band of glass rather than a
+/// whole 480x280 frame.
 ///
 /// It clears to white first, and that is not a formality: a window is *not* a
 /// view onto [`draw`]'s frame, it is its own buffer, and the previous tick's
@@ -307,8 +312,12 @@ pub(crate) fn draw(frame: &mut BwFrame, l10n: &L10n, view: &BrewingView) {
 /// windowed and a frame that arrives whole cannot put a pixel in two different
 /// places.
 #[inline(never)]
-pub(crate) fn draw_window(frame: &mut PartialFrame, view: &BrewingView) {
-    frame.fill(Tone::Paper.color());
+pub(crate) fn draw_window<D>(frame: &mut D, view: &BrewingView)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
+    let _ = frame.clear(Tone::Paper.color());
     draw_stage(frame, &epd_ui::SERIF, window(), view);
 }
 
@@ -345,7 +354,11 @@ where
 /// owes them a sentence about it. Both lines are static: they are outside the
 /// stage, and nothing outside the stage may move (see the module docs).
 #[inline(never)]
-fn draw_prelude(frame: &mut BwFrame, theme: &Theme, area: Rectangle) {
+fn draw_prelude<D>(frame: &mut D, theme: &Theme, area: Rectangle)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     for (index, (line, tone)) in [
         (
             "The machine is busy - this screen came up on its own.",
@@ -619,7 +632,11 @@ where
 /// The footer: a rule under the stage and one line of provenance, in the place
 /// every other screen keeps one.
 #[inline(never)]
-fn draw_footer(frame: &mut BwFrame, theme: &Theme, area: Rectangle) {
+fn draw_footer<D>(frame: &mut D, theme: &Theme, area: Rectangle)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
     Rule::across(area, area.top_left.y).draw(frame);
     epd_ui::text(
         frame,
