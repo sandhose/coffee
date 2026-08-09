@@ -480,6 +480,27 @@ pub async fn load(partition: Option<FlashPartition>) -> Option<Config> {
     // see one `init`.
     let _ = ACTIVE.init(values);
 
+    // Said once and loudly, after the per-key lines above, because "baked in"
+    // is two very different facts wearing one label: a board built with real
+    // credentials is configured, and a board built without them is a board
+    // that will associate with nothing and can only be reached over USB.
+    // `PLACEHOLDER_CREDENTIAL` is the only thing that tells them apart, and it
+    // is not a state to have to notice in an info line.
+    if using_default_credentials() {
+        warn!(
+            "config: Wi-Fi credentials are still '{}' — nothing has ever set them, so this board \
+             will not associate (POST /config, or build with WIFI_SSID/WIFI_PASSWORD)",
+            PLACEHOLDER_CREDENTIAL
+        );
+    }
+    if ota_token().is_none() {
+        warn!(
+            "config: no {} — /update, /update/revert, /config and /reboot are refused until one \
+             is stored",
+            Key::OtaToken
+        );
+    }
+
     store.map(|store| Config(STORE.init(Mutex::new(store))))
 }
 
@@ -686,6 +707,30 @@ pub fn wifi_password() -> &'static str {
 /// [`crate::http`]).
 pub fn ota_token() -> Option<&'static str> {
     values().and_then(|values| values.get(Key::OtaToken))
+}
+
+/// Where the value in force for `key` came from — flash, the build, or nowhere.
+///
+/// The accessors above hand back a `&str` that reads the same either way, which
+/// is the point of the merge; this is how a caller asks the question the value
+/// itself cannot answer.
+pub fn source(key: Key) -> Source {
+    values().map_or(Source::Unset, |values| values.source(key))
+}
+
+/// Whether the Wi-Fi credentials in force are still [`PLACEHOLDER_CREDENTIAL`].
+///
+/// Not the same question as [`source`] returning [`Source::Baked`]: a board
+/// built with `WIFI_SSID`/`WIFI_PASSWORD` set is baked *and* configured, and
+/// only the placeholder means nothing anywhere — not flash, not the build — has
+/// ever said which network to join. Such a board associates with nothing and is
+/// reachable over USB alone.
+///
+/// A predicate rather than a screen or a metric, so that whatever wants to
+/// surface it can, without this module knowing what that is.
+#[must_use]
+pub fn using_default_credentials() -> bool {
+    wifi_ssid() == PLACEHOLDER_CREDENTIAL || wifi_password() == PLACEHOLDER_CREDENTIAL
 }
 
 /// Writes the plain-text listing `GET /config` returns.

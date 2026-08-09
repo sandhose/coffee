@@ -216,6 +216,24 @@ Secrets are never printed, here or anywhere else. Nothing in `config.rs`
 derives `Debug` or `defmt::Format` for a type that holds a value —
 `net::WifiConfig`'s long-standing non-derivation is the same rule one layer up.
 
+`(baked in)` is two different facts under one label, though, and the boot log
+separates them with a warning afterwards:
+
+```
+WARN  config: Wi-Fi credentials are still 'changeme' — nothing has ever set
+      them, so this board will not associate (POST /config, or build with
+      WIFI_SSID/WIFI_PASSWORD)
+WARN  config: no ota_token — /update, /update/revert, /config and /reboot are
+      refused until one is stored
+```
+
+A board built with real `WIFI_SSID`/`WIFI_PASSWORD` is baked *and* configured;
+a board on `"changeme"` is one nothing has ever told which network to join, and
+it is reachable over USB alone. `config::using_default_credentials()` is that
+question as a predicate, and `config::source(key)` is the per-key form, so a
+status screen or a future health metric can say so without this module knowing
+about either.
+
 ## HTTP API
 
 All three routes require `Authorization: Bearer $OTA_TOKEN`, and none of them
