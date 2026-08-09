@@ -121,15 +121,6 @@ use crate::storage::{CONFIG_LABEL, CONFIG_SIZE, FlashError, FlashPartition, SECT
 /// `HOSTNAME` const in [`crate::net`] used to be.
 pub const DEFAULT_HOSTNAME: &str = "coffee";
 
-/// What [`Key::WifiSsid`] and [`Key::WifiPassword`] fall back to when neither
-/// flash nor the build environment provided them.
-///
-/// Kept from the old `WifiConfig::from_env`: the firmware still links, still
-/// boots, and simply fails to associate with any real access point, which is
-/// the intended placeholder behavior. It is also a recognisable thing to see on
-/// `GET /config`.
-pub const PLACEHOLDER_CREDENTIAL: &str = "changeme";
-
 /// Longest value any key accepts, i.e. the width of one slot in [`Values`].
 /// Per-key limits are [`Key::max_len`] and are all `<=` this.
 const MAX_VALUE_LEN: usize = 64;
@@ -228,17 +219,15 @@ impl Key {
     const fn fallback(self) -> Option<&'static str> {
         match self {
             Self::Hostname => Some(DEFAULT_HOSTNAME),
-            Self::WifiSsid => Some(match option_env!("WIFI_SSID") {
-                Some(ssid) => ssid,
-                None => PLACEHOLDER_CREDENTIAL,
-            }),
-            Self::WifiPassword => Some(match option_env!("WIFI_PASSWORD") {
-                Some(password) => password,
-                None => PLACEHOLDER_CREDENTIAL,
-            }),
-            // No placeholder for the token: `None` is what takes the guarded
-            // routes off the table entirely, which is the only safe default for
-            // remote code execution (see `crate::http`).
+            // `None` for both is what takes Wi-Fi station bring-up off the
+            // table entirely (see `crate::net::start`) instead of associating
+            // with a network that does not exist — the same reasoning that
+            // already applied to the token below.
+            Self::WifiSsid => option_env!("WIFI_SSID"),
+            Self::WifiPassword => option_env!("WIFI_PASSWORD"),
+            // No placeholder for the token either: `None` is what takes the
+            // guarded routes off the table entirely, which is the only safe
+            // default for remote code execution (see `crate::http`).
             Self::OtaToken => option_env!("OTA_TOKEN"),
         }
     }
@@ -269,9 +258,13 @@ pub enum Source {
     /// Read out of the `nvs` map at boot.
     Flash,
     /// The compile-time fallback: an `option_env!` value, or
-    /// [`DEFAULT_HOSTNAME`] / [`PLACEHOLDER_CREDENTIAL`].
+    /// [`DEFAULT_HOSTNAME`].
     Baked,
-    /// Neither — only reachable for the token, which has no placeholder.
+    /// Neither — flash had nothing and the key has no compile-time fallback
+    /// either. True for the token whenever `OTA_TOKEN` was not set, and now
+    /// also true for the Wi-Fi credentials whenever `WIFI_SSID`/`WIFI_PASSWORD`
+    /// were not: unlike the token, that used to be impossible to express (see
+    /// [`wifi_configured`]).
     Unset,
 }
 
@@ -480,17 +473,15 @@ pub async fn load(partition: Option<FlashPartition>) -> Option<Config> {
     // see one `init`.
     let _ = ACTIVE.init(values);
 
-    // Said once and loudly, after the per-key lines above, because "baked in"
-    // is two very different facts wearing one label: a board built with real
-    // credentials is configured, and a board built without them is a board
-    // that will associate with nothing and can only be reached over USB.
-    // `PLACEHOLDER_CREDENTIAL` is the only thing that tells them apart, and it
-    // is not a state to have to notice in an info line.
-    if using_default_credentials() {
+    // Said once and loudly, after the per-key lines above, because "unset" is
+    // not a state to have to notice in an info line: a board with no SSID
+    // anywhere — not flash, not the build — will not bring up its Wi-Fi
+    // station at all (see `crate::net::start`) and is reachable over USB
+    // alone until something says which network to join.
+    if !wifi_configured() {
         warn!(
-            "config: Wi-Fi credentials are still '{}' — nothing has ever set them, so this board \
-             will not associate (POST /config, or build with WIFI_SSID/WIFI_PASSWORD)",
-            PLACEHOLDER_CREDENTIAL
+            "config: Wi-Fi credentials are unset — the station will not be brought up until \
+             WIFI_SSID/WIFI_PASSWORD are baked in or POST /config stores credentials"
         );
     }
     if ota_token().is_none() {
@@ -688,18 +679,24 @@ pub fn hostname() -> &'static str {
         .unwrap_or(DEFAULT_HOSTNAME)
 }
 
-/// The Wi-Fi station SSID.
-pub fn wifi_ssid() -> &'static str {
-    values()
-        .and_then(|values| values.get(Key::WifiSsid))
-        .unwrap_or(PLACEHOLDER_CREDENTIAL)
+/// The Wi-Fi station SSID, or `None` when nothing anywhere — not flash, not
+/// the build — has ever said which network to join.
+///
+/// `None` here is what keeps [`crate::net::start`] from bringing up a station
+/// at all, rather than associating with a network that does not exist (see
+/// [`wifi_configured`]).
+pub fn wifi_ssid() -> Option<&'static str> {
+    values().and_then(|values| values.get(Key::WifiSsid))
 }
 
-/// The Wi-Fi station password. Empty means an open network.
-pub fn wifi_password() -> &'static str {
-    values()
-        .and_then(|values| values.get(Key::WifiPassword))
-        .unwrap_or(PLACEHOLDER_CREDENTIAL)
+/// The Wi-Fi station password, or `None` when nothing set one.
+///
+/// `None` reads exactly like an empty password — an open network — because an
+/// SSID with no matching `WIFI_PASSWORD` was always meant to mean "open", not
+/// "borrow the placeholder credential". [`crate::net::WifiConfig::from_config`]
+/// is where that collapsing happens.
+pub fn wifi_password() -> Option<&'static str> {
+    values().and_then(|values| values.get(Key::WifiPassword))
 }
 
 /// Bearer token for `/update`, `/update/revert`, `/config` and `/reboot`, or
@@ -711,26 +708,29 @@ pub fn ota_token() -> Option<&'static str> {
 
 /// Where the value in force for `key` came from — flash, the build, or nowhere.
 ///
-/// The accessors above hand back a `&str` that reads the same either way, which
+/// The accessors above hand back a value that reads the same either way, which
 /// is the point of the merge; this is how a caller asks the question the value
 /// itself cannot answer.
 pub fn source(key: Key) -> Source {
     values().map_or(Source::Unset, |values| values.source(key))
 }
 
-/// Whether the Wi-Fi credentials in force are still [`PLACEHOLDER_CREDENTIAL`].
+/// Whether the board has a Wi-Fi SSID to join at all.
 ///
-/// Not the same question as [`source`] returning [`Source::Baked`]: a board
-/// built with `WIFI_SSID`/`WIFI_PASSWORD` set is baked *and* configured, and
-/// only the placeholder means nothing anywhere — not flash, not the build — has
-/// ever said which network to join. Such a board associates with nothing and is
-/// reachable over USB alone.
+/// Keyed on the SSID alone, not the password: an SSID with no password is an
+/// open network, a real and useful configuration, not a half-set one. So a
+/// board built with only `WIFI_SSID` set is fully configured now — the old
+/// placeholder scheme could not express that and quietly gave such a board a
+/// literal fallback password instead of an empty (i.e. open-network) one.
 ///
 /// A predicate rather than a screen or a metric, so that whatever wants to
-/// surface it can, without this module knowing what that is.
+/// surface it can, without this module knowing what that is — [`crate::net`]
+/// uses it (through [`crate::net::WifiConfig::from_config`]) to decide
+/// whether to bring up a station at all, and the status screen uses it to
+/// show "no wi-fi".
 #[must_use]
-pub fn using_default_credentials() -> bool {
-    wifi_ssid() == PLACEHOLDER_CREDENTIAL || wifi_password() == PLACEHOLDER_CREDENTIAL
+pub fn wifi_configured() -> bool {
+    wifi_ssid().is_some()
 }
 
 /// Writes the plain-text listing `GET /config` returns.

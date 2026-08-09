@@ -505,8 +505,10 @@ pub(crate) struct StatusView {
 
     /// The name this board answers to over DHCP and mDNS.
     pub hostname: &'static str,
-    /// The network it is configured to join, up or not.
-    pub ssid: &'static str,
+    /// The network it is configured to join, up or not, or `None` when the
+    /// board has no Wi-Fi credentials at all (see
+    /// [`crate::config::wifi_configured`]).
+    pub ssid: Option<&'static str>,
     /// The DHCPv4 address, or `None` with no lease.
     pub ip: Option<Ipv4Addr>,
     /// Link strength in dBm, or `None` while the link is down. The staircase
@@ -577,7 +579,10 @@ impl StatusView {
         self.band.hash(&mut hash);
 
         hash.bytes(self.hostname.as_bytes());
-        hash.bytes(self.ssid.as_bytes());
+        match self.ssid {
+            Some(ssid) => hash.bytes(ssid.as_bytes()),
+            None => hash.byte(0xFF),
+        }
         hash.word(self.ip.map_or(u64::MAX, |ip| u64::from(ip.to_bits())));
 
         hash.bytes(self.system.map_or("", SystemStatus::label).as_bytes());

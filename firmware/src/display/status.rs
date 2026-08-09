@@ -46,7 +46,7 @@ use core::fmt::Write as _;
 use coffee_l10n::L10n;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
-use epd_ui::{Badge, HorizontalAlignment, ListRow, SignalBars, Theme, Tone, layout};
+use epd_ui::{Badge, HorizontalAlignment, ListRow, SignalBars, Theme, Tone, layout, status};
 use epd3in7::BwFrame;
 use heapless::String;
 
@@ -162,13 +162,39 @@ fn draw_network(
     let rest = ListRow::new("host")
         .with_value(view.hostname)
         .draw(frame, theme, rest);
-    let rest = ListRow::new("ssid")
-        .with_value(view.ssid)
-        .draw(frame, theme, rest);
+    let rest = draw_ssid(frame, theme, rest, view);
     let rest = ListRow::new("address")
         .with_value(address.as_str())
         .draw(frame, theme, rest);
     draw_signal(frame, theme, rest, view)
+}
+
+/// The Wi-Fi row: the row's own label plus [`epd_ui::status::wifi_link`] as
+/// the value, so an unconfigured board reads "no wi-fi" rather than an SSID
+/// that happens to be a placeholder string.
+///
+/// A label plus a custom overlay rather than `ListRow::with_value`, like
+/// [`draw_signal`]: the value here is not just a string, it is an icon that
+/// switches with `view.ssid`, and `wifi_link` already carries both the glyph
+/// and the wording for the `None` case.
+#[inline(never)]
+fn draw_ssid(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &StatusView) -> Rectangle {
+    let rest = ListRow::new("ssid").draw(frame, theme, area);
+    if i32::try_from(area.size.height).unwrap_or(0) < ListRow::height(theme) {
+        // The row did not fit and drew nothing; neither does its overlay.
+        return rest;
+    }
+
+    let baseline = area.top_left.y + theme.list_row_baseline_dy;
+    status::wifi_link(
+        frame,
+        theme,
+        Point::new(layout::right(area), baseline),
+        HorizontalAlignment::Right,
+        view.ssid,
+    );
+
+    rest
 }
 
 /// The signal row: a dBm figure with the staircase from the band beside it.

@@ -71,8 +71,10 @@
 //! ./config.sh set wifi_ssid MyNetwork wifi_password secret && ./config.sh reboot
 //! ```
 //!
-//! With neither, both default to `"changeme"` so the firmware still links; it will then simply
-//! fail to associate with any real access point, which is the intended placeholder behavior.
+//! With neither, [`WifiConfig::from_config`] returns `None` and [`start`] never brings up a
+//! station at all — no association attempt, no `connection_task`, just the `embassy-net` stack
+//! and its packet-processing runner sitting idle for whatever eventually configures the board
+//! (`POST /config` plus a reboot, or a rebuild with `WIFI_SSID`/`WIFI_PASSWORD` set).
 //! `firmware::config::load` must therefore have run before [`start`] is called — see `main.rs`
 //! for the boot order.
 //!
@@ -122,6 +124,11 @@
 //! re-asserts its own status (`Scanning`, `Connecting`, `Connected`, ...) at
 //! its own next transition anyway, so overwriting `WifiDown` here would just
 //! race whichever side happens to run last.
+//!
+//! [`start`] sets the same status once, up front, when `config` is `None`:
+//! there is no `connection_task` running in that case to ever set it, and a
+//! station that was never brought up is exactly as "down" as one that failed
+//! to associate.
 
 use core::net::Ipv4Addr;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
@@ -209,13 +216,19 @@ impl WifiConfig {
     /// `WIFI_SSID` / `WIFI_PASSWORD` compile-time environment variables otherwise (see
     /// [`crate::config`] and CONFIG.md).
     ///
+    /// `None` when [`crate::config::wifi_ssid`] is `None` — nothing anywhere has ever said which
+    /// network to join, and [`start`] takes that as the instruction to skip station bring-up
+    /// entirely rather than to associate with a network that does not exist. An SSID with no
+    /// matching password collapses to an empty one, i.e. an open network, exactly as it always
+    /// has.
+    ///
     /// Must be called after `firmware::config::load`; before it, this is the compile-time pair
     /// unconditionally.
-    pub fn from_config() -> Self {
-        Self {
-            ssid: crate::config::wifi_ssid(),
-            password: crate::config::wifi_password(),
-        }
+    pub fn from_config() -> Option<Self> {
+        Some(Self {
+            ssid: crate::config::wifi_ssid()?,
+            password: crate::config::wifi_password().unwrap_or(""),
+        })
     }
 }
 
@@ -277,26 +290,28 @@ fn net_config() -> NetConfig {
 /// Configures Wi-Fi station mode, brings up the `embassy-net` stack over it, and spawns the
 /// background tasks that keep both running.
 ///
+/// `config` being `None` skips station bring-up entirely — no [`WifiController::set_config`]
+/// call, no [`connection_task`] — but the stack and [`net_task`] are spawned exactly as they
+/// would be otherwise. That is deliberate: every stack consumer (`crate::http`, `crate::mdns`,
+/// `crate::clock`, `crate::ota`'s self-test) already waits for a lease on its own rather than
+/// assuming one exists by the time it runs, so there is nothing for an unconfigured board to
+/// special-case downstream of this function. See the module docs for why `config` can be `None`
+/// at all.
+///
 /// Call this once, right after `esp_radio::wifi::new(..)`, then await [`wait_for_ip`] on the
 /// returned stack before using it. See the module-level docs for the exact wiring snippet.
 ///
 /// # Panics
 ///
-/// Panics if applying the Wi-Fi station configuration fails, or if either background task
-/// fails to spawn (both are considered unrecoverable init-time errors).
+/// Panics if applying the Wi-Fi station configuration fails, or if any background task fails to
+/// spawn (all are considered unrecoverable init-time errors).
 pub async fn start(
     spawner: &Spawner,
     mut controller: WifiController<'static>,
     interfaces: Interfaces<'static>,
-    config: WifiConfig,
+    config: Option<WifiConfig>,
     rng: Rng,
 ) -> Stack<'static> {
-    info!("net: configuring Wi-Fi station");
-
-    controller
-        .set_config(&station_config(&config))
-        .expect("Failed to apply Wi-Fi station configuration");
-
     // Combine two 32-bit HWRNG reads into the 64-bit seed embassy-net wants for randomizing
     // local ports and DHCP transaction IDs (see module-level TODO re: RNG quality).
     let seed = ((rng.random() as u64) << 32) | rng.random() as u64;
@@ -307,18 +322,55 @@ pub async fn start(
     let (stack, runner) = embassy_net::new(interfaces.station, net_config(), resources, seed);
 
     spawner.spawn(net_task(runner).expect("Failed to spawn embassy-net runner task"));
-    // The stack goes to the connection manager as well as to the caller: it is
-    // the one task that already sits idle with a live link in hand every few
-    // seconds, which is where both cached readings come from (see [`rssi_dbm`]
-    // and [`ip_v4`]).
-    spawner.spawn(
-        connection_task(controller, config, stack)
-            .expect("Failed to spawn Wi-Fi connection-manager task"),
-    );
+
+    match config {
+        Some(config) => {
+            info!("net: configuring Wi-Fi station");
+            controller
+                .set_config(&station_config(&config))
+                .expect("Failed to apply Wi-Fi station configuration");
+            // The stack goes to the connection manager as well as to the caller: it is
+            // the one task that already sits idle with a live link in hand every few
+            // seconds, which is where both cached readings come from (see [`rssi_dbm`]
+            // and [`ip_v4`]).
+            spawner.spawn(
+                connection_task(controller, config, stack)
+                    .expect("Failed to spawn Wi-Fi connection-manager task"),
+            );
+        }
+        None => {
+            warn!(
+                "net: no Wi-Fi credentials configured; station stays down until credentials \
+                 are set"
+            );
+            status::set(SystemStatus::WifiDown);
+            // The controller is parked rather than dropped — see `park_controller`.
+            spawner.spawn(
+                park_controller(controller)
+                    .expect("Failed to spawn the parked Wi-Fi controller task"),
+            );
+        }
+    }
 
     info!("net: embassy-net stack and Wi-Fi tasks spawned");
 
     stack
+}
+
+/// Holds an unused [`WifiController`] alive for the rest of the program's life, never
+/// configuring, connecting or dropping it.
+///
+/// Dropping it is the tempting alternative and the wrong one: `WifiController`'s `Drop`
+/// deinitializes the whole `esp-radio` Wi-Fi driver (`esp_wifi_stop` plus
+/// `esp_wifi_deinit_internal`, down in `esp_radio::wifi`), not merely idles the station. That is
+/// fine for a board that only ever uses Wi-Fi, but this one runs Wi-Fi and BLE concurrently on
+/// the same radio (the `coex` feature), and tearing down the Wi-Fi driver out from under a live
+/// BLE session is not a combination `esp-radio` documents as safe. Parking the controller in a
+/// task that never touches it keeps the driver initialized and the radio state exactly where
+/// [`crate::ble`]'s coexistence expects it, at the cost of one task that never wakes.
+#[embassy_executor::task]
+async fn park_controller(_controller: WifiController<'static>) {
+    core::future::pending::<()>().await
 }
 
 /// How often the stack's configuration is re-read while waiting for the family that has not

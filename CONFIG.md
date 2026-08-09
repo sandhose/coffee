@@ -136,8 +136,8 @@ the one way to get there and the log line would be the only clue.
 | key | max | secret | fallback |
 |---|---|---|---|
 | `hostname` | 32 | no | `"coffee"` |
-| `wifi_ssid` | 32 | no | `option_env!("WIFI_SSID")`, else `"changeme"` |
-| `wifi_password` | 64 | yes | `option_env!("WIFI_PASSWORD")`, else `"changeme"` |
+| `wifi_ssid` | 32 | no | `option_env!("WIFI_SSID")`, else unset |
+| `wifi_password` | 64 | yes | `option_env!("WIFI_PASSWORD")`, else unset |
 | `ota_token` | 64 | yes | `option_env!("OTA_TOKEN")`, else unset |
 
 The limits are not arbitrary:
@@ -159,10 +159,11 @@ so a newline would silently become two settings; the rest are refused because
 nothing legitimate needs them and a terminal escape in a value that
 `GET /config` echoes back is not a trade worth making.
 
-**An open Wi-Fi network can only be configured at build time.** An empty value
-means "cleared" over HTTP, so `WIFI_PASSWORD=` in the environment is the only
-way to say "no passphrase". Nobody has needed it; it is written down here so
-the next person does not have to discover it.
+**An open Wi-Fi network can be configured either way.** `wifi_password` unset
+— never stored, or cleared with `wifi_password=` — reads back as unset, and
+`WifiConfig::from_config` collapses that to an empty password exactly like
+`WIFI_PASSWORD=` at build time does. So `./config.sh set wifi_ssid MyOpenNet`
+with `wifi_password` left alone is enough; nothing needs clearing first.
 
 ### One token, four routes
 
@@ -216,21 +217,23 @@ Secrets are never printed, here or anywhere else. Nothing in `config.rs`
 derives `Debug` or `defmt::Format` for a type that holds a value —
 `net::WifiConfig`'s long-standing non-derivation is the same rule one layer up.
 
-`(baked in)` is two different facts under one label, though, and the boot log
-separates them with a warning afterwards:
+`wifi_ssid` unset is the other fact the boot log calls out with a warning,
+right after the per-key lines:
 
 ```
-WARN  config: Wi-Fi credentials are still 'changeme' — nothing has ever set
-      them, so this board will not associate (POST /config, or build with
-      WIFI_SSID/WIFI_PASSWORD)
+WARN  config: Wi-Fi credentials are unset — the station will not be brought
+      up until WIFI_SSID/WIFI_PASSWORD are baked in or POST /config stores
+      credentials
 WARN  config: no ota_token — /update, /update/revert, /config and /reboot are
       refused until one is stored
 ```
 
-A board built with real `WIFI_SSID`/`WIFI_PASSWORD` is baked *and* configured;
-a board on `"changeme"` is one nothing has ever told which network to join, and
-it is reachable over USB alone. `config::using_default_credentials()` is that
-question as a predicate, and `config::source(key)` is the per-key form, so a
+A board with no `wifi_ssid` anywhere — not flash, not the build — has nothing
+to associate with, so `firmware::net::start` never brings the station up at
+all rather than trying and failing; such a board is reachable over USB alone.
+`config::wifi_configured()` is that question as a predicate, keyed on the SSID
+alone (an SSID with no password is a deliberately open network, not a
+half-configured one), and `config::source(key)` is the per-key form, so a
 status screen or a future health metric can say so without this module knowing
 about either.
 
@@ -240,7 +243,7 @@ All three routes require `Authorization: Bearer $OTA_TOKEN`, and none of them
 exists if no OTA token is configured.
 
 ```text
-GET  /config      list the keys, their sources, and (set)/(unset) for secrets
+GET  /config      list the keys, their sources, (set) for secrets, (unset) for anything with no value
 POST /config      body = plain-text `key=value` lines
 POST /reboot      restart, so stored values take effect
 ```
@@ -258,7 +261,8 @@ ota_token = (set) (baked in)
 
 `(flash)` versus `(baked in)` is the question the endpoint exists to answer:
 *is this board still running on what was compiled into it?* Secret values are
-never returned, only whether they are set.
+never returned, only whether they are set. An unconfigured board's `wifi_ssid`
+line reads `wifi_ssid = (unset)` — no source, because there is none.
 
 ### `POST /config`
 
@@ -342,9 +346,11 @@ it, and reboot into station mode once something is stored.
 
 What makes it a separate piece of work rather than an afternoon:
 
-- **The trigger has to be right.** "Wi-Fi has been down for a while" is also
-  what a rebooted router looks like, and an open AP is not something to expose
-  on a timer.
+- **The trigger has to be right.** A board that has never had credentials at
+  all is trivial to detect — `config::wifi_configured()` is already `false` at
+  boot, before any association is even attempted — but "Wi-Fi has been down
+  for a while" on a board that *is* configured is also what a rebooted router
+  looks like, and an open AP is not something to expose on a timer.
 - **Coexistence.** `ApSta` plus BLE on one radio is a different airtime
   problem from the one the scan duty cycle in `main.rs` was tuned for.
 - **The endpoint would need auth it cannot have.** On the setup AP there is no
