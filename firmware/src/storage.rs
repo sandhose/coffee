@@ -792,7 +792,7 @@ pub async fn init(flash: FLASH<'static>) -> Handles {
     let shared: &'static SharedFlash = FLASH_CELL.init(Mutex::new(flash));
 
     Handles {
-        slots: open_slots(shared, &layout),
+        slots: open_slots(shared, &layout, capacity),
         config: open_config(shared, &layout, capacity),
         rings: open_stats(shared, &layout, capacity).await,
     }
@@ -869,7 +869,13 @@ fn open_config(
 /// A missing or oddly sized slot disables OTA rather than being worked around:
 /// the update path's whole safety argument rests on there being another, equal
 /// slot to fall back to.
-fn open_slots(shared: &'static SharedFlash, layout: &Layout) -> Option<Slots> {
+///
+/// The two checks per slot are the same pair `open_config` and `open_stats`
+/// make, written out here rather than shared: what each of the three has to say
+/// when it fails — which feature goes dark, and which file to go and fix — is
+/// the whole value of the message, and a helper taking three strings would be
+/// longer than the lines it replaced.
+fn open_slots(shared: &'static SharedFlash, layout: &Layout, capacity: usize) -> Option<Slots> {
     let geometry = [layout.slots[0]?, layout.slots[1]?];
 
     for (slot, (offset, size)) in Slot::ALL.iter().zip(geometry) {
@@ -882,6 +888,22 @@ fn open_slots(shared: &'static SharedFlash, layout: &Layout) -> Option<Slots> {
                 slot.label(),
                 offset,
                 size
+            );
+            return None;
+        }
+
+        // A slot the bootloader header does not reach is one every write into
+        // fails with `OutOfBounds` — a sector at a time, halfway through an
+        // upload that had already been accepted and streamed. Refuse the whole
+        // feature here instead, where the client is told once and the running
+        // image is untouched.
+        if (capacity as u64) < u64::from(offset) + u64::from(size) {
+            error!(
+                "storage: flash header says {=usize} bytes, too small for '{}' ending at \
+                 0x{=u32:08x}; OTA disabled (is espflash.toml's flash size pinned to 8MB?)",
+                capacity,
+                slot.label(),
+                offset + size
             );
             return None;
         }
