@@ -15,9 +15,10 @@
 //! # One pass over the data, then no locks at all
 //!
 //! A screen is one plain `Copy` snapshot — [`View`] for the dashboard,
-//! [`StatusView`] for the status screen, [`NfcView`] for the reader's — built
-//! in one call ([`build_dashboard`], [`build_status`]; the NFC one needs no
-//! builder at all, because [`crate::nfc`] already publishes a record designed
+//! [`StatusView`] for the status screen, [`NfcView`] for the reader's,
+//! [`BrewingView`] for a brew in progress — built in one call
+//! ([`build_dashboard`], [`build_status`]; the last two need no builder at all,
+//! because [`crate::nfc`] and [`crate::brew`] already publish records designed
 //! to be copied whole). For the two that do: a ~200-byte
 //! [`history::summary`] clone, one short
 //! [`history::with_detail`] closure that *copies out* the seven typical-week
@@ -27,7 +28,7 @@
 //! near an SPI transfer, which is the one hard rule the read API has: a panel
 //! refresh is two seconds of DMA and the history task must not wait on it.
 //!
-//! # Three screens, one button
+//! # Screens, and the one button
 //!
 //! [`Screen`] is which of them is up, and it is very nearly display-task-local
 //! state: the one thing published outward is [`screens`], a read-only
@@ -44,6 +45,27 @@
 //! (see the scan arm in [`run`]), and those arm a redraw without touching which
 //! screen is up.
 //!
+//! # The two screens that take the glass without being asked
+//!
+//! [`Screen::Provisioning`] is one and [`Screen::Brewing`] is the other, and
+//! they are the reason the cycle is not the whole story. Both appear because
+//! the *board* decided something was worth looking at, and both are outside
+//! [`Screen::next`] — nothing in the cycle leads to either.
+//!
+//! They differ in how they end. Provisioning never does: a board asking to be
+//! given a network keeps asking, so [`home`] moves with it. A brew ends by
+//! itself, so the brewing screen carries its own two deadlines
+//! ([`BREW_DONE_BEAT`] once the coffee is in the cup, [`BREW_SCREEN_MAX`] as
+//! the backstop for a brew that never admits to finishing) and hands the glass
+//! back to [`home`] on its own. Provisioning outranks it: a board that cannot
+//! join a network has a problem somebody must fix, and a coffee being poured
+//! does not.
+//!
+//! A brew the reader navigates away from — a BOOT press, a card at the reader —
+//! is *dismissed*: that brew never takes the glass again, and only the next one
+//! may. Otherwise pressing BOOT during a pour would be a button that undoes
+//! itself a second later.
+//!
 //! A switch is the one thing that always reaches the glass: [`Stamp`] carries
 //! the screen, so identical content on a different screen is still a change,
 //! and the refresh that follows is forced to [`RefreshMode::Full`] (the
@@ -56,13 +78,17 @@
 //!
 //! # When the glass is refreshed
 //!
-//! Six inputs, one deadline. The task selects on the publish watch, the reader
-//! watch, the clock watch, the button queue and a timer — the first two share
-//! an arm, because `embassy_futures` stops at four — and every path ends in
-//! *arming* a redraw rather than performing one:
+//! Seven inputs, one deadline. The task selects on the publish watch, the
+//! reader watch, the setup watch, the brew watch, the clock watch, the button
+//! queue and a timer — the first four share an arm, for the reason [`run`]
+//! gives there — and every path ends in *arming* a redraw rather than
+//! performing one:
 //!
 //! - a publish arms one [`PUBLISH_DEBOUNCE`] out, and further publishes inside
 //!   that window do not re-arm it — a morning rush is one update;
+//! - a brew arms one immediately and, while [`Screen::Brewing`] is up, keeps
+//!   arming one every [`BREW_TICK`] — the only animated screen on this panel,
+//!   and the only place the schedule is a frame rate rather than a debounce;
 //! - a change in [`crate::nfc`]'s published state arms one [`SCAN_DEBOUNCE`]
 //!   out, which covers a card, a reader that failed to start and a reader that
 //!   stopped answering alike;
@@ -112,13 +138,15 @@
 
 use core::net::Ipv4Addr;
 
+use coffee_core::brew::Brew;
+use coffee_core::clock::Uptime;
 use coffee_core::history::{TICKER_LEN, TickerEntry, WeekdayStat};
 use coffee_core::snapshot::MachineId;
 use coffee_core::time::{self, SECS_PER_HOUR};
 use coffee_l10n::L10n;
 use defmt::{Debug2Format, debug, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
-use embassy_futures::select::{Either3, Either4, select3, select4};
+use embassy_futures::select::{Either4, select4};
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::watch::{self, Watch};
 use embassy_time::{Delay, Duration, Instant, Timer};
@@ -132,6 +160,7 @@ use crate::status::SystemStatus;
 use crate::{clock, config, history, metrics, net, ota, storage};
 
 mod band;
+mod brewing;
 mod nfc;
 mod provisioning;
 mod screen;
@@ -210,6 +239,39 @@ const EPOCH_SECS: u64 = REDRAW_FLOOR.as_secs();
 /// round the cycle rather than waiting.
 const AUTO_RETURN: Duration = Duration::from_secs(120);
 
+/// How long [`Screen::Brewing`] lingers after the coffee is in the cup.
+///
+/// Six seconds: long enough to read "enjoy" and the time the brew took while
+/// picking the cup up, short enough that nobody is still watching a finished
+/// brew when they walk away. Deliberately shorter than
+/// [`coffee_core::brew::DONE_LINGER_SECS`], which is the *tracker's* linger and
+/// is sized against the machine's own `coffee_ready` bit — this one is sized
+/// against a person.
+const BREW_DONE_BEAT: Duration = Duration::from_secs(6);
+
+/// Longest [`Screen::Brewing`] may hold the glass, whatever the tracker says.
+///
+/// Four minutes, against a tracker that already gives up on a wedged brew after
+/// [`coffee_core::brew::MAX_BREW_SECS`] (three). It is therefore not the normal
+/// way this screen ends and is not meant to be: it is the backstop for the one
+/// case the tracker cannot cover, a link that drops mid-brew so that no further
+/// sample — not even the idle one — ever arrives to say the pour is over.
+const BREW_SCREEN_MAX: Duration = Duration::from_secs(240);
+
+/// The brewing screen's frame period.
+///
+/// One second, which is also the session's poll cadence, so the animation and
+/// the data behind it move at the same rate and no frame is drawn from a
+/// sample the previous one already showed.
+const BREW_TICK: Duration = Duration::from_secs(1);
+
+/// Ticks in one cycle of the brewing screen's indeterminate animation.
+///
+/// Four. It is in the [`Stamp`] through [`BrewingView::beat`] and it is what
+/// makes the fallback stage move at all — with no percentage to redraw, a frame
+/// index is the only thing about the composition that changes.
+const BREW_BEATS: u64 = 4;
+
 /// Fast refreshes between two flashing full ones (driver's hygiene note).
 const FULL_EVERY: u32 = 5;
 
@@ -247,10 +309,10 @@ fn badge_worthy(mask: u64) -> u64 {
 /// Nearly task-local: [`crate::button`] emits presses, not screen names, so
 /// the cycle can grow without any other module being told. The one exception is
 /// [`screens`], a read-only announcement for [`crate::nfc`]'s poll pacing —
-/// which observes and never decides. A fourth screen is one arm here, one arm
+/// which observes and never decides. Another screen is one arm here, one arm
 /// in [`run`]'s render match, and one composition module beside [`screen`],
-/// [`status`] and [`nfc`]; every match is exhaustive, so the compiler names
-/// each place that still has to grow.
+/// [`status`], [`nfc`] and [`brewing`]; every match is exhaustive, so the
+/// compiler names each place that still has to grow.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Screen {
     /// The brew statistics — DISPLAY.md's screen, drawn by [`screen`].
@@ -263,6 +325,10 @@ pub(crate) enum Screen {
     /// How to get the board onto a network, drawn by [`provisioning`]. Not a
     /// member of the button cycle — see [`Screen::next`] and [`home`].
     Provisioning,
+    /// A brew as it happens, drawn by [`brewing`]. Not a member of the button
+    /// cycle either, and for the same reason — the board selects it, nobody
+    /// presses their way to it.
+    Brewing,
 }
 
 impl Screen {
@@ -279,11 +345,17 @@ impl Screen {
     /// point — somebody pressing BOOT on the setup screen is debugging a board
     /// that will not join a network, and the status screen is the link
     /// diagnostics. The auto-return brings the setup screen back.
+    ///
+    /// [`Screen::Brewing`] is not in the cycle either, and leaves in the other
+    /// direction: a press there means "not this, thank you", so it goes
+    /// straight to the dashboard rather than one step further into the cycle.
+    /// Nothing brings it back — the press also dismisses that brew (see
+    /// [`run`]).
     const fn next(self) -> Self {
         match self {
             Self::Dashboard | Self::Provisioning => Self::Status,
             Self::Status => Self::Nfc,
-            Self::Nfc => Self::Dashboard,
+            Self::Nfc | Self::Brewing => Self::Dashboard,
         }
     }
 
@@ -295,6 +367,7 @@ impl Screen {
             Self::Status => "status",
             Self::Nfc => "nfc",
             Self::Provisioning => "provisioning",
+            Self::Brewing => "brewing",
         }
     }
 }
@@ -767,6 +840,87 @@ impl ProvisioningView {
     }
 }
 
+/// Everything the brewing screen shows, as one flat `Copy` snapshot.
+///
+/// No builder, for the reason [`NfcView`] has none: [`crate::brew`] publishes a
+/// [`Brew`] designed to be rendered, so composing the view is the copy. Nothing
+/// behind a lock is read here at all.
+pub(crate) struct BrewingView {
+    /// The band across the top.
+    pub band: Band,
+    /// The brew being drawn, as the watch last published it.
+    pub brew: Brew,
+    /// Uptime at render, which every reading on this screen is measured from —
+    /// one instant, so the elapsed time and the animation's beat cannot be
+    /// derived from two different "now"s.
+    pub now: Instant,
+}
+
+impl BrewingView {
+    /// How long the brew has been running, in whole seconds — frozen at its
+    /// final duration once it is [`Brew::Done`] (see
+    /// [`Brew::elapsed_secs`]), which is what makes the celebration say how
+    /// long the coffee took rather than how long ago it was.
+    pub fn elapsed(&self) -> u64 {
+        self.brew
+            .elapsed_secs(clock::uptime(self.now))
+            .unwrap_or_default()
+    }
+
+    /// Where the indeterminate animation is in its [`BREW_BEATS`]-tick cycle.
+    ///
+    /// Derived from the elapsed time rather than counted, which has one
+    /// property worth the arithmetic: [`Brew::Done`] freezes the elapsed time,
+    /// so it freezes the beat too — the finished screen stops moving without
+    /// anything having to tell it to.
+    pub fn beat(&self) -> u32 {
+        (self.elapsed() % BREW_BEATS) as u32
+    }
+
+    /// The values on the glass, folded into one number (FNV-1a).
+    ///
+    /// The one projection on this panel that leaves the [`Band`] out entirely.
+    /// That is not an oversight and not the usual "it moves every second"
+    /// argument the other three make: this screen lives for about a minute, the
+    /// band cannot meaningfully change inside it, and — the real reason — the
+    /// next commit refreshes only [`brewing::stage`], which does not contain
+    /// the band. A gate that could fire on a band change would then be a gate
+    /// that promised a redraw the window cannot deliver.
+    ///
+    /// Everything inside the stage is here at the resolution it is drawn at:
+    /// the variant, the phase word, the percentage, both millilitre counts, the
+    /// product behind the headline, the elapsed second, and the beat.
+    #[inline(never)]
+    fn content(&self) -> u64 {
+        let mut hash = Fnv::new();
+        match self.brew {
+            Brew::Idle => hash.byte(0),
+            Brew::Active {
+                phase,
+                product,
+                percent,
+                dispensed_ml,
+                target_ml,
+                ..
+            } => {
+                hash.byte(1);
+                hash.bytes(phase.label().as_bytes());
+                hash.word(product.map_or(u64::MAX, u64::from));
+                hash.word(percent.map_or(u64::MAX, u64::from));
+                hash.word(dispensed_ml.map_or(u64::MAX, u64::from));
+                hash.word(target_ml.map_or(u64::MAX, u64::from));
+            }
+            Brew::Done { product, .. } => {
+                hash.byte(2);
+                hash.word(product.map_or(u64::MAX, u64::from));
+            }
+        }
+        hash.word(self.elapsed());
+        hash.word(u64::from(self.beat()));
+        hash.0
+    }
+}
+
 /// An age in whole minutes, or a sentinel for "never".
 ///
 /// The resolution every age on the status screen is drawn at, so it is also
@@ -839,6 +993,9 @@ const NFC_TITLE: &str = "NFC";
 
 /// The same, for the setup screen.
 const SETUP_TITLE: &str = "SETUP";
+
+/// The same, for the screen a brew puts up.
+const BREWING_TITLE: &str = "BREWING";
 
 /// The machine-link facts every screen's band is built from.
 ///
@@ -1065,6 +1222,11 @@ pub async fn run(mut panel: Panel) {
     // on every iteration, and a receiver acquired there would take and release
     // one of `net`'s counted slots each time round.
     let mut setups = net::provisioning_receiver();
+    // The brew watch's wake half, and — unlike the reader's — also its content
+    // half: `crate::brew` publishes a `Brew` small enough to keep, so the value
+    // that woke this task is the value the next render draws, and there is no
+    // second read that could disagree with it.
+    let mut brews = crate::brew::receiver();
     let presses = crate::button::presses();
     if published.is_none() {
         // The screen still works — it just loses the publish debounce and
@@ -1089,6 +1251,13 @@ pub async fn run(mut panel: Panel) {
         // cannot happen; the line is here to be believed if it ever does.
         warn!("display: no provisioning receiver left, the setup screen will never be shown");
     }
+    if brews.is_none() {
+        // Costs the same as the setup one does: nothing else on this task
+        // learns that a brew started, so the brewing screen never appears. The
+        // dashboard still counts the coffee afterwards, through the ordinary
+        // publish path — this only loses the thirty seconds it was poured in.
+        warn!("display: no brew receiver left, the brewing screen will never be shown");
+    }
 
     // The one thing this task tells the rest of the firmware: which screen is
     // up, for `crate::nfc`'s poll pacing. Sent here and at every change below.
@@ -1111,6 +1280,22 @@ pub async fn run(mut panel: Panel) {
     let mut screen = home(provisioning);
     let mut return_at: Option<Instant> = None;
     announce.send(screen);
+
+    // The brew being drawn, when one is. Kept rather than re-read at render
+    // time because the watch's published value *is* the view — see `brews`
+    // above — and because the screen has to keep drawing the finished brew for
+    // `BREW_DONE_BEAT` after the tracker has stopped talking about it.
+    let mut brew = crate::brew::snapshot();
+    // When the brewing screen gives up the glass: `BREW_DONE_BEAT` past a
+    // completion, `BREW_SCREEN_MAX` past an entry. The brewing screen's own
+    // deadline, kept apart from `return_at` because it is not an auto-return —
+    // a press does not restart it, it *cancels* it.
+    let mut brew_leave: Option<Instant> = None;
+    // The `since` of a brew the reader has navigated away from. Compared rather
+    // than counted, so a dismissal is exactly as long-lived as the brew that
+    // earned it: the next brew has a different start instant and takes the
+    // glass normally.
+    let mut dismissed: Option<Uptime> = None;
     // What the reader looked like the last time this task considered it.
     // Compared rather than remembered as a flag, so a card that lands while a
     // refresh is on the wire is still noticed on the next pass round the loop.
@@ -1168,16 +1353,28 @@ pub async fn run(mut panel: Panel) {
                 _ => core::future::pending().await,
             }
         };
-        // Three watches on one arm, because `embassy_futures` stops at four
-        // and these are the ones that share a verb: each says "something
-        // upstream moved, arm a redraw" and they differ only in how far out
-        // and in whether the screen should come to meet it. The other three
-        // arms are untouched.
+        // The brew watch. Unlike the three above it, what this arm carries is
+        // used and not just noticed: the published `Brew` is the whole of the
+        // brewing screen's view model.
+        let brewed = async {
+            match brews.as_mut() {
+                Some(receiver) => receiver.changed().await,
+                None => core::future::pending().await,
+            }
+        };
+        // Four watches on one arm, and not because anything stops at four —
+        // `embassy_futures` has `select5` and `select6`, and this used to say
+        // otherwise. The grouping is a statement of meaning: every one of these
+        // says "something upstream moved, arm a redraw", and they differ only
+        // in how far out and in whether the screen should come to meet it. The
+        // other three arms of the outer select — the clock, the button and the
+        // deadline — are a different sentence.
         let upstream = async {
-            match select3(publish, scan, setup).await {
-                Either3::First(()) => Woke::Publish,
-                Either3::Second(()) => Woke::Scan,
-                Either3::Third(reason) => Woke::Provisioning(reason),
+            match select4(publish, scan, setup, brewed).await {
+                Either4::First(()) => Woke::Publish,
+                Either4::Second(()) => Woke::Scan,
+                Either4::Third(reason) => Woke::Provisioning(reason),
+                Either4::Fourth(update) => Woke::Brew(update),
             }
         };
 
@@ -1223,6 +1420,16 @@ pub async fn run(mut panel: Panel) {
                     continue;
                 }
 
+                // A card wins over a pour, and taking the glass off the brewing
+                // screen dismisses that brew exactly as a press does: somebody
+                // is holding a card at the board, and having the panel snap back
+                // to the coffee a second later would make the reader unusable
+                // for as long as the machine is running.
+                if screen == Screen::Brewing {
+                    dismissed = brew.started();
+                    brew_leave = None;
+                }
+
                 // Auto-show, on exactly the terms a BOOT press gets: the same
                 // `arm`, the same `AUTO_RETURN`, so the kitchen still gets its
                 // dashboard back two minutes later with nobody touching the
@@ -1252,6 +1459,56 @@ pub async fn run(mut panel: Panel) {
                 info!("display: provisioning started, screen -> {}", screen.name());
                 continue;
             }
+            // The brew tracker moved. Every arm of this stores the new value
+            // first — the render reads it, and a state this task declines to
+            // change screens for is still a state the glass may have to draw —
+            // and every arm ends in an `arm` for *now*, because a phase, a
+            // percentage or a completion is a thing somebody is watching for
+            // and must not wait out the next tick.
+            Either4::First(Woke::Brew(update)) => {
+                let now = Instant::now();
+                brew = update;
+                match update {
+                    // A brew nobody is showing yet. Provisioning outranks it,
+                    // and so does a reader who has already said no to this
+                    // particular brew.
+                    Brew::Active { since, .. } if screen != Screen::Brewing => {
+                        if provisioning.is_none() && dismissed != Some(since) {
+                            screen = Screen::Brewing;
+                            // Not an auto-return: this screen ends on its own
+                            // deadline, which the entry sets here as a backstop
+                            // in case no further sample ever arrives.
+                            return_at = None;
+                            brew_leave = Some(now + BREW_SCREEN_MAX);
+                            arm(&mut armed, now);
+                            announce.send(screen);
+                            info!("display: brew started, screen -> {}", screen.name());
+                        }
+                    }
+                    // Already up: a phase or a percentage moved, and the frame
+                    // showing it should not wait for the animation's next tick.
+                    Brew::Active { .. } => arm(&mut armed, now),
+                    // The coffee is in the cup. The screen stays for a beat to
+                    // say so — `Brew::Done` freezes the elapsed time, so what it
+                    // says is how long the brew took.
+                    Brew::Done { .. } if screen == Screen::Brewing => {
+                        brew_leave = Some(now + BREW_DONE_BEAT);
+                        arm(&mut armed, now);
+                    }
+                    // Aborted, timed out, or the link dropped. Nothing to
+                    // celebrate and nothing left to draw, so the glass goes
+                    // back at once rather than sitting on a frozen pour.
+                    Brew::Idle if screen == Screen::Brewing => {
+                        screen = home(provisioning);
+                        brew_leave = None;
+                        arm(&mut armed, now);
+                        announce.send(screen);
+                        debug!("display: brew ended, back to {}", screen.name());
+                    }
+                    Brew::Done { .. } | Brew::Idle => {}
+                }
+                continue;
+            }
             // The clock changes the date, both day windows and every ticker
             // stamp at once, so it is worth its own short debounce.
             Either4::Second(()) => {
@@ -1264,6 +1521,15 @@ pub async fn run(mut panel: Panel) {
             // cycle — three presses land three screens on — but only one
             // redraw follows, because the loop arms rather than draws.
             Either4::Third(()) => {
+                // Pressing while a brew is on the glass means "not now": this
+                // brew is dismissed and cannot come back, or the press would be
+                // undone by the next PROGRESS sample a second later. Only the
+                // *next* brew, with a different start instant, may take the
+                // glass again.
+                if screen == Screen::Brewing {
+                    dismissed = brew.started();
+                    brew_leave = None;
+                }
                 screen = screen.next();
                 while presses.try_receive().is_ok() {
                     screen = screen.next();
@@ -1319,6 +1585,22 @@ pub async fn run(mut panel: Panel) {
             continue;
         }
 
+        // The brewing screen's own deadline, beside the auto-return and on the
+        // same terms: re-armed and looped rather than drawn from here. It is a
+        // beat past a completion and `BREW_SCREEN_MAX` past an entry, and it
+        // always hands the glass back to `home` — which is what makes the
+        // provisioning screen reappear underneath a brew that was poured while
+        // the setup hotspot was up.
+        if brew_leave.is_some_and(|at| now >= at) {
+            brew_leave = None;
+            screen = home(provisioning);
+            return_at = None;
+            arm(&mut armed, now);
+            announce.send(screen);
+            debug!("display: brew over, back to {}", screen.name());
+            continue;
+        }
+
         if now < due {
             continue;
         }
@@ -1330,6 +1612,19 @@ pub async fn run(mut panel: Panel) {
         // late. Re-arming is enough because `arm` is earliest-wins.
         if let Some(at) = return_at {
             arm(&mut armed, at);
+        }
+        // And the animation's next frame, which is armed *here* — before the
+        // stamp gate below, not after it. This is the whole trick of an
+        // animated screen on a schedule built for still ones: a frame that
+        // hashes identical to the last (a phase that has not moved inside the
+        // same second, a percentage the machine has not updated) is skipped by
+        // the gate with a `continue`, and a `BREW_TICK` armed on the far side
+        // of that gate would never be reached — the animation would stop dead
+        // at the first unchanged frame and stay stopped until `REDRAW_FLOOR`
+        // twenty minutes later. Arming first costs one wake per second on a
+        // screen that is up for well under a minute.
+        if screen == Screen::Brewing {
+            arm(&mut armed, now + BREW_TICK);
         }
         // Set before the stamp gate below, not after it: a redraw that turns
         // out to change nothing has still *been considered*, and re-arming the
@@ -1410,6 +1705,24 @@ pub async fn run(mut panel: Panel) {
                 provisioning::draw(&mut frame, &l10n, &view);
                 stamp
             }
+            // Like the NFC screen, no `build_` step and nothing awaited: the
+            // brew watch already publishes the whole view model. Drawn
+            // full-screen through `show` like every other screen here — the
+            // stage's own rectangle exists (`brewing::stage`) but nothing uses
+            // it until the windowed refresh lands.
+            Screen::Brewing => {
+                let view = BrewingView {
+                    band: Band::of(Some(BREWING_TITLE), connected, machine_age),
+                    brew,
+                    now,
+                };
+                let stamp = Stamp::new(Screen::Brewing, view.content(), now);
+                if painted == Some(stamp) {
+                    continue;
+                }
+                brewing::draw(&mut frame, &l10n, &view);
+                stamp
+            }
         };
 
         // Full on the first draw, on entering a screen, and then on the
@@ -1479,12 +1792,13 @@ impl Attention {
     }
 }
 
-/// Which of the two watches sharing [`run`]'s first `select4` arm fired.
+/// Which of the four watches sharing [`run`]'s first `select4` arm fired.
 ///
-/// A named pair rather than a bare [`Either`] at the match site: `First` and
-/// `Second` nested two deep read as an index into nothing, and these two want
-/// visibly different handling — one arms a two-minute debounce, the other may
-/// change which screen is up.
+/// Named variants rather than a bare `Either` at the match site: `First` and
+/// `Second` nested two deep read as an index into nothing, and these want
+/// visibly different handling — one arms a debounce, one may change which
+/// screen is up, one takes the glass outright and one both changes the screen
+/// and carries the value that screen draws.
 enum Woke {
     /// A counter publication was accepted ([`metrics::published`]).
     Publish,
@@ -1493,6 +1807,10 @@ enum Woke {
     /// The setup access point came up ([`crate::net::provisioning_active`]),
     /// carrying why. Fires at most once per boot.
     Provisioning(net::Provisioning),
+    /// The brew tracker published a new state ([`crate::brew::receiver`]),
+    /// carrying it. The only one of these whose payload reaches the glass
+    /// unchanged.
+    Brew(Brew),
 }
 
 /// Ask for a redraw no later than `at`.
