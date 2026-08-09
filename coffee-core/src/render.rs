@@ -94,8 +94,28 @@ use crate::history::Summary;
 use crate::record::Ring;
 use crate::snapshot::{Rejected, Snapshot, Trigger};
 
+/// Bytes the firmware gives [`render`] to write a whole exposition into.
+///
+/// Defined here rather than in `firmware::http`, which owns the buffer, because
+/// this crate is the one that can *test* the fit — `the_body_fits_the_firmware_buffer`
+/// renders a full machine against it — and a budget asserted against a mirrored
+/// copy only proves the mirror. The firmware's static reads this constant.
+///
+/// 12 KiB because the alert gauge alone is ~20 always-rendered series at ~85
+/// bytes each on top of the counters: a realistic three-product machine renders
+/// ~8.3 KiB and 24 products ~9.4 KiB, so the 8 KiB this used to be no longer
+/// held even a real machine, let alone the 63 products the stats blob can carry.
+/// The failure mode of running out is a silently incomplete exposition rather
+/// than an error, which is why the margin is bought deliberately.
+pub const BODY_LEN: usize = 12_288;
+
 /// Capacity of the sanitized product label buffer.
-pub const MAX_LABEL: usize = 40;
+///
+/// Named for what it bounds rather than `MAX_LABEL`, because [`crate::label`]
+/// exports a constant of that name for a different budget entirely — 24 bytes
+/// of badge text on a screen, against 40 bytes of Prometheus label value here.
+/// Two different numbers under one name is a rename waiting to be a bug.
+pub const MAX_PRODUCT_LABEL: usize = 40;
 
 /// Label value used for product codes this firmware has no name for. Part of
 /// the exposition's contract: it keeps `jura_brews_total`'s label set stable
@@ -755,11 +775,11 @@ fn age_seconds(now: Uptime, last_success: Uptime) -> u64 {
 ///
 /// Codes with no known name render as [`UNKNOWN_PRODUCT`], so a label is always
 /// present and the series stays stable if a name is added later.
-pub fn product_label(code: u8) -> String<MAX_LABEL> {
+pub fn product_label(code: u8) -> String<MAX_PRODUCT_LABEL> {
     let mut label = String::new();
 
     let Some(name) = jura::stats::product_name_ef562(code) else {
-        // Cannot overflow: UNKNOWN_PRODUCT is far shorter than MAX_LABEL.
+        // Cannot overflow: UNKNOWN_PRODUCT is far shorter than MAX_PRODUCT_LABEL.
         let _ = label.push_str(UNKNOWN_PRODUCT);
         return label;
     };
@@ -857,10 +877,6 @@ impl core::fmt::Write for BufWriter<'_> {
 mod tests {
     use super::*;
     use crate::snapshot::{Candidate, MachineId};
-
-    /// `firmware::http::BODY_LEN`, mirrored so this crate can assert against
-    /// it without depending on the firmware. Keep the two in step.
-    const BODY_LEN: usize = 12_288;
 
     /// The diagnostics half of the golden body.
     fn diagnostics() -> Diagnostics {

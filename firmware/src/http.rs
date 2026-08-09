@@ -254,22 +254,14 @@ const RX_BUF_LEN: usize = 1024;
 /// TCP transmit buffer, per queued socket. Smaller than a full response is
 /// fine: writes block until the window frees up.
 const TX_BUF_LEN: usize = 2048;
-/// Rendered response body. The alert gauge alone is ~20 always-rendered series
-/// at ~85 bytes each on top of the counters, which no longer leaves 64 product
-/// counters room in 4 KiB; [`metrics::render`] truncates and warns rather than
-/// overflowing. Shared by all workers (see the module docs).
+/// Rendered response body, shared by all workers (see the module docs).
+/// [`metrics::render`] truncates and warns rather than overflowing it.
 ///
-/// Measured (`coffee_core::render`'s `the_body_fits_the_firmware_buffer`, which
-/// prints both figures): ~8.3 KiB for a three-product machine, ~9.4 KiB at 24
-/// products, of which ~1.2 KiB is the derived history block added in
-/// docs/archive/STATS.md's step 4 and ~0.8 KiB the ring push/error counters
-/// added in step 5. 8 KiB therefore no longer held even a realistic machine,
-/// let alone the 63 the stats blob can carry. 12 KiB is 4 KiB of `.bss`
-/// against 512 KiB of HP SRAM, and it
-/// buys back the margin — worth it, because the failure mode here is a silently
-/// incomplete exposition rather than an error. ~2.6 KiB of that margin is still
-/// unspent.
-const BODY_LEN: usize = 12_288;
+/// The size is `coffee_core::render`'s to choose and not this module's, because
+/// that crate is where it can be measured against a rendered body
+/// (`the_body_fits_the_firmware_buffer`, which prints both figures) — this is
+/// only where the 12 KiB of `.bss`, against 512 KiB of HP SRAM, is spent.
+const BODY_LEN: usize = coffee_core::render::BODY_LEN;
 /// Per-worker work area `edge-http` parses the request head into. The whole
 /// header block must fit; 2 KiB (the crate default) holds a chatty browser's
 /// request with room to spare.
