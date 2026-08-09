@@ -219,6 +219,31 @@ impl State {
             OtaImageState::Undefined => Self::Undefined,
         }
     }
+
+    /// A value slot's worth of words, for the display's status screen.
+    ///
+    /// Short names for a state whose canonical form is a gauge value, not a
+    /// word: `coffee_core::render`'s HELP text is where the numbers are
+    /// documented, and this is only what fits beside a label on a 480x280
+    /// panel. Kept here rather than in the screen for the reason
+    /// [`crate::status::SystemStatus::label`] is — the wording belongs to the
+    /// state, not to one renderer of it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::PendingVerify => "pending",
+            Self::Valid => "valid",
+            // The alertable one: the board is running a fallback rather than
+            // the image somebody last pushed.
+            Self::Invalid => "invalid",
+            Self::Aborted => "aborted",
+            Self::Undefined => "undefined",
+            // The normal state after a USB flash, and worth saying so rather
+            // than leaving it looking like a failure.
+            Self::NoSelection => "usb flash",
+            Self::Unreadable => "unreadable",
+        }
+    }
 }
 
 /// Why an update was refused, i.e. what the client is told.

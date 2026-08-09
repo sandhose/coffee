@@ -7,14 +7,16 @@
 //! the question is "what does the hardware see when I put this one on it".
 //!
 //! Nothing here reads a lock, awaits anything or decides when to refresh. It is
-//! handed an [`NfcView`] — [`crate::nfc`]'s whole published record, copied — and
-//! paints it, under the same band every other screen wears ([`band`]).
+//! handed an [`NfcView`] — the reader's whole published record
+//! ([`coffee_core::reader::State`]), copied — and paints it, under the same
+//! band every other screen wears ([`band`]).
 //!
 //! # Two presentations, one screen
 //!
 //! The hero at the top is the only thing that changes between them:
 //!
-//! - **A card was just presented** ([`crate::nfc::State::holding`]): the hero is
+//! - **A card was just presented**
+//!   ([`State::holding`](coffee_core::reader::State::holding)): the hero is
 //!   the identifier, as large as it goes.
 //! - **Otherwise**: the hero is the reader itself — its firmware version, or
 //!   the honest fact that it never answered.
@@ -30,9 +32,9 @@
 //! The chip family comes from `nfc_cards::fingerprint::identify`, which follows
 //! NXP's AN10833 — and AN10833 is explicit that several of its own answers name
 //! a *set* of chips that anticollision cannot separate, Ultralight/Ultralight
-//! C/NTAG being the famous one. [`crate::nfc::Scan::certain`] carries that bit,
-//! and this screen spends a badge suffix and a caption line on it rather than
-//! letting the panel state a chip name it cannot stand behind. The same rule
+//! C/NTAG being the famous one. [`Scan::certain`] carries that bit, and this
+//! screen spends a badge suffix and a caption line on it rather than letting
+//! the panel state a chip name it cannot stand behind. The same rule
 //! docs/archive/STATS.md sets for coffee — a gap is not a zero — applied to hardware.
 //!
 //! # Stack discipline
@@ -42,6 +44,7 @@
 
 use core::fmt::Write as _;
 
+use coffee_core::reader::{Health, Scan, Seen};
 use coffee_l10n::L10n;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
@@ -50,7 +53,6 @@ use epd3in7::BwFrame;
 use heapless::String;
 
 use super::{NfcView, band};
-use crate::nfc::{Health, Scan, Seen};
 
 // -- geometry ----------------------------------------------------------------
 //
@@ -269,10 +271,10 @@ fn draw_badges(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &NfcVi
 /// The three numbers a reader gets for free while activating a target, plus how
 /// long ago it got them.
 ///
-/// Drawn from [`crate::nfc::State::last`] whether or not the hold is still
-/// running: this block is the record, not the announcement (see the module
-/// docs). `ATQA` and `SAK` are Type A fields and print as `-` for the other two
-/// families — a missing field, not a zero.
+/// Drawn from [`State::last`](coffee_core::reader::State::last) whether or not
+/// the hold is still running: this block is the record, not the announcement
+/// (see the module docs). `ATQA` and `SAK` are Type A fields and print as `-`
+/// for the other two families — a missing field, not a zero.
 #[inline(never)]
 fn draw_anticollision(
     frame: &mut BwFrame,

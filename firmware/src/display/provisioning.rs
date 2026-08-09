@@ -1,6 +1,6 @@
 //! The setup screen: two QR codes and the four strings behind them.
 //!
-//! What goes on the glass while [`crate::net`] is beaconing the setup hotspot
+//! What goes on the glass while the board is beaconing the setup hotspot
 //! (PROVISIONING.md). It is the one screen in this firmware that is an
 //! *instruction* rather than a report, and it is laid out as one: a numbered
 //! code to join the network, a numbered code to open the page, and the same
@@ -11,16 +11,17 @@
 //! The first line under the band says **why** the hotspot is up, in those
 //! words — "no Wi-Fi credentials are stored" and "cannot reach `<ssid>`" are
 //! different problems with different remedies, and a screen that only said
-//! "setup" would leave a reader guessing which one they have. The SSID comes
-//! from [`crate::config::wifi_ssid`], i.e. from the store, not from anything
-//! this module knows.
+//! "setup" would leave a reader guessing which one they have. The SSID is on
+//! the [`ProvisioningView`], i.e. it comes from the store by way of the
+//! builder, not from anything this module knows.
 //!
 //! # The codes
 //!
-//! Encoded once, on the first render of this screen, into three static
-//! buffers ([`codes`]) — not per redraw. The payloads cannot change while the
-//! firmware runs: the hotspot's name comes from the hostname, which is
-//! read-only after boot, and the passphrase and URL are constants.
+//! [`Codes`] is the encoder and nothing else: payloads in, [`QrCode`]s in the
+//! caller's buffers out. It is called once per boot, from [`super::qr`], which
+//! owns those buffers and the memoisation — the payloads cannot change while
+//! the firmware runs, so a redraw never re-encodes. This module is handed the
+//! result through [`draw`]'s `codes` argument.
 //!
 //! Modules are drawn as filled rectangles through the ordinary
 //! `embedded-graphics` path, at the largest whole number of pixels per module
@@ -35,21 +36,16 @@
 //! of callers and as [`super::status`] does.
 
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use coffee_l10n::L10n;
-use defmt::warn;
-use embassy_sync::once_lock::OnceLock;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use epd_ui::{HorizontalAlignment, Theme, Tone, layout};
 use epd3in7::BwFrame;
 use heapless::String;
-use qrcodegen_no_heap::{QrCode, QrCodeEcc, Version};
-use static_cell::ConstStaticCell;
+use qrcodegen_no_heap::{DataTooLong, QrCode, QrCodeEcc, Version};
 
-use super::{ProvisioningView, band};
-use crate::net::{self, Provisioning};
+use super::{ProvisioningView, SetupReason, band};
 
 // -- geometry ----------------------------------------------------------------
 //
@@ -92,8 +88,17 @@ const TEXT_DY: i32 = 10;
 const QUIET: i32 = 4;
 
 /// Paint the whole screen into `frame`.
+///
+/// `codes` is what [`super::qr`] made of this view's hotspot name, once per
+/// boot; `None` means the encoder refused a payload and the text column below
+/// is the whole of the screen's answer.
 #[inline(never)]
-pub(crate) fn draw(frame: &mut BwFrame, l10n: &L10n, view: &ProvisioningView) {
+pub(crate) fn draw(
+    frame: &mut BwFrame,
+    l10n: &L10n,
+    view: &ProvisioningView,
+    codes: Option<&Codes<'_>>,
+) {
     frame.fill(Tone::Paper.color());
 
     let theme = &epd_ui::SERIF;
@@ -104,12 +109,10 @@ pub(crate) fn draw(frame: &mut BwFrame, l10n: &L10n, view: &ProvisioningView) {
     let (reason, rest) = layout::take_top(body, REASON_H);
     draw_reason(frame, theme, reason, view);
 
-    // The codes are only absent if the encoder refused both payloads, which
-    // takes an SSID far longer than the store accepts. The text column below
-    // still says everything the codes do, so the screen degrades to "type it
-    // in" rather than to a blank panel.
-    let codes = codes(view.ap_ssid.as_str());
-
+    // The codes are only absent if the encoder refused a payload, which takes
+    // an SSID far longer than the store accepts. The text column below still
+    // says everything the codes do, so the screen degrades to "type it in"
+    // rather than to a blank panel.
     let panels = layout::take_top(rest, QR_BOX + CAPTION_H).0;
     draw_panel(
         frame,
@@ -157,10 +160,10 @@ fn draw_reason(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &Provi
     // length — the `_tf` font cuts stop at Latin-1.
     let mut line = String::<96>::new();
     match view.reason {
-        Provisioning::NoCredentials => {
+        SetupReason::NoCredentials => {
             let _ = line.push_str("No Wi-Fi credentials are stored.");
         }
-        Provisioning::Unreachable => {
+        SetupReason::Unreachable => {
             let _ = line.push_str("Cannot reach ");
             // The store's SSID, never a guess. `None` here would mean the
             // credentials vanished between the failure and this render, which
@@ -186,7 +189,7 @@ fn draw_panel(
     frame: &mut BwFrame,
     theme: &Theme,
     area: Rectangle,
-    code: Option<&QrCode<'static>>,
+    code: Option<&QrCode<'_>>,
     caption: &str,
 ) {
     let (box_area, caption_area) = layout::take_top(area, QR_BOX);
@@ -216,7 +219,7 @@ fn draw_panel(
 
 /// Paints one QR code, centred in `area`, at whole pixels per module.
 #[inline(never)]
-fn draw_code(frame: &mut BwFrame, area: Rectangle, code: &QrCode<'static>) {
+fn draw_code(frame: &mut BwFrame, area: Rectangle, code: &QrCode<'_>) {
     let modules = code.size() + 2 * QUIET;
     // At least one pixel per module: a code drawn at zero is nothing at all,
     // and one that overruns its box is still a code somebody can point a
@@ -249,22 +252,22 @@ fn draw_code(frame: &mut BwFrame, area: Rectangle, code: &QrCode<'static>) {
 /// `<hostname>.local` is offered under the address rather than instead of it:
 /// the codes carry the literal IP because Android's `.local` resolution is
 /// unreliable, and this is where the name that does work on Apple devices gets
-/// said (see [`crate::mdns`]).
+/// said (mDNS).
 ///
-/// The address is formatted from [`crate::net::AP_ADDRESS`] rather than
+/// The address is formatted from [`ProvisioningView::ap_address`] rather than
 /// written out, so the glass cannot disagree with the radio.
 #[inline(never)]
 fn draw_details(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &ProvisioningView) {
     let mut address = String::<16>::new();
-    let _ = write!(address, "{}", net::AP_ADDRESS);
+    let _ = write!(address, "{}", view.ap_address);
 
     let mut local = String::<48>::new();
-    let _ = local.push_str(crate::config::hostname());
+    let _ = local.push_str(view.hostname);
     let _ = local.push_str(".local");
 
     let rows: [(&str, &str); 4] = [
         ("network", view.ap_ssid.as_str()),
-        ("password", net::AP_PASSPHRASE),
+        ("password", view.ap_passphrase),
         ("address", address.as_str()),
         ("or", local.as_str()),
     ];
@@ -295,16 +298,20 @@ fn draw_details(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &Prov
 }
 
 // -- the codes ---------------------------------------------------------------
+//
+// The encoder only: what a payload turns into, into buffers the caller owns.
+// Where those buffers live, and the once-per-boot memoisation that fills them,
+// is [`super::qr`]'s — this half has no statics and nothing to log.
 
 /// Largest QR version the encoder may grow to.
 ///
 /// Ten is far past what either payload needs (the URL is version 2, the Wi-Fi
-/// one version 3 or 4) and is what sizes the three static buffers: 408 bytes
+/// one version 3 or 4) and is what sizes the caller's three buffers: 408 bytes
 /// each, against 3918 at version 40.
 const MAX_VERSION: Version = Version::new(10);
 
 /// Bytes each of the encoder's buffers needs at [`MAX_VERSION`].
-const BUFFER_LEN: usize = MAX_VERSION.buffer_len();
+pub(super) const BUFFER_LEN: usize = MAX_VERSION.buffer_len();
 
 /// Error-correction level asked for. `Medium` is the usual choice for a code
 /// that is read off a clean surface at close range; `boostecl` below raises it
@@ -313,73 +320,61 @@ const ECC: QrCodeEcc = QrCodeEcc::Medium;
 
 /// Longest `WIFI:` payload built here: a 32-character SSID with every
 /// character escaped, plus the passphrase and the fixed frame.
-const PAYLOAD_MAX: usize = 128;
+pub(super) const PAYLOAD_MAX: usize = 128;
 
-/// The two encoded codes, borrowing the static out-buffers below.
-struct Codes {
+/// Why a pair of codes could not be built. Reported rather than logged: the
+/// wording of a failure belongs beside the statics that only fail once
+/// ([`super::qr`]), not in a module that draws.
+pub(super) enum Refusal {
+    /// The `WIFI:` payload did not fit [`PAYLOAD_MAX`] bytes, which takes an
+    /// SSID the configuration store would not have accepted.
+    Payload,
+    /// The encoder refused a payload at [`MAX_VERSION`].
+    Encode(DataTooLong),
+}
+
+/// The two encoded codes, borrowing the out-buffers they were built into.
+pub(super) struct Codes<'a> {
     /// `WIFI:T:WPA;S:<ssid>;P:<passphrase>;;`
-    join: QrCode<'static>,
-    /// [`crate::net::AP_URL`].
-    url: QrCode<'static>,
+    pub join: QrCode<'a>,
+    /// The setup page's URL, as the caller spells it.
+    pub url: QrCode<'a>,
 }
 
-static CODES: OnceLock<Codes> = OnceLock::new();
+impl<'a> Codes<'a> {
+    /// Encode both payloads into `join_out` and `url_out`.
+    ///
+    /// `temp` is scratch the encoder needs and neither code keeps; the two
+    /// out-buffers are what the codes then borrow, which is why they and not
+    /// this call decide how long the pair lives.
+    pub(super) fn encode(
+        ap_ssid: &str,
+        ap_passphrase: &str,
+        url: &str,
+        temp: &mut [u8; BUFFER_LEN],
+        join_out: &'a mut [u8; BUFFER_LEN],
+        url_out: &'a mut [u8; BUFFER_LEN],
+    ) -> Result<Self, Refusal> {
+        let mut payload: String<PAYLOAD_MAX> = String::new();
+        coffee_core::setup::wifi_qr_payload(ap_ssid, ap_passphrase, &mut payload)
+            .map_err(|_| Refusal::Payload)?;
 
-/// Whether [`codes`] has already taken the static buffers.
-///
-/// Separate from [`CODES`] because the two answers differ: a failed encode
-/// leaves the cells taken and the lock empty, and taking a
-/// [`ConstStaticCell`] twice panics. This is what makes the first call the
-/// only one either way.
-static ENCODED: AtomicBool = AtomicBool::new(false);
-
-/// The encoded codes, built on the first call and returned from a static
-/// afterwards.
-///
-/// `None` only if a payload did not fit [`MAX_VERSION`], which for these two
-/// payloads means an SSID the configuration store would not have accepted in
-/// the first place. The screen draws the text column regardless.
-fn codes(ap_ssid: &str) -> Option<&'static Codes> {
-    if let Some(codes) = CODES.try_get() {
-        return Some(codes);
+        Ok(Self {
+            join: encode_one(payload.as_str(), temp, join_out)?,
+            url: encode_one(url, temp, url_out)?,
+        })
     }
-    if ENCODED.swap(true, Ordering::Relaxed) {
-        return None;
-    }
-
-    static TEMP: ConstStaticCell<[u8; BUFFER_LEN]> = ConstStaticCell::new([0; BUFFER_LEN]);
-    static JOIN_OUT: ConstStaticCell<[u8; BUFFER_LEN]> = ConstStaticCell::new([0; BUFFER_LEN]);
-    static URL_OUT: ConstStaticCell<[u8; BUFFER_LEN]> = ConstStaticCell::new([0; BUFFER_LEN]);
-    // Static rather than a local: 408 bytes on the stack of a function that
-    // already holds two `&'static mut` buffers is exactly the kind of frame
-    // the panel code is written to avoid.
-    let temp = TEMP.take();
-
-    let mut payload: String<PAYLOAD_MAX> = String::new();
-    if coffee_core::setup::wifi_qr_payload(ap_ssid, net::AP_PASSPHRASE, &mut payload).is_err() {
-        warn!(
-            "display: the Wi-Fi QR payload does not fit {=usize} bytes",
-            PAYLOAD_MAX
-        );
-        return None;
-    }
-
-    let join = encode(payload.as_str(), temp, JOIN_OUT.take())?;
-    let url = encode(net::AP_URL, temp, URL_OUT.take())?;
-    // Infallible: `ENCODED` above means nothing else has reached this line.
-    let _ = CODES.init(Codes { join, url });
-    CODES.try_get()
 }
 
-/// One `encode_text` call with this module's parameters, logging a refusal.
+/// One `encode_text` call with this module's parameters.
 ///
 /// Never panics — an oversized payload is the `Err` arm — which is the whole
 /// reason this crate was chosen over the ones that allocate.
-fn encode(
+fn encode_one<'a>(
     text: &str,
     temp: &mut [u8; BUFFER_LEN],
-    out: &'static mut [u8; BUFFER_LEN],
-) -> Option<QrCode<'static>> {
+    out: &'a mut [u8; BUFFER_LEN],
+) -> Result<QrCode<'a>, Refusal> {
     QrCode::encode_text(
         text,
         temp,
@@ -393,11 +388,5 @@ fn encode(
         // Raise the ECC level for free whenever the chosen version has room.
         true,
     )
-    .inspect_err(|e| {
-        warn!(
-            "display: a QR payload did not fit: {}",
-            defmt::Debug2Format(e)
-        )
-    })
-    .ok()
+    .map_err(Refusal::Encode)
 }

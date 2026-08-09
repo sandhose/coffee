@@ -88,7 +88,7 @@ pub(super) fn draw(frame: &mut BwFrame, theme: &Theme, l10n: &L10n, area: Rectan
         painter.left(AntennaOff, machine.as_str());
     }
     // So a screen full of fabricated brews can never be mistaken for real data.
-    if cfg!(feature = "sim") {
+    if band.sim {
         painter.left_text("SIM");
     }
     painter.center_text(date.as_str());

@@ -164,12 +164,13 @@ use esp_hal::spi::master::SpiDmaBus;
 use jura_protocol::status::{AlertKind, alert_ef562};
 
 use crate::status::SystemStatus;
-use crate::{clock, config, history, metrics, net, ota, storage};
+use crate::{BUILD_ID, VERSION, clock, config, history, metrics, net, ota, storage};
 
 mod band;
 mod brewing;
 mod nfc;
 mod provisioning;
+mod qr;
 mod screen;
 mod status;
 
@@ -465,6 +466,11 @@ pub(crate) struct Band {
     pub now_unix: Option<i64>,
     /// Wi-Fi staircase height, 0-4.
     pub bars: u8,
+    /// Whether this image fabricates its data (the `sim` feature), which the
+    /// band says out loud. A field rather than a `cfg!` in [`band`] because
+    /// the band is handed everything it draws, and a screen module that reads
+    /// a build flag is a screen module that cannot be drawn anywhere else.
+    pub sim: bool,
 }
 
 impl Band {
@@ -480,6 +486,7 @@ impl Band {
             machine_age,
             now_unix: clock::now_unix(),
             bars: coffee_core::label::signal_bars(net::rssi_dbm()),
+            sim: cfg!(feature = "sim"),
         }
     }
 
@@ -489,7 +496,9 @@ impl Band {
     /// for the reason [`View::content`] gives: both move every second, and the
     /// band already discloses that it is a render stamp rather than a clock.
     /// The RSSI enters only as [`Band::bars`], i.e. quantised to the staircase
-    /// step actually on the glass.
+    /// step actually on the glass. [`Band::sim`] stays out for the reason
+    /// [`StatusView`]'s two build strings do: it is a compile-time constant,
+    /// and hashing one is spelling it out twice.
     fn hash(&self, hash: &mut Fnv) {
         hash.byte(match self.title {
             // The titles are `&'static str` chosen from a closed set here, so
@@ -627,14 +636,31 @@ impl View {
     }
 }
 
+/// What the board says it is doing, as the badge on the status screen needs it.
+///
+/// [`crate::status::SystemStatus`] flattened to the two things a renderer can
+/// use — the wording and whether it is worth a solid pill — so that [`status`]
+/// is handed a badge rather than a firmware enum it would have to match on.
+/// Both come from the state itself ([`SystemStatus::label`],
+/// [`SystemStatus::alarming`]), which is where the wording belongs; this is
+/// only the projection that travels to the glass.
+#[derive(Clone, Copy)]
+pub(crate) struct Status {
+    /// A short, lowercase name for a human.
+    pub label: &'static str,
+    /// Whether somebody should do something about it.
+    pub alarming: bool,
+}
+
 /// Everything the status screen shows, as one flat `Copy` snapshot.
 ///
 /// The same contract [`View`] has — every field is on the glass and nothing on
 /// the glass comes from anywhere else — with one documented exception:
-/// [`crate::BUILD_ID`] and [`crate::VERSION`] are compile-time constants and
-/// are read straight from [`status`], for the same reason `screen`'s `SIM` tag
-/// is. A constant cannot change between two renders, so putting it through the
-/// gate would only be spelling it out twice.
+/// [`StatusView::version`] and [`StatusView::build_id`] are copied from
+/// [`crate::VERSION`] and [`crate::BUILD_ID`], which are compile-time
+/// constants, and are deliberately left out of [`StatusView::content`] for the
+/// same reason [`Band::sim`] is. A constant cannot change between two renders,
+/// so putting it through the gate would only be spelling it out twice.
 ///
 /// This is the first consumer of the counters the aggregates have been keeping
 /// all along ([`StatusView::implausible_deltas`] and its three neighbours).
@@ -659,16 +685,20 @@ pub(crate) struct StatusView {
 
     /// What the rest of the firmware last said it was doing, or `None` before
     /// anything has (which cannot outlast `main`'s first line).
-    pub system: Option<SystemStatus>,
+    pub system: Option<Status>,
     /// The machine's own identity, once a session has ever published one.
     pub machine: Option<MachineId>,
     /// Seconds since the last accepted counter read.
     pub publish_age: Option<u64>,
 
-    /// What otadata says about the running image.
-    pub ota: ota::State,
-    /// Which app slot this boot came out of.
-    pub slot: Option<storage::Slot>,
+    /// The firmware's human-readable version, i.e. [`crate::VERSION`].
+    pub version: &'static str,
+    /// The build that actually identifies this image, i.e. [`crate::BUILD_ID`].
+    pub build_id: &'static str,
+    /// What otadata says about the running image ([`ota::State::label`]).
+    pub ota: &'static str,
+    /// Which app slot this boot came out of ([`storage::Slot::label`]).
+    pub slot: Option<&'static str>,
     /// Whether the wall clock has ever been set from the network.
     pub synced: bool,
     /// Seconds since the last SNTP answer.
@@ -679,8 +709,8 @@ pub(crate) struct StatusView {
     pub heap_used: usize,
     /// See [`StatusView::heap_used`].
     pub heap_total: usize,
-    /// Whether the on-flash history is usable.
-    pub health: storage::Health,
+    /// Whether the on-flash history is usable ([`storage::Health::label`]).
+    pub health: &'static str,
     /// Records written across all three rings since boot.
     pub pushes: u32,
     /// Failed pushes across all reasons since boot.
@@ -715,6 +745,12 @@ impl StatusView {
     /// effectively constant: they come from [`config`], which a `POST /config`
     /// can change under a running board, and the point of the gate is that it
     /// never has to be told what changed.
+    ///
+    /// The four state fields enter as the wording on the glass rather than as
+    /// the discriminant behind it, which is the same projection: every label
+    /// in [`ota::State::label`], [`storage::Slot::label`],
+    /// [`storage::Health::label`] and [`SystemStatus::label`] is distinct, so
+    /// two states can no more collide here than their discriminants could.
     #[inline(never)]
     fn content(&self) -> u64 {
         let mut hash = Fnv::new();
@@ -727,7 +763,7 @@ impl StatusView {
         }
         hash.word(self.ip.map_or(u64::MAX, |ip| u64::from(ip.to_bits())));
 
-        hash.bytes(self.system.map_or("", SystemStatus::label).as_bytes());
+        hash.bytes(self.system.map_or("", |status| status.label).as_bytes());
         hash.word(match self.machine {
             Some(id) => {
                 (u64::from(id.article) << 32) | (u64::from(id.machine) << 16) | u64::from(id.serial)
@@ -736,14 +772,14 @@ impl StatusView {
         });
         hash.word(minutes(self.publish_age));
 
-        hash.byte(self.ota as u8);
-        hash.byte(self.slot.map_or(0xFF, |slot| slot as u8));
+        hash.bytes(self.ota.as_bytes());
+        hash.bytes(self.slot.unwrap_or("").as_bytes());
         hash.byte(u8::from(self.synced));
         hash.word(minutes(self.sync_age));
         hash.word(u64::from(self.boots));
         hash.word((self.heap_used / 1024) as u64);
         hash.word((self.heap_total / 1024) as u64);
-        hash.byte(self.health as u8);
+        hash.bytes(self.health.as_bytes());
         hash.word(u64::from(self.pushes));
         hash.word(u64::from(self.push_errors));
 
@@ -836,22 +872,47 @@ impl NfcView {
     }
 }
 
+/// Why the setup screen is up, as the screen needs it.
+///
+/// [`net::Provisioning`] with the radio's half of the story left behind — the
+/// two are the same two cases and always will be, because the question the
+/// screen answers ("no credentials" versus "cannot reach the stored network")
+/// is the question [`crate::net`] enters provisioning on. Its own enum so that
+/// [`provisioning`] matches on something that belongs to the glass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SetupReason {
+    /// The board has never been given a network.
+    NoCredentials,
+    /// It has one and cannot join it.
+    Unreachable,
+}
+
 /// Everything the setup screen shows, as one flat snapshot.
 ///
 /// Every field is effectively constant for the life of the boot — the reason
-/// never changes (provisioning is one-way, see [`crate::net`]), and both SSIDs
-/// are read-only after `config::load`. It is a view all the same, so that
-/// [`provisioning`] is handed its data the way every other screen module is
-/// and cannot reach for an accessor mid-paint.
+/// never changes (provisioning is one-way, see [`crate::net`]), both SSIDs are
+/// read-only after `config::load`, and the hotspot's address and passphrase
+/// are constants. It is a view all the same, so that [`provisioning`] is
+/// handed its data the way every other screen module is and cannot reach for
+/// an accessor mid-paint.
 pub(crate) struct ProvisioningView {
     /// The band across the top.
     pub band: Band,
     /// Why the hotspot is up. Printed, in words.
-    pub reason: net::Provisioning,
+    pub reason: SetupReason,
     /// The network the *station* cannot reach, when that is the reason.
     pub ssid: Option<&'static str>,
     /// The hotspot's own name, i.e. what the join QR advertises.
     pub ap_ssid: heapless::String<32>,
+    /// The name this board answers to, offered as `<hostname>.local` beside
+    /// the literal address.
+    pub hostname: &'static str,
+    /// The hotspot's passphrase, i.e. [`net::AP_PASSPHRASE`].
+    pub ap_passphrase: &'static str,
+    /// The address the setup page is served on, i.e. [`net::AP_ADDRESS`].
+    /// Formatted here rather than written out, so the glass cannot disagree
+    /// with the radio.
+    pub ap_address: Ipv4Addr,
 }
 
 impl ProvisioningView {
@@ -861,16 +922,23 @@ impl ProvisioningView {
     /// only thing that moves it is [`REDRAW_FLOOR`] through [`Stamp::epoch`],
     /// so a board sitting in a hallway waiting to be configured spends three
     /// refreshes an hour rather than one per wake.
+    ///
+    /// [`ProvisioningView::ap_passphrase`] and
+    /// [`ProvisioningView::ap_address`] stay out, for the reason
+    /// [`StatusView`]'s two build strings do: they are compile-time constants.
+    /// The hostname does not — it comes from [`config`], which a `POST /config`
+    /// can change under a running board.
     #[inline(never)]
     fn content(&self) -> u64 {
         let mut hash = Fnv::new();
         self.band.hash(&mut hash);
         hash.byte(match self.reason {
-            net::Provisioning::NoCredentials => 0,
-            net::Provisioning::Unreachable => 1,
+            SetupReason::NoCredentials => 0,
+            SetupReason::Unreachable => 1,
         });
         hash.bytes(self.ssid.unwrap_or("").as_bytes());
         hash.bytes(self.ap_ssid.as_bytes());
+        hash.bytes(self.hostname.as_bytes());
         hash.0
     }
 }
@@ -1181,17 +1249,24 @@ async fn build_status(
         ssid: config::wifi_ssid(),
         ip: net::ip_v4(),
         rssi: net::rssi_dbm(),
-        system,
+        // Flattened here rather than on the glass: the wording and the weight
+        // belong to the state (see [`Status`]), and the screen only draws them.
+        system: system.map(|status| Status {
+            label: status.label(),
+            alarming: status.alarming(),
+        }),
         machine,
         publish_age,
-        ota: ota::state(),
-        slot: storage::booted_slot(),
+        version: VERSION,
+        build_id: BUILD_ID,
+        ota: ota::state().label(),
+        slot: storage::booted_slot().map(storage::Slot::label),
         synced: clock::is_synced(),
         sync_age: clock::last_sync_age_secs(),
         boots: metrics::boot_count(),
         heap_used: heap.current_usage,
         heap_total: heap.size,
-        health: storage::health(),
+        health: storage::health().label(),
         // Summed across rings and across reasons: the per-ring and per-reason
         // breakdowns are what `/metrics` is for, and what this screen has to
         // answer is "did anything fail to be written down".
@@ -1757,15 +1832,24 @@ pub async fn run(mut panel: Panel) {
                 };
                 let view = ProvisioningView {
                     band: Band::of(Some(SETUP_TITLE), connected, machine_age),
-                    reason,
+                    reason: match reason {
+                        net::Provisioning::NoCredentials => SetupReason::NoCredentials,
+                        net::Provisioning::Unreachable => SetupReason::Unreachable,
+                    },
                     ssid: config::wifi_ssid(),
                     ap_ssid: net::ap_ssid(),
+                    hostname: config::hostname(),
+                    ap_passphrase: net::AP_PASSPHRASE,
+                    ap_address: net::AP_ADDRESS,
                 };
                 let stamp = Stamp::new(Screen::Provisioning, view.content(), now);
                 if painted == Some(stamp) {
                     continue;
                 }
-                provisioning::draw(&mut frame, &l10n, &view);
+                // The codes are memoised in `qr`, which is where the statics
+                // live: composing them is a once-per-boot encode, and the
+                // screen is only ever handed the result.
+                provisioning::draw(&mut frame, &l10n, &view, qr::codes(view.ap_ssid.as_str()));
                 stamp
             }
             // Like the NFC screen, no `build_` step and nothing awaited: the

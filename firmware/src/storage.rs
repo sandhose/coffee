@@ -401,6 +401,20 @@ impl Health {
             _ => Self::Disabled,
         }
     }
+
+    /// A value slot's worth of words, for the display's status screen — the
+    /// same trade [`Slot::label`] and [`crate::ota::State::label`] make.
+    pub const fn label(self) -> &'static str {
+        match self {
+            // No `stats` partition, or one that disagrees with the layout:
+            // history is off, which is a build/flash fact rather than a fault.
+            Self::Disabled => "off",
+            Self::Ok => "ok",
+            // Was fine at boot and broke later — a different bug and a
+            // different alert from `off`.
+            Self::Faulted => "faulted",
+        }
+    }
 }
 
 /// One of the three history rings. The discriminant goes into the ring's

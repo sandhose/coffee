@@ -51,8 +51,6 @@ use epd3in7::BwFrame;
 use heapless::String;
 
 use super::{StatusView, band};
-use crate::status::SystemStatus;
-use crate::{BUILD_ID, VERSION, ota, storage};
 
 // -- geometry ----------------------------------------------------------------
 //
@@ -261,9 +259,9 @@ fn draw_link(
 
     // The state badge sits on the heading's own line, right-aligned, so the
     // section says what it is *and* how it is going in one glance.
-    let state = view.system.map_or("unknown", SystemStatus::label);
+    let state = view.system.map_or("unknown", |status| status.label);
     let badge = Badge::new(state);
-    let badge = if view.system.is_some_and(SystemStatus::alarming) {
+    let badge = if view.system.is_some_and(|status| status.alarming) {
         badge.solid()
     } else {
         badge.quiet()
@@ -328,15 +326,16 @@ fn draw_system(
     let rest = heading(frame, theme, area, "SYSTEM");
 
     // Version *and* build id: the version is what a human says out loud and
-    // the build id is what actually identifies the image (see `crate::BUILD_ID`).
+    // the build id is what actually identifies the image (see
+    // `StatusView::build_id`).
     let mut firmware = String::<32>::new();
-    let _ = write!(firmware, "{VERSION} {BUILD_ID}");
+    let _ = write!(firmware, "{} {}", view.version, view.build_id);
 
     let mut update = String::<24>::new();
-    let _ = update.push_str(ota_state(view.ota));
+    let _ = update.push_str(view.ota);
     if let Some(slot) = view.slot {
         // U+00B7, inside Latin-1 and therefore in every `_tf` cut.
-        let _ = write!(update, " \u{b7} {}", slot.label());
+        let _ = write!(update, " \u{b7} {slot}");
     }
 
     let mut clock = String::<20>::new();
@@ -383,7 +382,7 @@ fn draw_system(
         .with_value(heap.as_str())
         .draw(frame, theme, rest);
     ListRow::new("storage")
-        .with_value(storage_health(view.health))
+        .with_value(view.health)
         .draw(frame, theme, rest)
 }
 
@@ -432,44 +431,5 @@ fn draw_data(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &StatusV
             HorizontalAlignment::Left,
             Tone::Muted,
         );
-    }
-}
-
-// -- wording -----------------------------------------------------------------
-//
-// Short names for two states whose canonical form is a gauge value, not a
-// word: `coffee_core::render`'s HELP text is where the numbers are documented,
-// and these are only what fits in a row's value slot. Kept here rather than on
-// the enums because the constraint they answer to — "a handful of characters,
-// on this panel, beside a label" — belongs to the screen and not to the state.
-
-/// [`ota::State`] as a value slot's worth of words.
-const fn ota_state(state: ota::State) -> &'static str {
-    match state {
-        ota::State::New => "new",
-        ota::State::PendingVerify => "pending",
-        ota::State::Valid => "valid",
-        // The alertable one: the board is running a fallback rather than the
-        // image somebody last pushed.
-        ota::State::Invalid => "invalid",
-        ota::State::Aborted => "aborted",
-        ota::State::Undefined => "undefined",
-        // The normal state after a USB flash, and worth saying so rather than
-        // leaving it looking like a failure.
-        ota::State::NoSelection => "usb flash",
-        ota::State::Unreadable => "unreadable",
-    }
-}
-
-/// [`storage::Health`] as the same.
-const fn storage_health(health: storage::Health) -> &'static str {
-    match health {
-        // No `stats` partition, or one that disagrees with the layout: history
-        // is off, which is a build/flash fact rather than a fault.
-        storage::Health::Disabled => "off",
-        storage::Health::Ok => "ok",
-        // Was fine at boot and broke later — a different bug and a different
-        // alert from `off`.
-        storage::Health::Faulted => "faulted",
     }
 }
