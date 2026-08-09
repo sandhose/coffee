@@ -8,25 +8,46 @@
 //! words underneath — and is watched for half a minute from across a kitchen.
 //! What reads at that size and that depth is not a finely stroked illustration
 //! — the panel has no greys to anti-alias with and a DU refresh has no patience
-//! for hairlines — but a coarse bitmap: every mark a whole 4x4 block, nothing
+//! for hairlines — but a coarse bitmap: every *edge* a whole 4x4 block, nothing
 //! thinner, nothing that can dither away. So each scene is authored on a
 //! **120x28 grid of art pixels**, which at [`SCALE`] 4 is exactly that band,
-//! and every visible mark is either a sprite through [`Canvas::blit`] or a
-//! solid run through [`Canvas::fill`] — nothing else in a scene touches the
-//! target.
+//! and every visible mark is a sprite through [`Canvas::blit`], a solid run
+//! through [`Canvas::fill`] or a shaded one through [`Canvas::wash`] — nothing
+//! else in a scene touches the target.
 //!
-//! A sprite is `&[&str]`, one string per row, in a three-character alphabet:
+//! The one thing drawn finer than a block is the pseudo-grey those last two can
+//! paint an *inside* with, and it is not a shape: the mark it shades still has
+//! whole-block edges, which is why it survives the panel it would otherwise
+//! have dithered away on. See below.
+//!
+//! A sprite is `&[&str]`, one string per row, in a five-character alphabet:
 //!
 //! | char | meaning |
 //! |---|---|
 //! | `#` | [`Tone::Ink`] |
 //! | `o` | [`Tone::Paper`] — a *forced* white that punches out whatever it lands on |
 //! | `.` | transparent: the target keeps what it had |
+//! | `+` | a half wash: ink on every other *device* pixel |
+//! | `-` | a quarter wash: ink on one device pixel in four |
 //!
 //! The `o` is what makes the scenes composable at all. Clawd's claws overlap
 //! his shell and the kettle overlaps his grip; each sprite carries its own
 //! white interior, so a later blit occludes an earlier one instead of
 //! showing through it, and there is never a need to erase first.
+//!
+//! # The two washes are the only greys there are
+//!
+//! The stage animates through 1-bit DU refreshes, so [`Tone::Faint`] and
+//! [`Tone::Muted`] are not available to it — a scene has black, white, and
+//! whatever it can talk a reader into. `+` and `-` are that: a checker fine
+//! enough that at the panel's ~150 DPI, from where a kitchen is watched, a
+//! field of it reads as a tone rather than as a pattern. They exist so a large
+//! flat area can be *shaded* — coffee under a meniscus, the inside of a box —
+//! without the area going solid black and swallowing the drawing round it.
+//!
+//! They are a paint, not a colour: see [`Canvas::blit`] for the two rules
+//! about where a wash may go, both of which are load-bearing and one of which
+//! is enforced by a test in each scene.
 //!
 //! # Nothing is composed at runtime
 //!
@@ -308,12 +329,77 @@ impl Canvas {
     /// Clipped the way the prototypes clipped — per art pixel, against the
     /// 120x28 canvas — rather than by refusing the whole sprite: a bean that
     /// hops half off the top of the scene should lose its top row, not vanish.
+    ///
+    /// # Where a wash may go
+    ///
+    /// `+` and `-` ([`Wash`]) are resolved at *device* resolution — a `+` cell
+    /// at [`SCALE`] 4 is eight of its sixteen panel pixels, not a lighter
+    /// square — and two rules govern them. Neither is a matter of taste.
+    ///
+    /// **Only large, still fills.** Never a one-pixel feature, never an
+    /// outline, and never anything that is swapped or moved between beats. Two
+    /// reasons, and they compound. A wash on a mark that is only a cell or two
+    /// across is not a tone, it is a mark with holes in it — at 25% a single
+    /// `-` cell is four lit panel pixels, which reads as dirt. And the stage
+    /// repaints through DU, which drives pixels between the two rails without
+    /// clearing what was there: a fine pattern that lands on different pixels
+    /// each second accumulates exactly the residue the firmware's every-40th
+    /// full refresh (`WINDOWS_PER_FULL`, in `firmware/src/display.rs`) exists
+    /// to flush, and it accumulates it fastest at the highest spatial frequency
+    /// on the screen. Steam, flames, beans, confetti, gears, cranks, drips and
+    /// the pipe's advancing front are therefore solid, always — and each
+    /// scene's tests assert exactly that over the sprites it swaps.
+    ///
+    /// **The pattern is anchored to the target, not to the cell.** [`Wash`]
+    /// keys off the parity of a device pixel's own coordinates, so abutting
+    /// washed cells continue one another's checker instead of restarting it —
+    /// no seams along cell boundaries, and no beat frequency between the
+    /// pattern's period and the art grid's. The stage's window sits at an even
+    /// offset from the frame's origin
+    /// ([`STAGE_Y`](crate::brewing::STAGE_Y) is a multiple of 8), so a scene
+    /// painted through the partial window lands on the same pixels as the same
+    /// scene painted whole; `coffee-preview`'s render suite asserts that
+    /// equality frame by frame.
     pub(crate) fn blit<D>(self, target: &mut D, grid: &[&str], x: i32, y: i32)
     where
         D: DrawTarget,
         D::Color: ToneColor,
     {
         cells(target, grid, self.at(x, y), self.scale, Some(self.bounds()));
+    }
+
+    /// Wash `w` by `h` art pixels from `(x, y)` at half density, clipped to
+    /// the grid.
+    ///
+    /// [`Canvas::fill`]'s grey twin, and it exists because the thing most
+    /// worth shading in these scenes — the coffee — is a rectangle whose
+    /// height is a number rather than a shape in a sprite. Everything
+    /// [`Canvas::blit`] says about where a wash may go applies here word for
+    /// word.
+    #[inline(never)]
+    pub(crate) fn wash<D>(self, target: &mut D, x: i32, y: i32, w: i32, h: i32)
+    where
+        D: DrawTarget,
+        D::Color: ToneColor,
+    {
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + w).min(ART_W);
+        let y1 = (y + h).min(ART_H);
+        if x1 <= x0 || y1 <= y0 || self.scale <= 0 {
+            return;
+        }
+        dither(
+            target,
+            Rectangle::new(
+                self.at(x0, y0),
+                Size::new(
+                    u32::try_from((x1 - x0) * self.scale).unwrap_or(0),
+                    u32::try_from((y1 - y0) * self.scale).unwrap_or(0),
+                ),
+            ),
+            Wash::Half,
+        );
     }
 
     /// Fill `w` by `h` art pixels of [`Tone::Ink`] from `(x, y)`, clipped to
@@ -347,6 +433,69 @@ impl Canvas {
     }
 }
 
+/// What one character of a sprite paints: a flat tone, or a pseudo-grey.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Paint {
+    /// `#` and `o`: the whole cell, one colour.
+    Flat(Tone),
+    /// `+` and `-`: a pattern resolved below the cell.
+    Wash(Wash),
+}
+
+/// A pseudo-grey: which of a cell's device pixels take ink.
+///
+/// Two densities, because two is what the scenes turned out to need and every
+/// extra one is another pattern a reader has to tell apart from a texture. See
+/// [`Canvas::blit`] for the rules about where either may be used.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Wash {
+    /// Every other device pixel — a 50% checker, the darker of the two.
+    Half,
+    /// One device pixel in every 2x2 — 25%, a speckle rather than a tone.
+    Quarter,
+}
+
+impl Wash {
+    /// Whether the device pixel at `at` takes ink.
+    ///
+    /// Keyed on `at`'s own parity — the *target's* coordinates, not the cell's
+    /// — which is the anchoring rule in [`Canvas::blit`] expressed as one
+    /// expression: neighbouring washed cells continue the same lattice, so a
+    /// field of them has no seams and no beat against the art grid.
+    const fn inked(self, at: Point) -> bool {
+        match self {
+            Self::Half => (at.x + at.y) % 2 == 0,
+            Self::Quarter => at.x % 2 == 0 && at.y % 2 == 0,
+        }
+    }
+}
+
+/// Ink the device pixels of `area` that `wash` calls for, leaving the rest.
+///
+/// A tint rather than a fill: the pixels the pattern skips keep whatever they
+/// had, exactly as a `.` does, so a wash shades what is under it instead of
+/// punching a hole in it. Per pixel rather than per run, which is the honest
+/// cost of resolving the pattern below the art grid — paid on a host renderer
+/// and on a path the board walks once a second.
+#[inline(never)]
+fn dither<D>(target: &mut D, area: Rectangle, wash: Wash)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
+    let Some(far) = area.bottom_right() else {
+        return;
+    };
+    let ink = Tone::Ink.color();
+    let near = area.top_left;
+    let _ = target.draw_iter((near.y..=far.y).flat_map(move |y| {
+        (near.x..=far.x).filter_map(move |x| {
+            let at = Point::new(x, y);
+            wash.inked(at).then_some(Pixel(at, ink))
+        })
+    }));
+}
+
 /// The blitter: one square per non-transparent character, in the idiom the
 /// rest of this crate draws its own marks with.
 ///
@@ -370,9 +519,13 @@ where
     for (row, line) in grid.iter().enumerate() {
         let y = at.y + i32::try_from(row).unwrap_or(0) * scale;
         for (column, ch) in line.chars().enumerate() {
-            let tone = match ch {
-                '#' => Tone::Ink,
-                'o' => Tone::Paper,
+            // A cell is either one flat tone or one of the two washes; `.` and
+            // anything else is left alone.
+            let paint = match ch {
+                '#' => Paint::Flat(Tone::Ink),
+                'o' => Paint::Flat(Tone::Paper),
+                '+' => Paint::Wash(Wash::Half),
+                '-' => Paint::Wash(Wash::Quarter),
                 _ => continue,
             };
             let corner = Point::new(at.x + i32::try_from(column).unwrap_or(0) * scale, y);
@@ -380,9 +533,14 @@ where
             if keep.is_some_and(|keep| !keep.contains(corner) || !keep.contains(far)) {
                 continue;
             }
-            let _ = Rectangle::new(corner, size)
-                .into_styled(PrimitiveStyle::with_fill(tone.color()))
-                .draw(target);
+            match paint {
+                Paint::Flat(tone) => {
+                    let _ = Rectangle::new(corner, size)
+                        .into_styled(PrimitiveStyle::with_fill(tone.color()))
+                        .draw(target);
+                }
+                Paint::Wash(wash) => dither(target, Rectangle::new(corner, size), wash),
+            }
         }
     }
 }
@@ -503,8 +661,31 @@ pub(crate) mod check {
             assert_eq!(row.len(), width, "{name}: row {index} is the wrong width");
             for ch in row.chars() {
                 assert!(
-                    matches!(ch, '#' | 'o' | '.'),
-                    "{name}: row {index} has {ch:?}, which is not one of '#', 'o', '.'"
+                    matches!(ch, '#' | 'o' | '.' | '+' | '-'),
+                    "{name}: row {index} has {ch:?}, which is not one of \
+                     '#', 'o', '.', '+', '-'"
+                );
+            }
+        }
+    }
+
+    /// Assert `grid` is solid — no `+`, no `-`.
+    ///
+    /// The ghosting rule from [`super::Canvas::blit`], as a test rather than a
+    /// paragraph. Each scene passes it every sprite it *swaps* between beats:
+    /// a wash is a checker at the panel's own pitch, and a checker that lands
+    /// on different pixels each second is the fastest way there is to build up
+    /// DU residue on a stage that only gets a full refresh every fortieth
+    /// tick. Adding a beat-swapped sprite and forgetting to list it here is
+    /// the mistake this cannot catch; adding a wash to one that is listed is
+    /// the mistake it catches every time.
+    pub(crate) fn is_solid(name: &str, grid: &[&str]) {
+        for (index, row) in grid.iter().enumerate() {
+            for ch in row.chars() {
+                assert!(
+                    !matches!(ch, '+' | '-'),
+                    "{name}: row {index} has a {ch:?} wash, but {name} is swapped \
+                     between beats — see `Canvas::blit`"
                 );
             }
         }
@@ -574,6 +755,80 @@ mod tests {
                 Point::new(8 + 3 * SCALE - 1, 8 + 2 * SCALE - 1),
             ))
         );
+    }
+
+    #[test]
+    fn a_wash_inks_its_share_of_a_block_and_nothing_else() {
+        // Half is eight of a 4x4 block's sixteen pixels and quarter is four,
+        // which is the whole claim the two characters make.
+        // The last pixel each pattern reaches differs: the checker's lattice
+        // runs to the far corner of the block, the sparse one stops a pixel
+        // short of it.
+        for (grid, share, reach) in [(&["+"] as &[&str], 2, SCALE - 1), (&["-"], 4, SCALE - 2)] {
+            let mut target = Recorder::new(super::check::frame());
+            blit(&mut target, grid, Point::new(8, 8), SCALE);
+            assert_eq!(
+                target.drawn(),
+                u32::try_from(SCALE * SCALE).unwrap() / share,
+                "{grid:?} is not one part in {share}"
+            );
+            // Still a block: the pattern lives inside the cell it was asked for.
+            assert_eq!(
+                target.touched(),
+                Some(Rectangle::with_corners(
+                    Point::new(8, 8),
+                    Point::new(8 + reach, 8 + reach),
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn a_wash_is_anchored_to_the_target_rather_than_to_the_cell() {
+        // Two washed cells side by side, at a scale small enough to read: the
+        // checker runs straight through the boundary between them rather than
+        // restarting at it, which is what keeps a field of them seamless.
+        let mut target = MockDisplay::<BinaryColor>::new();
+        blit(&mut target, &["++", "++"], Point::zero(), 2);
+        target.assert_pattern(&["# # ", " # #", "# # ", " # #"]);
+
+        // And the sparse one, on the same lattice.
+        let mut target = MockDisplay::<BinaryColor>::new();
+        blit(&mut target, &["--"], Point::zero(), 2);
+        target.assert_pattern(&["# # ", "    "]);
+
+        // Moving the same sprite by one pixel moves the pattern with the
+        // target, not with the sprite: a cell's ink depends only on where it
+        // landed.
+        let mut target = MockDisplay::<BinaryColor>::new();
+        blit(&mut target, &["+"], Point::new(1, 0), 2);
+        target.assert_pattern(&["  #", " # "]);
+    }
+
+    #[test]
+    fn a_washed_rectangle_is_the_same_pattern_as_washed_cells() {
+        // `Canvas::wash` and a grid of '+' are two spellings of one thing, so
+        // the coffee in a mug can be either without a visible seam.
+        let stage = super::check::stage();
+        let canvas = Canvas::fit(stage);
+        let mut washed = Recorder::new(super::check::frame());
+        let mut blitted = Recorder::new(super::check::frame());
+        canvas.wash(&mut washed, 3, 4, 5, 2);
+        canvas.blit(&mut blitted, &["+++++", "+++++"], 3, 4);
+        assert_eq!(washed.drawn(), blitted.drawn());
+        assert_eq!(washed.touched(), blitted.touched());
+        assert!(washed.drawn() > 0);
+    }
+
+    #[test]
+    fn a_washed_rectangle_is_clipped_to_the_art_grid() {
+        let stage = super::check::stage();
+        let canvas = Canvas::fit(stage);
+        let mut target = Recorder::new(super::check::frame());
+        canvas.wash(&mut target, ART_W - 2, ART_H - 2, 10, 10);
+        canvas.wash(&mut target, -4, -4, 2, 2);
+        assert!(target.stayed_within(stage));
+        assert!(target.drawn() > 0);
     }
 
     #[test]

@@ -37,6 +37,12 @@
 //! scene logic above the line is written by hand. Hand-editing either is fine:
 //! the generator is provenance rather than a build step, and a rerun only
 //! rewrites what is below the line.
+//!
+//! Both of those boxes have since been painted on by hand: each carries the
+//! quarter wash [`super`] describes along its inner bottom and right edges,
+//! which the prototypes have no character for because a canvas with 256 greys
+//! has no need of one. A rerun of the generator drops them, and warns that it
+//! did.
 
 use coffee_core::brew::Phase;
 use embedded_graphics::prelude::*;
@@ -350,7 +356,13 @@ where
 
     let rows = i32::from(volume.min(VOLUME_UNITS));
     if rows > 0 {
-        canvas.fill(target, CUP_X + 1, CUP_Y + CUP_H - 2 - rows, CUP_W - 2, rows);
+        // A solid meniscus over a washed body: the top line is the edge a
+        // reader measures the level by and has to be as hard as the cup's own
+        // walls, while a solid cup at a full fill is a black rectangle with a
+        // handle. See `Canvas::wash`.
+        let surface = CUP_Y + CUP_H - 2 - rows;
+        canvas.fill(target, CUP_X + 1, surface, CUP_W - 2, 1);
+        canvas.wash(target, CUP_X + 1, surface + 1, CUP_W - 2, rows - 1);
     }
 }
 
@@ -522,42 +534,45 @@ pub(crate) const DRIP: &[&str] = &[
 ];
 
 /// The brew chamber's window. Left-edge gap rows 3..=5 is the chute intake, right-edge
-/// gap row 6 the pipe exit — 24x14 art px.
+/// gap row 6 the pipe exit; the inner bottom and right edges carry a quarter wash, so
+/// the glass has a far corner to it — 24x14 art px.
 #[rustfmt::skip]
 pub(crate) const CHAMBER_BOX: &[&str] = &[
     "########################",
-    "#......................#",
-    "#......................#",
-    ".......................#",
-    ".......................#",
-    ".......................#",
-    "#.......................",
-    "#......................#",
-    "#......................#",
-    "#......................#",
-    "#......................#",
-    "#......................#",
-    "#......................#",
+    "#.....................-#",
+    "#.....................-#",
+    "......................-#",
+    "......................-#",
+    "......................-#",
+    "#.....................-.",
+    "#.....................-#",
+    "#.....................-#",
+    "#.....................-#",
+    "#.....................-#",
+    "#.....................-#",
+    "#----------------------#",
     "########################",
 ];
 
-/// The cup's outline — 15x15 art px.
+/// The cup's outline. Its inner bottom and right edges carry a quarter wash: the
+/// shaded base is what the coffee sits on, so a poured cup is not floating — 15x15 art
+/// px.
 #[rustfmt::skip]
 pub(crate) const CUP_BOX: &[&str] = &[
     "###############",
-    "#.............#",
-    "#.............#",
-    "#.............#",
-    "#.............#",
-    "#.............#",
-    "#.............#",
-    "#.............#",
-    "#.............#",
-    "#.............#",
-    "#.............#",
-    "#.............#",
-    "#.............#",
-    "#.............#",
+    "#............-#",
+    "#............-#",
+    "#............-#",
+    "#............-#",
+    "#............-#",
+    "#............-#",
+    "#............-#",
+    "#............-#",
+    "#............-#",
+    "#............-#",
+    "#............-#",
+    "#............-#",
+    "#-------------#",
     "###############",
 ];
 
@@ -622,7 +637,7 @@ mod tests {
     use coffee_core::brew::Phase;
 
     use super::super::SCALE;
-    use super::super::check::{dimensions, frame, stage};
+    use super::super::check::{dimensions, frame, is_solid, stage};
     use super::super::harness::Recorder;
     use super::*;
 
@@ -656,6 +671,33 @@ mod tests {
             ("DRIP", DRIP, 1, 2),
         ] {
             dimensions(name, sprite, width, height);
+        }
+    }
+
+    #[test]
+    fn nothing_that_changes_between_beats_is_washed() {
+        // The ghosting rule: every sprite this scene swaps for another between
+        // beats, or walks across the stage, has to be solid. `DOT` is on the
+        // list twice over — it is the bubbles and the drips, and it is also
+        // the pipe's advancing front, which is the one mark on this stage that
+        // most needs its edge.
+        for (name, sprite) in [
+            ("GEAR_A", GEAR_A),
+            ("GEAR_B", GEAR_B),
+            ("GAUGE_LOW", GAUGE_LOW),
+            ("GAUGE_MID", GAUGE_MID),
+            ("GAUGE_HIGH", GAUGE_HIGH),
+            ("FLAME_A", FLAME_A),
+            ("FLAME_B", FLAME_B),
+            ("STEAM_A", STEAM_A),
+            ("STEAM_B", STEAM_B),
+            ("FLAG_A", FLAG_A),
+            ("FLAG_B", FLAG_B),
+            ("BEAN", BEAN),
+            ("DOT", DOT),
+            ("DRIP", DRIP),
+        ] {
+            is_solid(name, sprite);
         }
     }
 

@@ -29,6 +29,12 @@
 //! The scene logic above the line is written by hand. Hand-editing either is
 //! fine: the generator is provenance rather than a build step, and a rerun
 //! only rewrites what is below the line.
+//!
+//! Four of those grids have since been painted on by hand — the mug, both
+//! kettles and the grinder carry the quarter wash [`super`] describes on their
+//! inner bottom and right edges, which the prototypes have no character for
+//! because a canvas with 256 greys has no need of one. A rerun of the
+//! generator drops them, and warns that it did.
 
 use coffee_core::brew::Phase;
 use embedded_graphics::prelude::*;
@@ -139,7 +145,7 @@ where
     let surface = FILL_BOT - rows + 1;
     canvas.blit(target, CUP, CUP_X, CUP_Y);
     if rows > 0 {
-        canvas.fill(target, FILL_X, surface, FILL_W, rows);
+        coffee(target, canvas, surface, rows);
     }
 
     match phase {
@@ -148,6 +154,25 @@ where
         Phase::Pouring => pouring(target, canvas, beat, blink, rows, surface),
         Phase::Finishing => enjoying(target, canvas, beat),
     }
+}
+
+/// The coffee in the mug: a solid meniscus with a washed body under it.
+///
+/// The line on top is what carries the reading — it is the edge whose height a
+/// person actually measures, and it has to be as hard as the mug's own walls
+/// to do that. Everything below it is [`Canvas::wash`](super::Canvas::wash),
+/// because a solid mug at a full fill is a black rectangle with a cup drawn
+/// round it: the wash keeps the level unambiguous while letting the mug still
+/// read as a mug. It moves only when the volume does, which is the one kind of
+/// movement a wash is allowed (see [`Canvas::blit`](super::Canvas::blit)).
+#[inline(never)]
+fn coffee<D>(target: &mut D, canvas: Canvas, surface: i32, rows: i32)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
+    canvas.fill(target, FILL_X, surface, FILL_W, 1);
+    canvas.wash(target, FILL_X, surface + 1, FILL_W, rows - 1);
 }
 
 /// The countertop: a solid line with a dashed shadow under it.
@@ -574,44 +599,47 @@ pub(crate) const CLAWD_CELEB_B: &[&str] = &[
     "...........#..#.#..#.#..#...........",
 ];
 
-/// The mug. Interior cols 1..=14, rows 1..=12 — twelve fillable rows — 19x14 art px.
+/// The mug. Interior cols 1..=14, rows 1..=12 — twelve fillable rows — with a quarter
+/// wash down the inside of its right wall — 19x14 art px.
 #[rustfmt::skip]
 pub(crate) const CUP: &[&str] = &[
     "################...",
-    "#oooooooooooooo#...",
-    "#oooooooooooooo####",
-    "#oooooooooooooo#oo#",
-    "#oooooooooooooo#oo#",
-    "#oooooooooooooo#oo#",
-    "#oooooooooooooo####",
-    "#oooooooooooooo#...",
-    "#oooooooooooooo#...",
-    "#oooooooooooooo#...",
-    "#oooooooooooooo#...",
-    "#oooooooooooooo#...",
-    "#oooooooooooooo#...",
+    "#ooooooooooooo-#...",
+    "#ooooooooooooo-####",
+    "#ooooooooooooo-#oo#",
+    "#ooooooooooooo-#oo#",
+    "#ooooooooooooo-#oo#",
+    "#ooooooooooooo-####",
+    "#ooooooooooooo-#...",
+    "#ooooooooooooo-#...",
+    "#ooooooooooooo-#...",
+    "#ooooooooooooo-#...",
+    "#ooooooooooooo-#...",
+    "#ooooooooooooo-#...",
     ".##############....",
 ];
 
-/// The upright kettle, spout up-right. Stove phase — 20x13 art px.
+/// The upright kettle, spout up-right. Stove phase. Its body's inner bottom and right
+/// edges carry a quarter wash, which is what gives it a belly — 20x13 art px.
 #[rustfmt::skip]
 pub(crate) const KETTLE: &[&str] = &[
     "....######..........",
     "...#oooooo#.........",
     "..#oooooooo#........",
     "..############......",
-    ".#oooooooooo#.......",
-    "#oooooooooooo#..####",
-    "#oooooooooooo#.##oo#",
-    "#oooooooooooo###ooo#",
-    "#ooooooooooooooooo#.",
-    "#oooooooooooooo###..",
-    "#oooooooooooooo#....",
+    ".#ooooooooo-#.......",
+    "#ooooooooooo-#..####",
+    "#ooooooooooo-#.##oo#",
+    "#ooooooooooo-###ooo#",
+    "#oooooooooooooooo-#.",
+    "#ooooooooooooo-###..",
+    "#--------------#....",
     ".##############.....",
     "..############......",
 ];
 
-/// The gooseneck kettle, tilted: the neck arcs right and turns down — 30x14 art px.
+/// The gooseneck kettle, tilted: the neck arcs right and turns down. Washed along the
+/// inside of its bottom and right, like [`KETTLE`] — 30x14 art px.
 #[rustfmt::skip]
 pub(crate) const KETTLE_TILT: &[&str] = &[
     "..............############....",
@@ -620,17 +648,19 @@ pub(crate) const KETTLE_TILT: &[&str] = &[
     ".....###...##.................",
     "....#####..##.................",
     "...#############..............",
-    "..#ooooooooooooo#.............",
-    ".#ooooooooooooooo#............",
-    "#ooooooooooooooooo#...........",
-    "#ooooooooooooooooo#...........",
-    "#ooooooooooooooooo#...........",
-    ".#ooooooooooooooo#............",
+    "..#oooooooooooo-#.............",
+    ".#oooooooooooooo-#............",
+    "#oooooooooooooooo-#...........",
+    "#oooooooooooooooo-#...........",
+    "#oooooooooooooooo-#...........",
+    ".#---------------#............",
     "..###############.............",
     "....###########...............",
 ];
 
-/// The hand grinder: hopper, funnel, burr collar, body, catch drawer — 22x15 art px.
+/// The hand grinder: hopper, funnel, burr collar, body, catch drawer. Its body's
+/// inner bottom and right edges carry a quarter wash, so the box has a corner
+/// rather than being a white rectangle — 22x15 art px.
 #[rustfmt::skip]
 pub(crate) const GRINDER: &[&str] = &[
     "....################..",
@@ -640,11 +670,11 @@ pub(crate) const GRINDER: &[&str] = &[
     ".......##########.....",
     "......############....",
     "......#oooooooooo#....",
-    "......#oooooooooo#....",
-    "......#oooooooooo#....",
-    "......#oooooooooo#....",
-    "......#oooooooooo#....",
-    "......#oooooooooo#....",
+    "......#ooooooooo-#....",
+    "......#ooooooooo-#....",
+    "......#ooooooooo-#....",
+    "......#ooooooooo-#....",
+    "......#----------#....",
     ".....##############...",
     ".....#oooooooooooo#...",
     "....################..",
@@ -741,7 +771,7 @@ mod tests {
     use coffee_core::brew::Phase;
 
     use super::super::SCALE;
-    use super::super::check::{dimensions, frame, stage};
+    use super::super::check::{dimensions, frame, is_solid, stage};
     use super::super::harness::Recorder;
     use super::*;
 
@@ -787,6 +817,35 @@ mod tests {
             ("BEAN", BEAN, 4, 3),
         ] {
             dimensions(name, prop, width, height);
+        }
+    }
+
+    #[test]
+    fn nothing_that_changes_between_beats_is_washed() {
+        // The ghosting rule. Everything this scene swaps or moves from one
+        // beat to the next, including all ten of Clawd's poses: a `+` or a `-`
+        // on any of them is a checker landing on new pixels every second, on a
+        // stage that is only fully refreshed every fortieth tick.
+        for (name, sprite) in [
+            ("CLAWD_IDLE", CLAWD_IDLE),
+            ("CLAWD_BLINK", CLAWD_BLINK),
+            ("CLAWD_CRANK_UP", CLAWD_CRANK_UP),
+            ("CLAWD_CRANK_DOWN", CLAWD_CRANK_DOWN),
+            ("CLAWD_CRANK_UP_BLINK", CLAWD_CRANK_UP_BLINK),
+            ("CLAWD_POUR_A", CLAWD_POUR_A),
+            ("CLAWD_POUR_B", CLAWD_POUR_B),
+            ("CLAWD_POUR_BLINK", CLAWD_POUR_BLINK),
+            ("CLAWD_CELEB_A", CLAWD_CELEB_A),
+            ("CLAWD_CELEB_B", CLAWD_CELEB_B),
+            ("CRANK_UP", CRANK_UP),
+            ("CRANK_DOWN", CRANK_DOWN),
+            ("STEAM_A", STEAM_A),
+            ("STEAM_B", STEAM_B),
+            ("FLAME_A", FLAME_A),
+            ("FLAME_B", FLAME_B),
+            ("BEAN", BEAN),
+        ] {
+            is_solid(name, sprite);
         }
     }
 
@@ -853,7 +912,10 @@ mod tests {
     #[test]
     fn the_mug_fills_as_the_volume_rises() {
         // On the finishing scene nothing else moves with the fill — no stream
-        // to shorten — so every extra row is exactly one row more ink.
+        // to shorten — so every extra row is exactly one row more ink. The
+        // first row is the solid meniscus and every row after it is the half
+        // wash the meniscus was promoted from, which is what makes the level
+        // both readable and strictly monotonic.
         let row = u32::try_from(FILL_W * SCALE * SCALE).unwrap();
         let mut last = None;
         for volume in 0..=VOLUME_UNITS {
@@ -869,7 +931,8 @@ mod tests {
                 },
             );
             if let Some(previous) = last {
-                assert_eq!(target.drawn(), previous + row, "row {volume} is not a row");
+                let step = if volume == 1 { row } else { row / 2 };
+                assert_eq!(target.drawn(), previous + step, "row {volume} is not a row");
             }
             last = Some(target.drawn());
         }

@@ -129,11 +129,44 @@ function header(scene, source) {
   ].join("\n");
 }
 
+// The Rust grids have deliberately diverged from these prototypes, and this is
+// the one thing a rerun of this script will quietly undo.
+//
+// The scenes' Rust alphabet grew two characters the prototypes do not have:
+// '+' and '-', a half and a quarter *wash* — a checker resolved at the panel's
+// own pixel pitch, inside an art pixel, which reads as a grey from across a
+// kitchen. That is a 1-bit e-paper technique and nothing else: the prototypes
+// draw on a canvas that has 256 real greys, so a checker there would be a lie
+// about how the panel behaves, and teaching blit() to fake one would make the
+// prototype *less* useful as the place the shapes are reviewed. The shapes are
+// what these files are provenance for; the shading is the port's own.
+//
+// So the washes live only in the Rust, they are hand-edited there (which the
+// scene headers have always allowed), and this script warns rather than
+// silently reverting them — see `washedConsts` below. Re-apply by hand after a
+// rerun, or don't rerun.
+
+/** The generated consts in `source` that carry a `+` or `-` wash. */
+function washedConsts(source) {
+  const names = [];
+  let current = null;
+  for (const line of source.split("\n")) {
+    const declared = /^pub\(crate\) const (\w+)/.exec(line);
+    if (declared) current = declared[1];
+    // Only sprite rows: a quoted run holding one of the two wash characters.
+    if (current && /"[^"]*[+-][^"]*"/.test(line) && !names.includes(current)) {
+      names.push(current);
+    }
+  }
+  return names;
+}
+
 /** Write `file`, keeping whatever a person wrote outside the sentinels. */
 async function emit(file, fallbackHeader, sections) {
   const target = path.join(OUT, file);
   let head = fallbackHeader;
   let tail = "";
+  let washed = [];
   try {
     const existing = await readFile(target, "utf8");
     const from = existing.indexOf(BEGIN);
@@ -141,6 +174,7 @@ async function emit(file, fallbackHeader, sections) {
     if (from >= 0 && to > from) {
       head = existing.slice(0, from);
       tail = existing.slice(to + END.length).replace(/^\n+/, "\n");
+      washed = washedConsts(existing.slice(from, to));
     } else if (from >= 0 || to >= 0) {
       throw new Error(`${file}: one sentinel without the other — refusing to guess`);
     }
@@ -149,6 +183,13 @@ async function emit(file, fallbackHeader, sections) {
   }
   const body = sections.join("\n");
   await writeFile(target, `${head}${BEGIN}\n\n${body}\n${END}\n${tail}`);
+  if (washed.length > 0) {
+    console.warn(
+      `\n!! ${file}: dropped the hand-painted washes from ${washed.join(", ")}.\n` +
+        `!! The prototypes cannot express '+' / '-' (see the note above\n` +
+        `!! washedConsts); re-apply them by hand, or restore the file.\n`
+    );
+  }
   return target;
 }
 
