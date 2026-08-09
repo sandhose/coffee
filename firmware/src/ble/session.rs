@@ -982,15 +982,19 @@ where
                 }
                 acked = true;
             } else {
-                // If byte 2 of a completion response echoed the
-                // query's mode selector it would make an exact,
-                // race-free ready condition; no public source says
-                // it does, so it is only logged here until a
-                // capture settles it (see docs/archive/RESEARCH.md).
-                if n > 2 {
+                // Decoded byte 1 of a completion response does echo the
+                // query's mode selector — confirmed by a 2026-08-09 host
+                // capture (see docs/archive/RESEARCH.md, "STATS_CMD
+                // read-back byte 1 echoes the query's mode"; earlier
+                // revisions of this comment watched byte 2 speculatively
+                // and were one byte off). Still only logged, not gated on:
+                // the `0x0E`-plus-shape-check above stays the primary ready
+                // condition, this is a cheap cross-check for whoever
+                // tightens it later.
+                if n > 1 {
                     debug!(
-                        "[{}] completion byte2=0x{=u8:02x}, query mode 0x{=u8:02x}",
-                        tag, buf[2], mode
+                        "[{}] completion byte1=0x{=u8:02x}, query mode 0x{=u8:02x}",
+                        tag, buf[1], mode
                     );
                 }
                 if acked || attempt >= STATS_ACK_ATTEMPTS {

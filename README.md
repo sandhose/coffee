@@ -10,13 +10,14 @@ counters over WiFi. Protocol details and firmware-path research:
 Eight workspace members:
 
 - **`jura-protocol/`** — pure-`core` `#![no_std]` crate: obfuscation codec,
-  advertisement/About parsing, statistics framing and parsing. No ESP
+  advertisement/About parsing, statistics framing and parsing, and a decoder
+  for the live brew-progress characteristic (`progress.rs`). No ESP
   dependencies, host-testable: `cd jura-protocol && cargo test`.
 - **`coffee-core/`** — pure-`core` `#![no_std]` crate: the history aggregate,
-  the Prometheus renderer, the counter/snapshot logic and the setup form's
-  string handling (`WIFI:` QR payloads, percent-decoding, HTML escaping), all
-  host-testable independently of any ESP dependency
-  (`cd coffee-core && cargo test`).
+  the Prometheus renderer, the counter/snapshot logic, a brew-phase tracker
+  (`brew.rs`) and the setup form's string handling (`WIFI:` QR payloads,
+  percent-decoding, HTML escaping), all host-testable independently of any
+  ESP dependency (`cd coffee-core && cargo test`).
 - **`coffee-l10n/`** — `#![no_std]` + `alloc`: every date, clock, age and
   counter the panel draws, formatted by ICU4X 2.2 against baked single-locale
   (en-GB) CLDR data committed in `coffee-l10n/data/`. ~62 KiB of `.text` in
@@ -102,6 +103,11 @@ Over-the-air updates are [OTA.md](OTA.md) and `./ota.sh`.
    consuming history does so off the same `/metrics` feed (see the
    Prometheus queries below) rather than a bespoke co-working website.
    ✅ shipped
+5. Live brewing screen: 1 Hz status+progress polling drives a brew-phase
+   tracker (`coffee-core/src/brew.rs`) off the decoded PROGRESS
+   characteristic (`jura-protocol/src/progress.rs`), which feeds a
+   windowed-partial-refresh animation (`firmware/src/display/brewing.rs`,
+   DISPLAY.md) and brewing metrics. ✅ shipped
 
 ## Prometheus
 
@@ -117,7 +123,7 @@ then:
 ```yaml
 scrape_configs:
   - job_name: jura
-    scrape_interval: 30s        # alerts are ~3 s fresh, counters ~15 s after a brew
+    scrape_interval: 30s        # alerts are ~1 s fresh, counters ~15 s after a brew
     static_configs:
       - targets: ["<esp32-ip>:80"]
 ```
@@ -174,7 +180,7 @@ listeners did once all three were busy.
 
 The bridge **holds the BLE connection permanently** (heartbeat every 6 s; the
 dongle drops an unattended link after ~20 s) and only reconnects when the
-session dies. Inside a session it re-reads the alert bitfield every ~3 s, so
+session dies. Inside a session it re-reads the alert bitfield every ~1 s, so
 `jura_alert` is fresh enough to act on while somebody is still standing at the
 machine — and that same bitfield **drives the counter refreshes**: the end of a
 dispense (`enjoy_product`, the ready screen coming back) schedules a lifetime

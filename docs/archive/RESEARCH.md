@@ -84,8 +84,11 @@ inconsistent with the per-product sums — semantics of block 0 unverified.
      state before accepting an 0x0E, and validate the answer's **shape**
      (see 3) before believing it. Whether a completion response
      echoes the query's mode selector somewhere (which would give an exact,
-     race-free ready check) is **unknown** — the firmware logs the candidate
-     byte at `debug` for whoever captures it next.
+     race-free ready check) was **unknown** as of 2026-08-06 — the firmware
+     logged a candidate byte at `debug` for whoever captured it next.
+     **Answered 2026-08-09**: see "PROGRESS characteristic decoded, live
+     capture" below — it does, at decoded byte 1 of the read-back (the
+     firmware's candidate log had been watching byte 2, one to the right).
      ⚠️ The "wait for a non-0x0E poll first" ack is **not** reliable: in the
      2026-08-06 capture the lifetime query saw it (`taken up after 1 poll`,
      complete after 10) but the maintenance query that followed never did —
@@ -190,6 +193,133 @@ Heating Up, Rinse process, Decalcify/Cleaning/Filter sequences step-by-step,
 Coffee Ready…). Likely lives behind the Product Progress characteristic
 `5a401527` — Jutta-Proto decodes but discards its payload, AlexxIT never reads
 it. Would need empirical poking; the alert bitfield covers most needs anyway.
+**Decoded 2026-08-09** by exactly that empirical poking — see "PROGRESS
+characteristic decoded, live capture" below.
+
+## PROGRESS characteristic decoded, live capture (2026-08-09)
+
+Interactive capture over the host BLE radio, not the firmware: the ESP32 was
+unplugged (the dongle serves one central at a time) and a Mac ran
+`scripts/bluefrog_capture.py` (bleak/CoreBluetooth, this crate's codec
+ported to Python) against the office X300 (EF562M, article 15154), polling
+`STATUS`, `PROGRESS` and the four never-explored characteristics
+(`5a401532`/`35`/`36`/`37`) at 1 Hz for the whole session while brewing
+Coffee (115 ml, strength 4), Hotwater Portion (250 ml, adjusted down to
+120 ml mid-pour) and Espresso Doppio (90 ml, strength adjusted 4 → 1 beans
+mid-grind). Raw log, 3028 timestamped records, one JSON object per
+characteristic read: `docs/captures/bluefrog-20260809.jsonl`.
+
+### `5a401527` is an encoded, key-echoing read after all
+
+Despite the "unexplored"/poll-only note above, `PROGRESS` decodes exactly
+like `STATUS`: `enc_dec` with the key, decoded byte 0 echoes the key. The
+shipped decoder is `jura-protocol/src/progress.rs`
+(`BrewProgress::parse` + `Phase`); the byte table below mirrors that
+module's docs and must be kept in sync with them if either changes.
+
+| byte | meaning |
+|---|---|
+| 0 | key echo |
+| 1 | phase enum (the machine XML's `PROGRESS_STATE_INTAKE`, ~70 states total, only a handful named here): `0x39` grinding, `0x3c` pouring (coffee), `0x40` heating (hot water), `0x41` pouring (hot water), `0x3e` terminal "finished", `0x70` rinse-prompt ("please press rinse" — not a brew at all) |
+| 2 | product code — same code space as the statistics counters |
+| 3, 4 | shot 1 / shot 2 strength, half-bean units (value = beans × 2, e.g. `0x08` = 4 beans); `0xff` = not applicable (hot water). Tracks the rotary strength knob live, mid-brew |
+| 5 | current step's dispensed volume, ÷5 ml; resets to 0 at the second shot of a double |
+| 6 | current step's target volume, ÷5 ml; tracks the volume knob live (observed 48 → 24 as a user turned 240 ml down to 120 ml mid-pour) |
+| 7–14 | step list, `0xff`-padded, only partially understood — byte 14's low nibble was seen incrementing 1 → 2 at a doppio's second shot |
+| 15 | idle flag: `0x01` idle, `0x00` active — **but** blinks at ~2 s period in sync with the `coffee_ready` alert during the rinse-prompt (phase `0x70`), with byte 6 (target) staying 0 throughout |
+| 16 | whole-product percent, 0..100, decile-rounded, spanning *all* steps of a multi-shot product (a doppio's first shot ends at 50%); may never visibly reach 100 before the payload clears |
+
+All-idle payload: bytes 1..20 all zero except byte 15 == `0x01`. After a
+brew, bytes 1-2 keep the last phase/product until the next brew rewrites
+them.
+
+### Brew lifecycle timings
+
+- The payload activates within ~1 s of the button press — `coffee_ready`
+  (status bit 13) falls simultaneously.
+- Pours ran 31–39 s for a single-shot product; the Espresso Doppio (two
+  shots, strength changed mid-grind) ran ~70 s.
+- Terminal: phase byte reaches `0x3e` and the recipe/progress bytes clear
+  together; the idle flag returns to `0x01` ~1 s later; `coffee_ready` rises
+  2–8 s after *that* — or not at all, if a block alert (`empty_grounds`)
+  intervenes instead of a clean finish.
+
+### Robustness notes
+
+- **Brew-start gate**: `idle == 0 && target(byte 6) > 0`, never the idle
+  flag alone — during the blinking rinse-prompt (phase `0x70`) the idle flag
+  toggles at ~2 s period while byte 6 stays 0 and `coffee_ready` blinks too,
+  so neither bit alone tells a brew from a rinse prompt.
+  `BrewProgress::active()` implements exactly this compound gate.
+- **Brew-end gate**: the terminal phase (`0x3e`) or the payload clearing —
+  never `percent == 100` (may never be reached before the payload clears)
+  and never `coffee_ready` (a block alert can suppress it entirely).
+  `BrewProgress::finished()` implements this.
+- **1 Hz polling of `STATUS` + `PROGRESS` + the four unknowns
+  simultaneously**: zero read failures over the whole ~12-minute capture on
+  the EF562M.
+
+### `STATS_CMD` read-back byte 1 echoes the query's mode
+
+Resolves the open question flagged in "Stats handshake" above and in the
+matching comment in `firmware/src/ble/session.rs`'s completion-poll loop.
+No stats query was written during this capture (the ESP32 was unplugged),
+so all 333 passive `STATS_CMD` reads saw one sticky value left over from an
+earlier session: decoded `0e 01 ff ff ff`. Byte 0 is the `0x0E` completion
+marker; byte **1** is `0x01`, matching a lifetime query's mode selector
+(`cmd[2] == 0x01` in the five-byte plaintext command) — one byte to the
+left of the `buf[2]` the firmware's speculative debug log had been
+watching. A completion read-back does identify which command it is
+answering, at decoded byte 1: an exact, race-free ready check is possible
+after all, though the firmware still keeps the `0x0E`-plus-shape-check
+guard as its primary logic and only corrected the log's byte index.
+
+### Uncatalogued write-only characteristic
+
+`5a401528` — served by the dongle (write-only), appearing in the GATT
+enumeration immediately after `PROGRESS`; purpose unknown, never written
+during this passive capture. Recorded in `jura-protocol/src/uuids.rs` as
+`UNKNOWN_28` with a doc note; no decode attempted.
+
+### GATT enumeration
+
+Walking the `5a401523` service's characteristics at connect time
+(`client.services` in the capture script, which also printed each
+characteristic's declared properties and handle) enumerates GATT handles
+in the **10–49** range on this dongle firmware — spanning the primary
+service declaration, the full known characteristic set above (`STATUS`
+through `P_MODE_READ`, the four `UNK_*` characteristics, and the
+newly-seen `5a401528`), and their descriptors.
+
+The exact enumeration, from the live session's console (uuid suffix
+`-ab2e-2548-c435-08c300000710` elided; properties as declared):
+
+| handle | uuid       | name           | props      |
+|-------:|------------|----------------|------------|
+| 10     | `5a401524` | `STATUS`       | read       |
+| 13     | `5a401525` | `START_PRODUCT`| write      |
+| 16     | `5a401529` | `P_MODE`       | write      |
+| 19     | `5a401528` | *(unknown)*    | write      |
+| 22     | `5a401530` | `BARISTA`      | read/write |
+| 25     | `5a401527` | `PROGRESS`     | read       |
+| 28     | `5a401531` | `ABOUT`        | read       |
+| 31     | `5a401532` | *(unknown)*    | read/write |
+| 34     | `5a401535` | *(unknown)*    | read/write |
+| 37     | `5a401533` | `STATS_CMD`    | read/write |
+| 40     | `5a401534` | `STATS_DATA`   | read       |
+| 43     | `5a401536` | *(unknown)*    | read       |
+| 46     | `5a401537` | *(unknown)*    | read       |
+| 49     | `5a401538` | `P_MODE_READ`  | read       |
+
+Note the declaration order is not numeric by uuid (`5a401528` sits between
+`P_MODE` and `BARISTA`, `PROGRESS` after both), which is worth knowing
+before assuming uuid-adjacency implies handle-adjacency on this dongle.
+
+### Artifacts
+
+- `scripts/bluefrog_capture.py` — the capture script.
+- `docs/captures/bluefrog-20260809.jsonl` — the raw session log referenced
+  throughout this section.
 
 ## Architecture insight that de-risks everything
 
