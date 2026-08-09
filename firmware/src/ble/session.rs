@@ -494,10 +494,7 @@ where
 
             // 5a, on its own cadence — rescheduled before the read, so a read
             // that fails cannot come straight back.
-            if Instant::now() >= self.sched.next_status {
-                self.sched.next_status = Instant::now() + STATUS_INTERVAL;
-                self.read_status().await?;
-            }
+            self.status_if_due().await?;
 
             // -------------------------------------------------------
             // 5b. Heartbeat, tracked across the whole session: only a
@@ -602,6 +599,19 @@ where
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Reads status if its deadline has passed. Checked from the main tick *and*
+    /// from the stats handshake's polling loop, for the same reason
+    /// `heartbeat_if_due` is: a ~10 s handshake must not starve the 1 Hz status
+    /// poll a live brew screen is built on — a second coffee started right
+    /// behind a first would otherwise go unseen until the handshake ends.
+    async fn status_if_due(&mut self) -> Result<(), BleHostError<C::Error>> {
+        if Instant::now() < self.sched.next_status {
+            return Ok(());
+        }
+        self.sched.next_status = Instant::now() + STATUS_INTERVAL;
+        self.read_status().await
     }
 
     /// Republishes the session's LED status from its two inputs.
@@ -806,6 +816,12 @@ where
         let mut ready = false;
         for attempt in 0..STATS_ACK_ATTEMPTS + STATS_POLL_ATTEMPTS {
             self.heartbeat_if_due().await?;
+            // A status read is a different characteristic from `stats_cmd` and
+            // writes nothing, so it perturbs the sticky-0x0E completion marker
+            // no more than the heartbeat write already interleaved here; if
+            // `jura_stats_rejected_total{reason="length"}` ever climbs after
+            // this change, this is the commit to revert.
+            self.status_if_due().await?;
 
             let mut buf = [0u8; 32];
             let read = self
@@ -894,6 +910,10 @@ where
         let mut published = false;
         for attempt in 0..STATS_DATA_ATTEMPTS {
             self.heartbeat_if_due().await?;
+            // Same caveat as the ack loop above: a status read shares no
+            // characteristic with `stats_cmd`/`stats_data` and writes
+            // nothing, so it is no more disruptive here than the heartbeat.
+            self.status_if_due().await?;
 
             let mut data = [0u8; STATS_BUF_LEN];
             // `read_characteristic_long` falls back to blob reads
