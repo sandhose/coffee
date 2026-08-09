@@ -38,6 +38,11 @@ pub enum Rotation {
     #[default]
     Rotate0,
     /// 90 degrees clockwise: a 480x280 landscape surface.
+    ///
+    /// Concretely: the landscape top-right corner (logical `(479, 0)`) is
+    /// the native panel's bottom-right corner (its last byte, low bit); the
+    /// landscape bottom-left corner (logical `(0, 279)`) is the native
+    /// panel's top-left corner (byte `0`, high bit).
     Rotate90,
     /// 180 degrees: a 280x480 portrait surface, upside down.
     Rotate180,
@@ -100,6 +105,30 @@ fn set_bit(buf: &mut [u8], line_bytes: usize, x: usize, y: usize, set: bool) {
     } else {
         buf[index] &= !mask;
     }
+}
+
+/// Read one bit in a 1bpp row-major buffer.
+///
+/// The exact inverse of [`set_bit`]: same index and mask arithmetic, read
+/// instead of written.
+#[inline]
+fn get_bit(buf: &[u8], line_bytes: usize, x: usize, y: usize) -> bool {
+    let index = y * line_bytes + x / 8;
+    let mask = 0x80_u8 >> (x % 8);
+    buf[index] & mask != 0
+}
+
+/// Byte index and bit shift for the 2-bit luma of pixel `(x, y)` in a 2bpp
+/// row-major buffer, packed four pixels per byte MSB-first.
+///
+/// Shared between [`Gray4Frame`]'s `DrawTarget` write path and its
+/// [`pixel`](Gray4Frame::pixel) read path so the packing math lives in
+/// exactly one place.
+#[inline]
+fn gray4_location(line_bytes: usize, x: usize, y: usize) -> (usize, usize) {
+    let index = y * line_bytes + x / 4;
+    let shift = (3 - (x % 4)) * 2;
+    (index, shift)
 }
 
 /// The 1bpp RAM byte value that renders as white.
@@ -176,6 +205,23 @@ impl BwFrame {
     /// frame, color)` or [`fill`](Self::fill) if you want a specific colour.
     pub fn clear(&mut self) {
         self.fill(BinaryColor::Off);
+    }
+
+    /// Read back the colour at logical point `p`, honouring the current
+    /// rotation.
+    ///
+    /// Returns `None` when `p` falls outside the current drawing surface
+    /// (see [`OriginDimensions::size`]). Uses the exact same rotation
+    /// mapping and bit arithmetic as the `DrawTarget` write path, so this is
+    /// its inverse.
+    #[must_use]
+    pub fn pixel(&self, p: Point) -> Option<BinaryColor> {
+        let (x, y) = self.rotation.map(i32::from(WIDTH), i32::from(HEIGHT), p)?;
+        Some(if get_bit(&*self.buf, BW_LINE_BYTES, x, y) {
+            BinaryColor::Off
+        } else {
+            BinaryColor::On
+        })
     }
 }
 
@@ -285,6 +331,19 @@ impl Gray4Frame {
     pub fn clear(&mut self) {
         self.fill(Gray2::WHITE);
     }
+
+    /// Read back the grey level at logical point `p`, honouring the current
+    /// rotation.
+    ///
+    /// Returns `None` when `p` falls outside the current drawing surface.
+    /// Shares [`gray4_location`]'s index/shift arithmetic with the
+    /// `DrawTarget` write path, so this is its inverse.
+    #[must_use]
+    pub fn pixel(&self, p: Point) -> Option<Gray2> {
+        let (x, y) = self.rotation.map(i32::from(WIDTH), i32::from(HEIGHT), p)?;
+        let (index, shift) = gray4_location(GRAY4_LINE_BYTES, x, y);
+        Some(Gray2::new((self.buf[index] >> shift) & 0b11))
+    }
 }
 
 impl Default for Gray4Frame {
@@ -315,8 +374,7 @@ impl DrawTarget for Gray4Frame {
                 continue;
             };
 
-            let index = y * GRAY4_LINE_BYTES + x / 4;
-            let shift = (3 - (x % 4)) * 2;
+            let (index, shift) = gray4_location(GRAY4_LINE_BYTES, x, y);
             let luma = (color.luma() & 0b11) << shift;
             self.buf[index] = (self.buf[index] & !(0b11 << shift)) | luma;
         }
@@ -477,6 +535,23 @@ impl PartialFrame {
     pub fn clear(&mut self) {
         self.fill(BinaryColor::Off);
     }
+
+    /// Read back the colour at window-local logical point `p`, honouring the
+    /// current rotation.
+    ///
+    /// Returns `None` when `p` falls outside the window's current drawing
+    /// surface. Uses the same rotation mapping and bit arithmetic as the
+    /// `DrawTarget` write path, so this is its inverse.
+    #[must_use]
+    pub fn pixel(&self, p: Point) -> Option<BinaryColor> {
+        let line_bytes = usize::from(self.w / 8);
+        let (x, y) = self.rotation.map(i32::from(self.w), i32::from(self.h), p)?;
+        Some(if get_bit(&self.buf, line_bytes, x, y) {
+            BinaryColor::Off
+        } else {
+            BinaryColor::On
+        })
+    }
 }
 
 impl OriginDimensions for PartialFrame {
@@ -508,5 +583,220 @@ impl DrawTarget for PartialFrame {
     fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
         self.fill(color);
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+// This crate's first unit tests. They run on the host: `cargo test -p
+// epd3in7` from the workspace root (the `riscv32imc` target pin in
+// `firmware/.cargo/config.toml` only applies when cargo is invoked from
+// inside `firmware/`).
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROTATIONS: [Rotation; 4] = [
+        Rotation::Rotate0,
+        Rotation::Rotate90,
+        Rotation::Rotate180,
+        Rotation::Rotate270,
+    ];
+
+    /// A scatter of logical points covering both corners, edge midpoints and
+    /// the interior of a `w` x `h` surface.
+    fn scatter(w: i32, h: i32) -> [Point; 10] {
+        [
+            Point::new(0, 0),
+            Point::new(w - 1, 0),
+            Point::new(0, h - 1),
+            Point::new(w - 1, h - 1),
+            Point::new(w / 2, 0),
+            Point::new(0, h / 2),
+            Point::new(w - 1, h / 2),
+            Point::new(w / 2, h - 1),
+            Point::new(w / 3, h / 3),
+            Point::new(2 * w / 3, 2 * h / 3),
+        ]
+    }
+
+    /// Draw a single pixel through the `DrawTarget` interface.
+    fn draw_one<T: DrawTarget>(target: &mut T, p: Point, color: T::Color) {
+        target.draw_iter(core::iter::once(Pixel(p, color))).ok();
+    }
+
+    // -- draw -> read round trips --------------------------------------------
+
+    #[test]
+    fn bw_round_trip_all_rotations() {
+        for &rotation in &ROTATIONS {
+            let mut frame = BwFrame::with_rotation(rotation);
+            let size = frame.size();
+            #[allow(clippy::cast_possible_wrap, reason = "panel dimensions fit i32")]
+            let (w, h) = (size.width as i32, size.height as i32);
+
+            let points = scatter(w, h);
+            for (i, &p) in points.iter().enumerate() {
+                let color = if i % 2 == 0 {
+                    BinaryColor::On
+                } else {
+                    BinaryColor::Off
+                };
+                draw_one(&mut frame, p, color);
+            }
+            for (i, &p) in points.iter().enumerate() {
+                let expected = if i % 2 == 0 {
+                    BinaryColor::On
+                } else {
+                    BinaryColor::Off
+                };
+                assert_eq!(
+                    frame.pixel(p),
+                    Some(expected),
+                    "rotation {rotation:?} point {p:?}"
+                );
+            }
+
+            // An untouched neighbour, clear of every scatter point above,
+            // must still read back as background white.
+            let neighbor = Point::new(15, 15);
+            assert!(!points.contains(&neighbor));
+            assert_eq!(
+                frame.pixel(neighbor),
+                Some(BinaryColor::Off),
+                "untouched neighbour should stay white, rotation {rotation:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn gray4_round_trip_all_rotations() {
+        let levels = [Gray2::new(0), Gray2::new(1), Gray2::new(2), Gray2::new(3)];
+
+        for &rotation in &ROTATIONS {
+            let mut frame = Gray4Frame::with_rotation(rotation);
+            let size = frame.size();
+            #[allow(clippy::cast_possible_wrap, reason = "panel dimensions fit i32")]
+            let (w, h) = (size.width as i32, size.height as i32);
+
+            let points = scatter(w, h);
+            for (i, &p) in points.iter().enumerate() {
+                draw_one(&mut frame, p, levels[i % levels.len()]);
+            }
+            for (i, &p) in points.iter().enumerate() {
+                assert_eq!(
+                    frame.pixel(p),
+                    Some(levels[i % levels.len()]),
+                    "rotation {rotation:?} point {p:?}"
+                );
+            }
+
+            let neighbor = Point::new(15, 15);
+            assert!(!points.contains(&neighbor));
+            assert_eq!(
+                frame.pixel(neighbor),
+                Some(Gray2::WHITE),
+                "untouched neighbour should stay white, rotation {rotation:?}"
+            );
+        }
+    }
+
+    // -- rotation mapping -----------------------------------------------------
+
+    /// [`Rotation::Rotate90`]'s doc comment claims the landscape top-right
+    /// corner is the native bottom-right corner, and the landscape
+    /// bottom-left corner is the native top-left corner. Verify both, down
+    /// to the exact byte and bit.
+    #[test]
+    fn rotate90_landscape_corners_match_docs() {
+        let mut frame = BwFrame::with_rotation(Rotation::Rotate90);
+        draw_one(&mut frame, Point::new(479, 0), BinaryColor::On);
+        assert_eq!(
+            *frame.buffer().last().unwrap(),
+            0b1111_1110,
+            "logical (479, 0) should clear the low bit of the native buffer's last byte"
+        );
+        assert_eq!(frame.pixel(Point::new(479, 0)), Some(BinaryColor::On));
+
+        let mut frame = BwFrame::with_rotation(Rotation::Rotate90);
+        draw_one(&mut frame, Point::new(0, 279), BinaryColor::On);
+        assert_eq!(
+            frame.buffer()[0],
+            0b0111_1111,
+            "logical (0, 279) should clear the high bit of the native buffer's first byte"
+        );
+        assert_eq!(frame.pixel(Point::new(0, 279)), Some(BinaryColor::On));
+    }
+
+    // -- window agreement -----------------------------------------------------
+
+    /// The brewing screen's windowed animation draws into a
+    /// [`PartialFrame`] and relies on that landing on exactly the same
+    /// native bits a full-screen [`BwFrame`] would produce for the
+    /// equivalent region. Verify that invariant directly, byte for byte.
+    #[test]
+    fn windowed_partial_frame_agrees_with_full_frame_bytes() {
+        let mut full = BwFrame::with_rotation(Rotation::Rotate90);
+        let mut window =
+            PartialFrame::new_landscape(0, 96, 480, 112).expect("valid landscape window");
+
+        let points = scatter(480, 112);
+        for (i, &p) in points.iter().enumerate() {
+            let color = if i % 2 == 0 {
+                BinaryColor::On
+            } else {
+                BinaryColor::Off
+            };
+            draw_one(&mut window, p, color);
+            draw_one(&mut full, Point::new(p.x, p.y + 96), color);
+        }
+
+        let full_buf = full.buffer();
+        let window_buf = window.buffer();
+        let window_line_bytes = usize::from(window.width() / 8);
+        let window_native_x_byte = usize::from(window.x() / 8);
+
+        for row in 0..usize::from(HEIGHT) {
+            let window_row = &window_buf[row * window_line_bytes..(row + 1) * window_line_bytes];
+            let full_row_start = row * BW_LINE_BYTES + window_native_x_byte;
+            let full_row = &full_buf[full_row_start..full_row_start + window_line_bytes];
+            assert_eq!(window_row, full_row, "native row {row} mismatch");
+        }
+    }
+
+    // -- bounds ---------------------------------------------------------------
+
+    #[test]
+    fn pixel_out_of_bounds_returns_none_and_in_bounds_never_panics() {
+        for &rotation in &ROTATIONS {
+            let bw = BwFrame::with_rotation(rotation);
+            let size = bw.size();
+            #[allow(clippy::cast_possible_wrap, reason = "panel dimensions fit i32")]
+            let (w, h) = (size.width as i32, size.height as i32);
+
+            assert_eq!(bw.pixel(Point::new(-1, 0)), None);
+            assert_eq!(bw.pixel(Point::new(0, -1)), None);
+            assert_eq!(bw.pixel(Point::new(w, 0)), None);
+            assert_eq!(bw.pixel(Point::new(0, h)), None);
+            assert_eq!(bw.pixel(Point::new(w, h)), None);
+            assert!(bw.pixel(Point::new(0, 0)).is_some());
+            assert!(bw.pixel(Point::new(w - 1, h - 1)).is_some());
+
+            let gray = Gray4Frame::with_rotation(rotation);
+            assert_eq!(gray.pixel(Point::new(-1, -1)), None);
+            assert_eq!(gray.pixel(Point::new(w, h)), None);
+            assert!(gray.pixel(Point::new(0, 0)).is_some());
+            assert!(gray.pixel(Point::new(w - 1, h - 1)).is_some());
+        }
+
+        let window = PartialFrame::new_landscape(0, 96, 480, 112).expect("valid landscape window");
+        assert_eq!(window.pixel(Point::new(-1, 0)), None);
+        assert_eq!(window.pixel(Point::new(0, -1)), None);
+        assert_eq!(window.pixel(Point::new(480, 0)), None);
+        assert_eq!(window.pixel(Point::new(0, 112)), None);
+        assert!(window.pixel(Point::new(0, 0)).is_some());
+        assert!(window.pixel(Point::new(479, 111)).is_some());
     }
 }
