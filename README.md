@@ -13,8 +13,10 @@ Eight workspace members:
   advertisement/About parsing, statistics framing and parsing. No ESP
   dependencies, host-testable: `cd jura-protocol && cargo test`.
 - **`coffee-core/`** — pure-`core` `#![no_std]` crate: the history aggregate,
-  the Prometheus renderer and the counter/snapshot logic, all host-testable
-  independently of any ESP dependency (`cd coffee-core && cargo test`).
+  the Prometheus renderer, the counter/snapshot logic and the setup form's
+  string handling (`WIFI:` QR payloads, percent-decoding, HTML escaping), all
+  host-testable independently of any ESP dependency
+  (`cd coffee-core && cargo test`).
 - **`coffee-l10n/`** — `#![no_std]` + `alloc`: every date, clock, age and
   counter the panel draws, formatted by ICU4X 2.2 against baked single-locale
   (en-GB) CLDR data committed in `coffee-l10n/data/`. ~62 KiB of `.text` in
@@ -67,6 +69,12 @@ the `nvs` flash partition at runtime, so one OTA image is generic across
 boards and reconfiguring one does not mean rebuilding it — see
 [CONFIG.md](CONFIG.md). A value stored on flash wins over the compiled-in one;
 clearing it uncovers the compiled-in one again.
+
+A board that cannot get onto a network — no credentials at all, or credentials
+that have failed for five minutes — brings up a `coffee-setup` WPA2 hotspot,
+shows two QR codes on the panel (one to join it, one to open the form) and
+serves a bare HTML setup page on `http://10.67.31.1/`. See
+[PROVISIONING.md](PROVISIONING.md).
 
 ```sh
 OTA_TOKEN=... ./config.sh get

@@ -106,8 +106,9 @@ it, and none of them changes the layout:
 
 ## Screens
 
-Three, cycled by the devkit's BOOT button (GPIO9, active-low, `Pull::Up`
-— WIRING.md), in the order dashboard → status → NFC → dashboard:
+Four, three of them cycled by the devkit's BOOT button (GPIO9,
+active-low, `Pull::Up` — WIRING.md), in the order dashboard → status →
+NFC → dashboard:
 
 - **Dashboard** — the layout above. What the panel shows by default and
   what it goes back to on its own.
@@ -163,6 +164,32 @@ Three, cycled by the devkit's BOOT button (GPIO9, active-low, `Pull::Up`
   dashboard away every thirty seconds, forever. The comparison is on the
   scan counter, which only a card moves.
 
+- **Provisioning** — how to get this board onto a network. **Not a
+  member of the cycle**: it is selected by the board, not by a press,
+  and only while `firmware::net` is beaconing its setup hotspot
+  (PROVISIONING.md). The one screen here that is an *instruction* rather
+  than a report, and laid out as one: an honesty line saying why it is
+  up, two numbered QR codes — `WIFI:T:WPA;S:coffee-setup;P:…;;` to join
+  the hotspot, `http://10.67.31.1/` to open the form — and the same four
+  facts as text beside them (network, password, address, and
+  `coffee.local` for a reader with no camera).
+
+  **The reason is named.** "No Wi-Fi credentials are stored." and
+  "Cannot reach `<ssid>` - still trying." are different problems with
+  different remedies, and the SSID comes from `config::wifi_ssid()`,
+  never from a guess. A screen that only said "setup" would leave the
+  reader working out which one they have.
+
+  **The codes are encoded once**, on the first render, into three
+  408-byte static buffers (`qrcodegen-no-heap`, no allocation, an
+  oversized payload is an `Err` and not a panic). Modules are drawn as
+  filled rectangles at the largest *whole* number of pixels per module
+  that fits a 150px box, quiet zone included — whole numbers because a
+  scanner reading a code whose modules alternate between three and four
+  pixels is a scanner reading noise. The payloads cannot change while
+  the firmware runs, so after the entry refresh this screen redraws only
+  on the 20-minute floor.
+
 Mechanics, all of them in `firmware/src/display.rs`:
 
 - A press is queued by `firmware::button` (a depth-4 channel, so a press
@@ -175,10 +202,20 @@ Mechanics, all of them in `firmware/src/display.rs`:
   only the pixels where the panel's two RAM banks differ, so a Fast
   refresh between two unrelated compositions leaves the outgoing screen
   ghosting under the incoming one wherever they agree.
-- **Auto-return**: two minutes without a press goes back to the
-  dashboard, through the same earliest-wins `arm()` deadline every other
-  redraw path uses. The dashboard is what the kitchen is meant to see;
-  a status check should not need undoing.
+- **Auto-return**: two minutes without a press goes back to *home*,
+  through the same earliest-wins `arm()` deadline every other redraw
+  path uses. Home is the dashboard — what the kitchen is meant to see;
+  a status check should not need undoing — **except while provisioning
+  is active, when home is the setup screen**. A board asking to be given
+  a network has to keep asking, and a dashboard that ate the
+  instructions two minutes after somebody walked over to read them would
+  be the panel actively getting in the way. Provisioning never turns
+  itself off (`net::PROVISIONING` is a `OnceLock`), so home only ever
+  moves once, in one direction.
+- **Provisioning takes the screen without asking**, once: the display
+  task selects on `net::provisioning_active()` alongside the publish and
+  reader watches, and that arm fires at most once per boot. A press
+  still leaves the screen, and the auto-return above brings it back.
 - The status view's content hash quantises everything volatile — heap to
   KiB, RSSI to its `SignalBars` bucket, ages to minutes — so an idle
   board does not spend a refresh on noise. The NFC view's does the same:

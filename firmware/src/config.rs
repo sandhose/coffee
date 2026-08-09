@@ -98,10 +98,15 @@
 //!
 //! A board with an empty `nvs` uses its baked values, which is how it gets on
 //! the network in the first place: `.envrc` + `ota.sh` still work exactly as
-//! before, and `config.sh` is for what happens after. There is **no AP-mode
-//! provisioning** — a board that has never had working credentials still needs
-//! one build with them. That is the obvious next step and deliberately out of
-//! scope here (see CONFIG.md).
+//! before, and `config.sh` is for what happens after.
+//!
+//! A board with *no* usable credentials no longer needs a build with them:
+//! [`crate::net`] puts up a setup access point and [`crate::provisioning`]
+//! serves a form that writes these same four keys, through [`check`] and
+//! [`Config::set`]/[`Config::clear`] like every other writer (PROVISIONING.md).
+//! Nothing about this module changes for it — including the rule that an empty
+//! `wifi_password` is a *clear*, i.e. an open network, which the form says out
+//! loud beside the field.
 
 use core::fmt::Write;
 

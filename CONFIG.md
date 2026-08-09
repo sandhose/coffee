@@ -326,40 +326,40 @@ Two ways to lock yourself out, both worth saying out loud:
 
 - **Changing `ota_token`** changes the token every one of these routes (and
   `/update`) wants *after the reboot*. Write the new one down first.
-- **Changing the credentials to something wrong** costs a USB cable. There is
-  no AP-mode fallback yet, and flash wins over the compile-time values — so
-  re-flashing an image with correct `WIFI_SSID` will *not* rescue a board whose
-  stored SSID is wrong. What rescues it is USB, which also gets you a serial
-  console.
+- **Changing the credentials to something wrong** no longer costs a USB cable,
+  but it does cost five minutes: the board puts up its `coffee-setup` hotspot
+  and shows the way in on the panel (see below). Note that flash still wins
+  over the compile-time values — re-flashing an image with a correct
+  `WIFI_SSID` will *not* rescue a board whose stored SSID is wrong. What
+  rescues it is the setup form, or USB, which also gets you a serial console.
 
 Note the direction of that last one: the compile-time values are the bootstrap
 path, not a safety net.
 
-## Future work: AP-mode provisioning
+## The other writer: the setup form
 
-Deliberately out of scope. The missing piece is a board that has *never* had
-working credentials: today that still needs one build with them. The shape of
-the answer is well understood — `esp_radio::wifi` supports `AccessPoint` and
-`ApSta` modes, so the firmware could bring up a `coffee-setup` SSID when the
-station fails to associate for N minutes, serve the same `/config` endpoint on
-it, and reboot into station mode once something is stored.
+This store has a second front door. When the board has no credentials at all,
+or has had credentials that did not work for five minutes, it brings up a
+`coffee-setup` hotspot and serves a bare HTML form on it that writes **these
+same four keys**, through `config::check` and `Config::set`/`Config::clear`,
+and then reboots. PROVISIONING.md is the whole design; what matters here is
+that nothing about the store changes for it:
 
-What makes it a separate piece of work rather than an afternoon:
+- Same validation, same length limits, same "takes effect on the next boot".
+- Same clear-vs-set rule, and the form says so beside the field: an empty
+  `wifi_password` **clears** the key, i.e. asks for an open network. It does
+  not mean "leave it alone".
+- Empty `hostname` and `ota_token` are skipped rather than cleared. Clearing a
+  token from a page that never showed it would be a way to lock a board out of
+  OTA by accident; `POST /config` is where a key is deliberately cleared.
+- Secrets are never prefilled. The form prints `(set)`/`(unset)`, which is
+  `describe()`'s rule applied one layer out.
 
-- **The trigger has to be right.** A board that has never had credentials at
-  all is trivial to detect — `config::wifi_configured()` is already `false` at
-  boot, before any association is even attempted — but "Wi-Fi has been down
-  for a while" on a board that *is* configured is also what a rebooted router
-  looks like, and an open AP is not something to expose on a timer.
-- **Coexistence.** `ApSta` plus BLE on one radio is a different airtime
-  problem from the one the scan duty cycle in `main.rs` was tuned for.
-- **The endpoint would need auth it cannot have.** On the setup AP there is no
-  `ota_token` yet by definition, so `/config` there needs a different story —
-  most likely a per-device secret printed on the board, or acceptance that the
-  window is short and physically local.
-
-None of that changes anything in this document; the store and the endpoint are
-the same either way.
+That form is **unauthenticated**, unlike everything in the HTTP API above, and
+it exists only while the hotspot does. The argument is physical proximity: the
+hotspot's passphrase is printed on the board's own panel, which is the same
+authorization model the BOOT button rests on. See PROVISIONING.md for what
+that does and does not buy.
 
 ## What this deliberately is not
 

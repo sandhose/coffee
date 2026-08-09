@@ -1,198 +1,262 @@
-# Wi-Fi provisioning fallback — design notes
+# Wi-Fi provisioning fallback — as built
 
-Status: **speced, not started** (2026-08-09). This file is the handoff for the
-implementing agent. Everything under "Verified seams" was checked against the
-code the night of 2026-08-09; re-verify anything else before relying on it.
+Status: **implemented** (2026-08-09). This file was the handoff spec; it is now
+the design *and* the record of what the five open questions were answered with.
+Every "verified seam" below has been walked through in the code that ships.
 
 ## Goal (user's ask, distilled)
 
-When the board can't join Wi-Fi, it should turn itself into a setup kiosk:
+When the board can't join Wi-Fi, it turns itself into a setup kiosk:
 
-- bring up a **softAP** (station mode having failed),
-- show a panel screen with **two QR codes**: one that joins a phone to the
+- brings up a **softAP** (station mode having failed, or never having been
+  possible),
+- shows a panel screen with **two QR codes**: one that joins a phone to the
   hotspot, one that opens the setup page,
-- serve a **deliberately bare HTML form** ("really really basic and ugly is
-  fine") that writes the Wi-Fi credentials, then reboot into station mode.
-- `http://coffee.local/` "should work" as the setup URL — mDNS over link-local
-  addressing, even with no DHCP server on the network. (See "URL QR" below for
-  why the QR should carry a literal-IP URL anyway and keep `coffee.local` as
-  the human-readable fallback.)
-
-Priority per the user: low. Correctness bar: same as everything else in this
-repo (clippy `-D warnings`, no new `#[allow]`, load-bearing comments, host
-tests where logic allows).
+- serves a **deliberately bare HTML form** that writes the Wi-Fi credentials,
+  then reboots into station mode,
+- and answers to `http://coffee.local/` on the hotspot as well as on the LAN.
 
 ## UX flow
 
 ```
 boot ──► no credentials at all ─────────────► PROVISIONING immediately
-     └─► credentials present ─► STA retries ─► failing ~5 min ─► PROVISIONING
+     └─► credentials present ─► STA retries ─► failing ≥ 5 min ─► PROVISIONING
                                                                     │
    phone: scan QR #1 (join AP) ─► scan QR #2 (open form) ─► submit  │
                                                                     ▼
                               creds stored on nvs ─► reboot ─► STA connects
 ```
 
-- **Enter immediately** when `config::wifi_configured()` is false (fresh board,
-  or nvs wiped and image built without baked creds — both real states now that
-  boot warns about placeholder creds).
-- **Enter after a grace period** (~5 min of failed STA attempts) when
-  credentials exist but don't work. Do NOT enter on the first failure: a
-  coworking-space power blip must not flip the board into a hotspot. The net
-  backoff already distinguishes "held ≥ STABLE_LINK then dropped" from
-  "never associated" (`firmware/src/net.rs::connection_task`) — count
-  consecutive failed attempts there and signal provisioning past a threshold.
-- **Keep trying STA while provisioning if the radio allows it** (see ApSta
-  question below). If mixed mode is painful, plain AP-only with a periodic
-  "retry STA every 10 min" fallback is acceptable for v1.
-- **Exit** when STA associates and holds (or on reboot after the form saves).
-  The screen returns to the normal Dashboard flow.
+Two entry points, one exit, and the exit is always a boot.
 
-## The softAP
+## The five questions, answered
 
-- SSID: `coffee-setup` (or derived from `config::hostname()` for uniqueness:
-  `coffee-setup` when hostname is the default `coffee`).
-- WPA2 with a passphrase. The passphrase does NOT need to be secret in any
-  strong sense — it's printed on the glass as a QR that anyone standing at the
-  machine can scan; physical proximity is the authorization model, same as the
-  BOOT button. A fixed compile-time passphrase is fine and keeps the QR static
-  (cacheable/pre-rendered). Open network is the fallback if WPA2-AP has issues
-  in esp-radio, but WPA2 avoids the "your phone warns about open networks"
-  friction.
-- AP static IP: pick something collision-unlikely, e.g. `10.67.31.1/24`.
-- **DHCP server on the AP** — do not rely on link-local alone. Android in
-  particular gives up quickly on networks with no DHCP. `edge-dhcp` (same
-  `edge-net` family as the `edge-http` server already in use) is the obvious
-  crate. Hand out a tiny pool, router + DNS pointing at the board itself.
-- Optional nice-to-have, NOT required for v1: a catch-all DNS responder
-  (answer every A query with 10.67.31.1) triggers phones' captive-portal
-  detection and auto-opens the form. Skip unless it falls out easily.
+### 1. ApSta: yes, but only when there is no link to lose
 
-## The two QR codes
+`esp-radio` 0.18 exposes `wifi::Config::{Station, AccessPoint,
+AccessPointStation}` and hands out two independent `embassy-net` drivers
+(`Interfaces::{station, access_point}`), so mixed mode is clean at the API
+level. What is *not* clean is switching into it: `WifiController::set_config`
+stops and restarts the Wi-Fi driver whenever the **mode** changes, which drops
+any association. So the rule the firmware follows is:
 
-1. **Join QR** — standard Wi-Fi network config payload, understood natively by
-   iOS and Android cameras:
+> the access point is only ever brought up when there is no association to
+> protect.
 
-   ```
-   WIFI:T:WPA;S:coffee-setup;P:<passphrase>;;
-   ```
+That leaves exactly two entry points, both in `firmware/src/net.rs`:
 
-   Escaping rules (`\`, `;`, `,`, `:` need backslash-escaping) — irrelevant if
-   SSID/passphrase avoid those characters; choose them so.
+- **No credentials** — `net::start`'s `None` arm. Nothing to disturb, so the AP
+  goes up at boot in plain `AccessPoint` mode. The `WifiController` is *parked*
+  rather than dropped, which it already was: its `Drop` deinitialises the whole
+  Wi-Fi driver, which is not something to do under a live BLE session. On this
+  path the parked controller is also what keeps the hotspot beaconing.
+- **Credentials that do not work** — `net::connection_task`. After the
+  threshold below, one `set_config(AccessPointStation(sta, ap))` call, and then
+  the same loop carries on retrying the station beside the hotspot. The
+  stop/start that call performs dropped nothing that was alive.
 
-2. **URL QR** — carry the **literal-IP URL**: `http://10.67.31.1/`. Android
-   Chrome's `.local` resolution is unreliable; the literal IP works on
-   everything, always, with zero services running. Print
-   `or http://coffee.local` in small text under the code for humans —
-   the existing mDNS responder (`firmware/src/mdns.rs`) should also join the
-   AP interface so that name genuinely works for Apple devices.
+**BLE keeps running.** `esp-radio`'s `coex` feature (already on) supports
+BLE + AP + STA on the C6, so the machine-polling loop is not paused and the
+panel has no "stats paused" line to print. In `AccessPointStation` mode the AP
+follows the station's channel once it associates; that is how a single-radio
+ApSta works and is not fought.
 
-QR geometry on the 280×480 panel: the URL payload (~20 chars) fits QR
-version 2 (25×25 modules); the WIFI payload (~45 chars) fits version 3
-(29×29) at ECC level M. At 4 px/module plus the mandatory 4-module quiet zone,
-that's ≤ 148 px per code — two codes side by side fit comfortably in
-landscape with captions. Render modules as filled rectangles through the
-existing epd-ui drawing path; full-refresh once on entry (this screen never
-changes, so it costs one refresh, period — respects the refresh-budget
-discipline in DISPLAY.md).
+### 2. Entry threshold: five minutes of elapsed failure
 
-QR encoder crate: needs no_std. Candidates, in preference order —
-`qrcodegen-no-heap` (embedded-targeted port of Nayuki's generator, no alloc),
-`qrcodegen` (Nayuki port, uses alloc — acceptable, heap exists), `qrcode`
-(check its no_std feature state). **Verify on crates.io before picking**; none
-of these were compiled during speccing. Whichever is chosen: encode once into
-a buffer at provisioning entry, not per redraw.
+`net::PROVISIONING_AFTER` = 5 min, measured as **elapsed time in one run of
+consecutive failures**, not a failure count. A count is the wrong unit: the
+1 s → 30 s backoff means "ten failures" is anywhere between ten seconds and
+five minutes. The run is reset by exactly the condition that already resets the
+backoff — a link that held for `STABLE_LINK` (30 s) — so a coworking-space
+power blip or a rebooting router cannot flip the board into a hotspot.
+
+### 3. Second `embassy-net` stack: yes, always, sized 8
+
+`net::start` builds a second stack over `interfaces.access_point` (which used
+to be dropped on the floor) with its own `StackResources<8>` and its own runner
+task. The eight slots are `provisioning::SOCKET_QUEUE` (4) + DHCP + captive DNS
++ mDNS + 1 spare; there is no DHCP-client slot and no resolver slot because the
+stack is statically addressed at **`10.67.31.1/24`**, gateway itself, no IPv6.
+
+It is built on *every* boot, not lazily: an interface whose radio is not
+beaconing hands its runner nothing to do, and paying for it unconditionally
+keeps every AP-side task out of the business of being spawned from inside
+another task.
+
+### 4. A separate, deliberately open HTTP server
+
+`firmware/src/provisioning.rs`, on the AP stack only. Two routes — `GET /`
+(the form) and `POST /save` — plus a `302` back to `/` for every other `GET`,
+which is what turns a captive-portal probe into an open portal sheet. **No
+`/update`, no `/config`, no token.** The station-side `http::serve` is
+untouched and keeps its bearer guard.
+
+Physical proximity is the authorization model: the hotspot's passphrase is
+printed on the board's own glass, the same argument the BOOT button rests on.
+Anyone in radio range who can read the panel can re-point the board — and on a
+board that is already on a network, none of this exists.
+
+### 5. QR encoder: `qrcodegen-no-heap` 1.8.1
+
+MIT, no allocation, encodes into caller-provided buffers and returns
+`Result<QrCode, DataTooLong>` rather than panicking. Sized at `Version::new(10)`
+= 408 bytes per buffer, three of them (temp + two outputs) in `.bss`, encoded
+**once** on the first render of the setup screen.
+
+One sharp edge, worked around by not calling it:
+`QrCode::error_correction_level()` decodes the format bits through a permuted
+table and reports the wrong level. The drawn code is correct.
+
+## The softAP, as configured
+
+| | |
+|---|---|
+| SSID | `<hostname>-setup` (default `coffee-setup`); the *suffix* survives truncation at `Ssid`'s 32 bytes, because a truncated `coffee-setu` reads as a typo and a truncated hostname reads as a name |
+| Security | WPA2-Personal, passphrase `pour-me-a-cup` (compile-time, `[a-z0-9-]` only, printed on the glass) |
+| Channel | 6 while AP-only; inherited from the station in ApSta mode |
+| Max stations | 4 |
+| Address | `10.67.31.1/24`, gateway and resolver both itself |
+| Lease | 10 minutes, pool `.50`–`.200`, 8 tracked at once |
+
+## The three AP-side servers
+
+All of them park in `net::provisioning_active()` before they bind anything.
+That gate is load-bearing rather than tidy: the AP stack is *statically*
+addressed, so it is "up" from the moment `embassy-net` starts, and anything
+keyed on having an address would be answering on an interface whose radio is
+not beaconing.
+
+- **DHCP** (`edge-dhcp` 0.8, `provisioning::lease`). Not optional and not
+  replaceable by link-local addressing — Android gives up on a network with no
+  DHCP server within seconds and takes the association down with it. The reply
+  carries the address, a default route, a resolver (both the board) and DHCP
+  **option 114**, the captive-portal URL, which is what lets a modern phone
+  open the portal before making any HTTP request at all.
+- **Captive DNS** (`edge-captive` 0.8, `provisioning::hijack_dns`). Answers
+  every `A` query with `10.67.31.1`, TTL 60 s. **Kept**, not dropped: it cost
+  one task and it is what makes the form open itself on both iOS and Android.
+  Deleting it would leave a setup page that has to be opened by hand from the
+  panel's QR code, which is the flow the QR exists for anyway.
+- **HTTP** (`edge-http`, `provisioning::serve`). Four queued sockets, two
+  workers, 512-byte body cap, `Content-Length` required. It reuses
+  `http::Heartbeat` — the acceptor wrapper that stamps the watchdog on every
+  completed `accept()`, client or no client — with its **own** facet
+  (`wdt::stamp_provisioning`, 90 s grace), because the two servers are on
+  different stacks and either can wedge without the other.
+
+  The DHCP and DNS tasks are deliberately *unmonitored*: both sit in a `recv`
+  that a board nobody has walked up to never leaves, so the only heartbeat they
+  could offer would be one on a timer, which proves nothing the acceptor's does
+  not already prove.
+
+`firmware::mdns` also gets a second responder on the AP interface
+(`mdns::respond_setup`), with its own buffers and its own DNS-SD instance
+(`Jura coffee setup`, `path=/`) — because the panel prints `coffee.local` under
+its literal-IP QR code, and a name that only resolved on the network the board
+*cannot reach* would be worse than not printing it.
 
 ## The setup page
 
-Bare HTML is a feature. One `GET /` on the AP interface returns a static form;
-one `POST` writes the config store and reboots:
+Bare HTML: no CSS, no scripts, no second request. It has to render inside
+whatever mini-browser a captive-portal sheet happens to be, on a board with no
+route to the internet.
 
-```html
-<form method="post" action="/save">
-  SSID <input name="wifi_ssid" maxlength="32"><br>
-  Password <input name="wifi_password" type="password" maxlength="64"><br>
-  <button>Save & reboot</button>
-</form>
-```
+Four fields, all writing the same store `POST /config` writes (CONFIG.md):
 
-- Backend is the existing runtime config store — `config::Key::from_name`,
-  `check()`, `set()` (`firmware/src/config.rs`, semantics in CONFIG.md). The
-  store already validates lengths (32/64) and handles the open-network case
-  (`wifi_password` unset = open network — the form leaving it empty should
-  `clear()` rather than store an empty string; check CONFIG.md's exact rule).
-- Optionally also expose `hostname` and `ota_token` fields on the same form —
-  the store supports all four keys and it makes first-boot setup complete.
-  Keep `ota_token`/`wifi_password` as `type="password"`; never echo stored
-  secrets back into the form (the store's `describe()` already redacts —
-  follow its lead).
-- Percent-decoding of `application/x-www-form-urlencoded` is the only parsing
-  needed; do it with a small hand-rolled decoder into `heapless::String`,
-  consistent with house style. Reject oversize bodies outright.
-- On success: respond with a "rebooting, reconnect to your normal Wi-Fi"
-  page, delay a beat so the response flushes, then reuse the existing reboot
-  path (`http.rs` has `REBOOT_PATH` plumbing).
-- The normal token guard on `/update`/`/config` applies to the *station*
-  server. The provisioning server is a separate, deliberately open, tiny
-  route set — it exists only while provisioning and only on the AP interface.
-  Do not mount `/update` there.
-
-## Display integration
-
-- `Screen` enum lives in `firmware/src/display.rs` (`Dashboard`, `Status`,
-  `Nfc`). Provisioning wants a **forced** screen, not a member of the BOOT
-  button cycle: when provisioning is active the panel shows it regardless of
-  button presses (or: button still cycles, but the 2-min auto-return returns
-  to Provisioning instead of Dashboard — implementor's choice, document it in
-  DISPLAY.md either way).
-- Content: title, the two QRs with captions ("1 · join coffee-setup",
-  "2 · open setup page"), the SSID/passphrase and URL in plain text for
-  humans without cameras, and the honesty line for *why* provisioning is
-  active ("no Wi-Fi credentials" vs "can't reach <ssid>" — the latter shows
-  which network it's failing against, from `config::wifi_ssid()`).
-- Publish provisioning state the same way other subsystems do: a
-  `Watch`/`Signal` the display task selects on (see how `SystemStatus` flows
-  into the status screen).
-
-## Verified seams (checked 2026-08-09, cite-able)
-
-| Seam | Where | Notes |
+| field | prefilled | empty means |
 |---|---|---|
-| Config store | `firmware/src/config.rs` | `Key::from_name`, `check`, `set`, `clear`, `wifi_ssid()`, `wifi_password()`, `wifi_configured()`, `source(key)`, `using_default_credentials()`. Keys/limits table in CONFIG.md (hostname 32, ssid 32, password 64, token 64). |
-| STA lifecycle + backoff | `firmware/src/net.rs::connection_task` | Fixed-cap exponential backoff 1→30 s; backoff resets only after link held ≥ `STABLE_LINK` (30 s). This is where "N consecutive failures" is countable. |
-| HTTP server | `firmware/src/http.rs` | edge-http; routes `/metrics`, `/`, `/update`, `/update/revert`, `/config`, `/reboot`. Watchdog-stamping acceptor wrapper — the AP-side server must stamp too or run under the same task. |
-| mDNS responder | `firmware/src/mdns.rs` | Advertises `coffee.local` on the STA interface today; uses `net::wait_ipv4`. |
-| Screen framework | `firmware/src/display.rs` | `Screen` enum, BOOT-button channel, 2-min auto-return, per-screen `Stamp` hash gating, full-refresh-on-entry pattern. |
-| Watchdog | TIMG0 MWDT, per-subsystem stamps | Provisioning mode must keep stamping `net`/`http` facets or widen their grace deliberately (documented, not accidental). |
-| Heap | 128 KiB via `esp_alloc` | A second embassy-net stack + DHCP server + QR buffers must fit; current steady-state usage is ~89 KiB of 131 — budget carefully, measure with `jura_heap_bytes`. |
+| `wifi_ssid` | yes | **rejected** — 400, there is nothing to join |
+| `wifi_password` | never (`(set)`/`(unset)` hint only) | `clear()` — i.e. *open network*, said so beside the field |
+| `hostname` | yes | unchanged |
+| `ota_token` | never (hint only) | unchanged |
 
-## Open questions for the implementor (decide, then document)
+Validation is `config::check`'s, so the page and `POST /config` can never
+disagree about what a hostname is. The body is decoded and validated in full
+*before* anything touches flash, so a bad hostname cannot leave a half-applied
+network configuration behind. Prefilled values go through
+`coffee_core::setup::write_html_escaped` — an SSID is allowed to contain `<`.
 
-1. **ApSta mixed mode**: does the pinned esp-radio (0.18.x, esp-hal 1.1.2)
-   expose simultaneous AP+STA with two embassy-net stacks cleanly? If yes,
-   provisioning can keep retrying STA in the background. If no, AP-only with
-   periodic STA retry. This is the first thing to spike — it shapes the task
-   layout. Also check esp-radio's coex constraints: BLE + AP + STA
-   simultaneously may be too much; it is acceptable to pause BLE scanning
-   during provisioning (no Wi-Fi means no metrics push anyway — but note the
-   machine-polling BLE loop is independent of Wi-Fi, so pausing it IS a
-   behavior change; surface it on the provisioning screen: "stats paused
-   during setup" — honesty rules).
-2. **Second embassy-net stack resources**: `StackResources<N>` sizing for the
-   AP interface (sockets: DHCP server + HTTP + optional DNS + mDNS).
-3. **Where the provisioning HTTP server lives**: separate minimal server task
-   on the AP stack (preferred — tiny route set, no token plumbing) vs
-   generalizing `http.rs` over two stacks.
-4. **Exact entry threshold**: N failures vs elapsed-time (~5 min) vs
-   "backoff reached its 30 s cap M times". Pick one, comment why.
-5. **QR crate choice** (see candidates above) — compile for riscv32imac first,
-   ask questions later.
+On success: a "reconnect to your normal Wi-Fi" page and
+`ota::request_reset("provisioning saved")`, because stored values only take
+effect at boot. That reboot is also what takes the access point down.
 
-## House rules reminder (same as every wave)
+The percent-decoder, the form splitter, the `WIFI:` payload builder and the
+HTML escaper all live in `coffee_core::setup` with host tests — the firmware
+crate cannot host-test anything.
 
-jj colocated repo — commit per logical step, don't move `main` without
-verification. Build from `firmware/` with `.envrc` sourced. Host tests:
-`cargo test -p coffee-core -p jura-protocol -p coffee-l10n` (bare root
-`cargo test` does not work). clippy `--release -- -D warnings` clean, no new
-suppressions. Comments state constraints. Honesty on glass: never fake a
-value, name the reason a screen is showing itself.
+## The panel
+
+`firmware/src/display/provisioning.rs`, and DISPLAY.md has the screen's own
+entry. In short: title band, one honesty line saying **why** ("No Wi-Fi
+credentials are stored." vs "Cannot reach `<ssid>` - still trying."), two
+numbered QR codes, and the same four facts in text for a reader with no camera.
+
+Screen semantics (**decided**): entering provisioning forces the screen to
+`Provisioning` at once; the BOOT button still cycles away from it (the status
+screen is exactly what somebody debugging a board that will not join wants
+next); and the two-minute auto-return goes back to `Provisioning` rather than
+to the dashboard for as long as provisioning is active. `Screen::Provisioning`
+is therefore not a member of the button cycle — it is selected by the board.
+
+## One-way until reboot
+
+`net::PROVISIONING` is an `embassy_sync::once_lock::OnceLock`, which is the
+rule made structural: there is no `set` that could turn it off. Two exits, both
+boots:
+
+- the form saves → `ota::request_reset("provisioning saved")`;
+- the station comes back and **holds** for `STABLE_LINK` while provisioning →
+  `ota::request_reset("wifi recovered during provisioning")`. Measured while
+  the link is up (`net::hold_link`) rather than after it drops, because a link
+  that recovers and then stays up never reaches the "held" branch at all.
+
+There is no AP teardown via `set_config`: that would be a third mode change
+under a live BLE session for no gain.
+
+## Budget, measured
+
+Against the commit this branched from, `cargo build --release`:
+
+| section | before | after | delta |
+|---|---|---|---|
+| `.text` | 1 133 788 | 1 192 934 | +57.8 KiB |
+| `.rodata` | 141 112 | 147 712 | +6.4 KiB |
+| `.bss` | 192 168 | 241 312 | +48.0 KiB |
+| `.data` | 36 324 | 36 924 | +0.6 KiB |
+
+The `.bss` growth is almost all buffers that are `static` on purpose (12 KiB of
+AP TCP buffers, ~6 KiB for the second mDNS responder, ~3 KiB each for DHCP and
+DNS, 2 KiB for the rendered page, 1.2 KiB of QR buffers) plus esp-radio's
+AP-mode statics. Nothing new goes on the heap: `esp-radio` allocates internally
+for AP mode through `esp-alloc`, and the 128 KiB heap was measured at ~89 KiB
+steady state before this.
+
+Worth watching: the two `heap_allocator!` blocks in `main.rs` are linked
+sections, so the 48 KiB of new `.bss` comes straight out of HP SRAM headroom.
+The link still succeeds with room; the next feature that wants 48 KiB of `.bss`
+should measure before assuming.
+
+## Seams (as built)
+
+| Seam | Where |
+|---|---|
+| Mode switch, thresholds, AP parameters, AP stack | `firmware/src/net.rs` |
+| Setup form, DHCP, captive DNS | `firmware/src/provisioning.rs` |
+| Watchdog facet | `firmware/src/wdt.rs` (`stamp_provisioning`, 90 s) |
+| Screen + QR rendering | `firmware/src/display/provisioning.rs` |
+| Second mDNS responder | `firmware/src/mdns.rs` (`respond_setup`) |
+| QR payload, form decoding, HTML escaping (host-tested) | `coffee-core/src/setup.rs` |
+| Config store | `firmware/src/config.rs`, CONFIG.md |
+
+## Known limitations
+
+- **The form is open.** By design; see question 4. It exists only while the
+  board is broadcasting a passphrase printed on its own glass.
+- **No name-conflict probing on the AP mDNS responder**, same as the station's.
+- **A phone that keeps a lease** for `10.67.31.0/24` after the board reboots
+  has a stale route for up to ten minutes. That is why the lease is ten
+  minutes and not the crate's default two hours.
+- **The reboot on recovery costs 30 s.** A station that comes back has to hold
+  `STABLE_LINK` before the board restarts out of setup mode; that is
+  deliberate (it is the same test that decides a link was real) but it does
+  mean the hotspot lingers for half a minute after the network returns.
