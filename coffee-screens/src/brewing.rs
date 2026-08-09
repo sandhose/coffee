@@ -73,6 +73,14 @@ use jura_protocol::stats::product_name_ef562;
 use crate::band;
 use crate::view::BrewingView;
 
+/// The pixel-art scenes the stage is being given a gallery of.
+///
+/// Nothing in this module draws one yet: what has landed is the sprite data,
+/// the blitter and their tests, and choosing between a scene and the two faces
+/// below is the next change. See [`scenes`] for what a scene is and why it is
+/// built out of 4x4 blocks.
+mod scenes;
+
 // -- geometry ----------------------------------------------------------------
 //
 // The same 480x280 every other screen is read off, with the same margins — a
