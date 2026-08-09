@@ -5,6 +5,14 @@ rust-version = "1.88"
 version      = "0.1.0"
 description  = "The e-paper panel's screens: the layout each one draws, and the view models that are the whole of what reaches the glass"
 
+[features]
+default = []
+# One plausible, richly populated view per screen (`fixtures`), for the
+# host-side harness that draws this crate without a machine in the room. Pure
+# code and no extra dependency, and off by default all the same: the firmware
+# image has no use for a fabricated dashboard.
+fixtures = []
+
 [dependencies]
 # The data every screen draws from: the counter snapshot's summary and detail,
 # the brew tracker, the card reader's published record, civil-time helpers and

@@ -1,0 +1,37 @@
+[package]
+edition      = "2024"
+name         = "coffee-preview"
+publish      = false
+rust-version = "1.88"
+version      = "0.1.0"
+description  = "Host-side preview harness: every screen of `coffee-screens` rendered to a PNG, at both of the panel's depths"
+
+[dependencies]
+# The screens themselves, with the fixture views switched on — this crate is
+# the reason that feature exists, and the only thing in the workspace that
+# turns it on.
+coffee-screens = { path = "../coffee-screens", features = ["fixtures"] }
+# The same `L10n` the firmware's display task builds, so a date, a clock or an
+# age in a PNG is the one that would have been on the glass.
+coffee-l10n = { path = "../coffee-l10n" }
+# The brew phases the brewing fixtures sweep, and the view types they carry.
+coffee-core = { path = "../coffee-core" }
+# The real framebuffers. Not a stand-in target: the whole value of a preview is
+# that the pixels went through the same rotation, the same 1bpp packing and the
+# same partial-window arithmetic the panel gets, so the only thing this crate
+# adds is a way to look at them.
+epd3in7 = { path = "../drivers/epd3in7" }
+# Only for `ToneColor`: the bound every screen's `draw` carries. Nothing here
+# names a tone or composes a widget.
+epd-ui = { path = "../epd-ui" }
+
+embedded-graphics = { workspace = true }
+
+# Headless: no `with-sdl`, so nothing here needs SDL2 installed. All this
+# is used for is `SimulatorDisplay` plus the integer pixel scaling that makes a
+# 480x280 panel legible on a modern screen.
+embedded-graphics-simulator = { version = "0.8.0", default-features = false }
+# PNG for the stills, GIF for the animated brew. A dev-pipeline dependency and
+# nothing else — it is not in the firmware's graph and cannot get into it,
+# because `publish = false` and nothing depends on this crate.
+image = { version = "0.25.10", default-features = false, features = ["gif", "png"] }

@@ -1,0 +1,619 @@
+//! One plausible, richly populated view per screen, for anything that draws
+//! this crate without a machine in the room.
+//!
+//! Behind the `fixtures` feature, off by default, so the firmware image never
+//! carries a byte of it. Pure `core` — no allocator, no dependency the crate
+//! did not already have — because a fixture is only ever a struct literal with
+//! coherent numbers in it.
+//!
+//! # These are the harness's vocabulary
+//!
+//! Every host-side consumer of this crate names its output after what it finds
+//! here: `coffee-preview`'s gallery writes one PNG per fixture and its render
+//! tests assert one property per fixture. That makes this module the shared
+//! noun list between a screen and the pictures of it, and it is **fair game to
+//! extend** — a new screen state worth looking at is a new function here,
+//! named for the state rather than for whatever bug prompted it, and both the
+//! gallery and the tests pick it up as soon as the catalogue in
+//! `coffee_preview::screens` does.
+//!
+//! # Coherent, not random
+//!
+//! Each fixture's numbers are meant to add up: the busy dashboard's hour row
+//! sums to its own `today`, its weekday profile is a co-working kitchen's
+//! rather than noise, and its ticker's timestamps run backwards from
+//! [`NOW_UNIX`] in the order the ring stores them. A fixture whose fields
+//! contradicted each other would make every picture of it a picture of a bug
+//! that does not exist.
+//!
+//! # The one lint waived here
+//!
+//! The crate root denies `clippy::large_stack_frames`, and it is right to: a
+//! screen module runs on an embassy task with a fixed stack and a [`View`] is
+//! 520 bytes. A *fixture* runs on a host, once, at the top of a `main` or a
+//! test — and its whole job is to hand back one of those structs by value, so
+//! the frame the lint is counting is the return value it was asked for. The
+//! waiver is scoped to this module and travels with the feature that gates it.
+
+#![allow(
+    clippy::large_stack_frames,
+    reason = "a fixture's frame is the view it returns, and it is only ever \
+    built on a host — see this module's docs"
+)]
+
+use core::net::Ipv4Addr;
+
+use coffee_core::brew::{Brew, Phase};
+use coffee_core::clock::Uptime;
+use coffee_core::history::{TICKER_LEN, TickerEntry, WeekdayStat};
+use coffee_core::reader::{Family, Health, Id, RECENT, Scan, Seen, State};
+use coffee_core::record::CARE_CODE_BASE;
+use coffee_core::snapshot::MachineId;
+use heapless::String;
+
+use crate::view::{
+    BREWING_TITLE, Band, BrewingView, Cell, NFC_TITLE, NfcView, ProvisioningView, SETUP_TITLE,
+    STATUS_TITLE, SetupReason, Status, StatusView, View,
+};
+
+// -- the instant everything is measured from ---------------------------------
+
+/// Wall clock every fixture renders at: Friday 7 August 2026, 14:24 UTC.
+///
+/// A Friday afternoon on purpose. It puts the dashboard's weekday marker in
+/// the middle of its row rather than at an end, leaves seven hours of the hour
+/// row in the future, and gives the ticker somewhere to have come from.
+///
+/// UTC, and chosen so that it is **16:24 local** — [`coffee_core::time`]'s
+/// CET/CEST rule puts August two hours ahead, and every hour a screen prints
+/// or buckets is a local one. Picking the UTC value the other way round would
+/// have left the hour row's live column two hours behind the clock in the
+/// band, which is a discrepancy a reader would rightly read as a bug.
+pub const NOW_UNIX: i64 = 1_786_112_640;
+
+/// Uptime every fixture renders at: nine days and an hour.
+///
+/// Long enough that every age on every screen has room to be a real number
+/// rather than a clamp, and that the board can plausibly have a week of
+/// history behind it.
+pub const NOW: Uptime = Uptime::from_secs(9 * 86_400 + 3_600);
+
+/// An [`Uptime`] `secs` before [`NOW`].
+const fn ago(secs: u64) -> Uptime {
+    Uptime::from_secs(NOW.as_secs() - secs)
+}
+
+// -- the band ----------------------------------------------------------------
+
+/// The band as every healthy fixture wears it: a machine in range, a clock, a
+/// decent link.
+pub fn band(title: Option<&'static str>) -> Band {
+    Band::of(title, true, Some(12), Some(NOW_UNIX), 3, false)
+}
+
+/// The band with everything it reports gone: no machine since well over an
+/// hour ago, no clock, no link.
+///
+/// What the top of the glass looks like when the screen underneath it should
+/// not be believed, which is the whole reason the band exists.
+pub fn band_lost(title: Option<&'static str>) -> Band {
+    Band::of(title, false, Some(4_820), None, 0, false)
+}
+
+// -- the dashboard -----------------------------------------------------------
+
+/// A busy Friday in a co-working kitchen: a week of history behind it, a full
+/// ticker, two alerts and a full-looking hour row.
+///
+/// The dense end of what this screen ever has to lay out, which is what makes
+/// it the one to look at when a caption moves: every region is occupied, so
+/// anything that grows collides visibly instead of quietly using the space
+/// nobody had filled.
+pub fn dashboard_busy() -> View {
+    View {
+        band: band(None),
+        // `empty_grounds` (bit 2, blocking) and `decalc_alert` (bit 33,
+        // advisory): one of each weight, and in that order, so the badge strip
+        // is drawn with its urgency ordering actually exercised.
+        alerts: (1 << 2) | (1 << 33),
+        machine_total: Some(11_482),
+        today: Some(23),
+        gap_hours: 2,
+        observed_hours: 15,
+        this_week: Some(120),
+        since_descale: Some(412),
+        weekdays: [
+            WeekdayStat {
+                days: 6,
+                total: 132,
+            },
+            WeekdayStat {
+                days: 6,
+                total: 156,
+            },
+            WeekdayStat {
+                days: 6,
+                total: 168,
+            },
+            WeekdayStat {
+                days: 6,
+                total: 144,
+            },
+            WeekdayStat {
+                days: 5,
+                total: 115,
+            },
+            WeekdayStat { days: 5, total: 20 },
+            WeekdayStat { days: 5, total: 10 },
+        ],
+        // Friday.
+        weekday: Some(4),
+        hours: HOURS_BUSY,
+        ticker: ticker_busy(),
+    }
+}
+
+/// Today's hours for [`dashboard_busy`], summing to its `today`.
+///
+/// Two unobserved hours in the small ones (the board was off its network),
+/// then an office's morning peak, then the hour we are in with nothing in it
+/// yet. Everything from 17:00 has not happened.
+const HOURS_BUSY: [Cell; 24] = {
+    let mut hours = [Cell::Future; 24];
+    hours[0] = Cell::Count(0);
+    hours[1] = Cell::Count(0);
+    hours[2] = Cell::Count(0);
+    hours[3] = Cell::Gap;
+    hours[4] = Cell::Gap;
+    hours[5] = Cell::Count(0);
+    hours[6] = Cell::Count(0);
+    hours[7] = Cell::Count(1);
+    hours[8] = Cell::Count(4);
+    hours[9] = Cell::Count(6);
+    hours[10] = Cell::Count(3);
+    hours[11] = Cell::Count(2);
+    hours[12] = Cell::Count(1);
+    hours[13] = Cell::Count(3);
+    hours[14] = Cell::Count(2);
+    hours[15] = Cell::Count(1);
+    hours[16] = Cell::Count(0);
+    hours
+};
+
+/// A full ticker for [`dashboard_busy`], newest first, running backwards from
+/// [`NOW_UNIX`].
+///
+/// Carries one of everything the entry formatter can be handed: a plain
+/// product, a doubled product, an approximate delta, a maintenance code and a
+/// product this firmware has no name for.
+fn ticker_busy() -> [Option<TickerEntry>; TICKER_LEN] {
+    /// One entry, `secs` before [`NOW_UNIX`].
+    fn entry(secs: u64, code: u8, delta: u8, approx: bool) -> Option<TickerEntry> {
+        Some(TickerEntry {
+            at_unix: Some(NOW_UNIX - secs as i64),
+            uptime: ago(secs),
+            code,
+            delta,
+            approx,
+        })
+    }
+
+    let mut ticker = [None; TICKER_LEN];
+    ticker[0] = entry(360, 0x02, 1, false); // Espresso
+    ticker[1] = entry(1_140, 0x12, 1, false); // 2 Espressi
+    ticker[2] = entry(2_220, 0x03, 2, true); // Coffee, x2, approximate
+    ticker[3] = entry(4_320, 0x01, 1, false); // Ristretto
+    ticker[4] = entry(5_640, CARE_CODE_BASE + 4, 1, false); // coffee rinse
+    ticker[5] = entry(6_780, 0x02, 1, false); // Espresso
+    ticker[6] = entry(9_960, 0x0D, 1, false); // Hotwater Portion
+    ticker[7] = entry(12_240, 0x77, 1, false); // no name for this one
+    ticker
+}
+
+/// The first afternoon in a kitchen: the machine's own lifetime counter and
+/// almost nothing else.
+///
+/// The state the dashboard is hardest to get right in, because every
+/// breakdown on it needs days to fill and this one has hours — so it is the
+/// fixture that shows whether the screen's first-day face actually says
+/// something.
+pub fn dashboard_day_one() -> View {
+    let mut hours = [Cell::Future; 24];
+    let mut hour = 0;
+    while hour <= 16 {
+        hours[hour] = if hour < 13 { Cell::Gap } else { Cell::Count(0) };
+        hour += 1;
+    }
+    hours[14] = Cell::Count(2);
+    hours[15] = Cell::Count(1);
+    hours[16] = Cell::Count(1);
+
+    let mut ticker = [None; TICKER_LEN];
+    ticker[0] = Some(TickerEntry {
+        at_unix: Some(NOW_UNIX - 900),
+        uptime: ago(900),
+        code: 0x03,
+        delta: 1,
+        approx: false,
+    });
+    ticker[1] = Some(TickerEntry {
+        at_unix: Some(NOW_UNIX - 3_300),
+        uptime: ago(3_300),
+        code: 0x02,
+        delta: 1,
+        approx: false,
+    });
+
+    View {
+        band: band(None),
+        alerts: 0,
+        // Known from the very first BLE refresh, which is the point of the
+        // field: this screen is not all dashes on day one.
+        machine_total: Some(9_311),
+        today: Some(4),
+        gap_hours: 13,
+        observed_hours: 4,
+        this_week: Some(4),
+        // Nothing has been seen to move yet.
+        since_descale: None,
+        weekdays: [WeekdayStat { days: 0, total: 0 }; 7],
+        weekday: Some(4),
+        hours,
+        ticker,
+    }
+}
+
+// -- the status screen -------------------------------------------------------
+
+/// A board with nothing wrong with it: on the network, talking to a machine,
+/// history healthy, every refusal counter at zero.
+///
+/// The row of zeros is deliberate. It is the good state and the screen shows
+/// it anyway, so a reader knows what the counters look like when they are
+/// fine.
+pub fn status_healthy() -> StatusView {
+    StatusView {
+        band: band(Some(STATUS_TITLE)),
+        hostname: "coffee",
+        ssid: Some("kitchen"),
+        ip: Some(Ipv4Addr::new(10, 67, 12, 84)),
+        rssi: Some(-58),
+        system: Some(Status {
+            label: "connected",
+            alarming: false,
+        }),
+        machine: Some(MachineId {
+            article: 15154,
+            machine: 1042,
+            serial: 30871,
+            addr: [0x2c, 0xf7, 0xf1, 0x3b, 0x9a, 0x40],
+        }),
+        publish_age: Some(12),
+        version: "0.1.0",
+        build_id: "9f3c1ad",
+        ota: "confirmed",
+        slot: Some("app0"),
+        synced: true,
+        sync_age: Some(410),
+        boots: 7,
+        heap_used: 71 * 1024,
+        heap_total: 128 * 1024,
+        health: "healthy",
+        pushes: 4_812,
+        push_errors: 0,
+        implausible_deltas: 0,
+        implausible_buckets: 0,
+        dropped_events: 0,
+        epoch_breaks: 0,
+    }
+}
+
+/// The same board having a bad morning: no lease, no link, no machine, no
+/// clock sync, a degraded history and every refusal counter off zero.
+///
+/// One fixture rather than five because the screen's job here is to be read at
+/// a glance by somebody who already knows something is wrong, and what that
+/// reader needs is for all of it to fit at once.
+pub fn status_faulty() -> StatusView {
+    StatusView {
+        band: band_lost(Some(STATUS_TITLE)),
+        hostname: "coffee",
+        ssid: Some("kitchen"),
+        ip: None,
+        rssi: None,
+        system: Some(Status {
+            label: "degraded",
+            alarming: true,
+        }),
+        machine: None,
+        publish_age: Some(4_820),
+        version: "0.1.0",
+        build_id: "9f3c1ad",
+        ota: "pending",
+        slot: Some("app1"),
+        synced: false,
+        sync_age: None,
+        boots: 41,
+        heap_used: 119 * 1024,
+        heap_total: 128 * 1024,
+        health: "degraded",
+        pushes: 51_204,
+        push_errors: 318,
+        implausible_deltas: 12,
+        implausible_buckets: 3,
+        dropped_events: 96,
+        epoch_breaks: 2,
+    }
+}
+
+// -- the card reader's screen ------------------------------------------------
+
+/// A card on the reader right now: a chip it recognises, still held, with a
+/// full ring of others behind it.
+pub fn nfc_presented() -> NfcView {
+    let mut recent = [None; RECENT];
+    recent[0] = Some(Seen {
+        family: Family::TypeA,
+        id: Id::new(&[0x04, 0x9b, 0x2c, 0x7a, 0x51, 0x38, 0x80]),
+        count: 14,
+        at: ago(2),
+    });
+    recent[1] = Some(Seen {
+        family: Family::TypeA,
+        id: Id::new(&[0x88, 0x04, 0x1f, 0xc3]),
+        count: 6,
+        at: ago(940),
+    });
+    recent[2] = Some(Seen {
+        family: Family::Felica,
+        id: Id::new(&[0x01, 0x2e, 0x3f, 0x40, 0x5a, 0x6b, 0x7c, 0x8d]),
+        count: 2,
+        at: ago(5_400),
+    });
+    recent[3] = Some(Seen {
+        family: Family::TypeB,
+        id: Id::new(&[0xa1, 0xb2, 0xc3, 0xd4]),
+        count: 1,
+        at: ago(21_600),
+    });
+
+    NfcView {
+        band: band(Some(NFC_TITLE)),
+        reader: State {
+            health: Health::Ready {
+                version: 1,
+                revision: 6,
+            },
+            last: Some(Scan {
+                family: Family::TypeA,
+                id: Id::new(&[0x04, 0x9b, 0x2c, 0x7a, 0x51, 0x38, 0x80]),
+                atqa: Some(0x0044),
+                sak: Some(0x00),
+                label: Some("NTAG21x"),
+                // A set of chips that answer anticollision identically, so the
+                // screen has to say the name is a guess — which is the one
+                // thing on this screen worth a picture.
+                certain: false,
+                at: ago(2),
+            }),
+            holding: true,
+            recent,
+            scans: 128,
+            errors: 1,
+        },
+        now: NOW,
+    }
+}
+
+/// A reader that is not talking: the chip never answered, nothing has ever
+/// been scanned, and the error counter is the only thing moving.
+///
+/// The empty end of this screen, and the one that has to stay honest — a
+/// silent chip and a chip that is still starting up are different facts.
+pub fn nfc_reader_dead() -> NfcView {
+    NfcView {
+        band: band(Some(NFC_TITLE)),
+        reader: State {
+            health: Health::Absent,
+            last: None,
+            holding: false,
+            recent: [None; RECENT],
+            scans: 0,
+            errors: 19,
+        },
+        now: NOW,
+    }
+}
+
+// -- the setup screen --------------------------------------------------------
+
+/// The URL the second QR code carries, spelling [`AP_ADDRESS`].
+///
+/// The firmware's `net::AP_URL` repeated here rather than reached for: this
+/// crate does not depend on the firmware, and a fixture that encoded a
+/// different payload would be a picture of a code nobody's phone would follow
+/// to the same page.
+pub const AP_URL: &str = "http://10.67.31.1/";
+
+/// The hotspot's address, as [`AP_URL`] spells it.
+pub const AP_ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 67, 31, 1);
+
+/// The hotspot's passphrase, i.e. what the join code encodes.
+pub const AP_PASSPHRASE: &str = "pour-me-a-cup";
+
+/// A board that has never been given a network.
+pub fn provisioning_no_credentials() -> ProvisioningView {
+    provisioning(SetupReason::NoCredentials, None)
+}
+
+/// A board that has a network and cannot reach it.
+///
+/// The reason with something to print: the honesty line names the SSID it
+/// cannot join, which is the difference between this screen and its sibling.
+pub fn provisioning_unreachable() -> ProvisioningView {
+    provisioning(SetupReason::Unreachable, Some("kitchen"))
+}
+
+/// The setup screen for a reason and the SSID that reason knows about.
+fn provisioning(reason: SetupReason, ssid: Option<&'static str>) -> ProvisioningView {
+    let mut ap_ssid: String<32> = String::new();
+    let _ = ap_ssid.push_str("coffee-setup");
+
+    ProvisioningView {
+        // No clock and no link: a board in provisioning has neither, and a
+        // band that claimed otherwise would be the screen contradicting the
+        // reason printed under it.
+        band: Band::of(Some(SETUP_TITLE), false, None, None, 0, false),
+        reason,
+        ssid,
+        ap_ssid,
+        hostname: "coffee",
+        ap_passphrase: AP_PASSPHRASE,
+        ap_address: AP_ADDRESS,
+    }
+}
+
+// -- the brewing screen ------------------------------------------------------
+
+/// Ticks in one cycle of the brewing screen's indeterminate animation, as a
+/// harness counts them.
+///
+/// [`crate::view`]'s own constant, re-exported here because a harness sweeping
+/// the animation has to know how long a cycle is and should not be told twice.
+pub const BEATS: u32 = crate::view::BREW_BEATS as u32;
+
+/// Which face the brewing stage is being asked to wear.
+///
+/// The two arms of `brewing::stage_of`, named so a harness can ask for one:
+/// the machine's PROGRESS payload carries a percentage and the stage draws a
+/// gauge, or it does not and the stage draws a cup.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BrewVariant {
+    /// A percentage and a volume: the payload was there.
+    Measured,
+    /// No number at all — a brew tracked off the status bits alone.
+    Blind,
+}
+
+impl BrewVariant {
+    /// A short name, for a filename or a test's failure message.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Measured => "measured",
+            Self::Blind => "blind",
+        }
+    }
+
+    /// Both of them, for a harness that sweeps.
+    pub const ALL: [Self; 2] = [Self::Measured, Self::Blind];
+}
+
+/// How far along the brew is, as the screen is told.
+///
+/// [`Phase`] plus the terminal state that is not a phase at all: `Done` is its
+/// own [`Brew`] variant, and the stage it draws (a full bar, or a full cup
+/// with no stream) is a face neither of the four phases produces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BrewStage {
+    /// Running, in this phase.
+    Active(Phase),
+    /// Finished within the linger window: the celebration.
+    Done,
+}
+
+impl BrewStage {
+    /// A short name, for a filename or a test's failure message.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Active(Phase::Grinding) => "grinding",
+            Self::Active(Phase::Heating) => "heating",
+            Self::Active(Phase::Pouring) => "pouring",
+            Self::Active(Phase::Finishing) => "finishing",
+            Self::Done => "done",
+        }
+    }
+
+    /// Whether the percentage argument to [`brewing`] can reach the glass at
+    /// all.
+    ///
+    /// It cannot once the brew is over: [`Brew::Done`] carries no percentage,
+    /// so a harness sweeping percentages has nothing to sweep here and one
+    /// picture is the whole of this state.
+    pub const fn takes_percent(self) -> bool {
+        matches!(self, Self::Active(_))
+    }
+
+    /// All five, for a harness that sweeps.
+    pub const ALL: [Self; 5] = [
+        Self::Active(Phase::Grinding),
+        Self::Active(Phase::Heating),
+        Self::Active(Phase::Pouring),
+        Self::Active(Phase::Finishing),
+        Self::Done,
+    ];
+}
+
+/// The percentages worth a picture: both ends and three points between.
+///
+/// Zero and one hundred because they are where a gauge's own geometry breaks
+/// if it is going to (an empty fill, a fill flush against its track), and the
+/// deciles between because the payload rounds to them.
+pub const PERCENTS: [u8; 5] = [0, 10, 40, 70, 100];
+
+/// The brewing screen, for one point of the variant x stage x percentage x
+/// beat space.
+///
+/// `beat` selects where the indeterminate animation is in its [`BEATS`]-tick
+/// cycle. It is not a field — [`BrewingView::beat`] derives it from the
+/// elapsed time — so this picks an elapsed time that lands on it: twenty
+/// seconds (a whole number of cycles) plus the beat.
+///
+/// `percent` is ignored for [`BrewVariant::Blind`], whose whole definition is
+/// that there is no number, and for [`BrewStage::Done`], which carries none;
+/// [`BrewStage::takes_percent`] is how a caller avoids asking for the same
+/// picture five times.
+pub fn brewing(variant: BrewVariant, stage: BrewStage, percent: u8, beat: u32) -> BrewingView {
+    let elapsed = 20 + u64::from(beat % BEATS);
+    let since = ago(elapsed);
+
+    let brew = match (variant, stage) {
+        (BrewVariant::Measured, BrewStage::Active(phase)) => Brew::Active {
+            since,
+            phase,
+            product: Some(0x02),
+            percent: Some(percent),
+            dispensed_ml: Some(u16::from(percent) * TARGET_ML / 100),
+            target_ml: Some(TARGET_ML),
+        },
+        // A product code is what makes the finished stage draw a full bar
+        // rather than a cup: it is the field only a PROGRESS-driven brew has.
+        (BrewVariant::Measured, BrewStage::Done) => Brew::Done {
+            since,
+            at: NOW,
+            product: Some(0x12),
+        },
+        (BrewVariant::Blind, BrewStage::Active(phase)) => Brew::Active {
+            since,
+            phase,
+            product: None,
+            percent: None,
+            dispensed_ml: None,
+            target_ml: None,
+        },
+        (BrewVariant::Blind, BrewStage::Done) => Brew::Done {
+            since,
+            at: NOW,
+            product: None,
+        },
+    };
+
+    BrewingView {
+        band: band(Some(BREWING_TITLE)),
+        brew,
+        now: NOW,
+    }
+}
+
+/// The step volume the measured fixtures dispense towards: a double espresso's
+/// 60 ml, so the figures row has two-digit numbers on both sides of its slash.
+const TARGET_ML: u16 = 60;

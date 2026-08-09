@@ -530,7 +530,7 @@ impl ProvisioningView {
 /// Four. It is in the caller's stamp through [`BrewingView::beat`] and it is
 /// what makes the fallback stage move at all — with no percentage to redraw, a
 /// frame index is the only thing about the composition that changes.
-const BREW_BEATS: u64 = 4;
+pub(crate) const BREW_BEATS: u64 = 4;
 
 /// Everything the brewing screen shows, as one flat `Copy` snapshot.
 ///

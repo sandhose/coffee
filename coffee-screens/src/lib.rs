@@ -42,6 +42,8 @@
 mod band;
 pub mod brewing;
 pub mod dashboard;
+#[cfg(feature = "fixtures")]
+pub mod fixtures;
 pub mod nfc;
 pub mod provisioning;
 pub mod status;

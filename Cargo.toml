@@ -2,6 +2,7 @@
 members = [
   "coffee-core",
   "coffee-l10n",
+  "coffee-preview",
   "coffee-screens",
   "drivers/epd3in7",
   "drivers/nfc-cards",
