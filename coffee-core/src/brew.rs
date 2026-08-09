@@ -1,0 +1,1108 @@
+//! Brew tracking: turning what a session reads every second into "the machine
+//! is grinding, 40% in, 45 of 115 ml".
+//!
+//! The session polls two things on its ~1 s cadence: the alert bitfield
+//! ([`jura_protocol::status`]) and, when the dongle serves the characteristic,
+//! the PROGRESS payload ([`jura_protocol::progress`]). Neither is a brew *event*
+//! — both are levels, sampled. [`Tracker`] is the edge detector that sits
+//! between them and everything that renders a brew (the display's now-brewing
+//! screen, the LED, a `coffee_brew_active` gauge): it consumes samples and
+//! publishes a [`Brew`], and it only speaks up when that published state
+//! actually moved.
+//!
+//! Pure, host-tested, and clocked through [`Uptime`] like the rest of this
+//! crate — the firmware converts `embassy_time::Instant` at the seam.
+//!
+//! # PROGRESS is the authority, status bits are the fallback
+//!
+//! Everything worth knowing about a running brew — phase, product, percent,
+//! millilitres, and above all *whether one is running* — is in the PROGRESS
+//! payload, so when it is available it is the sole start/end authority and the
+//! alert mask is not consulted at all. The status-bit machine below exists only
+//! for dongles that do not serve `5a401527` (and for reads that fail): it can
+//! say "something is being dispensed" and roughly what phase, and nothing else.
+//! That is why every quantitative field of [`Brew::Active`] is an `Option` —
+//! `None` is "this mode cannot know", not "zero".
+//!
+//! # Why the status-bit machine cannot be trusted alone
+//!
+//! Live capture on the co-working X300 (EF562M, 2026-08-09) turned up a trap
+//! that sinks every naive "bit 13 fell, so a brew started" tracker: with a
+//! cleaning alert pending, the machine blinks `coffee_ready` **and** the
+//! PROGRESS idle flag at a ~2 s period to prompt for a rinse. A tracker driven
+//! off the ready bit sees a brew start every two seconds, forever, until
+//! somebody presses the button. PROGRESS-driven tracking is immune for free:
+//! the blink carries phase 0x70 with `step_target == 0`, and
+//! [`BrewProgress::active`] requires a non-zero target. The fallback machine
+//! has to buy the same immunity the hard way, with a latch, a suppression list
+//! and a two-poll hold — see [`Tracker::observe`].
+//!
+//! # Things this deliberately never does
+//!
+//! * **Never gate completion on `percent`.** The payload can clear from 90;
+//!   percent reaching 100 is not guaranteed to be observable.
+//! * **Never gate completion on `coffee_ready`.** It comes back 2-8 s after a
+//!   brew — or never at all, when a blocking alert (an empty grounds bin, say)
+//!   intervenes. A brew that ends into an alert still finished.
+//! * **Never end a PROGRESS-driven brew on a blocking alert.** The machine can
+//!   pause mid-brew (a nudged tray) and resume; PROGRESS keeps saying `active`
+//!   throughout, and it is right.
+//! * **Never end a PROGRESS-driven brew on a failed read.** One `None` sample
+//!   is a dropped GATT read, not a finished coffee.
+
+use jura_protocol::progress::{BrewProgress, Phase as ProgressPhase};
+use jura_protocol::status::{BREW_EVENT_BITS, mask_has_blocking};
+
+use crate::clock::Uptime;
+
+/// How long a finished brew stays celebratory before falling back to
+/// [`Brew::Idle`].
+///
+/// Ten seconds is chosen against the machine, not against taste: `coffee_ready`
+/// returns 2-8 s after the payload clears (when it returns at all), so a linger
+/// shorter than that would let the "enjoy" screen vanish *before* the machine
+/// itself admits the coffee is done.
+pub const DONE_LINGER_SECS: u64 = 10;
+
+/// Backstop for an [`Brew::Active`] that never ends.
+///
+/// The longest real product observed pouring end-to-end was 70 s (a 250 ml hot
+/// water portion); 31-70 s covers every capture. 180 s is therefore far outside
+/// the normal range and only ever fires when the payload has wedged with the
+/// link still alive — a state where believing the last sample forever would
+/// pin a stale "brewing" on the display until the next reconnect.
+pub const MAX_BREW_SECS: u64 = 180;
+
+/// Consecutive fallback-mode observations that must agree before a brew is
+/// declared started. At the ~1 s poll cadence this is a ~2 s hold, which is
+/// exactly the period of the rinse-prompt blink — see the module docs.
+pub const START_CONFIRM_POLLS: u8 = 2;
+
+/// `coffee_ready` (alert bit 13): set on the ready screen, clear while
+/// dispensing. Its *fall* is the fallback machine's start signal.
+const READY_BIT: u64 = 1 << 13;
+
+/// `heating_up` (bit 12) and `coffee_rinsing` (bit 18): the only two alert bits
+/// that say anything about which phase a fallback-mode brew is in.
+const HEATING_BIT: u64 = 1 << 12;
+const RINSING_BIT: u64 = 1 << 18;
+
+/// Alert bits during which a falling `coffee_ready` means something other than
+/// "a human pressed a button".
+///
+/// These are all `State`-typed, so [`mask_has_blocking`] does not catch them,
+/// yet each one drops the ready screen for its own reasons: `welcome` (11) and
+/// `goodbye` (26) are power-up/power-down, `system_filling` (9) and
+/// `system_emptying` (22) are the water circuit priming itself,
+/// `remove_water_tank` (24) is a tank out of its socket, and `energy_save` (36)
+/// is the machine asleep. Starting a brew on any of them would fabricate one
+/// per power cycle.
+const SUPPRESS_BITS: u64 = (1 << 9) | (1 << 11) | (1 << 22) | (1 << 24) | (1 << 26) | (1u64 << 36);
+
+/// What the machine is doing inside a brew, coarse enough to put on glass.
+///
+/// Deliberately narrower than [`jura_protocol::progress::Phase`]: that type is
+/// byte-faithful and has an `Other(u8)` escape for the ~70 states the machine
+/// XML defines, which is the right shape for a protocol crate and the wrong one
+/// for a renderer. Here every value has a word a person can read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Phase {
+    /// Beans are being ground (coffee products only).
+    Grinding,
+    /// The machine is heating — the whole of a hot-water product's opening, and
+    /// what the `heating_up` alert bit reports in fallback mode.
+    Heating,
+    /// Liquid is coming out. Also where every phase this crate does not
+    /// recognise lands while a brew is genuinely active: an unnamed state
+    /// mid-dispense is far more likely to be a pouring sub-state than anything
+    /// worth inventing a word for.
+    Pouring,
+    /// The terminal state (raw phase 0x3e), and what [`Brew::Done`] renders.
+    Finishing,
+}
+
+impl Phase {
+    /// A short, lowercase name for a human.
+    ///
+    /// The words live on the type rather than in a screen for the same reason
+    /// as the firmware's `SystemStatus::label`: the wording belongs to the
+    /// state, and the display, the LED legend and any future consumer should
+    /// not each invent their own.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Grinding => "grinding",
+            Self::Heating => "heating up",
+            Self::Pouring => "brewing",
+            Self::Finishing => "enjoy",
+        }
+    }
+}
+
+/// The published brew state: what a renderer should show right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Brew {
+    /// Nothing is being dispensed.
+    Idle,
+    /// A brew is running.
+    ///
+    /// Every quantitative field is `Option` because the status-bit fallback
+    /// knows none of them: `None` means "not observable in this mode", never
+    /// zero.
+    Active {
+        /// When the brew was first observed to be running.
+        since: Uptime,
+        /// What it is doing now.
+        phase: Phase,
+        /// Product code, in the same space as the statistics counters
+        /// ([`jura_protocol::stats::product_name_ef562`]).
+        product: Option<u8>,
+        /// Whole-product completion, 0..100 and decile-rounded. May never
+        /// visibly reach 100 — see the module docs.
+        percent: Option<u8>,
+        /// Millilitres dispensed *in the current step*. Resets to zero at the
+        /// second shot of a double.
+        dispensed_ml: Option<u16>,
+        /// The current step's target volume in millilitres. Tracks the volume
+        /// knob live, so it can move mid-pour.
+        target_ml: Option<u16>,
+    },
+    /// A brew that finished cleanly, within the last [`DONE_LINGER_SECS`].
+    ///
+    /// Distinct from [`Brew::Idle`] so a renderer can celebrate; `since` and
+    /// `at` bracket the brew, so its elapsed time is frozen rather than
+    /// ticking on.
+    Done {
+        /// When the brew started.
+        since: Uptime,
+        /// When it finished.
+        at: Uptime,
+        /// The product that was brewed, if it was observable.
+        product: Option<u8>,
+    },
+}
+
+impl Brew {
+    /// Whether a brew is running right now. [`Brew::Done`] is not: the coffee
+    /// is in the cup.
+    pub const fn active(self) -> bool {
+        matches!(self, Self::Active { .. })
+    }
+
+    /// When the brew being shown started, for both the running and the just
+    /// finished case.
+    pub const fn started(self) -> Option<Uptime> {
+        match self {
+            Self::Idle => None,
+            Self::Active { since, .. } | Self::Done { since, .. } => Some(since),
+        }
+    }
+
+    /// How long the brew has been running, in whole seconds — frozen at its
+    /// final duration once it is [`Brew::Done`], so the "enjoy" screen shows
+    /// how long the coffee took rather than how long ago it was.
+    pub const fn elapsed_secs(self, now: Uptime) -> Option<u64> {
+        match self {
+            Self::Idle => None,
+            Self::Active { since, .. } => Some(secs_between(since, now)),
+            Self::Done { since, at, .. } => Some(secs_between(since, at)),
+        }
+    }
+}
+
+/// Which stream started the brew currently being tracked.
+///
+/// Kept out of [`Brew`] because it is bookkeeping, not something to render, but
+/// it decides one important thing: a PROGRESS-driven brew ignores the status
+/// bits entirely, so a mid-brew read failure (which downgrades a single sample
+/// to fallback mode) cannot abort it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Progress,
+    Status,
+}
+
+/// The brew state machine: samples in, [`Brew`] transitions out.
+///
+/// One per session. It has no clock of its own — the caller passes the
+/// [`Uptime`] of each sample — and no memory across sessions: a dropped link
+/// means [`Tracker::reset`], because everything the machine did while nobody
+/// was looking is unobserved, not idle.
+#[derive(Debug, Clone)]
+pub struct Tracker {
+    /// The published state, i.e. the last value [`Tracker::observe`] returned.
+    state: Brew,
+    /// Which stream owns `state` when it is [`Brew::Active`].
+    source: Source,
+    /// Whether the terminal phase (0x3e) was seen during the current brew.
+    /// Checked when PROGRESS deactivates, to tell a completed brew from an
+    /// abort.
+    saw_terminal: bool,
+    /// Whether `coffee_ready` has ever been seen *set* this session. Without
+    /// this latch, a session that connects while the machine is already
+    /// rinsing at power-up reads a permanently clear ready bit as a brew.
+    saw_ready: bool,
+    /// The previous sample's alert mask, for rising-edge detection. Updated on
+    /// every observation in both modes, so a mode switch cannot fabricate an
+    /// edge out of a gap.
+    prev_mask: u64,
+    /// When the fallback machine first saw its start condition, and for how
+    /// many consecutive samples. Held [`START_CONFIRM_POLLS`] samples before a
+    /// brew is declared; the recorded instant is the *first* of them, so the
+    /// hold does not cost the brew two seconds of elapsed time.
+    pending_since: Option<Uptime>,
+    pending_polls: u8,
+    /// Set when [`MAX_BREW_SECS`] fired, cleared when the machine is next
+    /// observed not brewing. Without it, a wedged payload would restart the
+    /// timed-out brew on the very next sample and flap forever.
+    stalled: bool,
+}
+
+impl Default for Tracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Tracker {
+    /// A tracker that has seen nothing: idle, with no ready latch and no mask
+    /// history.
+    pub const fn new() -> Self {
+        Self {
+            state: Brew::Idle,
+            source: Source::Status,
+            saw_terminal: false,
+            saw_ready: false,
+            prev_mask: 0,
+            pending_since: None,
+            pending_polls: 0,
+            stalled: false,
+        }
+    }
+
+    /// The current published state.
+    pub const fn state(&self) -> Brew {
+        self.state
+    }
+
+    /// Feed one sample: the alert mask, the PROGRESS payload if it could be
+    /// read, and when they were taken.
+    ///
+    /// Returns `Some` **only when the published state changed** — a different
+    /// variant, a new phase, a moved percent or millilitre count. An idle
+    /// machine polled all afternoon returns `None` every time, which is what
+    /// lets a caller drive a display refresh straight off the return value.
+    ///
+    /// Two rules govern which stream is believed:
+    ///
+    /// * With `progress` present, it is the whole story. A brew starts when
+    ///   [`BrewProgress::active`] goes true (no hold needed: the rinse-prompt
+    ///   blink carries a zero target, so `active` already filters it) and ends
+    ///   when it goes false — into [`Brew::Done`] if the terminal phase was
+    ///   reached, and straight into [`Brew::Idle`] if it was not, because a
+    ///   user-cancelled or errored brew has nothing to celebrate.
+    /// * With `progress` absent, the fallback machine watches
+    ///   `coffee_ready`: it must have been seen set at least once this session,
+    ///   must now be clear, must not be accompanied by a blocking alert or any
+    ///   of [`SUPPRESS_BITS`], and must stay that way for
+    ///   [`START_CONFIRM_POLLS`] samples. It ends on the rising edge of any of
+    ///   [`BREW_EVENT_BITS`], and aborts if a blocking or suppressing alert
+    ///   appears. A brew started this way is *not* ended by a later `None`
+    ///   sample's absence of evidence, only by these edges — or by
+    ///   [`MAX_BREW_SECS`].
+    pub fn observe(
+        &mut self,
+        mask: u64,
+        progress: Option<&BrewProgress>,
+        now: Uptime,
+    ) -> Option<Brew> {
+        let before = self.state;
+
+        if let Brew::Done { at, .. } = self.state
+            && secs_between(at, now) >= DONE_LINGER_SECS
+        {
+            self.state = Brew::Idle;
+        }
+
+        match progress {
+            Some(payload) => self.observe_progress(payload, now),
+            None => self.observe_status(mask, now),
+        }
+
+        if let Brew::Active { since, .. } = self.state
+            && secs_between(since, now) >= MAX_BREW_SECS
+        {
+            self.state = Brew::Idle;
+            self.stalled = true;
+            self.saw_terminal = false;
+            self.pending_since = None;
+            self.pending_polls = 0;
+        }
+
+        // Both latches are maintained in either mode: a session that loses the
+        // PROGRESS characteristic mid-brew must find the fallback machine's
+        // history already warm rather than have to rebuild it.
+        if mask & READY_BIT != 0 {
+            self.saw_ready = true;
+        }
+        self.prev_mask = mask;
+
+        (self.state != before).then_some(self.state)
+    }
+
+    /// Drop everything and go idle, for a lost link. Returns `Some(Brew::Idle)`
+    /// if that was a change.
+    ///
+    /// The ready latch goes too: after a reconnect the machine's state is
+    /// unobserved, and re-deriving "a brew is running" from a ready bit that
+    /// was never seen set in *this* session is precisely the mistake
+    /// [`Tracker::saw_ready`] exists to prevent.
+    pub fn reset(&mut self) -> Option<Brew> {
+        let before = self.state;
+        *self = Self::new();
+        (self.state != before).then_some(self.state)
+    }
+
+    /// PROGRESS-driven tracking: the payload is the only witness.
+    fn observe_progress(&mut self, payload: &BrewProgress, now: Uptime) {
+        // Any sample that is not a running brew clears the wedge latch and the
+        // fallback machine's candidate: both describe a situation the payload
+        // has just contradicted.
+        if !payload.active() {
+            self.stalled = false;
+        }
+        self.pending_since = None;
+        self.pending_polls = 0;
+
+        match self.state {
+            Brew::Active { since, product, .. } => {
+                if payload.active() {
+                    self.saw_terminal |= payload.finished();
+                    self.publish_progress(payload, since);
+                } else {
+                    // The captured end sequence sets phase 0x3e and clears the
+                    // recipe bytes in the same payload, so `finished()` here is
+                    // the usual signal and `saw_terminal` only covers a machine
+                    // that separates the two.
+                    self.state = if payload.finished() || self.saw_terminal {
+                        Brew::Done {
+                            since,
+                            at: now,
+                            product,
+                        }
+                    } else {
+                        Brew::Idle
+                    };
+                    self.saw_terminal = false;
+                }
+            }
+            Brew::Idle | Brew::Done { .. } => {
+                if payload.active() && !self.stalled {
+                    self.source = Source::Progress;
+                    self.saw_terminal = payload.finished();
+                    self.publish_progress(payload, now);
+                }
+            }
+        }
+    }
+
+    /// Republish an active brew from a fresh payload, keeping its start instant.
+    /// Every field is re-read, so a knob turned mid-pour moves `target_ml` and
+    /// a second shot resets `dispensed_ml`, both of which surface as a change.
+    fn publish_progress(&mut self, payload: &BrewProgress, since: Uptime) {
+        self.state = Brew::Active {
+            since,
+            phase: match payload.phase {
+                ProgressPhase::Grinding => Phase::Grinding,
+                ProgressPhase::Heating => Phase::Heating,
+                ProgressPhase::Finished => Phase::Finishing,
+                // Pouring, and anything unnamed while genuinely dispensing.
+                ProgressPhase::Pouring | ProgressPhase::Other(_) => Phase::Pouring,
+            },
+            product: Some(payload.product),
+            percent: Some(payload.percent),
+            dispensed_ml: Some(payload.step_dispensed_ml()),
+            target_ml: Some(payload.step_target_ml()),
+        };
+    }
+
+    /// Status-bit tracking, for the sample (or the dongle) that has no PROGRESS.
+    fn observe_status(&mut self, mask: u64, now: Uptime) {
+        let ready = mask & READY_BIT != 0;
+        let barred = mask_has_blocking(mask) || mask & SUPPRESS_BITS != 0;
+
+        match self.state {
+            // A PROGRESS-driven brew is never ended by the alert bits: not by a
+            // blocking alert (the machine can pause and resume mid-brew), and
+            // not by this sample's missing payload.
+            Brew::Active { .. } if self.source == Source::Progress => {}
+            Brew::Active { since, .. } => {
+                let rose = (mask & !self.prev_mask) & BREW_EVENT_BITS;
+                self.state = if rose != 0 {
+                    Brew::Done {
+                        since,
+                        at: now,
+                        product: None,
+                    }
+                } else if barred {
+                    // Nothing was dispensed as far as this mode can tell, so
+                    // this is an abort, not a completion.
+                    Brew::Idle
+                } else {
+                    Brew::Active {
+                        since,
+                        phase: status_phase(mask),
+                        product: None,
+                        percent: None,
+                        dispensed_ml: None,
+                        target_ml: None,
+                    }
+                };
+            }
+            Brew::Idle | Brew::Done { .. } => {
+                if self.saw_ready && !ready && !barred && !self.stalled {
+                    let since = *self.pending_since.get_or_insert(now);
+                    self.pending_polls = self.pending_polls.saturating_add(1);
+                    if self.pending_polls >= START_CONFIRM_POLLS {
+                        self.source = Source::Status;
+                        self.saw_terminal = false;
+                        self.pending_since = None;
+                        self.pending_polls = 0;
+                        self.state = Brew::Active {
+                            since,
+                            phase: status_phase(mask),
+                            product: None,
+                            percent: None,
+                            dispensed_ml: None,
+                            target_ml: None,
+                        };
+                    }
+                } else {
+                    self.pending_since = None;
+                    self.pending_polls = 0;
+                    if ready {
+                        self.stalled = false;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The most a bare alert mask can say about which phase a brew is in.
+///
+/// `coffee_rinsing` is checked first and *not* mapped to a phase of its own: a
+/// rinse pours water, which is what a person sees, and inventing a fourth word
+/// for it here would make the fallback mode's vocabulary richer than the
+/// authoritative one's.
+const fn status_phase(mask: u64) -> Phase {
+    if mask & RINSING_BIT != 0 {
+        Phase::Pouring
+    } else if mask & HEATING_BIT != 0 {
+        Phase::Heating
+    } else {
+        Phase::Pouring
+    }
+}
+
+/// Whole seconds between two uptimes, saturating: a caller that hands over a
+/// `now` older than the recorded instant gets 0, never a wrapped eternity.
+const fn secs_between(from: Uptime, to: Uptime) -> u64 {
+    to.as_millis().saturating_sub(from.as_millis()) / 1000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The real coffee-pouring capture from `jura_protocol::progress`'s tests
+    /// (EF562M, 2026-08-09, Coffee at 115 ml), as a base to mutate. Building
+    /// every fixture through [`BrewProgress::parse`] keeps these tests honest
+    /// against the real parser rather than against a hand-built struct.
+    const COFFEE_POURING: [u8; 20] = [
+        0x2a, 0x3c, 0x03, 0x08, 0x08, 0x09, 0x17, 0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff, 0x11,
+        0x00, 0x28, 0x00, 0x00, 0x00,
+    ];
+
+    /// The all-idle payload: everything zero but the idle flag.
+    const IDLE: [u8; 20] = [
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00,
+    ];
+
+    /// The terminal payload: phase 0x3e with the recipe bytes cleared.
+    const TERMINAL: [u8; 20] = [
+        0x2a, 0x3e, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+
+    /// The rinse-prompt blink, phase 0x70 with a zero target.
+    const RINSE_PROMPT: [u8; 20] = [
+        0x2a, 0x70, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+
+    /// Mutate the coffee capture: phase, dispensed and target (5 ml units) and
+    /// percent, leaving every other byte exactly as the machine sent it.
+    fn brewing(phase: u8, dispensed: u8, target: u8, percent: u8) -> BrewProgress {
+        let mut bytes = COFFEE_POURING;
+        bytes[1] = phase;
+        bytes[5] = dispensed;
+        bytes[6] = target;
+        bytes[15] = 0x00;
+        bytes[16] = percent;
+        BrewProgress::parse(&bytes).expect("the captured payload parses")
+    }
+
+    fn parse(bytes: &[u8]) -> BrewProgress {
+        BrewProgress::parse(bytes).expect("the captured payload parses")
+    }
+
+    /// Sets the idle flag on a payload without touching anything else, for the
+    /// blink trap where the flag toggles under a constant phase.
+    fn with_idle(bytes: &[u8; 20], idle: bool) -> BrewProgress {
+        let mut copy = *bytes;
+        copy[15] = u8::from(idle);
+        parse(&copy)
+    }
+
+    /// A tracker plus a 1 Hz clock, matching the session's poll cadence.
+    struct Sim {
+        tracker: Tracker,
+        secs: u64,
+    }
+
+    impl Sim {
+        fn new() -> Self {
+            Self {
+                tracker: Tracker::new(),
+                secs: 0,
+            }
+        }
+
+        fn now(&self) -> Uptime {
+            Uptime::from_secs(self.secs)
+        }
+
+        /// One poll with a PROGRESS payload and a quiet alert mask.
+        fn tick(&mut self, payload: &BrewProgress) -> Option<Brew> {
+            self.tick_with(0, Some(payload))
+        }
+
+        /// One poll with no PROGRESS payload (fallback mode, or a failed read).
+        fn tick_mask(&mut self, mask: u64) -> Option<Brew> {
+            self.tick_with(mask, None)
+        }
+
+        fn tick_with(&mut self, mask: u64, payload: Option<&BrewProgress>) -> Option<Brew> {
+            self.secs += 1;
+            let now = self.now();
+            self.tracker.observe(mask, payload, now)
+        }
+
+        /// Poll `n` times with the same input, returning the last change seen.
+        fn hold(&mut self, n: u64, mask: u64, payload: Option<&BrewProgress>) -> Option<Brew> {
+            let mut last = None;
+            for _ in 0..n {
+                last = self.tick_with(mask, payload).or(last);
+            }
+            last
+        }
+    }
+
+    /// The ordinary case end to end: idle, grind, pour, terminal payload,
+    /// celebration, and back to idle after the linger.
+    #[test]
+    fn progress_drives_a_whole_brew() {
+        let mut sim = Sim::new();
+        let idle = parse(&IDLE);
+
+        assert_eq!(sim.tick(&idle), None);
+        assert_eq!(sim.tracker.state(), Brew::Idle);
+
+        // The button is pressed: grinding, nothing dispensed yet.
+        let change = sim.tick(&brewing(0x39, 0x00, 0x17, 0)).expect("a start");
+        let started = sim.now();
+        assert_eq!(
+            change,
+            Brew::Active {
+                since: started,
+                phase: Phase::Grinding,
+                product: Some(0x03),
+                percent: Some(0),
+                dispensed_ml: Some(0),
+                target_ml: Some(115),
+            }
+        );
+
+        // Grinding on: identical payload, so nothing to republish.
+        assert_eq!(sim.tick(&brewing(0x39, 0x00, 0x17, 0)), None);
+
+        // Pouring, 45 of 115 ml, 40%.
+        let change = sim.tick(&brewing(0x3c, 0x09, 0x17, 40)).expect("a change");
+        assert!(matches!(
+            change,
+            Brew::Active {
+                phase: Phase::Pouring,
+                dispensed_ml: Some(45),
+                target_ml: Some(115),
+                percent: Some(40),
+                ..
+            }
+        ));
+        assert_eq!(change.started(), Some(started));
+
+        // A 31 s pour, the shortest observed. Percent stops at 90 on purpose:
+        // the payload can clear from there, and completion must not need 100.
+        sim.hold(28, 0, Some(&brewing(0x3c, 0x15, 0x17, 90)));
+        let elapsed = sim.tracker.state().elapsed_secs(sim.now());
+        assert_eq!(elapsed, Some(30));
+
+        // The terminal payload clears the recipe bytes in the same read.
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert_eq!(
+            done,
+            Brew::Done {
+                since: started,
+                at: sim.now(),
+                product: Some(0x03),
+            }
+        );
+        assert!(!done.active());
+        // The duration freezes at the brew's length rather than ticking on.
+        let frozen = done.elapsed_secs(sim.now());
+        assert_eq!(frozen, Some(31));
+
+        // The idle flag comes back a second later; the celebration holds.
+        assert_eq!(sim.tick(&parse(&IDLE)), None);
+        assert_eq!(sim.tracker.state(), done);
+        assert_eq!(sim.tracker.state().elapsed_secs(sim.now()), frozen);
+
+        // Nine seconds in, still celebrating; at ten it lapses.
+        assert_eq!(sim.hold(8, 0, Some(&parse(&IDLE))), None);
+        let back = sim.tick(&parse(&IDLE)).expect("the linger to lapse");
+        assert_eq!(back, Brew::Idle);
+        assert_eq!(back.elapsed_secs(sim.now()), None);
+        assert_eq!(back.started(), None);
+    }
+
+    /// A doppio: two grind/pour cycles under one `Active`, with the step
+    /// volume resetting and the whole-product percent carrying across.
+    #[test]
+    fn a_double_stays_one_brew_across_both_shots() {
+        let mut sim = Sim::new();
+        sim.tick(&parse(&IDLE));
+
+        sim.tick(&brewing(0x39, 0x00, 0x09, 0)).expect("a start");
+        let started = sim.tracker.state().started().expect("a start instant");
+
+        sim.tick(&brewing(0x3c, 0x09, 0x09, 50)).expect("pouring");
+
+        // Second shot: dispensed back to zero, percent still 50, phase back to
+        // grinding — and it is the *same* brew, not a second one.
+        let change = sim.tick(&brewing(0x39, 0x00, 0x09, 50)).expect("shot two");
+        assert_eq!(
+            change,
+            Brew::Active {
+                since: started,
+                phase: Phase::Grinding,
+                product: Some(0x03),
+                percent: Some(50),
+                dispensed_ml: Some(0),
+                target_ml: Some(45),
+            }
+        );
+
+        sim.tick(&brewing(0x3c, 0x09, 0x09, 90)).expect("pouring");
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert_eq!(done.started(), Some(started));
+        assert!(matches!(done, Brew::Done { .. }));
+    }
+
+    /// The volume knob turned mid-pour (240 ml down to 120 ml was the live
+    /// capture): the target moves and that alone is a published change.
+    #[test]
+    fn a_knob_turn_mid_pour_is_a_change() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing(0x3c, 0x09, 0x30, 20)).expect("a start");
+        assert_eq!(sim.tick(&brewing(0x3c, 0x09, 0x30, 20)), None);
+
+        let change = sim.tick(&brewing(0x3c, 0x09, 0x18, 20)).expect("a change");
+        assert!(matches!(
+            change,
+            Brew::Active {
+                target_ml: Some(120),
+                dispensed_ml: Some(45),
+                ..
+            }
+        ));
+    }
+
+    /// The trap: with a cleaning alert pending, `coffee_ready` and the PROGRESS
+    /// idle flag both blink at ~2 s while phase 0x70 sits there with a zero
+    /// target. Twenty polls of it must leave the tracker exactly where it
+    /// started.
+    #[test]
+    fn the_rinse_prompt_blink_never_starts_a_brew() {
+        let mut sim = Sim::new();
+        // cleaning_alert (34) pending, ready (13) blinking with the idle flag.
+        let cleaning = 1u64 << 34;
+        for poll in 0..20 {
+            let blink = poll % 4 < 2;
+            let payload = with_idle(&RINSE_PROMPT, !blink);
+            let mask = cleaning | if blink { READY_BIT } else { 0 };
+            assert_eq!(sim.tick_with(mask, Some(&payload)), None, "poll {poll}");
+        }
+        assert_eq!(sim.tracker.state(), Brew::Idle);
+    }
+
+    /// A brew the user cancels: `active` goes false without the payload ever
+    /// reaching the terminal phase. Nothing was completed, so nothing is
+    /// celebrated.
+    #[test]
+    fn an_abort_goes_straight_to_idle() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing(0x3c, 0x09, 0x17, 40)).expect("a start");
+
+        let change = sim.tick(&parse(&IDLE)).expect("the abort");
+        assert_eq!(change, Brew::Idle);
+        assert!(!change.active());
+    }
+
+    /// A blocking alert mid-brew (a nudged drip tray) does not end a
+    /// PROGRESS-driven brew: the machine may pause and resume, and the payload
+    /// keeps saying `active` while it does.
+    #[test]
+    fn a_blocking_alert_does_not_abort_a_progress_brew() {
+        let mut sim = Sim::new();
+        let pouring = brewing(0x3c, 0x09, 0x17, 40);
+        sim.tick(&pouring).expect("a start");
+        let started = sim.tracker.state().started();
+
+        // insert_tray (0) is a Block alert; ready (13) is gone too.
+        let tray = 1u64 << 0;
+        assert_eq!(sim.hold(5, tray, Some(&pouring)), None);
+        assert!(sim.tracker.state().active());
+        assert_eq!(sim.tracker.state().started(), started);
+
+        // It finishes normally once the tray is back.
+        let done = sim.tick_with(0, Some(&parse(&TERMINAL))).expect("the end");
+        assert!(matches!(done, Brew::Done { .. }));
+    }
+
+    /// A payload that wedges mid-brew with the link alive: the backstop fires,
+    /// and the latch stops the very next identical sample from restarting it.
+    #[test]
+    fn a_wedged_payload_times_out_and_stays_out() {
+        let mut sim = Sim::new();
+        let pouring = brewing(0x3c, 0x09, 0x17, 40);
+        sim.tick(&pouring).expect("a start");
+
+        assert_eq!(sim.hold(MAX_BREW_SECS - 1, 0, Some(&pouring)), None);
+        assert!(sim.tracker.state().active());
+
+        let change = sim.tick(&pouring).expect("the backstop");
+        assert_eq!(change, Brew::Idle);
+
+        // Still wedged: no flapping back into a brew.
+        assert_eq!(sim.hold(30, 0, Some(&pouring)), None);
+        assert_eq!(sim.tracker.state(), Brew::Idle);
+
+        // Once the payload moves again, a real brew is tracked again.
+        sim.tick(&parse(&IDLE));
+        assert!(sim.tick(&pouring).expect("a fresh start").active());
+    }
+
+    /// A dropped GATT read downgrades one sample to fallback mode. That is an
+    /// absence of evidence, not evidence of an end.
+    #[test]
+    fn a_failed_read_mid_brew_does_not_end_it() {
+        let mut sim = Sim::new();
+        let pouring = brewing(0x3c, 0x09, 0x17, 40);
+        sim.tick(&pouring).expect("a start");
+        let started = sim.tracker.state().started();
+
+        // Two failed reads, one of them under a blocking alert, and a
+        // BREW_EVENT_BITS rise for good measure — none of it applies.
+        assert_eq!(sim.tick_mask(0), None);
+        assert_eq!(sim.tick_mask(1u64 << 0), None);
+        assert_eq!(sim.tick_mask(BREW_EVENT_BITS), None);
+        assert!(sim.tracker.state().active());
+        assert_eq!(sim.tracker.state().started(), started);
+
+        let done = sim.tick(&parse(&TERMINAL)).expect("the end");
+        assert!(matches!(done, Brew::Done { .. }));
+    }
+
+    /// Fallback mode, the happy path: ready seen set, ready falls, two polls
+    /// confirm, and the rising edge of the event bits completes it.
+    #[test]
+    fn fallback_starts_on_a_falling_ready_and_ends_on_the_event_bits() {
+        let mut sim = Sim::new();
+
+        // The ready screen, which arms the latch.
+        assert_eq!(sim.tick_mask(READY_BIT), None);
+        // Ready falls; one poll is not yet a brew.
+        let fell_at = Uptime::from_secs(sim.secs + 1);
+        assert_eq!(sim.tick_mask(0), None);
+        // The second consecutive poll starts it, dated from the first.
+        let change = sim.tick_mask(0).expect("a start");
+        assert_eq!(
+            change,
+            Brew::Active {
+                since: fell_at,
+                phase: Phase::Pouring,
+                product: None,
+                percent: None,
+                dispensed_ml: None,
+                target_ml: None,
+            }
+        );
+
+        // heating_up (12) is the one phase the bits can refine.
+        let change = sim.tick_mask(1u64 << 12).expect("a phase change");
+        assert!(matches!(
+            change,
+            Brew::Active {
+                phase: Phase::Heating,
+                ..
+            }
+        ));
+        // coffee_rinsing (18) reads as pouring, not as a phase of its own.
+        assert!(matches!(
+            sim.tick_mask(1u64 << 18).expect("a phase change"),
+            Brew::Active {
+                phase: Phase::Pouring,
+                ..
+            }
+        ));
+
+        // coffee_ready rising is a BREW_EVENT_BITS edge: the brew completed.
+        let done = sim.tick_mask(READY_BIT).expect("a completion");
+        assert_eq!(
+            done,
+            Brew::Done {
+                since: fell_at,
+                at: sim.now(),
+                product: None,
+            }
+        );
+        assert_eq!(done.elapsed_secs(sim.now()), Some(4));
+    }
+
+    /// A session that connects while the machine is already rinsing at
+    /// power-up sees a permanently clear ready bit. Without the latch that
+    /// reads as one very long brew.
+    #[test]
+    fn fallback_never_starts_before_ready_has_been_seen() {
+        let mut sim = Sim::new();
+        assert_eq!(sim.hold(30, 1u64 << 18, None), None);
+        assert_eq!(sim.tracker.state(), Brew::Idle);
+
+        // The latch arms only on a real ready bit.
+        sim.tick_mask(READY_BIT);
+        sim.tick_mask(0);
+        assert!(sim.tick_mask(0).expect("a start").active());
+    }
+
+    /// One poll of a clear ready bit is a blink, a dropped sample or the
+    /// machine drawing a screen — not a brew.
+    #[test]
+    fn fallback_filters_a_single_poll_glitch() {
+        let mut sim = Sim::new();
+        sim.tick_mask(READY_BIT);
+        for _ in 0..5 {
+            assert_eq!(sim.tick_mask(0), None);
+            assert_eq!(sim.tick_mask(READY_BIT), None);
+        }
+        assert_eq!(sim.tracker.state(), Brew::Idle);
+    }
+
+    /// The suppression list: `welcome` drops the ready screen at power-up, and
+    /// a blocking alert does the same. Neither may be read as a button press.
+    #[test]
+    fn fallback_ignores_suppressed_and_blocked_falls() {
+        for mask in [1u64 << 11, 1u64 << 36, 1u64 << 1] {
+            let mut sim = Sim::new();
+            sim.tick_mask(READY_BIT);
+            assert_eq!(sim.hold(10, mask, None), None, "mask {mask:#x}");
+            assert_eq!(sim.tracker.state(), Brew::Idle);
+        }
+    }
+
+    /// A blocking alert *during* a fallback brew aborts it: this mode has no
+    /// way to tell a pause from an end, and a fabricated completion would move
+    /// a counter nobody dispensed.
+    #[test]
+    fn fallback_aborts_on_a_blocking_alert() {
+        let mut sim = Sim::new();
+        sim.tick_mask(READY_BIT);
+        sim.tick_mask(0);
+        assert!(sim.tick_mask(0).expect("a start").active());
+
+        // empty_grounds (2) is a Block alert.
+        let change = sim.tick_mask(1u64 << 2).expect("the abort");
+        assert_eq!(change, Brew::Idle);
+    }
+
+    /// The backstop is not PROGRESS-only: a fallback brew whose event bits
+    /// never arrive is also released.
+    #[test]
+    fn fallback_brews_also_time_out() {
+        let mut sim = Sim::new();
+        sim.tick_mask(READY_BIT);
+        sim.tick_mask(0);
+        assert!(sim.tick_mask(0).expect("a start").active());
+
+        assert_eq!(sim.hold(MAX_BREW_SECS - 2, 0, None), None);
+        assert_eq!(sim.tick_mask(0), Some(Brew::Idle));
+    }
+
+    /// A quiet afternoon: every poll returns `None`, so a caller can drive a
+    /// display refresh straight off the return value.
+    #[test]
+    fn an_idle_stream_reports_nothing() {
+        let mut sim = Sim::new();
+        assert_eq!(sim.hold(60, READY_BIT, Some(&parse(&IDLE))), None);
+        assert_eq!(sim.hold(60, READY_BIT, None), None);
+        assert_eq!(sim.tracker.state(), Brew::Idle);
+    }
+
+    /// A lost link is not an idle machine: whatever was being tracked is
+    /// dropped, and the ready latch with it.
+    #[test]
+    fn reset_clears_an_active_brew() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing(0x3c, 0x09, 0x17, 40)).expect("a start");
+        assert_eq!(sim.tracker.reset(), Some(Brew::Idle));
+        assert_eq!(sim.tracker.state(), Brew::Idle);
+        // Idempotent: a second reset changed nothing.
+        assert_eq!(sim.tracker.reset(), None);
+
+        // And the fallback machine has to see a ready bit all over again.
+        assert_eq!(sim.hold(10, 0, None), None);
+    }
+
+    /// A fresh tracker is idle, and `Default` agrees with `new`.
+    #[test]
+    fn a_fresh_tracker_is_idle() {
+        assert_eq!(Tracker::new().state(), Brew::Idle);
+        assert_eq!(Tracker::default().state(), Brew::Idle);
+        assert_eq!(Brew::Idle.elapsed_secs(Uptime::from_secs(10)), None);
+    }
+
+    /// The words on glass. `Finishing` is what a completed brew renders as,
+    /// which is why it reads as an invitation rather than as a state.
+    #[test]
+    fn phases_have_words() {
+        assert_eq!(Phase::Grinding.label(), "grinding");
+        assert_eq!(Phase::Heating.label(), "heating up");
+        assert_eq!(Phase::Pouring.label(), "brewing");
+        assert_eq!(Phase::Finishing.label(), "enjoy");
+    }
+
+    /// Hot water: phase 0x40 is heating, and the strengths being "not
+    /// applicable" changes nothing here.
+    #[test]
+    fn hot_water_heats_before_it_pours() {
+        let mut sim = Sim::new();
+        let heating = parse(&[
+            0x2a, 0x40, 0x0d, 0xff, 0xff, 0x00, 0x18, 0xff, 0xff, 0xff, 0xff, 0x22, 0xff, 0xff,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ]);
+        assert!(matches!(
+            sim.tick(&heating).expect("a start"),
+            Brew::Active {
+                phase: Phase::Heating,
+                product: Some(0x0d),
+                target_ml: Some(120),
+                ..
+            }
+        ));
+
+        let pouring = parse(&[
+            0x2a, 0x41, 0x0d, 0xff, 0xff, 0x09, 0x18, 0xff, 0xff, 0xff, 0xff, 0x22, 0xff, 0xff,
+            0x00, 0x00, 0x28, 0x00, 0x00, 0x00,
+        ]);
+        assert!(matches!(
+            sim.tick(&pouring).expect("a change"),
+            Brew::Active {
+                phase: Phase::Pouring,
+                percent: Some(40),
+                ..
+            }
+        ));
+    }
+
+    /// An unnamed phase byte while a brew is genuinely running reads as
+    /// pouring rather than as an unknown: `active` has already vouched for it.
+    #[test]
+    fn an_unknown_phase_mid_brew_reads_as_pouring() {
+        let mut sim = Sim::new();
+        assert!(matches!(
+            sim.tick(&brewing(0x5a, 0x02, 0x17, 10)).expect("a start"),
+            Brew::Active {
+                phase: Phase::Pouring,
+                ..
+            }
+        ));
+    }
+
+    /// A brew that ends into a blocking alert — the grounds bin filling up on
+    /// the last shot — still finished. `coffee_ready` never returns here, so
+    /// anything that waited for it would celebrate nothing.
+    #[test]
+    fn a_brew_ending_into_a_block_still_completes() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing(0x3c, 0x09, 0x17, 90)).expect("a start");
+
+        let grounds = 1u64 << 2;
+        let done = sim
+            .tick_with(grounds, Some(&parse(&TERMINAL)))
+            .expect("a completion");
+        assert!(matches!(done, Brew::Done { .. }));
+        assert_eq!(sim.hold(9, grounds, Some(&parse(&IDLE))), None);
+        assert_eq!(
+            sim.tick_with(grounds, Some(&parse(&IDLE))),
+            Some(Brew::Idle)
+        );
+    }
+
+    /// A second brew pressed during the celebration replaces it: the cup in
+    /// hand matters less than the one being poured.
+    #[test]
+    fn a_new_brew_interrupts_the_celebration() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing(0x3c, 0x09, 0x17, 90)).expect("a start");
+        sim.tick(&parse(&TERMINAL)).expect("a completion");
+
+        let change = sim.tick(&brewing(0x39, 0x00, 0x17, 0)).expect("a restart");
+        assert_eq!(
+            change,
+            Brew::Active {
+                since: sim.now(),
+                phase: Phase::Grinding,
+                product: Some(0x03),
+                percent: Some(0),
+                dispensed_ml: Some(0),
+                target_ml: Some(115),
+            }
+        );
+    }
+
+    /// A dongle that loses the PROGRESS characteristic for the rest of the
+    /// session falls back cleanly: no brew is stranded, and the fallback
+    /// machine's latches are already warm because both modes maintain them.
+    #[test]
+    fn a_session_can_switch_to_fallback_mid_stream() {
+        let mut sim = Sim::new();
+        // Idle polls with a payload, under the ready screen: the latch arms
+        // even though the fallback machine is not the one deciding.
+        assert_eq!(sim.hold(3, READY_BIT, Some(&parse(&IDLE))), None);
+
+        // The characteristic goes away; the button is pressed.
+        assert_eq!(sim.tick_mask(0), None);
+        assert!(sim.tick_mask(0).expect("a start").active());
+    }
+}

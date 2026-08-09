@@ -5,8 +5,9 @@
 //! build-std), so everything with an edge case worth arguing about lives here
 //! instead: the counter snapshot and its sanity window, the Prometheus
 //! exposition, civil-time math, the on-flash record codec, the clock-offset
-//! conversion between monotonic uptime and unix time, and the Wi-Fi
-//! provisioning form's string handling.
+//! conversion between monotonic uptime and unix time, the brew-tracking state
+//! machine that turns the session's per-second samples into something to
+//! render, and the Wi-Fi provisioning form's string handling.
 //!
 //! The firmware keeps what genuinely cannot move: the statics, the critical
 //! sections and the timers. It converts `embassy_time::Instant` into
@@ -19,6 +20,7 @@
 #![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]
 
+pub mod brew;
 pub mod clock;
 pub mod history;
 pub mod label;
