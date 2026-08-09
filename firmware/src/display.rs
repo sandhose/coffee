@@ -266,15 +266,16 @@ impl Screen {
     /// place.
     ///
     /// [`Screen::Provisioning`] is deliberately **not** in the cycle: it is
-    /// selected by the board, not by a press. Pressing while it is up leaves
-    /// it, which is the point — the status screen is exactly what somebody
-    /// debugging a board that will not join a network wants next — and the
-    /// auto-return brings it back.
+    /// selected by the board, not by a press. Pressing while it is up goes to
+    /// [`Screen::Status`] rather than round to the dashboard, which is the
+    /// point — somebody pressing BOOT on the setup screen is debugging a board
+    /// that will not join a network, and the status screen is the link
+    /// diagnostics. The auto-return brings the setup screen back.
     const fn next(self) -> Self {
         match self {
-            Self::Dashboard => Self::Status,
+            Self::Dashboard | Self::Provisioning => Self::Status,
             Self::Status => Self::Nfc,
-            Self::Nfc | Self::Provisioning => Self::Dashboard,
+            Self::Nfc => Self::Dashboard,
         }
     }
 
@@ -1051,6 +1052,11 @@ pub async fn run(mut panel: Panel) {
     // which is a non-blocking read taken at render time — so this receiver is
     // only ever asked "has anything changed", never "what is it".
     let mut scans = crate::nfc::receiver();
+    // The setup access point's wake half, held for the whole task rather than
+    // taken per pass: the wait below is one arm of a `select` that is rebuilt
+    // on every iteration, and a receiver acquired there would take and release
+    // one of `net`'s counted slots each time round.
+    let mut setups = net::provisioning_receiver();
     let presses = crate::button::presses();
     if published.is_none() {
         // The screen still works — it just loses the publish debounce and
@@ -1067,6 +1073,13 @@ pub async fn run(mut panel: Panel) {
         // it just does not wake for a scan and has to wait for the next redraw
         // the schedule was going to do anyway.
         warn!("display: no reader receiver left, scans will not wake a redraw");
+    }
+    if setups.is_none() {
+        // This one costs more than the others do: nothing else on this task
+        // ever learns that the access point came up, so the setup screen would
+        // not appear at all. `net::PROVISIONING_SLOTS` is counted so that it
+        // cannot happen; the line is here to be believed if it ever does.
+        warn!("display: no provisioning receiver left, the setup screen will never be shown");
     }
 
     // The one thing this task tells the rest of the firmware: which screen is
@@ -1137,12 +1150,14 @@ pub async fn run(mut panel: Panel) {
             }
         };
         // Provisioning's wake, which resolves once and then never again —
-        // hence the guard, which turns an already-fired signal into a
-        // `pending` rather than into a spin.
+        // hence the guard, which turns an already-fired watch into a `pending`
+        // rather than into a re-wake on every pass. `get` rather than
+        // `changed` because the no-credentials path enters provisioning inside
+        // `net::start`, before this task is ever polled.
         let setup = async {
-            match provisioning {
-                None => net::provisioning_active().await,
-                Some(_) => core::future::pending().await,
+            match (provisioning, setups.as_mut()) {
+                (None, Some(receiver)) => receiver.get().await,
+                _ => core::future::pending().await,
             }
         };
         // Three watches on one arm, because `embassy_futures` stops at four

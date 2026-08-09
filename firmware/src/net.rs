@@ -140,11 +140,11 @@
 //!   retrying the station afterwards, because by then the stop/start dropped
 //!   nothing that was alive.
 //!
-//! It is **one-way until reboot**: [`PROVISIONING`] is an
-//! [`OnceLock`], which is the rule made structural rather than remembered.
-//! There are two ways back to an ordinary station, and both are a boot — the
-//! form saving credentials, and the station coming back on its own (a link
-//! that holds [`STABLE_LINK`] while provisioning asks
+//! It is **one-way until reboot**: [`PROVISIONING`] is written exactly once,
+//! by [`entered_provisioning`], which is the only writer and refuses a second
+//! value. There are two ways back to an ordinary station, and both are a boot
+//! — the form saving credentials, and the station coming back on its own (a
+//! link that holds [`STABLE_LINK`] while provisioning asks
 //! [`crate::ota::request_reset`] for a restart). Tearing the AP down with
 //! another `set_config` would mean a third mode change under a live BLE
 //! session for no gain.
@@ -178,7 +178,8 @@ use embassy_net::{
     Config as NetConfig, ConfigV6, DhcpConfig, Ipv4Cidr, Ipv6Cidr, Runner, Stack, StackResources,
     StaticConfigV4,
 };
-use embassy_sync::once_lock::OnceLock;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::watch::{self, Watch};
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::rng::Rng;
 use esp_radio::wifi::ap::AccessPointConfig;
@@ -329,24 +330,69 @@ pub enum Provisioning {
 /// 1 s -> 30 s ramp they fall.
 ///
 /// What makes the run *consecutive* is that [`connection_task`] clears its
-/// timer whenever a link has held [`STABLE_LINK`], which is the same test that
-/// resets the backoff: an association that held for half a minute and then
-/// dropped is a network having a bad day, not credentials that do not work.
+/// timer on **any** successful association, however short-lived — not only on
+/// one that held [`STABLE_LINK`], which is a separate test with a separate job
+/// (resetting the backoff).
+///
+/// That is deliberate, and it is a trade. A board whose SSID has moved or
+/// whose passphrase is wrong never associates at all, so the hotspot still
+/// comes up for exactly the boards it is meant for. The cost is that a network
+/// which accepts the association and drops it a second later, forever, never
+/// triggers provisioning — but that is a network having a bad day, not
+/// credentials that do not work, and the alternative is worse: keyed on
+/// [`STABLE_LINK`] instead, a marginal AP holding 20-29 s at a time would
+/// accumulate one unbroken "failure" run, latch the board into provisioning,
+/// and then reboot it the first time a link did hold 30 s — round and round.
 const PROVISIONING_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// Receiver slots on [`PROVISIONING`]: one per waiter that can be parked on it
+/// at once.
+///
+/// Counted rather than rounded up. Four tasks take a slot through
+/// [`provisioning_active`] and give it back the moment it resolves —
+/// [`crate::provisioning::serve`], [`crate::provisioning::lease`],
+/// [`crate::provisioning::hijack_dns`] and [`crate::mdns::respond_setup`] —
+/// and the display task holds a fifth for its whole life
+/// ([`provisioning_receiver`]), because its wait is one arm of a `select` it
+/// re-enters on every pass. A sixth waiter would get `None` and say so rather
+/// than silently missing the event.
+const PROVISIONING_SLOTS: usize = 5;
 
 /// Why the setup access point is up, once it is.
 ///
-/// A [`OnceLock`] rather than a `Watch`: provisioning is one-way until reboot
-/// (see the module docs), and this is that rule written as a type — there is
-/// no `set` that could turn it off, and no receiver-slot budget to ration
-/// between the panel, the setup server, the DHCP server and the AP-side mDNS
-/// responder.
-static PROVISIONING: OnceLock<Provisioning> = OnceLock::new();
+/// A [`Watch`] and **not** an `embassy_sync::once_lock::OnceLock`, which is
+/// what this was: `OnceLock::get` is a documented busy-poll (it re-wakes its
+/// own waker and returns `Pending`), so the five tasks parked here would have
+/// pinned the executor at 100 % for the entire life of every board that never
+/// provisions — which is all of them. A `Watch` registers a real waker.
+///
+/// The type no longer carries the one-way rule the `OnceLock` did, so the rule
+/// is an invariant instead: [`entered_provisioning`] is the only writer, it is
+/// the only place a [`watch::Sender`] is taken, and it refuses a second value.
+/// Nothing else in the firmware may send here.
+static PROVISIONING: Watch<CriticalSectionRawMutex, Provisioning, PROVISIONING_SLOTS> =
+    Watch::new();
+
+/// A subscription to [`PROVISIONING`], for a task that waits on it as part of
+/// a `select` rather than once at start-up.
+pub(crate) type ProvisioningReceiver =
+    watch::Receiver<'static, CriticalSectionRawMutex, Provisioning, PROVISIONING_SLOTS>;
 
 /// Why the setup access point is up, or `None` while the board is an ordinary
 /// station. A plain non-blocking read, for the render path.
 pub fn provisioning() -> Option<Provisioning> {
-    PROVISIONING.try_get().copied()
+    PROVISIONING.try_get()
+}
+
+/// Takes one of the [`PROVISIONING_SLOTS`], for a caller that has to hold it
+/// across many awaits. `None` once they are all taken.
+///
+/// [`provisioning_active`] is the one-shot form and is what four of the five
+/// consumers want; this exists for [`crate::display`], whose wait is recreated
+/// on every pass round its `select` and must therefore not acquire and release
+/// a slot each time.
+pub(crate) fn provisioning_receiver() -> Option<ProvisioningReceiver> {
+    PROVISIONING.receiver()
 }
 
 /// Resolves when the setup access point comes up — immediately if it already
@@ -355,14 +401,40 @@ pub fn provisioning() -> Option<Provisioning> {
 /// What every AP-side task waits on before it binds anything: the softAP stack
 /// has a *static* address, so `wait_ipv4` would return instantly on a stack
 /// with no radio behind it.
+///
+/// The slot this takes is released as soon as the wait resolves, so the four
+/// one-shot callers hold one only while they are parked.
 pub async fn provisioning_active() -> Provisioning {
-    *PROVISIONING.get().await
+    match PROVISIONING.receiver() {
+        // `get` resolves with the current value if there already is one, which
+        // is what the no-credentials path needs: it enters provisioning inside
+        // `start`, long before these tasks are polled.
+        Some(mut receiver) => receiver.get().await,
+        None => {
+            // Waiting forever is the honest outcome — the alternative would be
+            // polling — and the count above is what makes this unreachable.
+            warn!("net: no provisioning receiver slot left; this task will never wake");
+            core::future::pending().await
+        }
+    }
 }
 
-/// Records that the setup access point is up. The first reason wins; a second
-/// call cannot happen (both call sites are one-shot) and would be ignored.
+/// Records that the setup access point is up.
+///
+/// The one writer, and the whole of provisioning's one-way rule now that the
+/// type does not carry it (see [`PROVISIONING`]): the first reason wins and a
+/// second call is refused rather than overwriting it. Neither call site can
+/// make one — both are one-shot and [`connection_task`]'s is guarded — so the
+/// `warn!` is a tripwire, not a case to handle.
 fn entered_provisioning(reason: Provisioning) {
-    let _ = PROVISIONING.init(reason);
+    if let Some(already) = PROVISIONING.try_get() {
+        warn!(
+            "net: already provisioning ({:?}), ignoring {:?}",
+            already, reason
+        );
+        return;
+    }
+    PROVISIONING.sender().send(reason);
 }
 
 /// What `-setup` is appended to [`crate::config::hostname`] to make the
@@ -588,8 +660,10 @@ fn net_config() -> NetConfig {
 ///
 /// Panics if applying the Wi-Fi station configuration fails, or if any background task fails to
 /// spawn (all are considered unrecoverable init-time errors). A *failure to bring up the setup
-/// access point* is not in that list: it is the recovery path, and a board that cannot beacon
-/// should still go on retrying its station.
+/// access point* is not in that list: it is the recovery path, and on the path where there is
+/// still a station to retry ([`connection_task`], see [`start_access_point`]) the loop puts it
+/// back and tries again. On the no-credentials path there is no station to fall back to and the
+/// failure is logged as the dead end it is.
 pub async fn start(
     spawner: &Spawner,
     mut controller: WifiController<'static>,
@@ -655,10 +729,17 @@ pub async fn start(
                     );
                     entered_provisioning(Provisioning::NoCredentials);
                 }
-                // Not a panic: the board still runs, still counts coffee over BLE and
-                // still takes a `POST /config` over USB-serial-flashed credentials. It
-                // just has no way to be told over the air.
-                Err(e) => warn!("net: could not start the setup access point: {:?}", e),
+                // Not a panic: the board still runs and still counts coffee over BLE.
+                // What it has no way to do is be reached — `set_config`'s own guard
+                // leaves the mode at `WIFI_MODE_NULL` with the driver stopped, and
+                // there is no station configuration to fall back to on this path (that
+                // is what `None` means), so nothing is listening on any interface. The
+                // way out is a reflash over USB with `WIFI_SSID`/`WIFI_PASSWORD` set.
+                Err(e) => warn!(
+                    "net: could not start the setup access point: {:?}; the radio is \
+                     stopped and this board is off the network until it is reflashed",
+                    e
+                ),
             }
             // The controller is parked rather than dropped — see `park_controller`. It is
             // holding the access point up from in there.
@@ -834,8 +915,10 @@ async fn connection_task(
     const MAX_BACKOFF_SECS: u64 = 30;
 
     let mut backoff_secs = INITIAL_BACKOFF_SECS;
-    // When the current run of consecutive failures began, or `None` while the station is
-    // healthy. Cleared by exactly the same condition that resets the backoff.
+    // When the current run of consecutive *connect* failures began, or `None` while the
+    // station is associating at all. Cleared on any `connect_async` success, which is a
+    // weaker condition than the one that resets the backoff — see `PROVISIONING_AFTER`
+    // for why the two tests differ.
     let mut failing_since: Option<Instant> = None;
 
     loop {
@@ -849,6 +932,11 @@ async fn connection_task(
                     "net: Wi-Fi connected (channel {=u8}, aid {=u16})",
                     connected.channel, connected.aid
                 );
+                // The association itself ends the failure run, before anything asks how
+                // long the link went on to last: a network that lets us in is not a
+                // "which network?" problem, which is the only problem the setup access
+                // point solves (see `PROVISIONING_AFTER`).
+                failing_since = None;
                 let up_since = Instant::now();
 
                 // Block here until the link drops, then loop back around to reconnect. See the
@@ -873,10 +961,9 @@ async fn connection_task(
                 let held = up_since.elapsed();
                 if held >= STABLE_LINK {
                     // A link that lasted this long was a real one; whatever took it down is
-                    // unrelated to the last connect attempt, so start over from 1 s — and the
-                    // run of failures that might have been building towards a hotspot is over.
+                    // unrelated to the last connect attempt, so start over from 1 s. The
+                    // failure run was already cleared by the association above.
                     backoff_secs = INITIAL_BACKOFF_SECS;
-                    failing_since = None;
                     false
                 } else {
                     warn!(
@@ -900,9 +987,15 @@ async fn connection_task(
 
         if back_off {
             // The *first* failure of this run is what the threshold is measured from, so this
-            // records rather than overwrites.
+            // records rather than overwrites. A link that came up and did not hold lands here
+            // too, but its run was cleared by the association a moment ago, so it can only
+            // ever be one attempt long.
             let since = *failing_since.get_or_insert_with(Instant::now);
             if provisioning().is_none() && since.elapsed() >= PROVISIONING_AFTER {
+                // Retried on every iteration until it takes, which is what a `set_config`
+                // that failed needs: it leaves the radio stopped, and `start_access_point`
+                // puts the station back before returning. `provisioning()` is what stops
+                // this from running twice once it has worked.
                 start_access_point(&mut controller, &config);
             }
             Timer::after(Duration::from_secs(backoff_secs)).await;
@@ -918,6 +1011,16 @@ async fn connection_task(
 /// `wdt::NET_GRACE_SECS` between stamps.
 ///
 /// Only ever reached with no association to lose: see the module docs.
+///
+/// # Failure
+///
+/// A failed `set_config` is not "nothing happened": esp-radio's own guard sets the mode to
+/// `WIFI_MODE_NULL` and stops the driver on the way out, so what it leaves behind is a radio
+/// that is neither an access point nor a station. Hence the second `set_config` here, which
+/// puts the station back — and if *that* fails too there is nothing left to try from inside
+/// this call, so it says so and returns. [`connection_task`] then fails its next
+/// `connect_async` (there is no station to connect with), backs off, and comes straight back
+/// here, which is the retry.
 fn start_access_point(controller: &mut WifiController<'static>, config: &WifiConfig) {
     warn!(
         "net: {} has been unreachable for {=u64} s; bringing up the setup access point '{}' on \
@@ -927,11 +1030,22 @@ fn start_access_point(controller: &mut WifiController<'static>, config: &WifiCon
         ap_ssid().as_str(),
         AP_ADDRESS
     );
-    match controller.set_config(&provisioning_config(config)) {
+    let Err(e) = controller.set_config(&provisioning_config(config)) else {
         // Deliberately after the call: the panel must never claim a hotspot the radio refused.
-        Ok(()) => entered_provisioning(Provisioning::Unreachable),
+        entered_provisioning(Provisioning::Unreachable);
+        return;
+    };
+
+    warn!(
+        "net: could not add the setup access point: {:?}; the radio is stopped and in no mode \
+         at all, putting the station back",
+        e
+    );
+    match controller.set_config(&station_config(config)) {
+        Ok(()) => warn!("net: station restored, retrying the access point after the next backoff"),
         Err(e) => warn!(
-            "net: could not add the setup access point: {:?}, staying a station",
+            "net: could not restore the station either: {:?}; the radio is down until the next \
+             attempt (BLE is unaffected)",
             e
         ),
     }
