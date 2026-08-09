@@ -256,9 +256,9 @@ against an `embassy_futures` that stops at four, so the first two share
 an arm — they are the pair that share a verb, both meaning "something
 upstream moved, arm a redraw":
 
-- **Publish debounce**: a publish arms a redraw ~120 s out; further
-  publishes inside the window don't re-arm it. A morning rush is one
-  update.
+- **Publish debounce**: a publish arms a redraw ~5 s out; further
+  publishes inside the window don't re-arm it. A burst of publishes
+  inside five seconds is one update.
 - **Reader path**: a change in `firmware::nfc`'s published state arms a
   redraw ~1 s out — short because whoever is looking at a card screen is
   standing at the board, not zero like a press because a reader-state
@@ -270,7 +270,7 @@ upstream moved, arm a redraw":
   once if somebody presses BOOT to go and look. A panel has a finite
   number of refreshes in it, and none of them should be spent reporting
   a diagnostic counter to an empty kitchen.
-- **Alerts path**: snapshot polled every 30 s; an alert-bit change that
+- **Alerts path**: snapshot polled every 5 s; an alert-bit change that
   holds across two polls arms a ~5 s redraw — a person at the machine
   sees "fill water" fast, without the noisy-bit flicker.
 - **Redraw floor**: 20 min — keeps "updated HH:MM" and ages honest.
@@ -468,7 +468,7 @@ hour marks like `Summary` does, but shows 24 of them; the fall-back day's
 **Scheduling is earliest-wins.** Every path into the schedule goes
 through one `arm()` that takes the earlier of the existing deadline and
 the new one. That gives the publish debounce for free — a second publish
-asks for `now + 120 s`, which is always later than what the first asked
+asks for `now + 5 s`, which is always later than what the first asked
 for, so the window cannot recede — and it stops an alert from having to
 wait out a publish window. A clock step arms 3 s out rather than
 immediately, so the history task can republish on the same signal first

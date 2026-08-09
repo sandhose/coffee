@@ -155,11 +155,19 @@ pub type Panel = Epd3in7<Device, Input<'static>, Output<'static>, Output<'static
 // -- refresh policy ----------------------------------------------------------
 
 /// How far out a publish arms a redraw. Further publishes inside the window do
-/// not re-arm it, so a burst coalesces into one update.
-const PUBLISH_DEBOUNCE: Duration = Duration::from_secs(120);
+/// not re-arm it, so a burst coalesces into one update. The board is
+/// mains-powered and a Fast/DU refresh is cheap, so this is kept short: the
+/// dashboard reacts within seconds of a counter publish rather than sitting
+/// on one for minutes.
+const PUBLISH_DEBOUNCE: Duration = Duration::from_secs(5);
 
-/// How often the alert mask is sampled.
-const ALERT_POLL: Duration = Duration::from_secs(30);
+/// How often the alert mask is sampled. This also doubles as the display
+/// task's idle wake period — the wake deadline is `due.min(next_poll)` — so
+/// the task now wakes every 5 s for a cheap snapshot compare. The
+/// two-consecutive-polls alert hold (see [`ALERT_DEBOUNCE`]) costs about
+/// twice this, which is the point: "fill water" should reach the glass while
+/// the person is still standing at the machine.
+const ALERT_POLL: Duration = Duration::from_secs(5);
 
 /// How far out a *held* alert change arms a redraw — short, because the reader
 /// of an alert is standing at the machine.
@@ -1176,9 +1184,9 @@ pub async fn run(mut panel: Panel) {
         match select4(upstream, step, presses.receive(), Timer::at(wake)).await {
             // Arming takes the *earlier* of the two deadlines, which is what
             // gives a publish its debounce for free: a second publish inside
-            // the window asks for `now + 120 s`, which is always later than
+            // the window asks for `now + 5 s`, which is always later than
             // what the first one asked for, so the window does not recede. A
-            // morning rush is one update.
+            // burst of publishes inside five seconds is one update.
             Either4::First(Woke::Publish) => {
                 arm(&mut armed, Instant::now() + PUBLISH_DEBOUNCE);
                 continue;
