@@ -7,7 +7,7 @@ counters over WiFi. Protocol details and firmware-path research:
 
 ## Layout
 
-Eight workspace members:
+Ten workspace members:
 
 - **`jura-protocol/`** — pure-`core` `#![no_std]` crate: obfuscation codec,
   advertisement/About parsing, statistics framing and parsing, and a decoder
@@ -15,15 +15,27 @@ Eight workspace members:
   dependencies, host-testable: `cd jura-protocol && cargo test`.
 - **`coffee-core/`** — pure-`core` `#![no_std]` crate: the history aggregate,
   the Prometheus renderer, the counter/snapshot logic, a brew-phase tracker
-  (`brew.rs`) and the setup form's string handling (`WIFI:` QR payloads,
-  percent-decoding, HTML escaping), all host-testable independently of any
-  ESP dependency (`cd coffee-core && cargo test`).
+  (`brew.rs`), the NFC reader's published record (`reader.rs`, moved in from
+  firmware so it is host-testable) and the setup form's string handling
+  (`WIFI:` QR payloads, percent-decoding, HTML escaping), all host-testable
+  independently of any ESP dependency (`cd coffee-core && cargo test`).
 - **`coffee-l10n/`** — `#![no_std]` + `alloc`: every date, clock, age and
   counter the panel draws, formatted by ICU4X 2.2 against baked single-locale
   (en-GB) CLDR data committed in `coffee-l10n/data/`. ~62 KiB of `.text` in
   the image, no heap allocation at runtime, and host-tested against exact
   strings (`cargo test -p coffee-l10n`). The civil-calendar and CET/CEST math
   stays in `coffee-core` — ICU4X ships no timezone transition rules.
+- **`coffee-screens/`** — pure-`core` `#![no_std]` crate: the panel's screens
+  themselves (`dashboard`, `status`, `nfc`, `provisioning`, `brewing`) and
+  their view models (`view.rs`), moved out of `firmware/src/display/` once
+  every module there stopped touching anything only the firmware knows. Every
+  `draw` is generic over `D: DrawTarget, D::Color: ToneColor`, which is what
+  lets `coffee-preview` (below) exercise the same code on a host.
+- **`coffee-preview/`** — host-only harness: renders every `coffee-screens`
+  screen to PNG/GIF for review without hardware
+  (`cargo run -p coffee-preview --bin gallery` → `target/screens/`) and
+  asserts the pixels stayed sane, including a committed golden
+  (`cargo test -p coffee-preview`). See DISPLAY.md, "Previewing on the host".
 - **`firmware/`** — ESP32-C6 firmware (esp-hal 1.1 no_std + embassy +
   esp-radio + trouble-host, defmt logging). Generated with esp-generate 1.3.0
   (`unstable-hal alloc embassy wifi ble-trouble defmt esp-backtrace`).
@@ -99,14 +111,15 @@ Over-the-air updates are [OTA.md](OTA.md) and `./ota.sh`.
    of the originally planned push-to-a-server-and-ingest path. ✅ shipped
 4. History + display: on-flash rings and aggregates (year heatmap, streaks,
    care countdowns — see docs/archive/STATS.md) feeding the on-device
-   e-paper stats display (`firmware/src/display.rs`, DISPLAY.md); anyone else
+   e-paper stats display (task and refresh policy in `firmware/src/display.rs`,
+   the screens themselves in `coffee-screens`; DISPLAY.md); anyone else
    consuming history does so off the same `/metrics` feed (see the
    Prometheus queries below) rather than a bespoke co-working website.
    ✅ shipped
 5. Live brewing screen: 1 Hz status+progress polling drives a brew-phase
    tracker (`coffee-core/src/brew.rs`) off the decoded PROGRESS
    characteristic (`jura-protocol/src/progress.rs`), which feeds a
-   windowed-partial-refresh animation (`firmware/src/display/brewing.rs`,
+   windowed-partial-refresh animation (`coffee-screens/src/brewing.rs`,
    DISPLAY.md) and brewing metrics. ✅ shipped
 
 ## Prometheus
