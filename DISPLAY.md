@@ -29,17 +29,17 @@ gates rendering, so a publish that changes nothing visible costs nothing.
 ┌──────────────────────────────────────────────────────────────┐
 │ ██ machine · 5 m ago     FRI 8 AUG      updated 14:32  ▂▄▆ ██ │ inverted StatusBar
 ├───────────────┬──────────────────────────────────────────────┤
-│ TODAY         │  TYPICAL WEEK            ·         peak 9 h  │
-│               │  ▄ █ ▅ ▆ ▂ ▁ ▁   (7 bars, today highlighted) │
+│ TODAY         │  TYPICAL WEEK                 avg of 56 days │
+│               │  ▄ █ ▅ ▆ ▂ ▁ ▁   (7 marks, today underlined) │
 │   12          │  M T W T F S S                               │
 │ 9 h observed  │──────────────────────────────────────────────│
-│               │  TODAY BY HOUR                               │
-│ week 43       │  ▁▁▂▄█▆▂▁… (24 slim bars, gap hours hollow)  │
-│ streak 5 d    │                                              │
-│ descale in ~n │                                              │
+│               │  TODAY BY HOUR                busiest 9 h · 6│
+│ last brew 12 m│  ▁▁▂▄█▆▂▁… (24 slim marks, gap hours hollow) │
+│ 43 this week  │  0     6     12     18                       │
+│ 128 since desc│                                              │
 ├───────────────┴──────────────────────────────────────────────┤
 │ 14:32 Espresso ×2 · ~13:10 Cappuccino · 12:01 Coffee         │ ticker
-│ [FILL WATER] [DESCALE DUE]        (solid badges, only live)  │ alerts
+│ [FILL WATER]                                 lifetime 8 423  │ alerts
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -48,34 +48,61 @@ gates rendering, so a publish that changes nothing visible costs nothing.
   `status::updated` ("updated HH:MM") + Wi-Fi `SignalBars` (+ a `SIM`
   tag under `cfg(feature = "sim")`, so a synthetic screen can never be
   mistaken for real data).
-- **Left column** (~140 px): `StatCard` with the big TODAY count, then
-  caption lines: this week, streak, cups-since-descale. Honesty rules
-  bind here: `gap_hours_today > 0` ⇒ the count renders with `~` and an
-  "N h observed" caption; `today == None` (no clock / no data) renders
-  as "—", never 0.
-- **Right column**: typical-week `BarChart` (7 bars = column sums ÷
-  `weeks_seen`, today's weekday highlighted, M T W T F S S captions,
-  peak-hour callout), then a 24-slim-bar "today by hour" row from the
-  heatmap's today row — gap hours draw as hollow stubs (gap ≠ zero, the
-  docs/archive/STATS.md rule made visible).
+- **Left column** (~148 px): `StatCard` with the big TODAY count, then
+  three caption lines: how long ago the last coffee was, this week,
+  cups-since-descale. Honesty rules bind here: `gap_hours_today > 0` ⇒
+  the count renders with `~` and an "N h observed" caption;
+  `today == None` (no clock / no data) renders as "-", never 0.
+- **Right column**: the week by weekday (7 marks, today's column
+  underlined, M T W T F S S captions, and a caption saying what the row
+  averages over), then a 24-slim-mark "today by hour" row from the
+  heatmap's today row with the busiest hour called out beside it. Both
+  rows draw the same four marks and gap hours draw hollow (gap ≠ zero,
+  the docs/archive/STATS.md rule made visible).
 - **Bottom band**: ticker line, newest first, from `Detail::ticker()` —
   `product_name_ef562`, "×N" for catch-up deltas, "~" prefix when
   `approx`; care events by `MAINTENANCE_KINDS` name. Below/beside it the
   **alerts strip**: solid `Badge`s for active alert bits — only while
   `connected` (a stale alert about a machine we can't see is a lie), and
   only after the bit has held across two consecutive polls (the dongle's
-  snapshot is documented-noisy for the first seconds).
+  snapshot is documented-noisy for the first seconds) — with the
+  machine's lifetime counter right-aligned on the same row.
 
 ### First-class degraded states
 
 - **No machine in range** (the normal state at home): everything renders
   from history; status bar says "seen \<age\> ago" (or "no machine yet"),
   alerts strip hidden. Never blank.
-- **No history yet** (fresh flash, `summary() == None`): status bar +
-  "warming up" line; still no blank screen.
+- **No history yet** (fresh flash, or a board that has not completed a
+  local day): the week row is replaced by the machine's own lifetime
+  counter and a line saying what the board is doing about it. See "Hour
+  zero" below.
 - **Clock not synced**: date slot shows "clock syncing"; ticker entries
   without `at_unix` render relative ("today"), today/week show what the
   aggregates honestly know.
+
+### Hour zero, day one, week two
+
+The panel is installed in a kitchen with an empty flash, so its first
+hours are a first-class state and not an edge case. Three things carry
+it, and none of them changes the layout:
+
+- **The machine's lifetime counter is real immediately.** It is on the
+  first accepted BLE refresh, minutes after the board is plugged in,
+  where every breakdown beside it needs a midnight to close. Until any
+  local day has been recorded it takes the week row's place as a
+  `HeroPanel`; after that it lives small in the footer, since it is
+  always true and never urgent.
+- **The week row degrades by column, not by section.** Each weekday is
+  the average of the days actually recorded for it
+  (`Detail::weekday_profile`), so a weekday no day has been recorded for
+  is a hollow "unknown" mark rather than a zero-height bar, and the row
+  says "N days so far" instead of "avg of N days" until every weekday
+  has at least two days behind it. Only then does it call itself
+  *typical*.
+- **Today is real from hour one.** The TODAY count, the hour row and the
+  ticker all work from the first refresh, and they are exactly what the
+  hour-zero screen keeps rather than replaces.
 
 ## Screens
 
@@ -119,7 +146,7 @@ Mechanics, all of them in `firmware/src/display.rs`:
 
 One view-model struct, built in one pass — a cheap `history::summary()`
 clone plus one short `with_detail` closure that **copies out** the
-handful of arrays the screen needs (7×u16 typical, 24 heatmap cells +
+handful of arrays the screen needs (the seven-weekday profile, 24 heatmap cells +
 gap bits, ≤8 ticker entries, care numbers). The `DETAIL` lock is never
 held anywhere near an SPI transfer; render works from the copy.
 `metrics::snapshot()` supplies link state + alerts; `clock::now_unix()`
@@ -157,10 +184,11 @@ MSB-first, 10 MHz, CS 18) — the bus shape the PN532 will join later
 without rework. DC 19, RST 20, BUSY 21. `display::run` is an ordinary
 spawned task taking the constructed device + pins; main.rs only wires.
 
-Feature: `display` (default on, requires `history`) — same bisection
-role as the `history` flag. The 16.8 KiB `BwFrame` is heap-allocated
-once at task start and kept (steady-state, no per-render churn), against
-the 128 KiB heap.
+The display (like the history it draws) is always-on — the former
+`display`/`history` feature flags were collapsed in 2026-08-09's
+subtraction round after never once being varied. The 16.8 KiB `BwFrame`
+is heap-allocated once at task start and kept (steady-state, no
+per-render churn), against the 128 KiB heap.
 
 Stack discipline carried over from epd-ui: one `#[inline(never)]` draw
 fn per screen section; main.rs's `deny(large_stack_frames)` stays.
@@ -188,22 +216,29 @@ it samples `rssi()` into one atomic. `coffee_core::label::signal_bars`
 quantises dBm to the staircase's four steps, in 10 dB bands so a
 stationary board does not flicker between two heights.
 
-**The 24-hour row is hand-drawn, not a `BarChart`.** The widget's three
+**Both bar rows are hand-drawn, not `BarChart`s.** The widget's three
 slot styles collapse in 1-bit: a zero-valued past slot is a 1px Ink
 outline and a not-yet slot is a 1px Muted one, and Muted *is* Ink here —
 so "nobody brewed" and "nobody was watching" would be the same three
-pixels, which is exactly the distinction this document asks the row to
-draw. The row therefore separates them by *shape*: a solid bar for a
-count, a flat 2px solid stub for an observed empty hour, a hollow 9px
-box for a gap, nothing at all for an hour that has not happened, and a
-rule under all of it so an empty slot is still countable. The geometry is
-still a `BarGeometry`, so the numbers stay in the kit's vocabulary.
+pixels, which is exactly the distinction this document asks the rows to
+draw. They therefore separate them by *shape*: a solid bar for a count,
+a flat 2px solid stub for an observed empty slot, a hollow 9px box for a
+gap, nothing at all for a slot that has not happened, and a rule under
+all of it so an empty slot is still countable. The geometry is still a
+`BarGeometry`, so the numbers stay in the kit's vocabulary.
 
-**The typical week is a `BarChart` with its highlight out of range.**
-Using today's weekday as the highlight would turn every later day into a
-3px stub — five sevenths of a *typical* week thrown away, when nothing
-about it is "pending". So all seven columns are drawn as data and today
-is marked by a solid rule under its column instead.
+The week row started as a `BarChart` with its highlight out of range and
+is now the same four marks as the hour row, drawn through the same
+`draw_cells`. Two reasons, and the second is the load-bearing one. The
+widget cannot say "unknown" — its only non-data mark is *pending*, and a
+weekday nobody has recorded yet has not "not happened", it has not been
+watched — so a board in its first fortnight could not have drawn its
+week honestly with it. And one vocabulary across both rows is worth more
+than either row is alone: a reader who has worked out what a hollow box
+means under TODAY BY HOUR already knows what it means under the week,
+which is exactly the week they are looking at during the first fortnight.
+Today is still marked by a solid rule under its column rather than by a
+highlight, which would have turned every later day into a 3px stub.
 
 **`-`, not `—`.** The theme's faces are `_tf` cuts, which carry Latin-1
 and stop there; U+2014 renders as nothing at all, which is the one thing
@@ -217,6 +252,67 @@ different bugs. The `status::updated` wording is likewise reproduced
 through the `StatusBar` painter rather than calling the helper, because
 the painter owns the right cluster's cursor and the helper draws at an
 anchor the caller must already have computed.
+
+**The typical week divides by days, not by weeks.** The first cut
+averaged each weekday column of `Detail::typical` over `weeks_seen`, and
+that divisor is wrong in a way that gets worse the earlier in the week
+you read it: on a Monday morning `weeks_seen` has already ticked over, so
+Tuesday through Sunday — which this week has not contributed to — are
+divided by a week they do not have and the chart reads six sevenths
+short. `Detail::weekday_profile` walks the daily totals of the last eight
+weeks instead and divides each weekday by the days that actually fed it,
+which is both correct at every point in the week and able to report
+`None` for a weekday nothing is known about. Today is excluded from it on
+purpose: it is a partial day, and averaging a Friday morning into "a
+typical Friday" would make the column sag all morning and climb all
+afternoon while nothing about the kitchen changed. Today already has the
+whole left column.
+
+Eight weeks rather than the year the daily totals cover, because "a
+typical Tuesday" is a claim about the kitchen's rhythm *now* and a
+Tuesday from ten months ago is not evidence for it.
+
+**The peak-hour callout is today's, not the typical week's.** It moved
+from the week header to the hour row's, where it describes the row it
+sits over — and it is true from the first coffee of the morning rather
+than after a fortnight. The typical week's own peak is still in
+`/metrics`; two "busiest hour" figures on one screen would have been the
+sort of near-duplicate a reader has to stop and disambiguate.
+
+**No streak line.** A streak is consecutive *days* with a brew, so in a
+workplace kitchen it reads `0 d` every Monday morning — the run broken by
+a weekend nobody was in. A number whose normal value is a lie about the
+kitchen is not worth eighteen pixels; `/metrics` still has it. Its line
+went to "last brew \<age\> ago", which is the only *relative* reading on
+the screen and the one thing that answers "has anybody been here
+recently" at a glance. It is deliberately not the same fact as the
+ticker's newest entry, which prints that brew's clock time.
+
+**A watched, empty morning reads `~0`, not `-`.** A day the board watched
+and on which nothing was brewed only gets a daily slot at the *next*
+local midnight, so on its first morning in a kitchen `Summary::today` is
+absent while `observed_hours_today` already counts real, empty hours.
+Absent under-claims there: had any observed hour counted anything the
+slot would exist, so every one of them is a measured zero, and "at least
+zero over the hours we watched" is exactly what the `~` plus the "N h
+observed" caption say. `build_dashboard` therefore promotes `None` to
+`Some(0)` when — and only when — some hour of today was observed.
+
+**The hour row without a clock draws its axis and nothing else.** All
+twenty-four cells would be "gap", i.e. "nobody was watching any of
+today", and the board has no idea whether that is true — it does not know
+what day it is. So the rule and the hour ticks stay (the section still
+reads as a day waiting to be filled) and a "waiting for the clock"
+caption stands where the bars would be.
+
+**The lifetime counter is in the alerts strip.** It is always true, never
+urgent, and moves by a handful between refreshes: the wrong shape for the
+middle of the screen and the right shape for the row along the bottom,
+which is empty whenever nothing is wrong with the machine. The badges
+that share the row are given a limit short of it, so a full alert strip
+crowds the counter out rather than overprinting it. Thousands are
+separated with a space, not a comma or a point, because both of those are
+somebody's decimal separator.
 
 **Care line counts up, not down.** `cups_since_care` is cups *since* the
 last descale and there is no threshold in the aggregates to count down

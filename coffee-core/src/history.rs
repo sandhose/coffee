@@ -97,6 +97,19 @@ pub const GAP_BITMAP_BYTES: usize = HEATMAP_CELLS.div_ceil(8);
 /// Days in a week, and rows in the typical-week aggregate.
 pub const DAYS_PER_WEEK: usize = 7;
 
+/// How many weeks back [`Detail::weekday_profile`] looks.
+///
+/// Deliberately not the whole rolling year the daily totals cover. "A typical
+/// Tuesday" is a claim about the kitchen's rhythm *now*, and a Tuesday from ten
+/// months ago is not evidence for it. Eight weeks is long enough that every
+/// weekday has several samples behind it and short enough that a changed
+/// routine — a team that moved, an office that grew — works its way out of the
+/// average within a couple of months rather than being outvoted by history.
+pub const TYPICAL_WEEKS: usize = 8;
+
+/// Complete local days behind [`Detail::weekday_profile`].
+pub const TYPICAL_WINDOW_DAYS: usize = TYPICAL_WEEKS * DAYS_PER_WEEK;
+
 /// Recent hourly windows kept for live per-product queries. 26 rather than 24
 /// so "the last full day" is always covered even when the newest window is
 /// still filling and the oldest is about to roll off.
@@ -655,6 +668,52 @@ pub struct Records {
     pub longest_streak: u16,
 }
 
+/// One weekday's share of the typical week, as [`Detail::weekday_profile`]
+/// measures it.
+///
+/// The pair rather than the quotient, because the quotient alone cannot say
+/// whether it is worth believing: two brews averaged over one Sunday and two
+/// averaged over eight are the same number and very different claims. A display
+/// showing a "typical week" has to be able to say which it is holding, and a
+/// display building one up over its first fortnight has to be able to say that
+/// a column has *no* samples yet — which is what [`WeekdayStat::average`]
+/// returning `None` is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct WeekdayStat {
+    /// Complete local days of this weekday inside the window that there is data
+    /// for. Zero means nothing at all is known about this weekday — which is
+    /// not the same fact as "nobody brewed on it".
+    pub days: u8,
+    /// Brews across those days.
+    pub total: u32,
+}
+
+impl WeekdayStat {
+    /// Brews on an average such day, or `None` while [`WeekdayStat::days`] is
+    /// zero.
+    ///
+    /// The `None` is the whole point of the type. A renderer that drew an
+    /// unsampled weekday as `0` would be claiming a measured quiet day where
+    /// there is only an absence of measurement — docs/archive/STATS.md's central
+    /// rule, and the one this crate exists to keep.
+    #[must_use]
+    pub const fn average(self) -> Option<u16> {
+        if self.days == 0 {
+            return None;
+        }
+        // Each day contributes at most `u16::MAX`, so the mean cannot exceed
+        // one either; the clamp is belt and braces against a future wider
+        // daily counter rather than a reachable case today.
+        let mean = self.total / self.days as u32;
+        Some(if mean > u16::MAX as u32 {
+            u16::MAX
+        } else {
+            mean as u16
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Detail: the ~17 KiB aggregate
 // ---------------------------------------------------------------------------
@@ -797,6 +856,47 @@ impl Detail {
     /// Distinct ISO weeks behind [`Detail::typical`].
     pub fn weeks_seen(&self) -> u16 {
         self.weeks_seen
+    }
+
+    /// The typical week: one [`WeekdayStat`] per local weekday, Monday first,
+    /// over the [`TYPICAL_WINDOW_DAYS`] complete local days ending *yesterday*.
+    ///
+    /// Built from [`Detail::daily`] rather than from [`Detail::typical`], and
+    /// the difference is the honesty of the divisor. `typical` is a running sum
+    /// over [`Detail::weeks_seen`] weeks, so dividing it by that count spreads
+    /// this week's Monday over a Friday that has not happened yet, understating
+    /// every weekday still ahead of today — worst on a Monday morning, when six
+    /// sevenths of the chart is a week short. Walking the daily totals instead
+    /// means each column is divided by the number of days that actually fed it.
+    ///
+    /// **Today is deliberately excluded.** It is a partial day: averaging a
+    /// Friday morning into "a typical Friday" would drag that column down all
+    /// morning and let it climb back all afternoon, so the chart would move
+    /// while nothing about the kitchen changed. Today has the display's whole
+    /// TODAY column to itself; this is what it is read against.
+    ///
+    /// Days with no data are skipped rather than counted as zero, so a weekday
+    /// the board has never watched comes back with `days == 0` and no average at
+    /// all. Note that a day the board *did* watch and on which nobody brewed is
+    /// [`Detail::daily`] `== Some(0)` — the midnight boundary writes that
+    /// measured zero — so quiet days do pull an average down, as they should.
+    pub fn weekday_profile(&self, now_unix: i64) -> [WeekdayStat; DAYS_PER_WEEK] {
+        let mut out = [WeekdayStat::default(); DAYS_PER_WEEK];
+        let today = local_day_number(now_unix);
+        for back in 1..=TYPICAL_WINDOW_DAYS as i64 {
+            let day = today - back;
+            let Some(count) = self.daily(day) else {
+                continue;
+            };
+            let (year, month, day_of_month) = civil_from_days(day);
+            // `time::weekday` is 1 = Monday; the array is 0 = Monday, which is
+            // the order `time::WEEKDAY_INITIALS` and every caller use.
+            let weekday = usize::from(time::weekday(year, month, day_of_month) - 1);
+            let slot = &mut out[weekday.min(DAYS_PER_WEEK - 1)];
+            slot.days = slot.days.saturating_add(1);
+            slot.total = slot.total.saturating_add(u32::from(count));
+        }
+        out
     }
 
     /// The local hour with the most brews across the typical week, and how
@@ -3361,6 +3461,112 @@ mod tests {
             bridge.poll_until(day_start + SECS_PER_DAY);
         }
         assert_eq!(bridge.history.detail().weeks_seen(), 2);
+    }
+
+    // -----------------------------------------------------------------------
+    // The typical week
+    // -----------------------------------------------------------------------
+
+    /// A fortnight of a fixed routine, read back as a weekday profile: each
+    /// column divided by the days that actually fed it, quiet days counted as
+    /// the measured zeroes they are, and today left out of all of it.
+    #[test]
+    fn the_typical_week_averages_the_days_it_actually_has() {
+        // Monday 2026-02-02 00:00 local = 2026-02-01 23:00 UTC.
+        let midnight = utc_at(2026, 2, 1, 23, 0);
+        assert!(is_local_midnight(midnight));
+        let mut bridge = Bridge::new(midnight);
+        bridge.refresh();
+
+        // Hour zero: nothing is known about any weekday, and the profile says
+        // so rather than reporting seven zeroes.
+        let cold = bridge.history.detail().weekday_profile(bridge.now);
+        assert!(cold.iter().all(|stat| stat.average().is_none()));
+
+        // Two weeks of an office routine: two on Mondays, four on Tuesdays,
+        // and nothing the rest of the week — watched, but quiet.
+        for day in 0..14i64 {
+            let day_start = midnight + day * SECS_PER_DAY;
+            bridge.poll_until(day_start + 9 * SECS_PER_HOUR);
+            for _ in 0..match day % 7 {
+                0 => 2,
+                1 => 4,
+                _ => 0,
+            } {
+                bridge.machine.brew(ESPRESSO);
+            }
+            bridge.poll_until(day_start + SECS_PER_DAY);
+        }
+
+        // Monday of week three, 00:00 local: the fortnight behind is complete.
+        let profile = bridge.history.detail().weekday_profile(bridge.now);
+        assert_eq!(profile[0], WeekdayStat { days: 2, total: 4 });
+        assert_eq!(profile[0].average(), Some(2));
+        assert_eq!(profile[1], WeekdayStat { days: 2, total: 8 });
+        assert_eq!(profile[1].average(), Some(4));
+        for (weekday, stat) in profile.iter().enumerate().skip(2) {
+            assert_eq!(stat.days, 2, "weekday {weekday} was watched");
+            assert_eq!(
+                stat.average(),
+                Some(0),
+                "a watched quiet day is a measured zero, not an absence"
+            );
+        }
+
+        // Today's own slot exists — the midnight boundary just wrote its
+        // measured zero — and is still not in the profile. That is what keeps
+        // a partial Monday from halving the Monday column all morning.
+        let today = local_day_number(bridge.now);
+        assert_eq!(bridge.history.detail().daily(today), Some(0));
+        assert_eq!(profile[0].days, 2, "today's Monday is not one of the two");
+    }
+
+    /// The window is exactly [`TYPICAL_WINDOW_DAYS`] *complete* days: today is
+    /// outside it at the near end, and so is the day one past the far end.
+    #[test]
+    fn the_typical_week_window_is_eight_complete_weeks() {
+        let mut detail = Detail::new();
+        // Friday 2026-08-07, 12:00 local (CEST).
+        let now = utc_at(2026, 8, 7, 10, 0);
+        let today = local_day_number(now);
+
+        // One brew on every day from today back past the far edge, so the only
+        // thing that can bound the count is the window itself.
+        for back in 0..=(TYPICAL_WINDOW_DAYS as i64 + 1) {
+            let index = detail.touch_daily_slot(today - back).unwrap();
+            detail.daily[index] = 1;
+        }
+
+        let profile = detail.weekday_profile(now);
+        let days: usize = profile.iter().map(|stat| usize::from(stat.days)).sum();
+        assert_eq!(days, TYPICAL_WINDOW_DAYS);
+        // Eight weeks divide evenly, so every column holds the same count.
+        assert!(profile.iter().all(|stat| usize::from(stat.days) == TYPICAL_WEEKS));
+    }
+
+    /// A weekday nobody has watched yet has no average at all. This is the rule
+    /// the whole chart hangs off during its first fortnight in a kitchen: five
+    /// unknown columns beside two real ones, and not seven bars of which five
+    /// are lies.
+    #[test]
+    fn an_unwatched_weekday_has_no_average() {
+        let mut detail = Detail::new();
+        // Friday 2026-08-07, 12:00 local; yesterday is the Thursday.
+        let now = utc_at(2026, 8, 7, 10, 0);
+        let today = local_day_number(now);
+        let index = detail.touch_daily_slot(today - 1).unwrap();
+        detail.daily[index] = 3;
+
+        let profile = detail.weekday_profile(now);
+        assert_eq!(profile[3], WeekdayStat { days: 1, total: 3 });
+        assert_eq!(profile[3].average(), Some(3));
+        for weekday in [0, 1, 2, 4, 5, 6] {
+            assert_eq!(
+                profile[weekday].average(),
+                None,
+                "weekday {weekday} was never watched, which is not a zero"
+            );
+        }
     }
 
     // -----------------------------------------------------------------------

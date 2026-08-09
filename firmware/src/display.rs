@@ -94,7 +94,7 @@
 
 use core::net::Ipv4Addr;
 
-use coffee_core::history::{TICKER_LEN, TickerEntry};
+use coffee_core::history::{TICKER_LEN, TickerEntry, WeekdayStat};
 use coffee_core::snapshot::MachineId;
 use coffee_core::time::{self, SECS_PER_HOUR};
 use defmt::{Debug2Format, debug, info, warn};
@@ -304,20 +304,28 @@ impl Band {
     }
 }
 
-/// What one hour of today turned out to be.
+/// What one slot of a bar row turned out to be.
 ///
 /// Three states, not two, because docs/archive/STATS.md's central honesty rule is that a
-/// gap is not a zero: an hour nobody watched and an hour in which nobody brewed
+/// gap is not a zero: a slot nobody watched and a slot in which nobody brewed
 /// are different facts and the screen draws them differently (see
 /// [`screen`]).
+///
+/// One type for both of the dashboard's rows — an hour of today, and a weekday
+/// of the typical week — because the distinction it carries is the same one in
+/// both, and so is the vocabulary of shapes [`screen`] draws it with. A reader
+/// who has learnt what a hollow box means on the hour row already knows what it
+/// means on the week row.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HourCell {
-    /// Not yet: this hour has not happened.
+pub(crate) enum Cell {
+    /// Not yet: this slot has not happened. Only the hour row has these; every
+    /// weekday of a typical week has happened.
     Future,
-    /// Unobserved — the machine was out of range, or the board was off.
+    /// Unobserved — the machine was out of range, the board was off, or (on the
+    /// week row) no such weekday has been recorded yet.
     Gap,
     /// Observed, and this is what it counted (which may be zero).
-    Count(u8),
+    Count(u16),
 }
 
 /// Everything the screen shows, as one flat `Copy` snapshot.
@@ -334,8 +342,14 @@ pub(crate) struct View {
     /// see is a lie.
     pub alerts: u64,
 
-    /// No aggregates yet — a fresh flash, before the first publish.
-    pub warming: bool,
+    /// The machine's own lifetime counter, as last read.
+    ///
+    /// The one real number this display has from its very first BLE refresh,
+    /// and the reason the first day in a kitchen is not a screen full of
+    /// dashes: every breakdown below needs days to build, and this needs
+    /// seconds. It survives the machine going out of range, because it is a
+    /// statement about the counter rather than about right now.
+    pub machine_total: Option<u32>,
     /// Brews today, or `None` when no clock or no data can vouch for a number.
     pub today: Option<u16>,
     /// Hours of today that nobody observed.
@@ -344,21 +358,23 @@ pub(crate) struct View {
     pub observed_hours: u8,
     /// Brews since Monday.
     pub this_week: Option<u16>,
-    /// Consecutive days with a brew, ending today or yesterday.
-    pub streak: u16,
     /// Cups since the last descale, when the counter has been seen to move.
     pub since_descale: Option<u32>,
 
-    /// Typical-week columns: brews per weekday averaged over the weeks seen,
-    /// Monday first.
-    pub typical: [u16; 7],
+    /// The typical week, Monday first: what each weekday averages, and over how
+    /// many days ([`coffee_core::history::Detail::weekday_profile`]).
+    ///
+    /// The sample counts travel with the averages because the screen needs
+    /// both: a weekday with no days behind it draws as unknown rather than as
+    /// zero, and the total across the seven is how much history this board has
+    /// — which is what decides whether the row may call itself *typical* at
+    /// all, and whether the body draws its first-day face.
+    pub weekdays: [WeekdayStat; 7],
     /// Today's column, 0 = Monday, or `None` without a clock.
     pub weekday: Option<usize>,
-    /// The busiest local hour of the typical week, and its total.
-    pub peak_hour: Option<(u8, u16)>,
     /// Today by local hour. The hour we are in is the last one that is not
-    /// [`HourCell::Future`], so "now" needs no field of its own.
-    pub hours: [HourCell; 24],
+    /// [`Cell::Future`], so "now" needs no field of its own.
+    pub hours: [Cell; 24],
     /// The last few events, **newest first** (the aggregate stores them the
     /// other way round).
     pub ticker: [Option<TickerEntry>; TICKER_LEN],
@@ -377,26 +393,22 @@ impl View {
         let mut hash = Fnv::new();
         self.band.hash(&mut hash);
         hash.word(self.alerts);
-        hash.byte(u8::from(self.warming));
+        hash.word(self.machine_total.map_or(u64::MAX, u64::from));
         hash.word(self.today.map_or(u64::MAX, u64::from));
         hash.byte(self.gap_hours);
         hash.byte(self.observed_hours);
         hash.word(self.this_week.map_or(u64::MAX, u64::from));
-        hash.word(u64::from(self.streak));
         hash.word(self.since_descale.map_or(u64::MAX, u64::from));
-        for value in &self.typical {
-            hash.word(u64::from(*value));
+        for stat in &self.weekdays {
+            hash.byte(stat.days);
+            hash.word(u64::from(stat.total));
         }
         hash.word(self.weekday.map_or(u64::MAX, |day| day as u64));
-        hash.word(match self.peak_hour {
-            Some((hour, count)) => (u64::from(hour) << 32) | u64::from(count),
-            None => u64::MAX,
-        });
         for cell in &self.hours {
-            hash.byte(match *cell {
-                HourCell::Future => 0xFE,
-                HourCell::Gap => 0xFF,
-                HourCell::Count(count) => count.min(0xFD),
+            hash.word(match *cell {
+                Cell::Future => u64::MAX,
+                Cell::Gap => u64::MAX - 1,
+                Cell::Count(count) => u64::from(count),
             });
         }
         for entry in &self.ticker {
@@ -612,9 +624,15 @@ const STATUS_TITLE: &str = "SYSTEM";
 /// on one — the reason the previous shape of this code scoped it inside a
 /// block, kept now that there are two builders wanting the same three values.
 ///
-/// Returns `(connected, seconds since the last accepted read, identity)`.
+/// Returns `(connected, seconds since the last accepted read, identity, the
+/// machine's lifetime counter)`.
+///
+/// The counter is in here rather than in the aggregates because that is where
+/// it arrives first: it is on the very first accepted BLE refresh, minutes
+/// before any bucket has a day to sit in, which is exactly what makes it the
+/// dashboard's answer to hour zero.
 #[inline(never)]
-fn link() -> (bool, Option<u64>, Option<MachineId>) {
+fn link() -> (bool, Option<u64>, Option<MachineId>, Option<u32>) {
     let snapshot = metrics::snapshot();
     let now_uptime = clock::now_uptime();
     (
@@ -623,6 +641,7 @@ fn link() -> (bool, Option<u64>, Option<MachineId>) {
             .last_success
             .map(|at| now_uptime.as_secs().saturating_sub(at.as_secs())),
         snapshot.machine,
+        snapshot.total,
     )
 }
 
@@ -640,7 +659,7 @@ fn link() -> (bool, Option<u64>, Option<MachineId>) {
     future for the duration of one `await`. The part that really would sit on \
     a stack — the 632-byte `Snapshot` clone — is scoped out into `link`."
 )]
-async fn build_dashboard(band: Band, alerts: u64) -> View {
+async fn build_dashboard(band: Band, alerts: u64, machine_total: Option<u32>) -> View {
     let summary = history::summary();
     let now_unix = band.now_unix;
 
@@ -648,31 +667,40 @@ async fn build_dashboard(band: Band, alerts: u64) -> View {
         // Only ever shown while a machine is in range; see [`View::alerts`].
         alerts: if band.connected { alerts } else { 0 },
         band,
-        warming: summary.is_none(),
+        machine_total,
         today: summary.and_then(|s| s.today),
         gap_hours: summary.map_or(0, |s| s.gap_hours_today),
         observed_hours: summary.map_or(0, |s| s.observed_hours_today),
         this_week: summary.and_then(|s| s.this_week),
-        streak: summary.map_or(0, |s| s.current_streak),
         since_descale: summary.and_then(|s| s.cups_since_care[DESCALE]),
-        typical: [0; 7],
+        weekdays: [WeekdayStat::default(); 7],
         weekday: now_unix.map(time::local_weekday_index),
-        peak_hour: summary.and_then(|s| s.peak_hour),
-        hours: [HourCell::Gap; 24],
+        hours: [Cell::Gap; 24],
         ticker: [None; TICKER_LEN],
     };
 
+    // A day the board watched and on which nothing was brewed only gets a
+    // daily slot at the *next* local midnight, so on the board's first morning
+    // `today` is absent while `observed_hours` already counts real, empty
+    // hours. Absent is under-claiming there: every observed hour of today is a
+    // measured zero (had any of them counted, the slot would exist), so the
+    // honest reading is "at least zero, over the hours we watched" — which is
+    // exactly what the screen's `~` plus its "N h observed" caption say. The
+    // alternative is a `-` on a board that has been watching an empty kitchen
+    // all morning and knows perfectly well what it saw.
+    if view.today.is_none() && view.observed_hours > 0 {
+        view.today = Some(0);
+    }
+
     history::with_detail(|history| {
         let detail = history.detail();
-        // Typical week: the stored columns are sums over every week seen, so
-        // the number a reader can compare against today is the average. Never
-        // divides by zero, and a single week seen is its own average.
-        let weeks = u32::from(detail.weeks_seen().max(1));
-        for (day, slot) in view.typical.iter_mut().enumerate() {
-            let sum: u32 = (0..24)
-                .map(|hour| u32::from(detail.typical(day, hour)))
-                .sum();
-            *slot = (sum / weeks).min(u32::from(u16::MAX)) as u16;
+        // The typical week, straight from the aggregate's own averaging — which
+        // divides each weekday by the days that fed it and leaves the ones it
+        // has never seen absent. Needs a clock to know which days are which;
+        // without one the array stays default, which is "nothing known about
+        // any weekday" and is what puts the screen in its first-day face.
+        if let Some(unix) = now_unix {
+            view.weekdays = detail.weekday_profile(unix);
         }
 
         // Today by hour, walking the *local* day's real UTC hour marks — the
@@ -683,15 +711,15 @@ async fn build_dashboard(band: Band, alerts: u64) -> View {
             for (index, cell) in view.hours.iter_mut().enumerate() {
                 let at = start + index as i64 * SECS_PER_HOUR;
                 if at > unix {
-                    *cell = HourCell::Future;
+                    *cell = Cell::Future;
                     continue;
                 }
                 let slot = time::heatmap_slot(at);
                 let hour = time::utc(at).hour as usize;
                 let day = slot.index as usize;
                 *cell = match detail.heatmap_cell(day, hour, unix) {
-                    Some(count) if !detail.is_gap(day, hour) => HourCell::Count(count),
-                    _ => HourCell::Gap,
+                    Some(count) if !detail.is_gap(day, hour) => Cell::Count(u16::from(count)),
+                    _ => Cell::Gap,
                 };
             }
         }
@@ -777,8 +805,8 @@ async fn build_status(
 /// Draws whichever screen is selected, forever.
 ///
 /// Spawn once with a constructed [`Panel`]; it needs neither radio, waits for
-/// nothing at start-up, and paints its first frame (an honest "warming up" one,
-/// if that is all it has) before the network is up. The BOOT presses it reacts
+/// nothing at start-up, and paints its first frame — the hour-zero one, if that
+/// is all it has — before the network is up. The BOOT presses it reacts
 /// to come from [`crate::button`], which may or may not have been spawned — a
 /// board with no button task simply never leaves [`Screen::Dashboard`].
 #[embassy_executor::task]
@@ -950,10 +978,12 @@ pub async fn run(mut panel: Panel) {
         // views differ by 250 bytes and a union of them would carry the larger
         // one through every render of the smaller — and because neither view
         // ever crosses an `await` this way.
-        let (connected, machine_age, machine) = link();
+        let (connected, machine_age, machine, machine_total) = link();
         let stamp = match screen {
             Screen::Dashboard => {
-                let view = build_dashboard(Band::of(None, connected, machine_age), held).await;
+                let view =
+                    build_dashboard(Band::of(None, connected, machine_age), held, machine_total)
+                        .await;
                 let stamp = Stamp::new(Screen::Dashboard, view.content(), now);
                 if painted == Some(stamp) {
                     continue;

@@ -9,26 +9,52 @@
 //! - a count nobody can vouch for prints as `-`, never as `0`;
 //! - a count with unobserved hours behind it prints with a `~` and says how
 //!   many hours it does speak for;
-//! - an unobserved hour and an hour in which nobody brewed are different marks;
+//! - an unobserved slot and a slot in which nobody brewed are different marks;
 //! - the alert strip only exists while a machine is in range.
 //!
-//! # Two deviations from the widget kit, both forced by 1-bit
+//! # One vocabulary of shapes, two rows
 //!
-//! The 24-hour row is drawn by hand rather than with a [`BarChart`], because
+//! Both bar rows — today by hour, and the typical week — are drawn by hand from
+//! the same four marks rather than with a [`BarChart`], and the reason is that
 //! [`BarChart`]'s three slot styles collapse in black & white: a zero-valued
 //! past slot is a 1px [`Tone::Ink`] outline and a not-yet slot is a 1px
 //! [`Tone::Muted`] one, and Muted *is* Ink here — so "nobody brewed" and
 //! "nobody was watching" would be the same three pixels, which is exactly the
-//! distinction docs/archive/STATS.md says must survive. The row therefore uses three shapes
-//! instead of three tones: a solid bar, a flat solid stub, and a hollow box.
-//! Its geometry is still a [`BarGeometry`], so the numbers stay in the kit's
-//! vocabulary.
+//! distinction docs/archive/STATS.md says must survive. So the rows use shape
+//! where the widget uses tone:
 //!
-//! The typical-week row *is* a [`BarChart`], drawn with its highlight out of
-//! range so all seven columns are data (nothing about a typical week is
-//! "pending"), and today is marked by a solid rule under its column rather than
-//! by [`BarChart`]'s own highlight — which would turn every day after today
-//! into a stub and throw away five sevenths of the chart.
+//! | mark | means |
+//! |---|---|
+//! | a solid bar, height ∝ count | observed, and this is the count |
+//! | a flat 2px solid stub | observed, and nobody brewed |
+//! | a hollow 9px box | nobody was watching |
+//! | nothing at all, over a rule | this slot has not happened yet |
+//!
+//! One vocabulary for both rows is worth more than either row is on its own: a
+//! reader who has worked out what a hollow box means under "TODAY BY HOUR"
+//! already knows what it means under the week, and the week's first fortnight —
+//! when most of it *is* hollow — is then a screen that explains itself. The
+//! geometry stays a [`BarGeometry`] either way, so the numbers remain in the
+//! kit's vocabulary even where the drawing is not.
+//!
+//! # Three ages of the same screen
+//!
+//! The layout does not change as history accumulates; two things inside it do.
+//!
+//! **Hour zero** (no weekday has ever been recorded) replaces the week row with
+//! a [`HeroPanel`] carrying the machine's own lifetime counter — the one real
+//! number the board has minutes after it is plugged in, while every breakdown
+//! beside it still needs days. The rest of the screen is unchanged and already
+//! true: today's count is real from the first refresh, the hour row is real
+//! from the first hour, and the ticker is real from the first coffee.
+//!
+//! **The first fortnight** keeps the week row but does not let it call itself
+//! typical: the columns are the real averages of the days actually recorded,
+//! the weekdays with no day behind them yet are hollow, and the caption counts
+//! the days rather than claiming an average.
+//!
+//! **After that** the same row, with every weekday sampled at least twice, is
+//! the typical week — and says over how many days.
 //!
 //! # Stack discipline
 //!
@@ -36,6 +62,8 @@
 //! callers: the widgets being `#[inline(never)]` themselves is not enough, since
 //! a whole screen composed in one function still holds every rectangle, point
 //! and borrowed string of a dozen call sites in one frame.
+//!
+//! [`BarChart`]: epd_ui::BarChart
 
 use core::fmt::Write as _;
 
@@ -46,7 +74,7 @@ use coffee_core::time;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use epd_ui::{
-    Badge, BarChart, BarGeometry, HorizontalAlignment, Rule, StatCard, Theme, Tone, layout,
+    Badge, BarGeometry, HeroPanel, HorizontalAlignment, Rule, StatCard, Theme, Tone, layout,
 };
 use epd3in7::BwFrame;
 use heapless::String;
@@ -54,7 +82,7 @@ use jura_protocol::stats::{MAINTENANCE_KINDS, product_name_ef562};
 use jura_protocol::status::alert_ef562;
 
 use super::band;
-use super::{HourCell, View};
+use super::{Cell, View};
 
 // -- geometry ----------------------------------------------------------------
 //
@@ -108,13 +136,24 @@ const WEEK_BARS: BarGeometry = BarGeometry {
     caption_dy: 12,
 };
 
+/// Samples a weekday needs before its column is evidence rather than an
+/// anecdote, and therefore before the row may call itself *typical*.
+///
+/// Two. One day of a weekday is that day, not a typical one, and a chart that
+/// averaged over a single Sunday would be a chart that changes wildly on the
+/// second — which is precisely the sort of thing a wall display gets away with
+/// for weeks. Every weekday has to clear the bar, not the average of them: six
+/// well-sampled columns beside one that has been seen once still cannot be read
+/// as a week.
+const TYPICAL_SAMPLES: u8 = 2;
+
 /// The line the hour row stands on, below its section's top.
 const HOURS_BASE_DY: i32 = 62;
 /// Left inset of the hour row inside its section.
 const HOURS_INSET: i32 = 4;
-/// Height of an unobserved hour's hollow box.
+/// Height of an unobserved slot's hollow box.
 const GAP_H: i32 = 9;
-/// Height of an observed hour that counted nothing.
+/// Height of an observed slot that counted nothing.
 const ZERO_H: i32 = 2;
 
 /// Twenty-four 8px bars with 4px gaps span 284px. Slim enough that a whole day
@@ -132,11 +171,19 @@ const HOUR_TICKS: [usize; 4] = [0, 6, 12, 18];
 /// Captions for [`HOUR_TICKS`], in the same order.
 const HOUR_TICK_LABELS: [&str; 4] = ["0", "6", "12", "18"];
 
+/// Height of the hour-zero panel inside the week section, leaving a line under
+/// it for the note that says what the board is doing about it.
+const FIRST_DAY_PANEL_H: i32 = 80;
+/// Baseline of that note, below the strip left under the panel.
+const FIRST_DAY_NOTE_DY: i32 = 14;
+
 /// Baseline of the ticker line, below the footer's top.
 const TICKER_DY: i32 = 18;
 /// Top of the alert badges, below the footer's top.
 const ALERTS_DY: i32 = 26;
-/// Gap between two badges.
+/// Baseline of the lifetime figure, which shares the badges' row.
+const LIFETIME_DY: i32 = 39;
+/// Gap between two badges, and between the last one and the lifetime figure.
 const BADGE_GAP: i32 = 6;
 
 /// What an absent number prints as.
@@ -163,16 +210,19 @@ pub(crate) fn draw(frame: &mut BwFrame, view: &View) {
     let content = layout::inset_xy(rest, MARGIN_X, MARGIN_Y);
     let (body, footer) = layout::take_bottom(content, FOOTER_H);
 
-    if view.warming {
-        draw_warming(frame, theme, body);
+    let (left, right) = split(body);
+    draw_today(frame, theme, left, view);
+    let (week, hours) = layout::take_top(right, WEEK_H);
+    // The one branch in the whole layout: a board that has never completed a
+    // day has nothing to put in a week row, and an empty week row is what makes
+    // a working display look broken. See this module's docs.
+    if recorded_days(view) == 0 {
+        draw_first_day(frame, theme, week, view);
     } else {
-        let (left, right) = split(body);
-        draw_today(frame, theme, left, view);
-        let (week, hours) = layout::take_top(right, WEEK_H);
         draw_week(frame, theme, week, view);
-        draw_hours(frame, theme, hours, view);
-        draw_divider(frame, body);
     }
+    draw_hours(frame, theme, hours, view);
+    draw_divider(frame, body);
 
     draw_footer(frame, theme, footer, view);
 }
@@ -196,6 +246,25 @@ fn split(body: Rectangle) -> (Rectangle, Rectangle) {
         ),
     );
     (left, right)
+}
+
+// -- what the week row knows about itself ------------------------------------
+
+/// Complete local days behind the week row.
+///
+/// Also the board's answer to "how much history is this", which is why the
+/// screen reads it rather than being told: the number on the glass and the
+/// number the layout branches on cannot then be two different numbers.
+fn recorded_days(view: &View) -> u16 {
+    view.weekdays.iter().map(|stat| u16::from(stat.days)).sum()
+}
+
+/// Whether every weekday has enough days behind it for the row to be an
+/// average of anything (see [`TYPICAL_SAMPLES`]).
+fn is_typical(view: &View) -> bool {
+    view.weekdays
+        .iter()
+        .all(|stat| stat.days >= TYPICAL_SAMPLES)
 }
 
 // -- left column -------------------------------------------------------------
@@ -231,8 +300,11 @@ fn draw_today(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) 
         (None, _) if view.band.now_unix.is_none() => {
             let _ = caption.push_str("no clock yet");
         }
+        // Absent rather than zero, and the wording has to hold the difference:
+        // "nothing today" would be the very claim the `-` above it refuses to
+        // make.
         (None, _) => {
-            let _ = caption.push_str("nothing for today");
+            let _ = caption.push_str("nothing recorded yet");
         }
     }
 
@@ -240,30 +312,56 @@ fn draw_today(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) 
     draw_captions(frame, theme, captions, view);
 }
 
-/// The three lines under the card: the week, the streak, the descale counter.
+/// The three lines under the card: how long ago the last coffee was, the week,
+/// the descale counter.
 ///
-/// Split out of [`draw_today`] so its four `write!`s do not share a frame with
-/// the card's two.
+/// Split out of [`draw_today`] so its `write!`s do not share a frame with the
+/// card's two.
+///
+/// No streak line, unlike the first cut of this screen. A streak is consecutive
+/// *days* with a brew, and in a workplace kitchen it therefore reads `0 d` every
+/// Monday morning — the run broken by a weekend nobody was in. A number whose
+/// normal value is a lie about the kitchen is worth less than the eighteen
+/// pixels it costs, and it is still in `/metrics` for anyone who wants it.
 #[inline(never)]
 fn draw_captions(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
-    let mut week = String::<24>::new();
-    let _ = week.push_str("week ");
-    match view.this_week {
-        Some(count) => {
-            let _ = write!(week, "{count}");
+    // The one thing on the screen that answers "has anyone been here recently",
+    // and the only *relative* reading on it — which is exactly why it earns its
+    // line beside a ticker that already prints the same brew's clock time.
+    //
+    // Like every age on this panel it is computed against the render stamp, not
+    // against a live clock: the band says "updated HH:MM" precisely so that no
+    // reading here has to be fresher than that (DISPLAY.md, refresh policy).
+    let mut last = String::<24>::new();
+    match last_brew(view) {
+        Some((age, approx)) => {
+            let _ = last.push_str("last brew ");
+            // The aggregate's own flag: a catch-up entry covering a wider
+            // interval than one reading, so the age is a ceiling.
+            if approx {
+                let _ = last.push('~');
+            }
+            let _ = last.push_str(time::age_label(age).as_str());
         }
         None => {
-            let _ = week.push_str(ABSENT);
+            let _ = last.push_str("no brew recorded");
         }
     }
 
-    let mut streak = String::<24>::new();
-    let _ = write!(streak, "streak {} d", view.streak);
+    let mut week = String::<24>::new();
+    match view.this_week {
+        Some(count) => {
+            let _ = write!(week, "{count} this week");
+        }
+        None => {
+            let _ = write!(week, "{ABSENT} this week");
+        }
+    }
 
     // Cups since the last descale, which is only knowable once the maintenance
     // counter has been *seen to move*: before that there is no baseline to
     // measure from, and a number would be an invention.
-    let mut descale = String::<24>::new();
+    let mut descale = String::<32>::new();
     match view.since_descale {
         Some(cups) => {
             let _ = write!(descale, "{cups} since descale");
@@ -273,7 +371,7 @@ fn draw_captions(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &Vie
         }
     }
 
-    for (index, line) in [week.as_str(), streak.as_str(), descale.as_str()]
+    for (index, line) in [last.as_str(), week.as_str(), descale.as_str()]
         .into_iter()
         .enumerate()
     {
@@ -291,6 +389,25 @@ fn draw_captions(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &Vie
     }
 }
 
+/// How long ago the newest *coffee* in the ticker was, and whether that age is
+/// a ceiling rather than a reading.
+///
+/// Care events are skipped: a descale is not a coffee, and "last brew 4 m ago"
+/// pointing at somebody emptying the grounds tray would be wrong in the one
+/// direction this screen cannot afford. Entries the clock could not date are
+/// skipped for the same reason — there is no age to compute from them.
+fn last_brew(view: &View) -> Option<(u64, bool)> {
+    let now = view.band.now_unix?;
+    view.ticker
+        .iter()
+        .flatten()
+        .filter(|entry| entry.code < CARE_CODE_BASE)
+        .find_map(|entry| {
+            let at = entry.at_unix?;
+            Some(((now - at).max(0) as u64, entry.approx))
+        })
+}
+
 /// The hairline between the two columns.
 #[inline(never)]
 fn draw_divider(frame: &mut BwFrame, body: Rectangle) {
@@ -301,44 +418,83 @@ fn draw_divider(frame: &mut BwFrame, body: Rectangle) {
         .draw(frame);
 }
 
-// -- right column ------------------------------------------------------------
+// -- right column, top: the week ---------------------------------------------
 
-/// The typical week: seven columns of "brews on this weekday, averaged over the
-/// weeks seen", with today's column underlined.
+/// The week by weekday: what each one averages over the days actually recorded,
+/// with today's column underlined.
+///
+/// The section names itself after what it is holding. Until every weekday has
+/// been sampled [`TYPICAL_SAMPLES`] times it is "WEEKDAYS SO FAR" and the
+/// caption counts days; after that it is the typical week and the caption says
+/// what it averages over. Neither wording is ever a claim the columns cannot
+/// carry, and the columns themselves never invent one: a weekday with no day
+/// behind it is a hollow box, not a zero-height bar.
 #[inline(never)]
 fn draw_week(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
+    let typical = is_typical(view);
+    let days = recorded_days(view);
+
     epd_ui::text(
         frame,
         theme.label,
-        "TYPICAL WEEK",
+        if typical {
+            "TYPICAL WEEK"
+        } else {
+            "WEEKDAYS SO FAR"
+        },
         Point::new(area.top_left.x, area.top_left.y + SECTION_LABEL_DY),
         HorizontalAlignment::Left,
         Tone::Muted,
     );
 
-    if let Some((hour, _)) = view.peak_hour {
-        let mut peak = String::<16>::new();
-        let _ = write!(peak, "peak {hour} h");
+    let mut basis = String::<20>::new();
+    if typical {
+        let _ = write!(basis, "avg of {days} days");
+    } else if days == 1 {
+        let _ = basis.push_str("1 day so far");
+    } else {
+        let _ = write!(basis, "{days} days so far");
+    }
+    epd_ui::text(
+        frame,
+        theme.label,
+        basis.as_str(),
+        Point::new(layout::right(area), area.top_left.y + SECTION_LABEL_DY),
+        HorizontalAlignment::Right,
+        Tone::Muted,
+    );
+
+    let mut cells = [Cell::Gap; 7];
+    for (cell, stat) in cells.iter_mut().zip(&view.weekdays) {
+        // `None` is "no day of this weekday has ever been recorded", which is a
+        // gap and not a quiet weekday — the aggregate is careful to hand out the
+        // difference and the screen is careful to keep it.
+        if let Some(average) = stat.average() {
+            *cell = Cell::Count(average);
+        }
+    }
+
+    let base = Point::new(area.top_left.x + WEEK_INSET, area.top_left.y + WEEK_BASE_DY);
+    row_axis(frame, base, WEEK_BARS, cells.len());
+    draw_cells(frame, &cells, WEEK_BARS, base);
+
+    let pitch = WEEK_BARS.width + WEEK_BARS.gap;
+    for (index, initial) in time::WEEKDAY_INITIALS.into_iter().enumerate() {
         epd_ui::text(
             frame,
             theme.label,
-            peak.as_str(),
-            Point::new(layout::right(area), area.top_left.y + SECTION_LABEL_DY),
-            HorizontalAlignment::Right,
+            initial,
+            Point::new(
+                base.x + i32::try_from(index).unwrap_or(0) * pitch + WEEK_BARS.width / 2,
+                base.y + WEEK_BARS.caption_dy,
+            ),
+            HorizontalAlignment::Center,
             Tone::Muted,
         );
     }
 
-    let base = Point::new(area.top_left.x + WEEK_INSET, area.top_left.y + WEEK_BASE_DY);
-    // `usize::MAX` puts the highlight out of range, which the widget documents
-    // as "every slot is history": seven hollow columns of the right height and
-    // no stubs. See this module's docs for why today is not the highlight.
-    BarChart::new(&view.typical, usize::MAX, &time::WEEKDAY_INITIALS)
-        .with_geometry(WEEK_BARS)
-        .draw(frame, theme, base);
-
     if let Some(day) = view.weekday {
-        let x = base.x + i32::try_from(day).unwrap_or(0) * (WEEK_BARS.width + WEEK_BARS.gap);
+        let x = base.x + i32::try_from(day).unwrap_or(0) * pitch;
         let _ = Rectangle::new(
             Point::new(x, base.y + WEEK_MARK_DY),
             Size::new(
@@ -351,11 +507,65 @@ fn draw_week(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
     }
 }
 
+/// The week row's stand-in on a board that has not completed a day yet.
+///
+/// What goes here is the machine's own lifetime counter, because it is the only
+/// number on this screen that is fully true ten minutes after a kitchen
+/// installation: it arrives on the first accepted BLE refresh, where every
+/// breakdown around it needs a midnight to close before it means anything. A
+/// panel that spent its first day showing seven empty columns would be a panel
+/// nobody trusted on the second.
+///
+/// The note under it is what turns an absence into a plan — the screen saying
+/// what it is doing rather than looking like it has failed to do it.
+#[inline(never)]
+fn draw_first_day(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
+    let (panel, note) = layout::take_top(area, FIRST_DAY_PANEL_H);
+
+    let mut value = String::<16>::new();
+    match view.machine_total {
+        Some(total) => grouped(&mut value, total),
+        None => {
+            let _ = value.push_str(ABSENT);
+        }
+    }
+
+    // Compact, i.e. the metric face rather than the title one: this figure
+    // shares a screen with the TODAY card's number and should stand beside it,
+    // not over it.
+    HeroPanel::new(value.as_str())
+        .compact()
+        .with_label("MACHINE COUNTER")
+        .with_caption(match view.machine_total {
+            Some(_) => "cups on the machine's own counter",
+            // Not an error: every board is in this state until the first
+            // session lands, and the band above already says whether one has.
+            None => "no counter read yet",
+        })
+        .draw(frame, theme, panel);
+
+    epd_ui::text(
+        frame,
+        theme.caption,
+        if view.band.now_unix.is_none() {
+            "days begin when the clock lands"
+        } else {
+            "this kitchen's own history starts today"
+        },
+        Point::new(layout::centre_x(note), note.top_left.y + FIRST_DAY_NOTE_DY),
+        HorizontalAlignment::Center,
+        Tone::Muted,
+    );
+}
+
+// -- right column, bottom: today by hour -------------------------------------
+
 /// Today, hour by local hour: solid bars for what was counted, flat stubs for
 /// observed-and-empty hours, hollow boxes for hours nobody watched, and nothing
 /// at all for hours that have not happened.
 ///
-/// Hand-drawn rather than a [`BarChart`] — see this module's docs.
+/// Real from the board's first hour, which is what makes it the section the
+/// hour-zero screen keeps rather than replaces.
 #[inline(never)]
 fn draw_hours(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
     epd_ui::text(
@@ -367,49 +577,54 @@ fn draw_hours(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) 
         Tone::Muted,
     );
 
-    let pitch = HOUR_BARS.width + HOUR_BARS.gap;
-    let left = area.top_left.x + HOURS_INSET;
-    let base = area.top_left.y + HOURS_BASE_DY;
-    // The axis is what gives the row its rhythm, which is what lets an hour
-    // draw *nothing* and still be countable.
-    Rule::new(left, left + 24 * pitch - HOUR_BARS.gap, base).draw(frame);
-
-    let peak = view
-        .hours
-        .iter()
-        .filter_map(|cell| match cell {
-            HourCell::Count(count) => Some(*count),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
-
-    for (index, cell) in view.hours.iter().enumerate() {
-        let x = left + i32::try_from(index).unwrap_or(0) * pitch;
-        match *cell {
-            HourCell::Future => {}
-            HourCell::Gap => hour_mark(frame, x, base, GAP_H, false),
-            HourCell::Count(0) => hour_mark(frame, x, base, ZERO_H, true),
-            HourCell::Count(count) => {
-                let height = if peak == 0 {
-                    HOUR_BARS.stub_height
-                } else {
-                    (i32::from(count) * HOUR_BARS.max_height / i32::from(peak))
-                        .max(HOUR_BARS.stub_height)
-                };
-                hour_mark(frame, x, base, height, true);
-            }
-        }
+    // The row's own summary, and deliberately today's rather than the typical
+    // week's: this is the busiest hour that actually happened, above the bars
+    // it happened in, and it is true from the first coffee of the morning.
+    if let Some((hour, count)) = busiest_hour(view) {
+        let mut peak = String::<24>::new();
+        let _ = write!(peak, "busiest {hour} h \u{b7} {count}");
+        epd_ui::text(
+            frame,
+            theme.label,
+            peak.as_str(),
+            Point::new(layout::right(area), area.top_left.y + SECTION_LABEL_DY),
+            HorizontalAlignment::Right,
+            Tone::Muted,
+        );
     }
 
+    let base = Point::new(area.top_left.x + HOURS_INSET, area.top_left.y + HOURS_BASE_DY);
+    // The axis is what gives the row its rhythm, which is what lets an hour
+    // draw *nothing* and still be countable.
+    row_axis(frame, base, HOUR_BARS, view.hours.len());
+
+    if view.band.now_unix.is_some() {
+        draw_cells(frame, &view.hours, HOUR_BARS, base);
+    } else {
+        // Without a clock there is no hour to put anything *in*. Drawing the
+        // cells anyway would put twenty-four hollow boxes on the glass, which
+        // says "nobody was watching any of today" — and the board has no idea
+        // whether that is true. The axis stays, so the section still reads as a
+        // day waiting to be filled rather than as a missing chart.
+        epd_ui::text(
+            frame,
+            theme.caption,
+            "waiting for the clock",
+            Point::new(layout::centre_x(area), base.y - HOUR_BARS.max_height / 2),
+            HorizontalAlignment::Center,
+            Tone::Muted,
+        );
+    }
+
+    let pitch = HOUR_BARS.width + HOUR_BARS.gap;
     for (tick, caption) in HOUR_TICKS.into_iter().zip(HOUR_TICK_LABELS) {
         epd_ui::text(
             frame,
             theme.label,
             caption,
             Point::new(
-                left + i32::try_from(tick).unwrap_or(0) * pitch + HOUR_BARS.width / 2,
-                base + HOUR_BARS.caption_dy,
+                base.x + i32::try_from(tick).unwrap_or(0) * pitch + HOUR_BARS.width / 2,
+                base.y + HOUR_BARS.caption_dy,
             ),
             HorizontalAlignment::Center,
             Tone::Muted,
@@ -417,13 +632,81 @@ fn draw_hours(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) 
     }
 }
 
-/// One hour's mark: `solid` fills it, otherwise it is a 1px outline.
+/// The local hour of today with the most brews in it, and how many.
+///
+/// Earliest wins a tie, matching
+/// [`Detail::peak_hour`](coffee_core::history::Detail::peak_hour): a rush is
+/// better described by when it started than by when it last equalled itself.
+fn busiest_hour(view: &View) -> Option<(usize, u16)> {
+    let mut best: Option<(usize, u16)> = None;
+    for (hour, cell) in view.hours.iter().enumerate() {
+        if let Cell::Count(count) = *cell
+            && count > 0
+            && best.is_none_or(|(_, peak)| count > peak)
+        {
+            best = Some((hour, count));
+        }
+    }
+    best
+}
+
+// -- the shared bar row ------------------------------------------------------
+
+/// The rule a row stands on, spanning exactly its slots.
+///
+/// Drawn by the caller rather than by [`draw_cells`] because a row can want its
+/// axis without its cells — see the clockless hour row.
+#[inline(never)]
+fn row_axis(frame: &mut BwFrame, base: Point, bars: BarGeometry, slots: usize) {
+    let span = i32::try_from(slots).unwrap_or(0) * (bars.width + bars.gap) - bars.gap;
+    Rule::new(base.x, base.x + span, base.y).draw(frame);
+}
+
+/// One row of the four-mark vocabulary this module's docs set out.
+///
+/// Heights are relative to the row's own largest count, like [`BarChart`]'s: an
+/// absolute scale would need a printed axis the panel has no room for, and the
+/// shape of the series is what a glance from a meter away reads anyway. The
+/// figure that *is* absolute lives beside the row as text.
+///
+/// [`BarChart`]: epd_ui::BarChart
+#[inline(never)]
+fn draw_cells(frame: &mut BwFrame, cells: &[Cell], bars: BarGeometry, base: Point) {
+    let pitch = bars.width + bars.gap;
+    let peak = cells
+        .iter()
+        .filter_map(|cell| match cell {
+            Cell::Count(count) => Some(*count),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+
+    for (index, cell) in cells.iter().enumerate() {
+        let x = base.x + i32::try_from(index).unwrap_or(0) * pitch;
+        match *cell {
+            Cell::Future => {}
+            Cell::Gap => cell_mark(frame, x, base.y, bars.width, GAP_H, false),
+            Cell::Count(0) => cell_mark(frame, x, base.y, bars.width, ZERO_H, true),
+            Cell::Count(count) => {
+                // `peak` is at least `count` here, so the only way the division
+                // could go wrong is a row whose every count is zero — which the
+                // arm above has already taken.
+                let height = (i32::from(count) * bars.max_height / i32::from(peak.max(1)))
+                    .max(bars.stub_height);
+                cell_mark(frame, x, base.y, bars.width, height, true);
+            }
+        }
+    }
+}
+
+/// One slot's mark: `solid` fills it, otherwise it is a 1px outline.
 ///
 /// The two shapes are the whole gap-versus-zero distinction, so they are drawn
 /// through one function to keep them exactly the same width and to keep both
 /// standing on the same axis row.
 #[inline(never)]
-fn hour_mark(frame: &mut BwFrame, x: i32, base: i32, height: i32, solid: bool) {
+fn cell_mark(frame: &mut BwFrame, x: i32, base: i32, width: i32, height: i32, solid: bool) {
     let style = if solid {
         PrimitiveStyle::with_fill(Tone::Ink.color())
     } else {
@@ -432,7 +715,7 @@ fn hour_mark(frame: &mut BwFrame, x: i32, base: i32, height: i32, solid: bool) {
     let _ = Rectangle::new(
         Point::new(x, base - height),
         Size::new(
-            u32::try_from(HOUR_BARS.width).unwrap_or(0),
+            u32::try_from(width).unwrap_or(0),
             u32::try_from(height).unwrap_or(0),
         ),
     )
@@ -442,12 +725,13 @@ fn hour_mark(frame: &mut BwFrame, x: i32, base: i32, height: i32, solid: bool) {
 
 // -- footer ------------------------------------------------------------------
 
-/// The ticker line and the alert strip, under a rule.
+/// The ticker line, the alert strip and the lifetime figure, under a rule.
 #[inline(never)]
 fn draw_footer(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
     Rule::across(area, area.top_left.y).draw(frame);
     draw_ticker(frame, theme, area, view);
-    draw_alerts(frame, theme, area, view);
+    let reserved = draw_lifetime(frame, theme, area, view);
+    draw_alerts(frame, theme, area, view, reserved);
 }
 
 /// The last few events, newest first, as much of them as fits on one line.
@@ -490,6 +774,58 @@ fn draw_ticker(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View)
         HorizontalAlignment::Left,
         Tone::Ink,
     );
+}
+
+/// The machine's lifetime counter, right-aligned on the badges' row.
+///
+/// Returns how much of that row's right-hand end it took, gap included, so the
+/// badges beside it can stop before they reach it.
+///
+/// It is here rather than in the body because of what it is: a number that is
+/// always true, never urgent, and never changes by more than a handful between
+/// two refreshes. That is exactly the wrong shape for the middle of the screen
+/// and exactly the right shape for the strip along the bottom, which is empty
+/// most of the time anyway — the alert badges it shares a row with only exist
+/// while something is actually wrong.
+#[inline(never)]
+fn draw_lifetime(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) -> i32 {
+    // No `-` fallback: an absent lifetime counter is not a fact worth a line at
+    // the bottom of the screen, and the band already says there is no machine.
+    let Some(total) = view.machine_total else {
+        return 0;
+    };
+
+    let mut line = String::<24>::new();
+    let _ = line.push_str("lifetime ");
+    grouped(&mut line, total);
+
+    epd_ui::text(
+        frame,
+        theme.caption,
+        line.as_str(),
+        Point::new(layout::right(area), area.top_left.y + LIFETIME_DY),
+        HorizontalAlignment::Right,
+        Tone::Muted,
+    );
+    epd_ui::text_width(theme.caption, line.as_str()) + BADGE_GAP
+}
+
+/// A counter with its thousands separated: `8423` as `8 423`.
+///
+/// A space rather than a comma or a point, because this panel is read in a
+/// kitchen where both of those mean the decimal separator to somebody. Written
+/// digit by digit rather than with a formatting trick so that the grouping is
+/// the same on every value, four digits or seven.
+fn grouped<const N: usize>(out: &mut String<N>, value: u32) {
+    let mut digits = String::<10>::new();
+    let _ = write!(digits, "{value}");
+    let len = digits.len();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (len - index).is_multiple_of(3) {
+            let _ = out.push(' ');
+        }
+        let _ = out.push(digit);
+    }
 }
 
 /// One ticker entry: `~14:32 Espresso ×2`.
@@ -542,8 +878,8 @@ fn write_entry(out: &mut String<48>, entry: &TickerEntry) {
 /// The strip is empty whenever no machine is in range — [`View::alerts`] is
 /// forced to zero there — because an alert is a statement about right now.
 #[inline(never)]
-fn draw_alerts(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View) {
-    let limit = layout::right(area);
+fn draw_alerts(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View, reserved: i32) {
+    let limit = layout::right(area) - reserved;
     let y = area.top_left.y + ALERTS_DY;
     let mut x = area.top_left.x;
 
@@ -566,33 +902,4 @@ fn draw_alerts(frame: &mut BwFrame, theme: &Theme, area: Rectangle, view: &View)
         badge.draw(frame, theme, Point::new(x, y));
         x += width + BADGE_GAP;
     }
-}
-
-// -- degraded ----------------------------------------------------------------
-
-/// The screen before there is anything to put on it.
-///
-/// A fresh flash has no aggregates at all, and the alternative to this is a
-/// blank panel — which looks exactly like a panel that is not working. The
-/// status bar above it still says whether there is a machine, a clock and a
-/// network, so this is a screen with real information on it even here.
-#[inline(never)]
-fn draw_warming(frame: &mut BwFrame, theme: &Theme, area: Rectangle) {
-    let centre = layout::centre_x(area);
-    epd_ui::text(
-        frame,
-        theme.metric,
-        "warming up",
-        Point::new(centre, area.top_left.y + 88),
-        HorizontalAlignment::Center,
-        Tone::Ink,
-    );
-    epd_ui::text(
-        frame,
-        theme.caption,
-        "no readings folded in yet",
-        Point::new(centre, area.top_left.y + 114),
-        HorizontalAlignment::Center,
-        Tone::Muted,
-    );
 }
