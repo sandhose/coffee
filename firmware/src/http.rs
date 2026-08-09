@@ -331,6 +331,14 @@ const CONFIG_PATH: &str = "/config";
 const REBOOT_PATH: &str = "/reboot";
 /// Prometheus text format v0.0.4.
 const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
+/// What every short response here is, and what a [`Response`] is unless the
+/// caller says otherwise. `crate::provisioning` serves HTML through the same
+/// pair of writers and passes its own.
+pub(crate) const PLAIN: &str = "text/plain; charset=utf-8";
+/// This module's log prefix. A field on [`Response`] rather than a literal in
+/// the format string because [`crate::provisioning`] answers on a different
+/// server and its lines say `setup[..]`.
+const TAG: &str = "http";
 const NOT_FOUND_BODY: &str = "not found; try /metrics\n";
 const NOT_ALLOWED_BODY: &str = "method not allowed\n";
 const UNAUTHORIZED_BODY: &str = "unauthorized\n";
@@ -678,7 +686,11 @@ impl Handler for Routes {
                 _,
             ) => {
                 warn!("http[{}]: update refused", Display2Format(&task_id));
-                refuse(conn, 401, "Unauthorized", UNAUTHORIZED_BODY).await
+                refuse(
+                    conn,
+                    Response::new(TAG, 401, "Unauthorized", UNAUTHORIZED_BODY),
+                )
+                .await
             }
             (
                 Route::Update {
@@ -693,11 +705,8 @@ impl Handler for Routes {
                 respond(
                     task_id,
                     conn,
-                    405,
-                    "Method Not Allowed",
-                    None,
-                    &[("Allow", "POST")],
-                    NOT_ALLOWED_BODY,
+                    Response::new(TAG, 405, "Method Not Allowed", NOT_ALLOWED_BODY)
+                        .with_headers(&[("Allow", "POST")]),
                 )
                 .await
             }
@@ -713,11 +722,9 @@ impl Handler for Routes {
                 respond(
                     task_id,
                     conn,
-                    401,
-                    "Unauthorized",
-                    Some("config listing refused"),
-                    &[("WWW-Authenticate", "Bearer")],
-                    UNAUTHORIZED_BODY,
+                    Response::new(TAG, 401, "Unauthorized", UNAUTHORIZED_BODY)
+                        .with_detail("config listing refused")
+                        .with_headers(&[("WWW-Authenticate", "Bearer")]),
                 )
                 .await
             }
@@ -729,7 +736,11 @@ impl Handler for Routes {
                 _,
             ) => {
                 warn!("http[{}]: config change refused", Display2Format(&task_id));
-                refuse(conn, 401, "Unauthorized", UNAUTHORIZED_BODY).await
+                refuse(
+                    conn,
+                    Response::new(TAG, 401, "Unauthorized", UNAUTHORIZED_BODY),
+                )
+                .await
             }
             (Route::Config { .. }, Method::Get) => serve_config(task_id, conn).await,
             (Route::Config { config: None, .. }, Method::Post) => {
@@ -737,7 +748,11 @@ impl Handler for Routes {
                     "http[{}]: no config partition, nothing to store into",
                     Display2Format(&task_id)
                 );
-                refuse(conn, 503, "Service Unavailable", NO_CONFIG_BODY).await
+                refuse(
+                    conn,
+                    Response::new(TAG, 503, "Service Unavailable", NO_CONFIG_BODY),
+                )
+                .await
             }
             (
                 Route::Config {
@@ -751,11 +766,8 @@ impl Handler for Routes {
                 respond(
                     task_id,
                     conn,
-                    405,
-                    "Method Not Allowed",
-                    None,
-                    &[("Allow", "GET, POST")],
-                    NOT_ALLOWED_BODY,
+                    Response::new(TAG, 405, "Method Not Allowed", NOT_ALLOWED_BODY)
+                        .with_headers(&[("Allow", "GET, POST")]),
                 )
                 .await
             }
@@ -764,11 +776,8 @@ impl Handler for Routes {
                 respond(
                     task_id,
                     conn,
-                    405,
-                    "Method Not Allowed",
-                    None,
-                    &[("Allow", "POST")],
-                    NOT_ALLOWED_BODY,
+                    Response::new(TAG, 405, "Method Not Allowed", NOT_ALLOWED_BODY)
+                        .with_headers(&[("Allow", "POST")]),
                 )
                 .await
             }
@@ -776,16 +785,18 @@ impl Handler for Routes {
                 respond(
                     task_id,
                     conn,
-                    405,
-                    "Method Not Allowed",
-                    None,
-                    &[("Allow", "GET")],
-                    NOT_ALLOWED_BODY,
+                    Response::new(TAG, 405, "Method Not Allowed", NOT_ALLOWED_BODY)
+                        .with_headers(&[("Allow", "GET")]),
                 )
                 .await
             }
             (Route::Unknown, _) => {
-                respond(task_id, conn, 404, "Not Found", None, &[], NOT_FOUND_BODY).await
+                respond(
+                    task_id,
+                    conn,
+                    Response::new(TAG, 404, "Not Found", NOT_FOUND_BODY),
+                )
+                .await
             }
         }
     }
@@ -923,7 +934,7 @@ where
                 ota::request_reset("revert requested over HTTP");
                 // A revert has no body to worry about, so it can answer the
                 // ordinary way.
-                respond(task_id, conn, 200, "OK", None, &[], REVERTING_BODY)
+                respond(task_id, conn, Response::new(TAG, 200, "OK", REVERTING_BODY))
                     .await
                     .inspect(|()| {
                         info!(
@@ -957,7 +968,7 @@ where
             );
             // The ordinary path: the body has been read to the last byte, so
             // `initiate_response`'s drain finds nothing to drain.
-            respond(task_id, conn, 200, "OK", None, &[], UPDATED_BODY).await
+            respond(task_id, conn, Response::new(TAG, 200, "OK", UPDATED_BODY)).await
         }
         Err(reject) => reject_update(task_id, conn, reject).await,
     }
@@ -987,15 +998,15 @@ where
         );
     }
 
-    respond(task_id, conn, 200, "OK", None, &[], &body)
+    respond(task_id, conn, Response::new(TAG, 200, "OK", &body))
         .await
         .inspect(|()| {
-        info!(
-            "http[{}]: 200, {=usize} bytes of config",
-            Display2Format(&task_id),
-            body.len()
-        );
-    })
+            info!(
+                "http[{}]: 200, {=usize} bytes of config",
+                Display2Format(&task_id),
+                body.len()
+            );
+        })
 }
 
 /// Parses a `POST /config` body and stores every value in it.
@@ -1016,7 +1027,11 @@ where
     // the same reason `/update`'s do: `initiate_response` would drain whatever
     // the client is still sending first.
     let Some(length) = length else {
-        return refuse(conn, 411, "Length Required", CONFIG_NO_LENGTH_BODY).await;
+        return refuse(
+            conn,
+            Response::new(TAG, 411, "Length Required", CONFIG_NO_LENGTH_BODY),
+        )
+        .await;
     };
     if length as usize > CONFIG_BODY_MAX {
         warn!(
@@ -1025,7 +1040,11 @@ where
             length,
             CONFIG_BODY_MAX
         );
-        return refuse(conn, 413, "Payload Too Large", CONFIG_TOO_LARGE_BODY).await;
+        return refuse(
+            conn,
+            Response::new(TAG, 413, "Payload Too Large", CONFIG_TOO_LARGE_BODY),
+        )
+        .await;
     }
 
     let mut buf = CONFIG_BUF.lock().await;
@@ -1036,7 +1055,11 @@ where
             Display2Format(&task_id),
             length
         );
-        return refuse(conn, 400, "Bad Request", CONFIG_TRUNCATED_BODY).await;
+        return refuse(
+            conn,
+            Response::new(TAG, 400, "Bad Request", CONFIG_TRUNCATED_BODY),
+        )
+        .await;
     }
 
     // From here on the body has been read to the last byte, so the ordinary
@@ -1045,11 +1068,8 @@ where
         return respond(
             task_id,
             conn,
-            400,
-            "Bad Request",
-            Some("body is not UTF-8"),
-            &[],
-            CONFIG_NOT_UTF8_BODY,
+            Response::new(TAG, 400, "Bad Request", CONFIG_NOT_UTF8_BODY)
+                .with_detail("body is not UTF-8"),
         )
         .await;
     };
@@ -1082,11 +1102,8 @@ where
             return respond(
                 task_id,
                 conn,
-                400,
-                "Bad Request",
-                Some("too many key=value lines"),
-                &[],
-                CONFIG_TOO_MANY_BODY,
+                Response::new(TAG, 400, "Bad Request", CONFIG_TOO_MANY_BODY)
+                    .with_detail("too many key=value lines"),
             )
             .await;
         }
@@ -1105,11 +1122,8 @@ where
             return respond(
                 task_id,
                 conn,
-                500,
-                "Internal Server Error",
-                Some("the config partition could not be written"),
-                &[],
-                CONFIG_STORAGE_BODY,
+                Response::new(TAG, 500, "Internal Server Error", CONFIG_STORAGE_BODY)
+                    .with_detail("the config partition could not be written"),
             )
             .await;
         }
@@ -1127,7 +1141,7 @@ where
         Display2Format(&task_id),
         entries.len()
     );
-    respond(task_id, conn, 200, "OK", None, &[], &body).await
+    respond(task_id, conn, Response::new(TAG, 200, "OK", &body)).await
 }
 
 /// Answers a `POST /config` line that cannot be applied, naming the key.
@@ -1153,7 +1167,12 @@ where
         ),
         None => writeln!(body, "{reason}"),
     };
-    respond(task_id, conn, 400, "Bad Request", Some(reason), &[], &body).await
+    respond(
+        task_id,
+        conn,
+        Response::new(TAG, 400, "Bad Request", &body).with_detail(reason),
+    )
+    .await
 }
 
 /// Asks for a plain restart, so stored configuration takes effect.
@@ -1171,7 +1190,7 @@ where
     T: Read + Write + TcpSplit,
 {
     ota::request_reset("reboot requested over HTTP");
-    respond(task_id, conn, 200, "OK", None, &[], REBOOTING_BODY)
+    respond(task_id, conn, Response::new(TAG, 200, "OK", REBOOTING_BODY))
         .await
         .inspect(|()| info!("http[{}]: 200, rebooting", Display2Format(&task_id)))
 }
@@ -1192,7 +1211,76 @@ where
         status,
         reason
     );
-    refuse(conn, status, reason, reject.message()).await
+    refuse(conn, Response::new(TAG, status, reason, reject.message())).await
+}
+
+/// One short response: everything about it except the connection it goes out
+/// on.
+///
+/// A struct rather than a parameter list because both servers in this firmware
+/// send these — [`crate::provisioning`] serves HTML, and a per-call
+/// `content_type` plus the existing `detail` and `extra_headers` is more
+/// positional arguments than a reader (or clippy) will accept.
+pub(crate) struct Response<'a> {
+    /// Which server is answering: the `http[..]`/`setup[..]` log prefix.
+    tag: &'a str,
+    /// Status code.
+    status: u16,
+    /// Reason phrase, sent on the status line.
+    reason: &'a str,
+    /// One extra clause for the log line, never for the client. `None` means
+    /// the status and the already-logged request line say everything.
+    detail: Option<&'a str>,
+    /// `Content-Type`; [`PLAIN`] unless the caller says otherwise.
+    content_type: &'a str,
+    /// `Allow`, `Location`, `WWW-Authenticate`: at most one, which is what the
+    /// header list below is sized for.
+    extra_headers: &'a [(&'a str, &'a str)],
+    /// The body, and — whether or not it is written — what `Content-Length`
+    /// reports.
+    body: &'a str,
+    /// The request was a `HEAD`: send the head and none of the body.
+    head_only: bool,
+}
+
+impl<'a> Response<'a> {
+    /// A `text/plain` response with nothing extra.
+    pub(crate) const fn new(tag: &'a str, status: u16, reason: &'a str, body: &'a str) -> Self {
+        Self {
+            tag,
+            status,
+            reason,
+            detail: None,
+            content_type: PLAIN,
+            extra_headers: &[],
+            body,
+            head_only: false,
+        }
+    }
+
+    /// Adds the log-only clause. See [`Response::detail`].
+    pub(crate) const fn with_detail(mut self, detail: &'a str) -> Self {
+        self.detail = Some(detail);
+        self
+    }
+
+    /// Adds the response headers beyond the three every response carries.
+    pub(crate) const fn with_headers(mut self, headers: &'a [(&'a str, &'a str)]) -> Self {
+        self.extra_headers = headers;
+        self
+    }
+
+    /// Overrides [`PLAIN`].
+    pub(crate) const fn with_content_type(mut self, content_type: &'a str) -> Self {
+        self.content_type = content_type;
+        self
+    }
+
+    /// Suppresses the body, for a `HEAD`.
+    pub(crate) const fn head_only(mut self, head_only: bool) -> Self {
+        self.head_only = head_only;
+        self
+    }
 }
 
 /// Writes a complete, minimal HTTP response straight to the socket, bypassing
@@ -1201,12 +1289,13 @@ where
 ///
 /// See the module docs for why that matters and why it is sound. Only for
 /// requests whose body is (or may be) large and unwanted; everything else
-/// should use [`respond`].
-async fn refuse<T, const N: usize>(
+/// should use [`respond`], which comes back here on its own for a `HEAD`.
+///
+/// Deliberately silent: [`respond`] logs, and this one's callers have already
+/// said why they are refusing.
+pub(crate) async fn refuse<T, const N: usize>(
     conn: &mut Connection<'_, T, N>,
-    status: u16,
-    reason: &str,
-    body: &str,
+    response: Response<'_>,
 ) -> Result<(), HttpError<T::Error>>
 where
     T: Read + Write + TcpSplit,
@@ -1217,79 +1306,103 @@ where
     // still sending a body nobody wants.
     let socket = conn.unbind()?;
 
-    let mut head: String<192> = String::new();
-    // Infallible for every (status, reason) pair in this module: the longest
-    // status line plus the three fixed headers is ~116 bytes, and a
+    let mut head: String<256> = String::new();
+    // Infallible for every response either server builds: the longest status
+    // line plus the three fixed headers is ~130 bytes with the longest content
+    // type, and the one extra header any caller adds is a `Location` of ~30. A
     // `heapless::String` that did run out would leave a *truncated* head on the
     // wire, so the headroom is deliberate rather than generous.
     let _ = write!(
         head,
-        "HTTP/1.1 {status} {reason}\r\n\
-         Content-Type: text/plain; charset=utf-8\r\n\
+        "HTTP/1.1 {} {}\r\n\
+         Content-Type: {}\r\n\
          Content-Length: {}\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
+         Connection: close\r\n",
+        response.status,
+        response.reason,
+        response.content_type,
+        response.body.len()
     );
+    for (name, value) in response.extra_headers {
+        let _ = write!(head, "{name}: {value}\r\n");
+    }
+    let _ = head.push_str("\r\n");
 
     socket
         .write_all(head.as_bytes())
         .await
         .map_err(HttpError::Io)?;
-    socket
-        .write_all(body.as_bytes())
-        .await
-        .map_err(HttpError::Io)?;
+    // `Content-Length` still describes the body a `GET` would have got, which
+    // is what makes a `HEAD` answer worth anything.
+    if !response.head_only {
+        socket
+            .write_all(response.body.as_bytes())
+            .await
+            .map_err(HttpError::Io)?;
+    }
     socket.flush().await.map_err(HttpError::Io)?;
 
     Ok(())
 }
 
-/// Sends a short `text/plain` response with an explicit status.
+/// Sends a short response with an explicit status.
 ///
-/// This is also where every short response is logged, once. `detail` is the
-/// only thing a caller has to add — a `None` means the status line and the
-/// already-logged request line say everything there is to say, which is true of
-/// the 404s and the 405s. Callers that used to log their own line alongside this
-/// one pass their reason here instead, so one refused request is one log entry.
+/// This is also where every short response is logged, once.
+/// [`Response::detail`] is the only thing a caller has to add — a `None` means
+/// the status line and the already-logged request line say everything there is
+/// to say, which is true of the 404s and the 405s. Callers that used to log
+/// their own line alongside this one pass their reason here instead, so one
+/// refused request is one log entry.
 ///
 /// The level follows the status: an error is a `warn!`, a success is a `debug!`.
 /// A 200 is the *expected* outcome on a box whose whole job is answering
 /// `/metrics` every 30 s, and the handlers that have something quantitative to
 /// say (bytes rendered, values stored) log it themselves at `info!`.
-async fn respond<T, const N: usize>(
+pub(crate) async fn respond<T, const N: usize>(
     task_id: impl Display + Copy,
     conn: &mut Connection<'_, T, N>,
-    status: u16,
-    reason: &str,
-    detail: Option<&str>,
-    extra_headers: &[(&str, &str)],
-    body: &str,
+    response: Response<'_>,
 ) -> Result<(), HttpError<T::Error>>
 where
     T: Read + Write + TcpSplit,
 {
-    let mut content_length: String<20> = String::new();
-    // Infallible, as above.
-    let _ = write!(content_length, "{}", body.len());
+    let (tag, status, reason, detail) = (
+        response.tag,
+        response.status,
+        response.reason,
+        response.detail.unwrap_or(""),
+    );
 
-    // `heapless::Vec` rather than a slice concatenation: `initiate_response`
-    // wants one contiguous header list, and the only caller with extras has
-    // exactly one.
-    let mut headers: heapless::Vec<(&str, &str), 4> = heapless::Vec::new();
-    // Infallible: three fixed headers plus at most one extra.
-    let _ = headers.push(("Content-Type", "text/plain; charset=utf-8"));
-    let _ = headers.push(("Content-Length", &content_length));
-    let _ = headers.push(("Connection", "Close"));
-    let _ = headers.extend_from_slice(extra_headers);
+    if response.head_only {
+        // Through the unbind path, not `initiate_response`: `edge-http` sizes
+        // the response body from the `Content-Length` we declare and then
+        // fails `complete()` with `IncompleteBody` if fewer bytes are written,
+        // and writing none of them is the whole point of answering a `HEAD`.
+        refuse(conn, response).await?;
+    } else {
+        let mut content_length: String<20> = String::new();
+        // Infallible, as above.
+        let _ = write!(content_length, "{}", response.body.len());
 
-    conn.initiate_response(status, Some(reason), &headers)
-        .await?;
-    conn.write_all(body.as_bytes()).await?;
+        // `heapless::Vec` rather than a slice concatenation: `initiate_response`
+        // wants one contiguous header list, and the only callers with extras have
+        // exactly one.
+        let mut headers: heapless::Vec<(&str, &str), 4> = heapless::Vec::new();
+        // Infallible: three fixed headers plus at most one extra.
+        let _ = headers.push(("Content-Type", response.content_type));
+        let _ = headers.push(("Content-Length", &content_length));
+        let _ = headers.push(("Connection", "Close"));
+        let _ = headers.extend_from_slice(response.extra_headers);
 
-    let detail = detail.unwrap_or("");
+        conn.initiate_response(status, Some(reason), &headers)
+            .await?;
+        conn.write_all(response.body.as_bytes()).await?;
+    }
+
     if status >= 400 {
         warn!(
-            "http[{}]: {=u16} {} {}",
+            "{=str}[{}]: {=u16} {} {}",
+            tag,
             Display2Format(&task_id),
             status,
             reason,
@@ -1297,7 +1410,8 @@ where
         );
     } else {
         debug!(
-            "http[{}]: {=u16} {} {}",
+            "{=str}[{}]: {=u16} {} {}",
+            tag,
             Display2Format(&task_id),
             status,
             reason,
