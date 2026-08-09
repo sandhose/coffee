@@ -36,9 +36,9 @@
 //! # The stage, and why its rectangle is a constant
 //!
 //! [`STAGE_Y`] and friends carve out the band of glass everything animated lives
-//! in. They are consts, and public to the display module, because that module
+//! in. They are consts, and public, because the firmware's display task
 //! refreshes *only* that rectangle through the panel's windowed partial path
-//! instead of pushing all 480x280 once a second: [`super::run`] allocates one
+//! instead of pushing all 480x280 once a second: it allocates one
 //! [`PartialFrame`](epd3in7::PartialFrame) over exactly these four numbers and
 //! [`draw_window`] fills it. Two rules follow from that and are enforced here
 //! rather than there:
@@ -57,7 +57,7 @@
 //! # Stack discipline
 //!
 //! One `#[inline(never)]` function per section, as [`epd_ui`]'s docs require of
-//! callers and as [`super::provisioning`] and [`super::screen`] do.
+//! callers and as [`super::provisioning`] and [`super::dashboard`] do.
 
 use core::fmt::Write as _;
 
@@ -70,7 +70,8 @@ use epd_ui::{Badge, Gauge, HorizontalAlignment, Rule, Theme, Tone, ToneColor, la
 use heapless::String;
 use jura_protocol::stats::product_name_ef562;
 
-use super::{BrewingView, band};
+use crate::band;
+use crate::view::BrewingView;
 
 // -- geometry ----------------------------------------------------------------
 //
@@ -93,20 +94,20 @@ const MARGIN_Y: i32 = 6;
 
 /// Left edge of the animated stage. Zero: the stage spans the glass, so that
 /// the only thing the partial window has to get right is the vertical extent.
-pub(crate) const STAGE_X: u16 = 0;
+pub const STAGE_X: u16 = 0;
 /// Top of the animated stage.
 ///
 /// **A multiple of 8, and required to stay one** — see the module docs. 96
 /// leaves the band and two lines of prelude above it.
-pub(crate) const STAGE_Y: u16 = 96;
+pub const STAGE_Y: u16 = 96;
 /// Width of the animated stage: the whole panel.
-pub(crate) const STAGE_W: u16 = 480;
+pub const STAGE_W: u16 = 480;
 /// Height of the animated stage.
 ///
 /// **A multiple of 8, and required to stay one** — see the module docs. 112 is
 /// enough for a headline, a gauge and a figures row, or for a cup with steam
 /// over it, and leaves a footer's worth of glass underneath.
-pub(crate) const STAGE_H: u16 = 112;
+pub const STAGE_H: u16 = 112;
 
 /// Inset from the stage's own edges to its content, so nothing animated is
 /// drawn against the window's boundary.
@@ -175,8 +176,8 @@ const WISP_X: i32 = 26;
 ///
 /// The pitch is four times the per-beat shift below, so the pattern returns to
 /// where it started every four ticks — which is exactly the cycle
-/// [`BrewingView::beat`](super::BrewingView::beat) counts, and what keeps the
-/// animation from looking like it is counting something.
+/// [`BrewingView::beat`] counts, and what keeps the animation from looking like
+/// it is counting something.
 const DASH_LEN: i32 = 6;
 /// See [`DASH_LEN`].
 const DASH_PITCH: i32 = 12;
@@ -197,7 +198,7 @@ const UNNAMED: &str = "coffee";
 /// [`window`], which is the same rectangle moved to the origin — and the two
 /// being derived from one set of consts is the whole reason a windowed frame
 /// and a full one cannot disagree about where a pixel goes.
-pub(crate) const fn stage() -> Rectangle {
+pub const fn stage() -> Rectangle {
     Rectangle::new(
         Point::new(STAGE_X as i32, STAGE_Y as i32),
         Size::new(STAGE_W as u32, STAGE_H as u32),
@@ -262,11 +263,11 @@ const fn stage_of(brew: Brew) -> Stage {
 /// Paint the whole screen into `frame`.
 ///
 /// What goes up when this screen is *entered*, and again whenever the panel
-/// owes the glass a whole frame — [`super::run`]'s window budget, the driver's
+/// owes the glass a whole frame — the firmware's window budget, the driver's
 /// own ghosting hygiene, or a windowed push that failed. Every repeat frame in
 /// between is [`draw_window`], which paints the stage and nothing else.
 #[inline(never)]
-pub(crate) fn draw<D>(frame: &mut D, l10n: &L10n, view: &BrewingView)
+pub fn draw<D>(frame: &mut D, l10n: &L10n, view: &BrewingView)
 where
     D: DrawTarget,
     D::Color: ToneColor,
@@ -293,7 +294,7 @@ where
 
 /// Paint the stage, and only the stage, into a window-local frame.
 ///
-/// The animation's ordinary frame: [`super::run`] hands this a
+/// The animation's ordinary frame: the firmware's display task hands this a
 /// [`PartialFrame`](epd3in7::PartialFrame) built over [`STAGE_X`] and friends
 /// and pushes the result through the panel's windowed partial path, so a tick
 /// costs 6.7 KiB of SPI and a DU refresh of one band of glass rather than a
@@ -312,7 +313,7 @@ where
 /// windowed and a frame that arrives whole cannot put a pixel in two different
 /// places.
 #[inline(never)]
-pub(crate) fn draw_window<D>(frame: &mut D, view: &BrewingView)
+pub fn draw_window<D>(frame: &mut D, view: &BrewingView)
 where
     D: DrawTarget,
     D::Color: ToneColor,
@@ -415,8 +416,8 @@ fn draw_measured<D>(
     );
 
     // Under 1000 and a percentage besides, so `write!` rather than
-    // `L10n::write_grouped` — the same trade `super::screen` makes for its hour
-    // counts (grouping is for the lifetime counter, not for "40%").
+    // `L10n::write_grouped` — the same trade `super::dashboard` makes for its
+    // hour counts (grouping is for the lifetime counter, not for "40%").
     let mut reading = String::<8>::new();
     let _ = write!(reading, "{percent}%");
     let _ = Gauge::new(u32::from(percent), 100)
@@ -447,7 +448,7 @@ fn draw_measured<D>(
 /// The stage with nothing behind it: a cup, a stream and some steam.
 ///
 /// Drawn by hand out of rectangles, two lines and an arc, in the same spirit as
-/// [`super::screen`]'s four bar marks — the kit has no cup, and a screen is
+/// [`super::dashboard`]'s four bar marks — the kit has no cup, and a screen is
 /// allowed its own vocabulary as long as it is a small one.
 #[inline(never)]
 fn draw_blind<D>(frame: &mut D, area: Rectangle, view: &BrewingView)
@@ -474,6 +475,14 @@ where
 /// The fill goes first so the outline cannot be bled over by it, which is the
 /// same ordering [`Gauge`] uses for its track and for the same reason.
 #[inline(never)]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "already its own `#[inline(never)]` composition: the rim/base \
+    line array, the arc and its two styles, and the liquid fill loop's own \
+    points are its floor rather than something a further split would shrink. \
+    Not exercised while this crate lived in `firmware`, which never denied \
+    this lint at the library root — only individual heavy call sites did."
+)]
 fn draw_cup<D>(frame: &mut D, centre: i32, top: i32, full: bool)
 where
     D: DrawTarget,
@@ -677,9 +686,9 @@ fn product_name(brew: Brew) -> &'static str {
     code.and_then(product_name_ef562).unwrap_or(UNNAMED)
 }
 
-/// One filled rectangle, the way [`super::screen`]'s `cell_mark` is one: every
-/// hand-drawn mark on this screen goes through it, so they cannot disagree
-/// about how a negative width or an oversized height is handled.
+/// One filled rectangle, the way [`super::dashboard`]'s `cell_mark` is one:
+/// every hand-drawn mark on this screen goes through it, so they cannot
+/// disagree about how a negative width or an oversized height is handled.
 fn mark<D>(frame: &mut D, x: i32, y: i32, width: i32, height: i32)
 where
     D: DrawTarget,

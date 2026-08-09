@@ -13,15 +13,15 @@
 //! different problems with different remedies, and a screen that only said
 //! "setup" would leave a reader guessing which one they have. The SSID is on
 //! the [`ProvisioningView`], i.e. it comes from the store by way of the
-//! builder, not from anything this module knows.
+//! firmware's builder, not from anything this module knows.
 //!
 //! # The codes
 //!
 //! [`Codes`] is the encoder and nothing else: payloads in, [`QrCode`]s in the
-//! caller's buffers out. It is called once per boot, from [`super::qr`], which
-//! owns those buffers and the memoisation — the payloads cannot change while
-//! the firmware runs, so a redraw never re-encodes. This module is handed the
-//! result through [`draw`]'s `codes` argument.
+//! caller's buffers out. It is called once per boot, from the firmware's `qr`
+//! module, which owns those buffers and the memoisation — the payloads cannot
+//! change while the firmware runs, so a redraw never re-encodes. This module is
+//! handed the result through [`draw`]'s `codes` argument.
 //!
 //! Modules are drawn as filled rectangles through the ordinary
 //! `embedded-graphics` path, at the largest whole number of pixels per module
@@ -44,7 +44,8 @@ use epd_ui::{HorizontalAlignment, Theme, Tone, ToneColor, layout};
 use heapless::String;
 use qrcodegen_no_heap::{DataTooLong, QrCode, QrCodeEcc, Version};
 
-use super::{ProvisioningView, SetupReason, band};
+use crate::band;
+use crate::view::{ProvisioningView, SetupReason};
 
 // -- geometry ----------------------------------------------------------------
 //
@@ -88,11 +89,11 @@ const QUIET: i32 = 4;
 
 /// Paint the whole screen into `frame`.
 ///
-/// `codes` is what [`super::qr`] made of this view's hotspot name, once per
-/// boot; `None` means the encoder refused a payload and the text column below
-/// is the whole of the screen's answer.
+/// `codes` is what the firmware's `qr` module made of this view's hotspot
+/// name, once per boot; `None` means the encoder refused a payload and the
+/// text column below is the whole of the screen's answer.
 #[inline(never)]
-pub(crate) fn draw<D>(
+pub fn draw<D>(
     frame: &mut D,
     l10n: &L10n,
     view: &ProvisioningView,
@@ -162,7 +163,7 @@ where
 {
     // Short on purpose: one line of `theme.caption` across the body is about
     // eighty characters, and a sentence that runs off the glass is worse than
-    // a terse one. ASCII only, for the reason `super::screen` documents at
+    // a terse one. ASCII only, for the reason `super::dashboard` documents at
     // length — the `_tf` font cuts stop at Latin-1.
     let mut line = String::<96>::new();
     match view.reason {
@@ -270,6 +271,14 @@ where
 /// The address is formatted from [`ProvisioningView::ap_address`] rather than
 /// written out, so the glass cannot disagree with the radio.
 #[inline(never)]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "already its own `#[inline(never)]` composition: the address and \
+    local-name buffers plus the four-row label/value loop's own strings are \
+    its floor rather than something a further split would shrink. Not \
+    exercised while this crate lived in `firmware`, which never denied this \
+    lint at the library root — only individual heavy call sites did."
+)]
 fn draw_details<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &ProvisioningView)
 where
     D: DrawTarget,
@@ -318,7 +327,8 @@ where
 //
 // The encoder only: what a payload turns into, into buffers the caller owns.
 // Where those buffers live, and the once-per-boot memoisation that fills them,
-// is [`super::qr`]'s — this half has no statics and nothing to log.
+// is the firmware's `qr` module's — this half has no statics and nothing to
+// log.
 
 /// Largest QR version the encoder may grow to.
 ///
@@ -328,7 +338,7 @@ where
 const MAX_VERSION: Version = Version::new(10);
 
 /// Bytes each of the encoder's buffers needs at [`MAX_VERSION`].
-pub(super) const BUFFER_LEN: usize = MAX_VERSION.buffer_len();
+pub const BUFFER_LEN: usize = MAX_VERSION.buffer_len();
 
 /// Error-correction level asked for. `Medium` is the usual choice for a code
 /// that is read off a clean surface at close range; `boostecl` below raises it
@@ -337,12 +347,12 @@ const ECC: QrCodeEcc = QrCodeEcc::Medium;
 
 /// Longest `WIFI:` payload built here: a 32-character SSID with every
 /// character escaped, plus the passphrase and the fixed frame.
-pub(super) const PAYLOAD_MAX: usize = 128;
+pub const PAYLOAD_MAX: usize = 128;
 
 /// Why a pair of codes could not be built. Reported rather than logged: the
-/// wording of a failure belongs beside the statics that only fail once
-/// ([`super::qr`]), not in a module that draws.
-pub(super) enum Refusal {
+/// wording of a failure belongs beside the statics that only fail once (the
+/// firmware's `qr` module), not in a module that draws.
+pub enum Refusal {
     /// The `WIFI:` payload did not fit [`PAYLOAD_MAX`] bytes, which takes an
     /// SSID the configuration store would not have accepted.
     Payload,
@@ -351,7 +361,7 @@ pub(super) enum Refusal {
 }
 
 /// The two encoded codes, borrowing the out-buffers they were built into.
-pub(super) struct Codes<'a> {
+pub struct Codes<'a> {
     /// `WIFI:T:WPA;S:<ssid>;P:<passphrase>;;`
     pub join: QrCode<'a>,
     /// The setup page's URL, as the caller spells it.
@@ -364,7 +374,7 @@ impl<'a> Codes<'a> {
     /// `temp` is scratch the encoder needs and neither code keeps; the two
     /// out-buffers are what the codes then borrow, which is why they and not
     /// this call decide how long the pair lives.
-    pub(super) fn encode(
+    pub fn encode(
         ap_ssid: &str,
         ap_passphrase: &str,
         url: &str,

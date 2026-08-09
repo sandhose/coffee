@@ -1,14 +1,14 @@
 //! The status screen: everything about the board, none of it about coffee.
 //!
-//! [`super::screen`]'s sibling and its opposite in temperament. The dashboard
-//! is a picture of what the machine did; this is the answer sheet for the
-//! questions a person standing at the board actually asks — what is my
+//! [`super::dashboard`]'s sibling and its opposite in temperament. The
+//! dashboard is a picture of what the machine did; this is the answer sheet
+//! for the questions a person standing at the board actually asks — what is my
 //! address, which build is this, is the clock real, did anything get lost.
 //! Every one of them used to require a laptop and a `curl` of `/metrics`.
 //!
 //! Nothing here reads a lock, awaits anything or decides when to refresh. It
 //! is handed a [`StatusView`] and paints it, under the same band every other
-//! screen wears ([`band`]).
+//! screen wears ([`band`](super::band)).
 //!
 //! # Rows, not cards
 //!
@@ -37,9 +37,9 @@
 //! # Stack discipline
 //!
 //! One `#[inline(never)]` function per section, as [`epd_ui`]'s docs require of
-//! callers, and for the same reason [`super::screen`] does it: a whole screen
-//! composed in one function holds every rectangle, point and borrowed string of
-//! a dozen call sites in one frame.
+//! callers, and for the same reason [`super::dashboard`] does it: a whole
+//! screen composed in one function holds every rectangle, point and borrowed
+//! string of a dozen call sites in one frame.
 
 use core::fmt::Write as _;
 
@@ -51,16 +51,17 @@ use epd_ui::{
 };
 use heapless::String;
 
-use super::{StatusView, band};
+use crate::band;
+use crate::view::StatusView;
 
 // -- geometry ----------------------------------------------------------------
 //
 // Read off the same 480x280 the dashboard is: band, then two equal columns of
-// rows. Equal here, unlike `screen`'s fixed left column, because both columns
-// hold the same thing — a stack of `ListRow`s — and the only question is how
-// long a value fits.
+// rows. Equal here, unlike `dashboard`'s fixed left column, because both
+// columns hold the same thing — a stack of `ListRow`s — and the only question
+// is how long a value fits.
 
-/// Inset from the glass to the content columns, matching [`super::screen`]'s.
+/// Inset from the glass to the content columns, matching [`super::dashboard`]'s.
 const MARGIN_X: i32 = 10;
 /// Inset under the band and above the bottom edge.
 const MARGIN_Y: i32 = 6;
@@ -81,14 +82,14 @@ const DATA_PITCH: i32 = 16;
 const DATA_DY: i32 = 11;
 
 /// What an absent value prints as — an ASCII hyphen, for the Latin-1 reason
-/// [`super::screen`] documents at length.
+/// [`super::dashboard`] documents at length.
 const ABSENT: &str = "-";
 
 /// Paint the whole screen into `frame`.
 ///
-/// Always paints all of it, for the reason [`super::screen::draw`] does: the
-/// [`Stamp`](super::Stamp) gate upstream has already decided something moved.
-pub(crate) fn draw<D>(frame: &mut D, l10n: &L10n, view: &StatusView)
+/// Always paints all of it, for the reason [`super::dashboard::draw`] does:
+/// the caller's own stamp gate has already decided something moved.
+pub fn draw<D>(frame: &mut D, l10n: &L10n, view: &StatusView)
 where
     D: DrawTarget,
     D::Color: ToneColor,
@@ -113,8 +114,8 @@ where
 
 /// A section heading, returning the column below it.
 ///
-/// The same small-caps label [`super::screen`] puts over its two charts, so the
-/// two screens read as one design rather than as two.
+/// The same small-caps label [`super::dashboard`] puts over its two charts, so
+/// the two screens read as one design rather than as two.
 fn heading<D>(frame: &mut D, theme: &Theme, area: Rectangle, label: &str) -> Rectangle
 where
     D: DrawTarget,
@@ -268,6 +269,15 @@ where
 /// The BLE half: what the board is doing, which machine it has met, and how
 /// long ago it last heard from it.
 #[inline(never)]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "already its own `#[inline(never)]` composition: the model/ \
+    serial/last string buffers plus the `Badge` on the heading and the three \
+    `ListRow` calls' own intermediates are its floor rather than something a \
+    further split would shrink. Not exercised while this crate lived in \
+    `firmware`, which never denied this lint at the library root — only \
+    individual heavy call sites did."
+)]
 fn draw_link<D>(
     frame: &mut D,
     theme: &Theme,
@@ -340,6 +350,15 @@ where
 
 /// The firmware's own vital signs.
 #[inline(never)]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "already split to its own `#[inline(never)]` section: five short \
+    string buffers (firmware, update, clock, boots, heap) plus six `ListRow` \
+    calls' own intermediates are this section's floor rather than something a \
+    further split would shrink. Not exercised while this crate lived in \
+    `firmware`, which never denied this lint at the library root — only \
+    individual heavy call sites did."
+)]
 fn draw_system<D>(
     frame: &mut D,
     theme: &Theme,
@@ -420,6 +439,14 @@ where
 /// long names, and six more [`ListRow`]s would be a table of mostly whitespace.
 /// See the module docs for why they are drawn at all when they read zero.
 #[inline(never)]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "already its own `#[inline(never)]` composition: the three \
+    40-byte line buffers (refused, lost, written) plus the loop that draws \
+    them are its floor rather than something a further split would shrink. \
+    Not exercised while this crate lived in `firmware`, which never denied \
+    this lint at the library root — only individual heavy call sites did."
+)]
 fn draw_data<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &StatusView)
 where
     D: DrawTarget,

@@ -292,6 +292,11 @@ coffee-core = { path = "../coffee-core", features = ["defmt"] }
 # other transitive dependency; `alloc` is the only thing it needs from the
 # firmware, which the binary's `esp_alloc::heap_allocator!` already provides.
 coffee-l10n = { path = "../coffee-l10n" }
+# The screens themselves: the layout each one draws and the view models that
+# are the whole of what reaches the glass. No `defmt` feature to take — the
+# crate does not depend on it at all, being generic over `D: DrawTarget`
+# rather than over anything this firmware alone knows.
+coffee-screens = { path = "../coffee-screens" }
 
 # mDNS responder (`coffee.local`) and the `/metrics` HTTP server, both from the
 # edge-net project. `edge-nal` is the trait layer, `edge-nal-embassy` the

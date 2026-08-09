@@ -82,8 +82,8 @@ use heapless::String;
 use jura_protocol::stats::{MAINTENANCE_KINDS, product_name_ef562};
 use jura_protocol::status::alert_ef562;
 
-use super::band;
-use super::{Cell, View};
+use crate::band;
+use crate::view::{Cell, View};
 
 // -- geometry ----------------------------------------------------------------
 //
@@ -199,9 +199,9 @@ const ABSENT: &str = "-";
 /// Paint the whole screen into `frame`.
 ///
 /// Always paints all of it: there is no diffing inside the frame, because the
-/// [`Stamp`](super::Stamp) gate upstream has already decided that something on
-/// it changed, and a full-frame Fast refresh costs the same either way.
-pub(crate) fn draw<D>(frame: &mut D, l10n: &L10n, view: &View)
+/// caller's own stamp gate has already decided that something on it changed,
+/// and a full-frame Fast refresh costs the same either way.
+pub fn draw<D>(frame: &mut D, l10n: &L10n, view: &View)
 where
     D: DrawTarget,
     D::Color: ToneColor,
@@ -333,6 +333,14 @@ where
 /// normal value is a lie about the kitchen is worth less than the eighteen
 /// pixels it costs, and it is still in `/metrics` for anyone who wants it.
 #[inline(never)]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "already its own `#[inline(never)]` composition: the three line \
+    buffers (last, week, descale) plus the loop that draws them are its floor \
+    rather than something a further split would shrink. Not exercised while \
+    this crate lived in `firmware`, which never denied this lint at the \
+    library root — only individual heavy call sites did."
+)]
 fn draw_captions<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
 where
     D: DrawTarget,
@@ -448,6 +456,15 @@ where
 /// carry, and the columns themselves never invent one: a weekday with no day
 /// behind it is a hollow box, not a zero-height bar.
 #[inline(never)]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "already split to its own `#[inline(never)]` section: the frame is \
+    the label and basis strings, the seven-cell projection, and the \
+    weekday-initials loop's own points and rectangles, which is this \
+    section's floor rather than something a further split would shrink. Not \
+    exercised while this crate lived in `firmware`, which never denied this \
+    lint at the library root — only individual heavy call sites did."
+)]
 fn draw_week<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
 where
     D: DrawTarget,
@@ -594,6 +611,15 @@ where
 /// Real from the board's first hour, which is what makes it the section the
 /// hour-zero screen keeps rather than replaces.
 #[inline(never)]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "already its own `#[inline(never)]` composition: the busiest-hour \
+    caption buffer plus the row axis, the cell loop and the tick-label loop's \
+    own points are its floor rather than something a further split would \
+    shrink. Not exercised while this crate lived in `firmware`, which never \
+    denied this lint at the library root — only individual heavy call sites \
+    did."
+)]
 fn draw_hours<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &View)
 where
     D: DrawTarget,

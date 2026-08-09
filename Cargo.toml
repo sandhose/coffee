@@ -2,6 +2,7 @@
 members = [
   "coffee-core",
   "coffee-l10n",
+  "coffee-screens",
   "drivers/epd3in7",
   "drivers/nfc-cards",
   "drivers/pn532-async",
@@ -11,10 +12,11 @@ members = [
 ]
 resolver = "3"
 
-# Shared only by the drivers/ and epd-ui/ crates imported from the
-# esp32-epaper playground, which were already written against
-# `workspace = true` deps there. firmware/coffee-core/jura-protocol keep their
-# own inline version strings rather than switching to this table.
+# Shared by the drivers/ and epd-ui/ crates imported from the esp32-epaper
+# playground, which were already written against `workspace = true` deps
+# there, and by coffee-screens, which draws with epd-ui and must resolve to
+# the same `embedded-graphics` types it does. firmware/coffee-core/jura-protocol
+# keep their own inline version strings rather than switching to this table.
 [workspace.dependencies]
 defmt              = "1.1.1"
 embedded-graphics  = "0.8.2"

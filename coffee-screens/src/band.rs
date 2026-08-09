@@ -1,6 +1,6 @@
 //! The inverted band across the top of every screen.
 //!
-//! Split out of [`super::screen`] the moment there was a second screen, and
+//! Split out of [`super::dashboard`] the moment there was a second screen, and
 //! kept that way for a reason beyond saving a copy: the band is the panel's
 //! answer to "how much of what is below this can I believe" — is there a
 //! machine, is there a clock, is there a network — and that answer must not
@@ -18,7 +18,7 @@ use embedded_iconoir::icons::size12px::connectivity::{AntennaOff, Bluetooth};
 use epd_ui::{SignalBars, StatusBar, Theme, ToneColor};
 use heapless::String;
 
-use super::Band;
+use crate::view::Band;
 
 /// Height of the band, so a screen can take it off the top before laying
 /// anything else out.
@@ -33,6 +33,15 @@ pub(super) fn height(theme: &Theme) -> i32 {
 /// reader who just pressed BOOT sees what they landed on without having to
 /// infer it from the body.
 #[inline(never)]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "already its own `#[inline(never)]` composition: the three short \
+    string buffers (machine, date, updated) plus the `StatusBarPainter` this \
+    function builds and drives are its floor rather than something a further \
+    split would shrink. Not exercised while this crate lived in `firmware`, \
+    which never denied this lint at the library root — only individual heavy \
+    call sites did."
+)]
 pub(super) fn draw<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, band: &Band)
 where
     D: DrawTarget,

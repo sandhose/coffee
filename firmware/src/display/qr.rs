@@ -1,11 +1,11 @@
 //! The setup screen's two QR codes, encoded once and kept.
 //!
-//! [`super::provisioning`] draws the codes; this module is where they come
-//! from, and the split is deliberate. Everything a screen module must not have
-//! is here — three static buffers, the flag that says whether they have been
-//! taken, the firmware constants the payloads are built from, and the two
-//! `defmt` lines a refusal is worth — leaving the composition beside it made
-//! of nothing but its view.
+//! [`coffee_screens::provisioning`] draws the codes; this module is where they
+//! come from, and the split is deliberate. Everything a screen module must not
+//! have is here — three static buffers, the flag that says whether they have
+//! been taken, the firmware constants the payloads are built from, and the
+//! two `defmt` lines a refusal is worth — leaving the composition beside it
+//! made of nothing but its view.
 //!
 //! The payloads cannot change while the firmware runs: the hotspot's name
 //! comes from the hostname, which is read-only after boot, and the passphrase
@@ -18,7 +18,8 @@ use defmt::warn;
 use embassy_sync::once_lock::OnceLock;
 use static_cell::ConstStaticCell;
 
-use super::provisioning::{BUFFER_LEN, Codes, PAYLOAD_MAX, Refusal};
+use coffee_screens::provisioning::{BUFFER_LEN, Codes, PAYLOAD_MAX, Refusal};
+
 use crate::net;
 
 static CODES: OnceLock<Codes<'static>> = OnceLock::new();

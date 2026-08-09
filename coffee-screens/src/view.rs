@@ -1,0 +1,665 @@
+//! The view models: one flat, `Copy`-friendly snapshot per screen, and the
+//! `content()` that folds each into a single number a caller can gate a
+//! refresh on.
+//!
+//! Every struct here keeps the same promise: every field is on the glass,
+//! and nothing on the glass comes from anywhere else. `content()` is that
+//! equivalence made checkable — see the crate docs.
+
+use core::net::Ipv4Addr;
+
+use coffee_core::brew::Brew;
+use coffee_core::clock::Uptime;
+use coffee_core::history::{TICKER_LEN, TickerEntry, WeekdayStat};
+use coffee_core::reader::{Health, State};
+use coffee_core::snapshot::MachineId;
+use heapless::String;
+
+// -- the view model ----------------------------------------------------------
+
+/// The inverted band across the top, which every screen wears.
+///
+/// The one part of the glass that is the same on all of them, and deliberately
+/// so: it is what says how much the rest of the screen can be trusted (is
+/// there a machine, is there a clock, is there a network), and that question
+/// does not change because the reader pressed a button. [`crate::band`] paints
+/// it.
+#[derive(Clone, Copy)]
+pub struct Band {
+    /// A short screen name at the head of the left cluster, or `None` on the
+    /// dashboard — which needs no label, being what the panel shows by
+    /// default.
+    pub title: Option<&'static str>,
+    /// A machine is in range right now.
+    pub connected: bool,
+    /// Seconds since the last successful read, when there has ever been one.
+    pub machine_age: Option<u64>,
+    /// Wall clock, or `None` before the first sync.
+    pub now_unix: Option<i64>,
+    /// Wi-Fi staircase height, 0-4.
+    pub bars: u8,
+    /// Whether this image fabricates its data (the firmware's `sim` feature),
+    /// which the band says out loud. A field rather than a `cfg!` in
+    /// [`crate::band`] — or here — because the band is handed everything it
+    /// draws, and a screen module that reads a build flag is a screen module
+    /// that cannot be drawn anywhere else.
+    pub sim: bool,
+}
+
+impl Band {
+    /// The band as it looks right now, for `title`.
+    ///
+    /// `now_unix`, `bars` and `sim` are the three values only the firmware can
+    /// answer — the wall clock, the Wi-Fi signal quantised to a staircase
+    /// step, and the build's `sim` feature — so the caller supplies them
+    /// rather than this reaching for a firmware accessor itself; that is what
+    /// keeps this crate free of any firmware global. `connected` and
+    /// `machine_age` come the same way, because the caller has already paid a
+    /// metrics snapshot for them and hands them in rather than this taking a
+    /// second one.
+    pub fn of(
+        title: Option<&'static str>,
+        connected: bool,
+        machine_age: Option<u64>,
+        now_unix: Option<i64>,
+        bars: u8,
+        sim: bool,
+    ) -> Self {
+        Self {
+            title,
+            connected,
+            machine_age,
+            now_unix,
+            bars,
+            sim,
+        }
+    }
+
+    /// Folds the band into a content hash.
+    ///
+    /// [`Band::machine_age`] and the *value* of [`Band::now_unix`] stay out,
+    /// for the reason [`View::content`] gives: both move every second, and the
+    /// band already discloses that it is a render stamp rather than a clock.
+    /// The RSSI enters only as [`Band::bars`], i.e. quantised to the staircase
+    /// step actually on the glass. [`Band::sim`] stays out for the reason
+    /// [`StatusView`]'s two build strings do: it is a compile-time constant,
+    /// and hashing one is spelling it out twice.
+    fn hash(&self, hash: &mut Fnv) {
+        hash.byte(match self.title {
+            // The titles are `&'static str` chosen from a closed set here, so
+            // their *presence* plus the screen already in the stamp identifies
+            // them; hashing the bytes would be spelling out a constant.
+            Some(_) => 1,
+            None => 0,
+        });
+        hash.byte(u8::from(self.connected));
+        hash.byte(u8::from(self.now_unix.is_some()));
+        hash.byte(self.bars);
+    }
+}
+
+/// What one slot of a bar row turned out to be.
+///
+/// Three states, not two, because docs/archive/STATS.md's central honesty rule is that a
+/// gap is not a zero: a slot nobody watched and a slot in which nobody brewed
+/// are different facts and the screen draws them differently (see
+/// [`crate::dashboard`]).
+///
+/// One type for both of the dashboard's rows — an hour of today, and a weekday
+/// of the typical week — because the distinction it carries is the same one in
+/// both, and so is the vocabulary of shapes [`crate::dashboard`] draws it with.
+/// A reader who has learnt what a hollow box means on the hour row already
+/// knows what it means on the week row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Cell {
+    /// Not yet: this slot has not happened. Only the hour row has these; every
+    /// weekday of a typical week has happened.
+    Future,
+    /// Unobserved — the machine was out of range, the board was off, or (on the
+    /// week row) no such weekday has been recorded yet.
+    Gap,
+    /// Observed, and this is what it counted (which may be zero).
+    Count(u16),
+}
+
+/// Everything the screen shows, as one flat `Copy` snapshot.
+///
+/// Built once per render by the firmware's dashboard builder and never
+/// re-read from a lock afterwards.
+/// Every field here is on the glass; nothing on the glass comes from anywhere
+/// else. That equivalence is what makes a caller's stamp able to gate a whole
+/// refresh.
+pub struct View {
+    /// The band across the top.
+    pub band: Band,
+    /// Alert bits that have held across two polls *and* are worth a badge.
+    /// Always zero while disconnected: a stale alert about a machine we cannot
+    /// see is a lie.
+    pub alerts: u64,
+
+    /// The machine's own lifetime counter, as last read.
+    ///
+    /// The one real number this display has from its very first BLE refresh,
+    /// and the reason the first day in a kitchen is not a screen full of
+    /// dashes: every breakdown below needs days to build, and this needs
+    /// seconds. It survives the machine going out of range, because it is a
+    /// statement about the counter rather than about right now.
+    pub machine_total: Option<u32>,
+    /// Brews today, or `None` when no clock or no data can vouch for a number.
+    pub today: Option<u16>,
+    /// Hours of today that nobody observed.
+    pub gap_hours: u8,
+    /// Hours of today that somebody did.
+    pub observed_hours: u8,
+    /// Brews since Monday.
+    pub this_week: Option<u16>,
+    /// Cups since the last descale, when the counter has been seen to move.
+    pub since_descale: Option<u32>,
+
+    /// The typical week, Monday first: what each weekday averages, and over how
+    /// many days ([`coffee_core::history::Detail::weekday_profile`]).
+    ///
+    /// The sample counts travel with the averages because the screen needs
+    /// both: a weekday with no days behind it draws as unknown rather than as
+    /// zero, and the total across the seven is how much history this board has
+    /// — which is what decides whether the row may call itself *typical* at
+    /// all, and whether the body draws its first-day face.
+    pub weekdays: [WeekdayStat; 7],
+    /// Today's column, 0 = Monday, or `None` without a clock.
+    pub weekday: Option<usize>,
+    /// Today by local hour. The hour we are in is the last one that is not
+    /// [`Cell::Future`], so "now" needs no field of its own.
+    pub hours: [Cell; 24],
+    /// The last few events, **newest first** (the aggregate stores them the
+    /// other way round).
+    pub ticker: [Option<TickerEntry>; TICKER_LEN],
+}
+
+impl View {
+    /// The values on the glass, folded into one number (FNV-1a).
+    ///
+    /// Deliberately omits [`Band::machine_age`] and [`Band::now_unix`]: both
+    /// change every second, and letting them into the gate would make it
+    /// useless. What they render to is bounded by the caller's own redraw
+    /// floor instead — which is exactly the trade the "updated HH:MM" stamp on
+    /// the status bar exists to disclose.
+    #[inline(never)]
+    pub fn content(&self) -> u64 {
+        let mut hash = Fnv::new();
+        self.band.hash(&mut hash);
+        hash.word(self.alerts);
+        hash.word(self.machine_total.map_or(u64::MAX, u64::from));
+        hash.word(self.today.map_or(u64::MAX, u64::from));
+        hash.byte(self.gap_hours);
+        hash.byte(self.observed_hours);
+        hash.word(self.this_week.map_or(u64::MAX, u64::from));
+        hash.word(self.since_descale.map_or(u64::MAX, u64::from));
+        for stat in &self.weekdays {
+            hash.byte(stat.days);
+            hash.word(u64::from(stat.total));
+        }
+        hash.word(self.weekday.map_or(u64::MAX, |day| day as u64));
+        for cell in &self.hours {
+            hash.word(match *cell {
+                Cell::Future => u64::MAX,
+                Cell::Gap => u64::MAX - 1,
+                Cell::Count(count) => u64::from(count),
+            });
+        }
+        for entry in &self.ticker {
+            match entry {
+                Some(entry) => {
+                    hash.byte(entry.code);
+                    hash.byte(entry.delta);
+                    hash.byte(u8::from(entry.approx));
+                    hash.word(entry.at_unix.unwrap_or(0) as u64);
+                    hash.word(entry.uptime.as_secs());
+                }
+                None => hash.byte(0),
+            }
+        }
+        hash.0
+    }
+}
+
+/// What the board says it is doing, as the badge on the status screen needs it.
+///
+/// The firmware's own system status, flattened to the two things a renderer
+/// can use — the wording and whether it is worth a solid pill — so that
+/// [`crate::status`] is handed a badge rather than a firmware enum it would
+/// have to match on. Both come from the state itself, which is where the
+/// wording belongs; this is only the projection that travels to the glass.
+#[derive(Clone, Copy)]
+pub struct Status {
+    /// A short, lowercase name for a human.
+    pub label: &'static str,
+    /// Whether somebody should do something about it.
+    pub alarming: bool,
+}
+
+/// Everything the status screen shows, as one flat `Copy` snapshot.
+///
+/// The same contract [`View`] has — every field is on the glass and nothing on
+/// the glass comes from anywhere else — with one documented exception:
+/// [`StatusView::version`] and [`StatusView::build_id`] are copied from the
+/// firmware's own version and build-id constants, which are compile-time
+/// constants, and are deliberately left out of [`StatusView::content`] for the
+/// same reason [`Band::sim`] is. A constant cannot change between two renders,
+/// so putting it through the gate would only be spelling it out twice.
+///
+/// This is the first consumer of the counters the aggregates have been keeping
+/// all along ([`StatusView::implausible_deltas`] and its three neighbours).
+/// They are shown whatever they read, zeros included: a row of zeros is the
+/// good state, and a screen that only showed the counters once they were
+/// non-zero would be a screen nobody could trust when they were.
+pub struct StatusView {
+    /// The band across the top.
+    pub band: Band,
+
+    /// The name this board answers to over DHCP and mDNS.
+    pub hostname: &'static str,
+    /// The network it is configured to join, up or not, or `None` when the
+    /// board has no Wi-Fi credentials at all.
+    pub ssid: Option<&'static str>,
+    /// The DHCPv4 address, or `None` with no lease.
+    pub ip: Option<Ipv4Addr>,
+    /// Link strength in dBm, or `None` while the link is down. The staircase
+    /// beside it is [`Band::bars`], i.e. the same reading quantised.
+    pub rssi: Option<i32>,
+
+    /// What the rest of the firmware last said it was doing, or `None` before
+    /// anything has (which cannot outlast `main`'s first line).
+    pub system: Option<Status>,
+    /// The machine's own identity, once a session has ever published one.
+    pub machine: Option<MachineId>,
+    /// Seconds since the last accepted counter read.
+    pub publish_age: Option<u64>,
+
+    /// The firmware's human-readable version.
+    pub version: &'static str,
+    /// The build that actually identifies this image.
+    pub build_id: &'static str,
+    /// What otadata says about the running image.
+    pub ota: &'static str,
+    /// Which app slot this boot came out of.
+    pub slot: Option<&'static str>,
+    /// Whether the wall clock has ever been set from the network.
+    pub synced: bool,
+    /// Seconds since the last SNTP answer.
+    pub sync_age: Option<u64>,
+    /// Boots since the counter was last lost (i.e. since a power cycle).
+    pub boots: u32,
+    /// Allocator usage and size, in bytes.
+    pub heap_used: usize,
+    /// See [`StatusView::heap_used`].
+    pub heap_total: usize,
+    /// Whether the on-flash history is usable.
+    pub health: &'static str,
+    /// Records written across all three rings since boot.
+    pub pushes: u32,
+    /// Failed pushes across all reasons since boot.
+    pub push_errors: u32,
+
+    /// Counter movements the aggregates refused as impossible.
+    pub implausible_deltas: u32,
+    /// Hour buckets refused for the same reason.
+    pub implausible_buckets: u32,
+    /// Ticker entries dropped because the ring was already full.
+    pub dropped_events: u32,
+    /// Times the clock moved far enough to break the aggregates' epoch.
+    pub epoch_breaks: u32,
+}
+
+impl StatusView {
+    /// The values on the glass, folded into one number (FNV-1a).
+    ///
+    /// Quantised where [`View::content`] merely omits, because this screen is
+    /// made of numbers that never sit still. Every volatile value enters at
+    /// the resolution it is *drawn* at and no finer:
+    ///
+    /// - the heap in KiB, since that is what the row says and a single
+    ///   allocation must not cost a two-second refresh;
+    /// - the two ages in minutes, since [`coffee_l10n::L10n::write_ago`] does
+    ///   not resolve below one;
+    /// - the RSSI only through [`Band::bars`], i.e. the staircase step, so the
+    ///   dBm figure beside it is allowed to wobble within its 10 dB band —
+    ///   which it does, constantly, on a board nobody has moved.
+    ///
+    /// The strings are hashed rather than skipped even though they are
+    /// effectively constant: they come from the firmware's configuration
+    /// store, which a `POST /config` can change under a running board, and the
+    /// point of the gate is that it never has to be told what changed.
+    ///
+    /// The four state fields enter as the wording on the glass rather than as
+    /// the discriminant behind it, which is the same projection: every label
+    /// this screen can be handed is distinct, so two states can no more
+    /// collide here than their discriminants could.
+    #[inline(never)]
+    pub fn content(&self) -> u64 {
+        let mut hash = Fnv::new();
+        self.band.hash(&mut hash);
+
+        hash.bytes(self.hostname.as_bytes());
+        match self.ssid {
+            Some(ssid) => hash.bytes(ssid.as_bytes()),
+            None => hash.byte(0xFF),
+        }
+        hash.word(self.ip.map_or(u64::MAX, |ip| u64::from(ip.to_bits())));
+
+        hash.bytes(self.system.map_or("", |status| status.label).as_bytes());
+        hash.word(match self.machine {
+            Some(id) => {
+                (u64::from(id.article) << 32) | (u64::from(id.machine) << 16) | u64::from(id.serial)
+            }
+            None => u64::MAX,
+        });
+        hash.word(minutes(self.publish_age));
+
+        hash.bytes(self.ota.as_bytes());
+        hash.bytes(self.slot.unwrap_or("").as_bytes());
+        hash.byte(u8::from(self.synced));
+        hash.word(minutes(self.sync_age));
+        hash.word(u64::from(self.boots));
+        hash.word((self.heap_used / 1024) as u64);
+        hash.word((self.heap_total / 1024) as u64);
+        hash.bytes(self.health.as_bytes());
+        hash.word(u64::from(self.pushes));
+        hash.word(u64::from(self.push_errors));
+
+        hash.word(u64::from(self.implausible_deltas));
+        hash.word(u64::from(self.implausible_buckets));
+        hash.word(u64::from(self.dropped_events));
+        hash.word(u64::from(self.epoch_breaks));
+        hash.0
+    }
+}
+
+/// Everything the NFC screen shows, as one flat `Copy` snapshot.
+///
+/// Thinner than its two siblings because the card reader has already done the
+/// work: its [`State`] is designed to be copied whole by a renderer that must
+/// never wait on the reader, so this is that copy plus the two things only the
+/// display knows — the band, and the instant every age on the screen is
+/// measured from.
+pub struct NfcView {
+    /// The band across the top.
+    pub band: Band,
+    /// The reader's own published state, copied whole
+    /// ([`coffee_core::reader::State`]).
+    pub reader: State,
+    /// Uptime at render, converted once at the build site, so the hero's age
+    /// and the recent list's ages cannot disagree by the microseconds it takes
+    /// to compose them.
+    pub now: Uptime,
+}
+
+impl NfcView {
+    /// Seconds since `at`, from this render's single instant.
+    pub fn age(&self, at: Uptime) -> u64 {
+        self.now.saturating_secs_since(at)
+    }
+
+    /// The values on the glass, folded into one number (FNV-1a).
+    ///
+    /// Quantised where [`StatusView::content`] is, and for the same reason:
+    /// every age here is drawn through [`coffee_l10n::L10n::write_ago`], which
+    /// does not resolve below a minute, so a minute is the resolution the gate
+    /// compares them at. A *new* scan changes the hash whatever the clock says
+    /// — the identifier itself is in here — and so does the end of a tag-hold,
+    /// which is what makes both halves of the hold reach the glass.
+    #[inline(never)]
+    pub fn content(&self) -> u64 {
+        let mut hash = Fnv::new();
+        self.band.hash(&mut hash);
+
+        match self.reader.health {
+            Health::Starting => hash.byte(0),
+            Health::Absent => hash.byte(1),
+            Health::Ready { version, revision } => {
+                hash.byte(2);
+                hash.byte(version);
+                hash.byte(revision);
+            }
+        }
+        hash.word(u64::from(self.reader.scans));
+        hash.word(u64::from(self.reader.errors));
+        hash.byte(u8::from(self.reader.holding));
+
+        match self.reader.last {
+            Some(scan) => {
+                hash.byte(1);
+                hash.byte(scan.family as u8);
+                hash.bytes(scan.id.as_bytes());
+                hash.word(scan.atqa.map_or(u64::MAX, u64::from));
+                hash.word(scan.sak.map_or(u64::MAX, u64::from));
+                hash.bytes(scan.label.unwrap_or("").as_bytes());
+                hash.byte(u8::from(scan.certain));
+                hash.word(minutes(Some(self.age(scan.at))));
+            }
+            None => hash.byte(0),
+        }
+
+        for entry in &self.reader.recent {
+            match entry {
+                Some(seen) => {
+                    hash.byte(seen.family as u8);
+                    hash.bytes(seen.id.as_bytes());
+                    hash.word(u64::from(seen.count));
+                    hash.word(minutes(Some(self.age(seen.at))));
+                }
+                None => hash.byte(0xFF),
+            }
+        }
+        hash.0
+    }
+}
+
+/// Why the setup screen is up, as the screen needs it.
+///
+/// The firmware's own provisioning reason with the radio's half of the story
+/// left behind — the two are the same two cases and always will be, because
+/// the question the screen answers ("no credentials" versus "cannot reach the
+/// stored network") is the question the firmware enters provisioning on. Its
+/// own enum so that [`crate::provisioning`] matches on something that belongs
+/// to the glass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SetupReason {
+    /// The board has never been given a network.
+    NoCredentials,
+    /// It has one and cannot join it.
+    Unreachable,
+}
+
+/// Everything the setup screen shows, as one flat snapshot.
+///
+/// Every field is effectively constant for the life of the boot — the reason
+/// never changes (provisioning is one-way), both SSIDs are read-only after
+/// configuration load, and the hotspot's address and passphrase are
+/// constants. It is a view all the same, so that [`crate::provisioning`] is
+/// handed its data the way every other screen module is and cannot reach for
+/// an accessor mid-paint.
+pub struct ProvisioningView {
+    /// The band across the top.
+    pub band: Band,
+    /// Why the hotspot is up. Printed, in words.
+    pub reason: SetupReason,
+    /// The network the *station* cannot reach, when that is the reason.
+    pub ssid: Option<&'static str>,
+    /// The hotspot's own name, i.e. what the join QR advertises.
+    pub ap_ssid: String<32>,
+    /// The name this board answers to, offered as `<hostname>.local` beside
+    /// the literal address.
+    pub hostname: &'static str,
+    /// The hotspot's passphrase.
+    pub ap_passphrase: &'static str,
+    /// The address the setup page is served on. Formatted here rather than
+    /// written out, so the glass cannot disagree with the radio.
+    pub ap_address: Ipv4Addr,
+}
+
+impl ProvisioningView {
+    /// The values on the glass, folded into one number (FNV-1a).
+    ///
+    /// Constant in practice, which is the point: once this screen is up the
+    /// only thing that moves it is the caller's own redraw floor, so a board
+    /// sitting in a hallway waiting to be configured spends three refreshes an
+    /// hour rather than one per wake.
+    ///
+    /// [`ProvisioningView::ap_passphrase`] and
+    /// [`ProvisioningView::ap_address`] stay out, for the reason
+    /// [`StatusView`]'s two build strings do: they are compile-time constants.
+    /// The hostname does not — it comes from the firmware's configuration
+    /// store, which a `POST /config` can change under a running board.
+    #[inline(never)]
+    pub fn content(&self) -> u64 {
+        let mut hash = Fnv::new();
+        self.band.hash(&mut hash);
+        hash.byte(match self.reason {
+            SetupReason::NoCredentials => 0,
+            SetupReason::Unreachable => 1,
+        });
+        hash.bytes(self.ssid.unwrap_or("").as_bytes());
+        hash.bytes(self.ap_ssid.as_bytes());
+        hash.bytes(self.hostname.as_bytes());
+        hash.0
+    }
+}
+
+/// Ticks in one cycle of the brewing screen's indeterminate animation.
+///
+/// Four. It is in the caller's stamp through [`BrewingView::beat`] and it is
+/// what makes the fallback stage move at all — with no percentage to redraw, a
+/// frame index is the only thing about the composition that changes.
+const BREW_BEATS: u64 = 4;
+
+/// Everything the brewing screen shows, as one flat `Copy` snapshot.
+///
+/// No builder, for the reason [`NfcView`] has none: the brew tracker publishes
+/// a [`Brew`] designed to be rendered, so composing the view is the copy.
+/// Nothing behind a lock is read here at all.
+pub struct BrewingView {
+    /// The band across the top.
+    pub band: Band,
+    /// The brew being drawn, as the watch last published it.
+    pub brew: Brew,
+    /// Uptime at render, which every reading on this screen is measured
+    /// from — one instant, so the elapsed time and the animation's beat cannot
+    /// be derived from two different "now"s. Converted once at the build
+    /// site, the way [`NfcView::now`] is.
+    pub now: Uptime,
+}
+
+impl BrewingView {
+    /// How long the brew has been running, in whole seconds — frozen at its
+    /// final duration once it is [`Brew::Done`] (see
+    /// [`Brew::elapsed_secs`]), which is what makes the celebration say how
+    /// long the coffee took rather than how long ago it was.
+    pub fn elapsed(&self) -> u64 {
+        self.brew.elapsed_secs(self.now).unwrap_or_default()
+    }
+
+    /// Where the indeterminate animation is in its [`BREW_BEATS`]-tick cycle.
+    ///
+    /// Derived from the elapsed time rather than counted, which has one
+    /// property worth the arithmetic: [`Brew::Done`] freezes the elapsed time,
+    /// so it freezes the beat too — the finished screen stops moving without
+    /// anything having to tell it to.
+    pub fn beat(&self) -> u32 {
+        (self.elapsed() % BREW_BEATS) as u32
+    }
+
+    /// The values on the glass, folded into one number (FNV-1a).
+    ///
+    /// The one projection on this panel that leaves the [`Band`] out entirely.
+    /// That is not an oversight and not the usual "it moves every second"
+    /// argument the other three make: this screen lives for about a minute, the
+    /// band cannot meaningfully change inside it, and — the real reason — a
+    /// repeat frame refreshes only [`crate::brewing::draw_window`]'s stage,
+    /// which does not contain the band. A gate that could fire on a band
+    /// change would be a gate that promised a redraw the window cannot
+    /// deliver.
+    ///
+    /// Everything inside the stage is here at the resolution it is drawn at:
+    /// the variant, the phase word, the percentage, both millilitre counts, the
+    /// product behind the headline, the elapsed second, and the beat.
+    #[inline(never)]
+    pub fn content(&self) -> u64 {
+        let mut hash = Fnv::new();
+        match self.brew {
+            Brew::Idle => hash.byte(0),
+            Brew::Active {
+                phase,
+                product,
+                percent,
+                dispensed_ml,
+                target_ml,
+                ..
+            } => {
+                hash.byte(1);
+                hash.bytes(phase.label().as_bytes());
+                hash.word(product.map_or(u64::MAX, u64::from));
+                hash.word(percent.map_or(u64::MAX, u64::from));
+                hash.word(dispensed_ml.map_or(u64::MAX, u64::from));
+                hash.word(target_ml.map_or(u64::MAX, u64::from));
+            }
+            Brew::Done { product, .. } => {
+                hash.byte(2);
+                hash.word(product.map_or(u64::MAX, u64::from));
+            }
+        }
+        hash.word(self.elapsed());
+        hash.word(u64::from(self.beat()));
+        hash.0
+    }
+}
+
+/// An age in whole minutes, or a sentinel for "never".
+///
+/// The resolution every age on the status screen is drawn at, so it is also
+/// the resolution the gate compares them at.
+fn minutes(age: Option<u64>) -> u64 {
+    age.map_or(u64::MAX, |secs| secs / 60)
+}
+
+/// FNV-1a, 64-bit. Three lines of hashing rather than a dependency, and no
+/// cryptographic claim: a collision costs one skipped refresh out of a few
+/// thousand a year.
+struct Fnv(u64);
+
+impl Fnv {
+    const fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn byte(&mut self, value: u8) {
+        self.0 = (self.0 ^ u64::from(value)).wrapping_mul(0x100_0000_01b3);
+    }
+
+    fn word(&mut self, value: u64) {
+        for byte in value.to_le_bytes() {
+            self.byte(byte);
+        }
+    }
+
+    /// A string's bytes, length included — so `"ab"` followed by `"c"` and
+    /// `"a"` followed by `"bc"` are different hashes, which is what keeps two
+    /// adjacent configuration fields from swapping unnoticed.
+    fn bytes(&mut self, value: &[u8]) {
+        self.word(value.len() as u64);
+        for byte in value {
+            self.byte(*byte);
+        }
+    }
+}
+
+/// What the status screen calls itself, in its band's left cluster.
+pub const STATUS_TITLE: &str = "SYSTEM";
+
+/// The same, for the card reader's screen.
+pub const NFC_TITLE: &str = "NFC";
+
+/// The same, for the setup screen.
+pub const SETUP_TITLE: &str = "SETUP";
+
+/// The same, for the screen a brew puts up.
+pub const BREWING_TITLE: &str = "BREWING";

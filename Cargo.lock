@@ -226,6 +226,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "coffee-screens"
+version = "0.1.0"
+dependencies = [
+ "coffee-core",
+ "coffee-l10n",
+ "embedded-graphics",
+ "embedded-iconoir",
+ "epd-ui",
+ "heapless 0.9.3",
+ "jura-protocol",
+ "qrcodegen-no-heap",
+]
+
+[[package]]
 name = "const-default"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1449,6 +1463,7 @@ dependencies = [
  "bt-hci",
  "coffee-core",
  "coffee-l10n",
+ "coffee-screens",
  "critical-section",
  "defmt 1.1.1",
  "edge-captive",

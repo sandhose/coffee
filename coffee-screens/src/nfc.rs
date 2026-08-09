@@ -1,15 +1,16 @@
 //! The card reader's screen: what the PN532 last saw, and what it made of it.
 //!
-//! [`super::screen`]'s and [`super::status`]'s third sibling, and the first one
-//! whose subject is *outside* the board. The dashboard is a picture of what the
-//! machine did and the status screen is the board's own answer sheet; this is a
-//! bench instrument. Somebody is standing at it with a handful of cards, and
-//! the question is "what does the hardware see when I put this one on it".
+//! [`super::dashboard`]'s and [`super::status`]'s third sibling, and the first
+//! one whose subject is *outside* the board. The dashboard is a picture of
+//! what the machine did and the status screen is the board's own answer
+//! sheet; this is a bench instrument. Somebody is standing at it with a
+//! handful of cards, and the question is "what does the hardware see when I
+//! put this one on it".
 //!
 //! Nothing here reads a lock, awaits anything or decides when to refresh. It is
 //! handed an [`NfcView`] — the reader's whole published record
 //! ([`coffee_core::reader::State`]), copied — and paints it, under the same
-//! band every other screen wears ([`band`]).
+//! band every other screen wears ([`band`](super::band)).
 //!
 //! # Two presentations, one screen
 //!
@@ -51,7 +52,8 @@ use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use epd_ui::{Badge, HeroPanel, HorizontalAlignment, ListRow, Theme, Tone, ToneColor, layout};
 use heapless::String;
 
-use super::{NfcView, band};
+use crate::band;
+use crate::view::NfcView;
 
 // -- geometry ----------------------------------------------------------------
 //
@@ -85,7 +87,7 @@ const CAPTION_PITCH: i32 = 16;
 const CAPTION_DY: i32 = 11;
 
 /// What an absent value prints as — an ASCII hyphen, for the Latin-1 reason
-/// [`super::screen`] documents at length.
+/// [`super::dashboard`] documents at length.
 const ABSENT: &str = "-";
 
 /// Marks a label the hardware cannot actually confirm. See the module docs.
@@ -93,9 +95,9 @@ const GUESS: &str = "?";
 
 /// Paint the whole screen into `frame`.
 ///
-/// Always paints all of it, for the reason [`super::screen::draw`] does: the
-/// [`Stamp`](super::Stamp) gate upstream has already decided something moved.
-pub(crate) fn draw<D>(frame: &mut D, l10n: &L10n, view: &NfcView)
+/// Always paints all of it, for the reason [`super::dashboard::draw`] does:
+/// the caller's own stamp gate has already decided something moved.
+pub fn draw<D>(frame: &mut D, l10n: &L10n, view: &NfcView)
 where
     D: DrawTarget,
     D::Color: ToneColor,
@@ -165,6 +167,14 @@ where
 /// the panel — and a card screen that clipped the last two bytes of a UID would
 /// be worse than useless.
 #[inline(never)]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "already its own `#[inline(never)]` composition: the value and \
+    caption buffers plus the two `HeroPanel` builder calls (one per branch) \
+    are its floor rather than something a further split would shrink. Not \
+    exercised while this crate lived in `firmware`, which never denied this \
+    lint at the library root — only individual heavy call sites did."
+)]
 fn draw_hero<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &NfcView)
 where
     D: DrawTarget,
@@ -295,6 +305,15 @@ where
 /// (see the module docs). `ATQA` and `SAK` are Type A fields and print as `-`
 /// for the other two families — a missing field, not a zero.
 #[inline(never)]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "already split to its own `#[inline(never)]` section: the four \
+    short string buffers (atqa, sak, length, age) plus the four `ListRow` \
+    calls' own intermediates are this section's floor rather than something a \
+    further split would shrink. Not exercised while this crate lived in \
+    `firmware`, which never denied this lint at the library root — only \
+    individual heavy call sites did."
+)]
 fn draw_anticollision<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &NfcView)
 where
     D: DrawTarget,
@@ -363,6 +382,15 @@ where
 /// for the BLE link — the one value on this screen somebody might want to catch
 /// from across the room is whether there is a reader at all.
 #[inline(never)]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "already its own `#[inline(never)]` composition: the firmware/ \
+    totals string buffers, the `Badge` this section draws on the heading, and \
+    the two-line caption loop are its floor rather than something a further \
+    split would shrink. Not exercised while this crate lived in `firmware`, \
+    which never denied this lint at the library root — only individual heavy \
+    call sites did."
+)]
 fn draw_reader<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &NfcView) -> Rectangle
 where
     D: DrawTarget,
