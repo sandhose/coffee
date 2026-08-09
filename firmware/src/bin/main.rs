@@ -170,6 +170,23 @@ async fn main(spawner: Spawner) -> ! {
     );
     spawner.spawn(log_address(net_stack).expect("Failed to spawn the address-logging task"));
 
+    // The setup kiosk on the other stack: the form, the DHCP server that lets a phone reach
+    // it, and the DNS responder that makes the phone open it by itself. All three park in
+    // `net::provisioning_active` until the access point is up, which on a board that can join
+    // its network is never (see `firmware::provisioning` and PROVISIONING.md).
+    spawner.spawn(
+        firmware::provisioning::serve(stacks.access_point, config)
+            .expect("Failed to spawn the setup HTTP server"),
+    );
+    spawner.spawn(
+        firmware::provisioning::lease(stacks.access_point)
+            .expect("Failed to spawn the setup DHCP server"),
+    );
+    spawner.spawn(
+        firmware::provisioning::hijack_dns(stacks.access_point)
+            .expect("Failed to spawn the captive-portal DNS responder"),
+    );
+
     // The other half of the OTA fail-safe. `self_test` returns immediately
     // unless this is a trial boot, in which case it has `ota::SELF_TEST_WINDOW`
     // from boot to see Wi-Fi, a DHCP lease and the HTTP server — and resets

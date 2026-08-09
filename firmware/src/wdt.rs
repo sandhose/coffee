@@ -25,6 +25,21 @@
 //!   board nobody talks to. (It used to be stamped per request served, which
 //!   rebooted the board whenever Prometheus went away for [`HTTP_GRACE_SECS`]
 //!   — and during an OTA trial boot that reboot rolled back a good image.)
+//! - [`stamp_provisioning`]: the setup server's acceptor, on exactly the terms
+//!   [`stamp_http`] is stamped — a completed `accept()`, client or no client.
+//!   Its own facet rather than a second caller of [`stamp_http`] because the
+//!   two servers are on different stacks and either can wedge without the
+//!   other: sharing one heartbeat would let a live metrics endpoint vouch for
+//!   a dead setup form, which is the exact failure a person standing at the
+//!   board is trying to get past. Never stamped at all on the overwhelming
+//!   majority of boots (nothing provisions), which costs nothing — see the
+//!   "never stamped is never stale" rule below.
+//!
+//!   The DHCP server and the captive-portal DNS responder beside it are
+//!   deliberately **not** monitored: both sit in a `recv` that a board nobody
+//!   has walked up to never leaves, so the only honest heartbeat they could
+//!   offer would be one on a timer, which proves nothing the acceptor's does
+//!   not already prove.
 //! - [`stamp_ble`]: the BLE app loop, at its main session wake point and
 //!   inside the scan loop. [`BLE_GRACE_SECS`] is generous because a single
 //!   scan attempt alone can legitimately run for close to
@@ -103,6 +118,13 @@ const HTTP_GRACE_SECS: u64 = 90;
 /// fits inside two minutes even on a bad attempt.
 const BLE_GRACE_SECS: u64 = 120;
 
+/// Liveness grace period for the setup HTTP server, the same 90 s
+/// [`HTTP_GRACE_SECS`] gives the metrics one and for the same reasons: the
+/// signal is "an acceptor finished waiting", six of its 15 s ticks fit inside
+/// this, and the executor it shares is one a BLE session can monopolise for
+/// seconds at a time.
+const PROVISIONING_GRACE_SECS: u64 = 90;
+
 /// The armed watchdog, from [`arm`] until reset.
 ///
 /// A `CriticalSectionMutex` because this is a `static` and therefore has to be
@@ -115,6 +137,7 @@ static WDT: CriticalSectionMutex<RefCell<Option<Wdt<TIMG0<'static>>>>> =
 static NET_HEARTBEAT_SECS: AtomicU32 = AtomicU32::new(0);
 static HTTP_HEARTBEAT_SECS: AtomicU32 = AtomicU32::new(0);
 static BLE_HEARTBEAT_SECS: AtomicU32 = AtomicU32::new(0);
+static PROVISIONING_HEARTBEAT_SECS: AtomicU32 = AtomicU32::new(0);
 
 fn now_secs() -> u32 {
     // Wraps after ~136 years of uptime; `stale()` below only ever compares
@@ -133,6 +156,12 @@ pub fn stamp_net() {
 /// why that, and not "a request was served", is the signal.
 pub fn stamp_http() {
     HTTP_HEARTBEAT_SECS.store(now_secs(), Ordering::Relaxed);
+}
+
+/// Records that the setup HTTP server is up and accepting; see [`stamp_http`]
+/// for why that, and not "a form was submitted", is the signal.
+pub fn stamp_provisioning() {
+    PROVISIONING_HEARTBEAT_SECS.store(now_secs(), Ordering::Relaxed);
 }
 
 /// Records that the BLE app loop is making progress.
@@ -186,11 +215,16 @@ pub async fn feeder() {
             HTTP_GRACE_SECS,
         );
         let ble_stale = stale(BLE_HEARTBEAT_SECS.load(Ordering::Relaxed), now, BLE_GRACE_SECS);
+        let setup_stale = stale(
+            PROVISIONING_HEARTBEAT_SECS.load(Ordering::Relaxed),
+            now,
+            PROVISIONING_GRACE_SECS,
+        );
 
-        if net_stale || http_stale || ble_stale {
+        if net_stale || http_stale || ble_stale || setup_stale {
             warn!(
-                "wdt: withholding feed (net stale={} http stale={} ble stale={})",
-                net_stale, http_stale, ble_stale
+                "wdt: withholding feed (net stale={} http stale={} ble stale={} setup stale={})",
+                net_stale, http_stale, ble_stale, setup_stale
             );
             continue;
         }

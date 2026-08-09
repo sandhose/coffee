@@ -28,6 +28,7 @@ pub mod metrics;
 pub mod net;
 pub mod nfc;
 pub mod ota;
+pub mod provisioning;
 #[cfg(feature = "sim")]
 pub mod sim;
 pub mod status;

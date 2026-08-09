@@ -124,6 +124,40 @@ fn push<const N: usize>(out: &mut String<N>, text: &str) -> Result<(), DecodeErr
     out.push_str(text).map_err(|_| DecodeError::TooLong)
 }
 
+// -- the form page -----------------------------------------------------------
+
+/// Writes `text` with the five characters that can escape an HTML attribute or
+/// a text node replaced by their entities.
+///
+/// The setup form prefills the SSID and the hostname it already holds, and
+/// both come off the configuration store rather than out of this firmware —
+/// `config::check` rejects control characters but has no opinion about `<`,
+/// and an SSID is allowed to contain one. Escaping five characters is the
+/// whole of what a page with no scripts and no user-supplied markup needs; the
+/// alternative is a page that a network called `"><script>` rewrites.
+///
+/// Both `<`/`>` (text nodes) and `&`/`"`/`'` (attribute values) are covered by
+/// one function on purpose: two escapers is one call site away from the wrong
+/// one being used.
+///
+/// # Errors
+///
+/// The writer's own — a full `heapless::String` — passed straight through, so
+/// the caller decides what a truncated page is worth.
+pub fn write_html_escaped(out: &mut impl fmt::Write, text: &str) -> fmt::Result {
+    for c in text.chars() {
+        match c {
+            '&' => out.write_str("&amp;")?,
+            '<' => out.write_str("&lt;")?,
+            '>' => out.write_str("&gt;")?,
+            '"' => out.write_str("&quot;")?,
+            '\'' => out.write_str("&#39;")?,
+            other => out.write_char(other)?,
+        }
+    }
+    Ok(())
+}
+
 // -- the form body -----------------------------------------------------------
 
 /// One `name=value` pair of a form body, still percent-encoded.
@@ -285,6 +319,26 @@ mod tests {
         out.push_str("keep:").unwrap();
         wifi_qr_payload("n", "p", &mut out).unwrap();
         assert_eq!(out.as_str(), "keep:WIFI:T:WPA;S:n;P:p;;");
+    }
+
+    #[test]
+    fn html_escaping_covers_attributes_and_text_nodes() {
+        let mut out: String<128> = String::new();
+        write_html_escaped(&mut out, r#"a&b<c>d"e'f"#).unwrap();
+        assert_eq!(out.as_str(), "a&amp;b&lt;c&gt;d&quot;e&#39;f");
+    }
+
+    #[test]
+    fn html_escaping_leaves_ordinary_text_alone() {
+        let mut out: String<32> = String::new();
+        write_html_escaped(&mut out, "Café 5GHz").unwrap();
+        assert_eq!(out.as_str(), "Café 5GHz");
+    }
+
+    #[test]
+    fn html_escaping_reports_a_writer_that_filled_up() {
+        let mut out: String<4> = String::new();
+        assert!(write_html_escaped(&mut out, "&&").is_err());
     }
 
     #[test]

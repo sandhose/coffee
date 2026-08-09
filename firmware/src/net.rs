@@ -482,10 +482,11 @@ fn provisioning_config(config: &WifiConfig) -> wifi::Config {
 /// Much smaller than [`SOCKET_COUNT`], because the AP serves one phone and a
 /// four-route HTTP server rather than a LAN:
 ///
-/// - 4 for the setup server's socket queue, on the same "one live socket per
-///   queue slot" arithmetic [`SOCKET_COUNT`] explains.
-/// - 1 for the DHCP server's UDP socket.
-/// - 1 for the captive-portal DNS responder's.
+/// - [`crate::provisioning::SOCKET_QUEUE`] for the setup server, on the same
+///   "one live socket per queue slot" arithmetic [`SOCKET_COUNT`] explains.
+/// - 1 for the DHCP server's UDP socket ([`crate::provisioning::lease`]).
+/// - 1 for the captive-portal DNS responder's
+///   ([`crate::provisioning::hijack_dns`]).
 /// - 1 for the AP-side mDNS responder's.
 /// - 1 spare.
 ///
@@ -493,7 +494,7 @@ fn provisioning_config(config: &WifiConfig) -> wifi::Config {
 /// stack is statically addressed (see [`ap_net_config`]) and never resolves
 /// anything. The `dns` feature adds its socket to every stack all the same, so
 /// the spare above is what covers it.
-const AP_SOCKET_COUNT: usize = 4 + 1 + 1 + 1 + 1;
+const AP_SOCKET_COUNT: usize = crate::provisioning::SOCKET_QUEUE + 1 + 1 + 1 + 1;
 
 /// The softAP stack's configuration: one static IPv4 address, no IPv6.
 ///

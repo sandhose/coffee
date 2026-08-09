@@ -484,7 +484,10 @@ pub async fn serve(
         let result = server
             .run_with_socket_queue::<_, _, SOCKET_QUEUE>(
                 Some(IDLE_TIMEOUT_MS),
-                Heartbeat(WithTimeout::new(IO_TIMEOUT_MS, acceptor)),
+                Heartbeat::new(
+                    WithTimeout::new(IO_TIMEOUT_MS, acceptor),
+                    crate::wdt::stamp_http,
+                ),
                 Routes {
                     updater,
                     config,
@@ -505,8 +508,8 @@ pub async fn serve(
     }
 }
 
-/// An acceptor that stamps [`crate::wdt::stamp_http`] every time it finishes
-/// waiting for a connection — whether one arrived or not.
+/// An acceptor that calls `stamp` every time it finishes waiting for a
+/// connection — whether one arrived or not.
 ///
 /// This is the whole of the watchdog wiring for HTTP (see the module docs). It
 /// sits *outside* [`WithTimeout`] and passes its socket type straight through,
@@ -520,7 +523,22 @@ pub async fn serve(
 /// the socket to the pool and reset any connection that happened to be
 /// completing its handshake right then. Keeping one accept future alive across
 /// ticks means the listening socket is never torn down at all.
-struct Heartbeat<A>(A);
+///
+/// The stamp is a parameter rather than a hardcoded [`crate::wdt::stamp_http`]
+/// because [`crate::provisioning`] runs a second, unrelated server on the
+/// softAP stack and has its own watchdog facet: the mechanism is the same, the
+/// thing being vouched for is not.
+pub(crate) struct Heartbeat<A> {
+    acceptor: A,
+    stamp: fn(),
+}
+
+impl<A> Heartbeat<A> {
+    /// Wraps `acceptor`, stamping through `stamp`.
+    pub(crate) const fn new(acceptor: A, stamp: fn()) -> Self {
+        Self { acceptor, stamp }
+    }
+}
 
 impl<A> edge_nal::TcpAccept for Heartbeat<A>
 where
@@ -534,18 +552,18 @@ where
         Self: 'a;
 
     async fn accept(&self) -> Result<(SocketAddr, Self::Socket<'_>), Self::Error> {
-        let mut accept = pin!(self.0.accept());
+        let mut accept = pin!(self.acceptor.accept());
 
         loop {
             match select(accept.as_mut(), Timer::after(ACCEPT_HEARTBEAT)).await {
                 // Alive, and it has a client.
                 Either::First(accepted) => {
-                    crate::wdt::stamp_http();
+                    (self.stamp)();
                     return accepted;
                 }
                 // Alive with nobody knocking — the normal state of a scrape
                 // target between scrapes, and just as healthy.
-                Either::Second(()) => crate::wdt::stamp_http(),
+                Either::Second(()) => (self.stamp)(),
             }
         }
     }
