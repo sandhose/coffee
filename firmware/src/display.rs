@@ -86,8 +86,10 @@
 //! gives there — and every path ends in *arming* a redraw rather than
 //! performing one:
 //!
-//! - a publish arms one [`PUBLISH_DEBOUNCE`] out, and further publishes inside
-//!   that window do not re-arm it — a morning rush is one update;
+//! - a publish arms one [`PUBLISH_DEBOUNCE`] out — [`GRAY_PUBLISH_DEBOUNCE`]
+//!   instead while a 4-gray screen is up, because every redraw there is a
+//!   ~2.5 s flash rather than a quiet DU one — and further publishes inside
+//!   that window do not re-arm it — a morning rush is one update, one flash;
 //! - a brew arms one immediately and, while [`Screen::Brewing`] is up, keeps
 //!   arming one every [`BREW_TICK`] — the only animated screen on this panel,
 //!   and the only place the schedule is a frame rate rather than a debounce;
@@ -95,7 +97,8 @@
 //!   out, which covers a card, a reader that failed to start and a reader that
 //!   stopped answering alike;
 //! - the alert mask is polled every [`ALERT_POLL`] and a change that survives
-//!   two consecutive polls arms one [`ALERT_DEBOUNCE`] out, which is what gets
+//!   two consecutive polls arms one [`ALERT_DEBOUNCE`] out — again
+//!   [`GRAY_PUBLISH_DEBOUNCE`] on a 4-gray screen — which is what gets
 //!   "fill water" in front of a person at the machine without letting the
 //!   dongle's documented-noisy first seconds flicker the strip;
 //! - a clock step arms one immediately, because the date, every ticker stamp
@@ -215,12 +218,39 @@ pub type Panel = Epd3in7<Device, Input<'static>, Output<'static>, Output<'static
 
 // -- refresh policy ----------------------------------------------------------
 
-/// How far out a publish arms a redraw. Further publishes inside the window do
-/// not re-arm it, so a burst coalesces into one update. The board is
+/// How far out a publish arms a redraw, while the current screen is drawn in
+/// [`Mode::Bw`] ([`mode_of`]). Further publishes inside the window do not
+/// re-arm it, so a burst coalesces into one update. The board is
 /// mains-powered and a Fast/DU refresh is cheap, so this is kept short: the
-/// dashboard reacts within seconds of a counter publish rather than sitting
-/// on one for minutes.
+/// brewing screen — the only [`Mode::Bw`] screen a publish reaches; [`Nfc`]
+/// and [`Provisioning`] arm their own redraws elsewhere — reacts within
+/// seconds of a counter publish rather than sitting on one for minutes.
+///
+/// [`GRAY_PUBLISH_DEBOUNCE`] is this same debounce's other half, for the two
+/// screens [`mode_of`] draws in [`Mode::Gray4`]. Which of the two applies is
+/// read from `mode_of(screen)` fresh at arm time, never stored — see the
+/// call site in [`run`] and [`redraw_debounce`] for why a screen switch
+/// between a publish and its deadline cannot leave the two disagreeing.
+///
+/// [`Nfc`]: Screen::Nfc
+/// [`Provisioning`]: Screen::Provisioning
 const PUBLISH_DEBOUNCE: Duration = Duration::from_secs(5);
+
+/// How far out a publish, or a held alert change, arms a redraw while the
+/// current screen is drawn in [`Mode::Gray4`] — [`Screen::Dashboard`] or
+/// [`Screen::Status`] ([`mode_of`]).
+///
+/// Every 4-gray redraw is the panel's ~2.5 s GC flash: 4-gray has one
+/// waveform and it is that one (see the module docs' "Two panel modes"
+/// section) — there is no DU refresh to make a quiet update out of, the way
+/// [`PUBLISH_DEBOUNCE`]'s five seconds assumes. Five seconds was tuned for
+/// screens where that duration buys a cheap Fast refresh; on the two the
+/// kitchen looks at for hours, it would mean chaining a flash to every
+/// counter publish in a morning rush. Thirty seconds instead: a burst of
+/// publishes (or alert-mask changes) on a gray screen must coalesce into one
+/// flash every half a minute, not one every five seconds. [`REDRAW_FLOOR`] is
+/// unaffected by any of this — it bounds staleness, not this debounce.
+const GRAY_PUBLISH_DEBOUNCE: Duration = Duration::from_secs(30);
 
 /// How often the alert mask is sampled. This also doubles as the display
 /// task's idle wake period — the wake deadline is `due.min(next_poll)` — so
@@ -230,8 +260,13 @@ const PUBLISH_DEBOUNCE: Duration = Duration::from_secs(5);
 /// the person is still standing at the machine.
 const ALERT_POLL: Duration = Duration::from_secs(5);
 
-/// How far out a *held* alert change arms a redraw — short, because the reader
-/// of an alert is standing at the machine.
+/// How far out a *held* alert change arms a redraw while the current screen
+/// is drawn in [`Mode::Bw`] — short, because the reader of an alert is
+/// standing at the machine. [`GRAY_PUBLISH_DEBOUNCE`] takes over on a
+/// [`Mode::Gray4`] screen, for the same reason it takes over from
+/// [`PUBLISH_DEBOUNCE`]: a badge is still worth a redraw, just not a flash
+/// for every mask change the poll's own two-consecutive-polls hold lets
+/// through.
 const ALERT_DEBOUNCE: Duration = Duration::from_secs(5);
 
 /// How far out the arrival of a clock (or a step) arms a redraw. Not zero: the
@@ -943,11 +978,16 @@ pub async fn run(mut panel: Panel) {
         match select4(upstream, step, presses.receive(), Timer::at(wake)).await {
             // Arming takes the *earlier* of the two deadlines, which is what
             // gives a publish its debounce for free: a second publish inside
-            // the window asks for `now + 5 s`, which is always later than
-            // what the first one asked for, so the window does not recede. A
-            // burst of publishes inside five seconds is one update.
+            // the window asks for `now + <debounce>`, which is always later
+            // than what the first one asked for, so the window does not
+            // recede. A burst of publishes inside the window is one update —
+            // and, while a 4-gray screen is up, one flash rather than one
+            // every five seconds (`redraw_debounce`, `GRAY_PUBLISH_DEBOUNCE`).
             Either4::First(Woke::Publish) => {
-                arm(&mut armed, Instant::now() + PUBLISH_DEBOUNCE);
+                arm(
+                    &mut armed,
+                    Instant::now() + redraw_debounce(screen, PUBLISH_DEBOUNCE),
+                );
                 continue;
             }
             // The reader published something. What that is worth is decided
@@ -1130,7 +1170,7 @@ pub async fn run(mut panel: Panel) {
             if stable != held {
                 debug!("display: alert mask held at {=u64:#x}", stable);
                 held = stable;
-                arm(&mut armed, now + ALERT_DEBOUNCE);
+                arm(&mut armed, now + redraw_debounce(screen, ALERT_DEBOUNCE));
             }
         }
 
@@ -1494,8 +1534,39 @@ enum Woke {
 /// that comes up while a publish is waiting out its two minutes must not have
 /// to wait for it, and a publish must never push an already-armed redraw
 /// further out.
+///
+/// That same earliest-wins rule is what makes [`redraw_debounce`] safe to
+/// read fresh at every call rather than fix once per redraw: a publish that
+/// arrives while [`Screen::Dashboard`] is up arms `now +
+/// GRAY_PUBLISH_DEBOUNCE`, and if the reader presses BOOT to
+/// [`Screen::Brewing`] before that deadline, the press's own `arm(&mut
+/// armed, now)` (see [`run`]) wins outright — `now` is always earlier. The
+/// pending deadline never fires *as* the wrong duration for the wrong
+/// screen; it only ever fires as "redraw whatever is up right now", which is
+/// what every arm here already means.
 fn arm(armed: &mut Option<Instant>, at: Instant) {
     *armed = Some(armed.map_or(at, |already| already.min(at)));
+}
+
+/// Which debounce a publish, or a held alert change, should arm — read from
+/// which screen is up *right now*, not from which one was up when the event
+/// that is arming a redraw fired.
+///
+/// One function rather than the same `match mode_of(screen)` inlined at both
+/// call sites ([`run`]'s `Woke::Publish` arm and its alert-poll block), so
+/// the rule — 4-gray screens get [`GRAY_PUBLISH_DEBOUNCE`], everything else
+/// gets whichever black-and-white debounce the caller is arming
+/// ([`PUBLISH_DEBOUNCE`] or [`ALERT_DEBOUNCE`]) — is stated once. See
+/// [`arm`] for why reading `screen` at arm time rather than freezing it is
+/// safe even though the screen can change before the deadline: earliest-wins
+/// arming means a later switch either fires sooner (and redraws the new
+/// screen, correctly) or not before this deadline (and the redraw was for
+/// this screen after all).
+const fn redraw_debounce(screen: Screen, bw: Duration) -> Duration {
+    match mode_of(screen) {
+        Mode::Gray4 => GRAY_PUBLISH_DEBOUNCE,
+        Mode::Bw => bw,
+    }
 }
 
 /// Whether the panel's RAM banks can be trusted as a diff base, and in which
