@@ -95,6 +95,7 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use epd_ui::{Tone, ToneColor};
 
+pub(crate) mod beans;
 pub(crate) mod clawd;
 pub(crate) mod machine;
 pub(crate) mod rocket;
@@ -113,11 +114,13 @@ pub enum Scene {
     Machine,
     /// `rocket`: a launch pad fuelling the cup that flies.
     Rocket,
+    /// `beans`: a crowd of bean-people running the machine themselves.
+    Beans,
 }
 
 impl Scene {
     /// Every scene, in the order they were drawn.
-    pub const ALL: [Self; 3] = [Self::Clawd, Self::Machine, Self::Rocket];
+    pub const ALL: [Self; 4] = [Self::Clawd, Self::Machine, Self::Rocket, Self::Beans];
 
     /// How many there are — the modulus [`Scene::for_brew`] picks with.
     pub const COUNT: u64 = Self::ALL.len() as u64;
@@ -168,6 +171,7 @@ impl Scene {
             Self::Clawd => 0,
             Self::Machine => 1,
             Self::Rocket => 2,
+            Self::Beans => 3,
         }
     }
 
@@ -178,6 +182,7 @@ impl Scene {
             Self::Clawd => "clawd",
             Self::Machine => "machine",
             Self::Rocket => "rocket",
+            Self::Beans => "beans",
         }
     }
 
@@ -202,6 +207,7 @@ impl Scene {
             Self::Clawd => clawd::draw(target, area, phase, beat, vessel, fill),
             Self::Machine => machine::draw(target, area, phase, beat, vessel, fill),
             Self::Rocket => rocket::draw(target, area, phase, beat, vessel, fill),
+            Self::Beans => beans::draw(target, area, phase, beat, vessel, fill),
         }
     }
 
@@ -225,6 +231,10 @@ impl Scene {
             Self::Rocket => Fill {
                 progress: units_of(percent, rocket::PROGRESS_UNITS),
                 volume: units_of(percent, rocket::volume_units(vessel)),
+            },
+            Self::Beans => Fill {
+                progress: 0,
+                volume: units_of(percent, beans::volume_units(vessel)),
             },
         }
     }
@@ -258,6 +268,10 @@ impl Scene {
             Self::Rocket => Fill {
                 progress: rocket::PROGRESS_UNITS / BLIND_DENOMINATOR,
                 volume: rocket::volume_units(vessel) / BLIND_DENOMINATOR,
+            },
+            Self::Beans => Fill {
+                progress: 0,
+                volume: beans::volume_units(vessel) / BLIND_DENOMINATOR,
             },
         }
     }

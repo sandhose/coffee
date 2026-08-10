@@ -729,7 +729,9 @@ const TARGET_ML: u16 = 60;
 /// every figure on the glass) exactly where the caller put it.
 ///
 /// The arithmetic is written against [`Scene::COUNT`] rather than against two
-/// hard-coded parities, so a third scene needs nothing here.
+/// hard-coded parities, so a new member of the gallery needs nothing here —
+/// which is the whole reason every harness sweep downstream is a loop over
+/// [`Scene::ALL`] rather than a list somebody has to remember to extend.
 const fn starting_on(scene: Scene, elapsed: u64) -> Uptime {
     let base = NOW.as_millis() - elapsed * 1000;
     let back = (base % Scene::COUNT + Scene::COUNT - scene.index()) % Scene::COUNT;
@@ -762,12 +764,27 @@ mod tests {
     }
 
     /// Two fixtures differing only in their scene are two different screens.
+    ///
+    /// Every *pair* of scenes, not two of them: the gate the firmware skips a
+    /// repaint on is [`BrewingView::content`](crate::view::BrewingView::content),
+    /// so two gallery members that hashed alike would be a brew that kept
+    /// drawing the scene it started with after a reboot picked the other one.
     #[test]
     fn the_scene_reaches_the_content_hash() {
         let stage = BrewStage::Active(Phase::Pouring);
-        let first = brewing(Scene::ALL[0], BrewVariant::Measured, PRODUCT, stage, 40, 0);
-        let second = brewing(Scene::ALL[1], BrewVariant::Measured, PRODUCT, stage, 40, 0);
-        assert_ne!(first.content(), second.content());
+        for (index, scene) in Scene::ALL.into_iter().enumerate() {
+            for other in Scene::ALL.into_iter().skip(index + 1) {
+                let first = brewing(scene, BrewVariant::Measured, PRODUCT, stage, 40, 0);
+                let second = brewing(other, BrewVariant::Measured, PRODUCT, stage, 40, 0);
+                assert_ne!(
+                    first.content(),
+                    second.content(),
+                    "{} and {} are the same screen",
+                    scene.name(),
+                    other.name()
+                );
+            }
+        }
     }
 
     /// The product a fixture asks for, for the tests that vary something else.

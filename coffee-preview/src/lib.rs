@@ -397,11 +397,13 @@ where
 /// x beat.
 ///
 /// The scene dimension is swept whole rather than sampled, because a scene is
-/// not a skin over one composition: Clawd reads a volume and the machine reads
-/// a volume *and* a pipe front, they animate different regions on different
-/// beats, and each one has its own way of running off the edge of the stage.
-/// Every property the render suite asserts is a property of a scene as much as
-/// of the screen around it.
+/// not a skin over one composition: some read a volume alone and some a volume
+/// *and* a second signal, they animate different regions on different beats,
+/// and each one has its own way of running off the edge of the stage. Every
+/// property the render suite asserts is a property of a scene as much as of
+/// the screen around it — so the sweep is a loop over [`Scene::ALL`] and a new
+/// gallery member is covered by everything here the moment it is in that
+/// array.
 ///
 /// Two combinations are collapsed rather than swept, because they provably
 /// cannot reach the glass and five identical PNGs are worse than one:
@@ -506,7 +508,7 @@ pub fn vessel_matrix() -> Vec<(String, BrewingView)> {
     frames
 }
 
-/// A doppio, both scenes, as a sequence of frames.
+/// A doppio, once per scene, as a sequence of frames.
 ///
 /// See [`doppio_timeline`] for what it is a picture of.
 #[must_use]
@@ -608,8 +610,8 @@ pub fn brew_timeline(scene: Scene, variant: BrewVariant) -> Vec<BrewingView> {
 /// shows up as something a person can see rather than as a hinting difference
 /// nobody can judge. The blind face because its fill is a constant, so the
 /// golden asserts the composition rather than a percentage somebody may want
-/// to retune; the pouring phase because it is the busiest arrangement either
-/// scene draws.
+/// to retune; the pouring phase because it is the busiest arrangement he
+/// draws.
 pub const GOLDEN: &str = "brewing-clawd-blind-b0";
 
 /// The view behind [`GOLDEN`].
