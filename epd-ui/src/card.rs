@@ -31,19 +31,41 @@ use super::{HorizontalAlignment, Theme, Tone, ToneColor, glyph_size, icon, layou
 /// without every call site subtracting the shadow itself — and it means two
 /// vertically adjacent cards never have one's shadow fall on the other.
 ///
-/// Nothing is drawn inside the card but its own paper fill. Use
-/// [`Card::content`] to get the rectangle callers own.
+/// # The body's own tone
+///
+/// [`Tone::Paper`] by default, and [`Card::with_fill`] is how a card asks to be
+/// *tinted* instead — a [`Tone::Faint`] body under Ink text, which is the one
+/// tonal emphasis this kit has that costs no legibility, because it moves the
+/// background rather than the letterforms (see the [module docs](super)). It
+/// vanishes in black & white, so a tinted card and a plain one are the same
+/// pixels there and nothing may depend on the difference.
+///
+/// Nothing is drawn inside the card but that fill. Use [`Card::content`] to get
+/// the rectangle callers own.
 #[derive(Clone, Copy, Debug)]
 pub struct Card {
     /// The area the card *and its shadow* occupy.
     pub area: Rectangle,
+    /// The body's fill. [`Tone::Paper`] unless [`Card::with_fill`] says
+    /// otherwise.
+    pub fill: Tone,
 }
 
 impl Card {
-    /// A card filling `area`, shadow included.
+    /// A card filling `area`, shadow included, with a paper body.
     #[must_use]
     pub const fn new(area: Rectangle) -> Self {
-        Self { area }
+        Self {
+            area,
+            fill: Tone::Paper,
+        }
+    }
+
+    /// The same card with a tinted body.
+    #[must_use]
+    pub const fn with_fill(mut self, fill: Tone) -> Self {
+        self.fill = fill;
+        self
     }
 
     /// The card body: `area` with the shadow's offset taken off the bottom and
@@ -102,7 +124,7 @@ impl Card {
         let _ = card
             .into_styled(
                 PrimitiveStyleBuilder::new()
-                    .fill_color(Tone::Paper.color())
+                    .fill_color(self.fill.color())
                     .stroke_color(Tone::Ink.color())
                     .stroke_width(1)
                     .build(),
@@ -113,30 +135,29 @@ impl Card {
 
 /// How loudly a [`StatCard`] states itself.
 ///
-/// Only the icon and the label change tone. The metric never does: it is the
-/// one thing on the card the reader came for, and a number that is sometimes
-/// grey is a number that is sometimes hard to read — while in black & white
-/// the distinction would not survive the fold to two levels anyway. So the
-/// emphasis lives in the glyph beside the number and in the label above it,
-/// both of which are decoration that can afford to move.
+/// No word on the card ever changes tone. The label, the metric and the caption
+/// are [`Tone::Ink`] in all three, because a line of type that is sometimes
+/// grey is a line that is sometimes hard to read — the [module docs](super)'
+/// standing rule. What moves is the card *as an object*: the glyph beside the
+/// number, which is a mark rather than a letterform, and the body's own fill.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Emphasis {
-    /// The default: icon in [`Tone::Ink`], label and caption in
-    /// [`Tone::Muted`]. A card that is reporting.
+    /// The default: [`Tone::Ink`] glyph on a [`Tone::Paper`] body. A card that
+    /// is reporting.
     #[default]
     Normal,
-    /// Held back: the icon drops to [`Tone::Muted`] as well, so the card still
-    /// reads but stops attracting the eye. The coffee dashboard's water card
-    /// when the tank is fine.
+    /// Held back: the glyph drops to [`Tone::Muted`], so the card still reads
+    /// but stops attracting the eye. The coffee dashboard's water card when the
+    /// tank is fine.
     Quiet,
-    /// Loud: icon in [`Tone::Ink`] and the label joins it, so the card's own
-    /// title darkens along with its glyph. The same dashboard's water card
-    /// when the tank is not fine.
+    /// Loud: the body is tinted [`Tone::Faint`] under the same Ink glyph and
+    /// Ink type, so the whole card lifts off the page rather than one line of
+    /// it darkening.
     ///
-    /// On a four-grey panel that shift is as loud as a colour change; in black
-    /// & white it is invisible, since [`Tone::Muted`] is already ink — so an
-    /// alert that must survive B/W has to be in the *words*, which is why the
-    /// dashboard's low-water card says "LOW" rather than relying on the tone.
+    /// On a four-grey panel a tinted plate is as loud as a colour change; in
+    /// black & white it is invisible, since Faint is paper there — so an alert
+    /// that must survive B/W has to be in the *words*, which is why the
+    /// dashboard's low-water card says "LOW" rather than relying on the tint.
     Alert,
 }
 
@@ -149,11 +170,11 @@ impl Emphasis {
         }
     }
 
-    /// Tone for the card's small caps label.
-    const fn label_tone(self) -> Tone {
+    /// Tone for the card body's fill.
+    const fn fill_tone(self) -> Tone {
         match self {
-            Self::Normal | Self::Quiet => Tone::Muted,
-            Self::Alert => Tone::Ink,
+            Self::Normal | Self::Quiet => Tone::Paper,
+            Self::Alert => Tone::Faint,
         }
     }
 }
@@ -222,7 +243,7 @@ impl<'a> StatCard<'a> {
         D: DrawTarget,
         D::Color: ToneColor,
     {
-        let card = Card::new(area);
+        let card = Card::new(area).with_fill(self.emphasis.fill_tone());
         card.draw(target, theme);
         self.draw_text(target, theme, &card);
     }
@@ -240,7 +261,7 @@ impl<'a> StatCard<'a> {
         D::Color: ToneColor,
         I: IconoirIcon,
     {
-        let card = Card::new(area);
+        let card = Card::new(area).with_fill(self.emphasis.fill_tone());
         card.draw(target, theme);
 
         let body = card.body(theme);
@@ -276,7 +297,7 @@ impl<'a> StatCard<'a> {
                 top + theme.card_label_dy,
             ),
             HorizontalAlignment::Left,
-            self.emphasis.label_tone(),
+            Tone::Ink,
         );
         text(
             target,
@@ -292,7 +313,7 @@ impl<'a> StatCard<'a> {
             self.caption,
             Point::new(centre, top + theme.card_caption_dy),
             HorizontalAlignment::Center,
-            Tone::Muted,
+            Tone::Ink,
         );
     }
 }

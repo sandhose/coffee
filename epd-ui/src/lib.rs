@@ -35,10 +35,18 @@
 //!   That is not a bug to be worked around: a black offset lip is a perfectly
 //!   respectable 1-bit shadow idiom, and it reads as deliberate. What it is
 //!   *not* is subtle, so cards in B/W should be used sparingly.
-//! - **Muted text stops being quiet.** The dashboard's footer is a whole line
-//!   of Muted provenance that recedes behind the cards; in B/W it is as black
-//!   as the title. Hierarchy in B/W has to come from size, and the [`Theme`]'s
-//!   font roles are what provide it.
+//! - **Mid tones never carry text, in either mode.** Not because of the fold —
+//!   because of the glass. A grey glyph at this pitch has no anti-aliasing to
+//!   hold its edges and reads as smudged from the far side of a kitchen, so
+//!   every label, caption, figure and footer line in the widgets above is
+//!   [`Tone::Ink`] (or [`Tone::Paper`] on an inverted band), and hierarchy
+//!   between them comes from the [`Theme`]'s font roles rather than from paling
+//!   one of them out. The mid tones are for *objects*: [`Card`]'s drop shadow
+//!   and tinted body, [`Rule`]'s engraved second row, [`ListRow`]'s hairline,
+//!   [`BarChart`]'s bar fills, [`Gauge`]'s tinted track, [`Badge`]'s quiet
+//!   outline. The [`schedule`] family predates this rule and still greys its
+//!   finished events; it is due the same pass whenever a panel actually draws
+//!   it.
 //! - **Inverting is the one thing 1-bit does *better*.** A
 //!   [`Tone::Paper`]-on-[`Tone::Ink`] band loses nothing in the fold — both
 //!   tones are at the extremes already — so [`StatusBar`]'s
@@ -185,13 +193,18 @@ pub enum Tone {
     /// explicitly rather than assuming the frame under them is clean, so a
     /// card can be drawn over a chart.
     Paper,
-    /// One step off paper: bar fills, the lower half of an engraved [`Rule`],
-    /// any large area that wants to read as tinted rather than drawn.
+    /// One step off paper: bar fills, a tinted [`Card`] body, the lower half of
+    /// an engraved [`Rule`], any large area that wants to read as tinted rather
+    /// than drawn.
     ///
     /// **Vanishes in black & white.** Never the only carrier of a fact.
     Faint,
-    /// One step off ink: drop shadows, small caps labels, captions, footer
-    /// provenance — everything that must be legible without competing.
+    /// One step off ink: drop shadows, the outline of a quiet pill, a dead
+    /// signal bar, a chart's not-yet slot — the edges of objects that have to
+    /// be seen without being read.
+    ///
+    /// **Never type.** A mid-tone glyph has no anti-aliasing to hold its edges
+    /// at this pitch and reads as smudged; see the [module docs](self).
     ///
     /// **Becomes ink in black & white**, so a screen that relies on Muted for
     /// hierarchy loses that hierarchy in B/W and has to fall back on size.

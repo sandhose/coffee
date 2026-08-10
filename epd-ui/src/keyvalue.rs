@@ -8,10 +8,10 @@ use super::{HorizontalAlignment, Theme, Tone, ToneColor, layout, text};
 /// One labelled value: a small key above a larger value line.
 ///
 /// This is the NFC screen's `UID` / `04 A2 24 B2 5C 6A 80` pattern. The key is
-/// [`Theme::label`] in [`Tone::Muted`] and the value is [`Theme::subtitle`] in
-/// [`Tone::Ink`], so the hierarchy is carried by size first and tone second —
-/// which is what makes the pair survive the fold to black & white, where the
-/// two tones become one (see the [module docs](super)).
+/// [`Theme::label`] and the value [`Theme::subtitle`], both in [`Tone::Ink`]:
+/// the hierarchy is carried by size alone, which is what the [module
+/// docs](super) require of type on this glass and what makes the pair identical
+/// in grayscale and in black & white.
 ///
 /// The key sits *above* the value rather than beside it, and that is not a
 /// stylistic choice. These rows exist to be drawn into the partial-refresh
@@ -55,7 +55,7 @@ impl<'a> KeyValue<'a> {
             self.key,
             Point::new(at.x, at.y + theme.kv_key_dy),
             HorizontalAlignment::Left,
-            Tone::Muted,
+            Tone::Ink,
         );
         text(
             target,

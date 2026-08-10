@@ -9,16 +9,28 @@
 //!
 //! Inverted because this is the one widget the fold to 1-bit makes *better*
 //! (see [`epd_ui`]), and because the band is worth the ink.
+//!
+//! The one thing on it that is not ink or paper is the [`SHADOW_H`] lip of
+//! [`Tone::Faint`] under its lower edge, which lifts the band off the screen on
+//! the grayscale panel and is paper on the 1-bit one — so the band a
+//! partial-refresh window sees is the same 25 rows of solid ink it always was.
 
 use coffee_l10n::{L10n, Upper};
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::Rectangle;
+use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use embedded_iconoir::icons::size12px::actions::Refresh;
 use embedded_iconoir::icons::size12px::connectivity::{AntennaOff, Bluetooth};
-use epd_ui::{SignalBars, StatusBar, Theme, ToneColor};
+use epd_ui::{SignalBars, StatusBar, Theme, Tone, ToneColor};
 use heapless::String;
 
 use crate::view::Band;
+
+/// Thickness of the [`Tone::Faint`] lip under the band's lower edge.
+///
+/// Three rows: one is a hairline the eye takes for a rendering artefact and
+/// four starts to read as a second band. It lands in the margin every screen
+/// already leaves under the band, so nothing below it moves.
+const SHADOW_H: u32 = 3;
 
 /// Height of the band, so a screen can take it off the top before laying
 /// anything else out.
@@ -90,6 +102,18 @@ where
             let _ = updated.push_str("--:--");
         }
     }
+
+    // The band's own drop shadow: the one grey on this screen that is there
+    // purely to make an edge, and the same trick a `Card` plays with its lip.
+    // `Tone::Faint`, so the fold to black & white leaves the band exactly the
+    // 25px of solid ink it has always been rather than growing it.
+    let below = area.top_left.y + i32::try_from(area.size.height).unwrap_or(0);
+    let _ = Rectangle::new(
+        Point::new(area.top_left.x, below),
+        Size::new(area.size.width, SHADOW_H),
+    )
+    .into_styled(PrimitiveStyle::with_fill(Tone::Faint.color()))
+    .draw(frame);
 
     let mut painter = StatusBar::new(area).inverted().at_top().draw(frame, theme);
     if let Some(title) = band.title {

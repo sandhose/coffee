@@ -87,7 +87,7 @@ impl SignalBars {
 
     /// The same widget re-toned for a band whose own text is `tone`.
     ///
-    /// On paper (a bar's text is [`Tone::Muted`]) the defaults stand. On an
+    /// On paper (a bar's text is [`Tone::Ink`]) the defaults stand. On an
     /// inverted band ([`Tone::Paper`] text on an [`Tone::Ink`] fill) *both*
     /// tones become Paper: a Muted outline on black is invisible in grayscale
     /// and gone entirely in black & white, so the hollow bars have to be drawn

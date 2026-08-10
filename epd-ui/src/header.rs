@@ -9,9 +9,10 @@ use super::{HorizontalAlignment, Rule, Theme, Tone, ToneColor, layout, text};
 /// both.
 ///
 /// The two strings share one baseline but not one face: the title uses
-/// [`Theme::title`] in [`Tone::Ink`] and the slot uses [`Theme::subtitle`] in
-/// [`Tone::Muted`], so the pair reads as "what this is" followed by "and when
-/// / which one" rather than as two competing headings. Sharing the baseline is
+/// [`Theme::title`] and the slot [`Theme::subtitle`], both [`Tone::Ink`], so
+/// the pair reads as "what this is" followed by "and when / which one" rather
+/// than as two competing headings — a difference of size, never of tone (see
+/// the [module docs](super)). Sharing the baseline is
 /// what holds them together despite the size difference, and is why
 /// [`text`](super::text) positions by baseline at all.
 ///
@@ -72,7 +73,7 @@ impl<'a> Header<'a> {
             self.slot,
             Point::new(layout::right(area), baseline),
             HorizontalAlignment::Right,
-            Tone::Muted,
+            Tone::Ink,
         );
 
         Rule::across(area, area.top_left.y + theme.header_rule_dy).draw(target);

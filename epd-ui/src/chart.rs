@@ -200,7 +200,7 @@ impl<'a> BarChart<'a> {
                         base.y + self.geometry.caption_dy,
                     ),
                     HorizontalAlignment::Center,
-                    Tone::Muted,
+                    Tone::Ink,
                 );
             }
         }

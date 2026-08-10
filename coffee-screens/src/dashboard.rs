@@ -37,6 +37,28 @@
 //! geometry stays a [`BarGeometry`] either way, so the numbers remain in the
 //! kit's vocabulary even where the drawing is not.
 //!
+//! # Where the greys go
+//!
+//! The panel has four levels in its slow mode and this screen is the one that
+//! can afford them, but not on its type: a mid-tone glyph at this pitch reads
+//! as smudged from the far side of a kitchen (see [`epd_ui`]'s own rule). So
+//! every word here — label, caption, figure, ticker, badge — is [`Tone::Ink`],
+//! and the greys are spent on things that are not read but *seen*:
+//!
+//! | grey | what it is |
+//! |---|---|
+//! | the [`StatCard`]'s [`Tone::Muted`] lip | the card's drop shadow |
+//! | the [`Tone::Faint`] tray under the footer | a shelf for the ticker and the badges |
+//! | two [`Tone::Faint`] hairlines per bar row | the rows' only scale |
+//! | the engraved column between the two halves | the divider ([`draw_divider`]) |
+//! | the [`Tone::Faint`] lip under the band | the band's own shadow ([`band`]) |
+//!
+//! Every one of them is either Faint — which is paper in black & white — or a
+//! shadow that was already Muted, so the 1-bit rendering of this screen is
+//! **pixel for pixel what it was before the greys arrived**. That is the test a
+//! new grey has to pass here: the fast screens and the partial-refresh window
+//! are 1-bit, and nothing in the data may live in a level they cannot show.
+//!
 //! # Three ages of the same screen
 //!
 //! The layout does not change as history accumulates; two things inside it do.
@@ -406,7 +428,7 @@ where
                 area.top_left.y + CAPTION_DY + i32::try_from(index).unwrap_or(0) * CAPTION_PITCH,
             ),
             HorizontalAlignment::Left,
-            Tone::Muted,
+            Tone::Ink,
         );
     }
 }
@@ -430,7 +452,14 @@ fn last_brew(view: &View) -> Option<(u64, bool)> {
         })
 }
 
-/// The hairline between the two columns.
+/// The hairline between the two columns, engraved: a [`Tone::Ink`] column with
+/// a [`Tone::Faint`] one down its right-hand side.
+///
+/// [`Rule`]'s trick stood on end, and for [`Rule`]'s reason — the light row
+/// reads as a highlight beside a groove, which is a weight a single hairline
+/// cannot reach on a panel with no anti-aliasing. The light column is the only
+/// thing that changes here between the two depths: in black & white it is paper
+/// and the divider is exactly the 1px line it has always been.
 #[inline(never)]
 fn draw_divider<D>(frame: &mut D, body: Rectangle)
 where
@@ -439,9 +468,25 @@ where
 {
     let x = body.top_left.x + LEFT_W + GUTTER / 2;
     let height = body.size.height.saturating_sub(8);
-    let _ = Rectangle::new(Point::new(x, body.top_left.y + 4), Size::new(1, height))
-        .into_styled(PrimitiveStyle::with_fill(Tone::Muted.color()))
-        .draw(frame);
+    engrave(frame, Point::new(x, body.top_left.y + 4), height);
+}
+
+/// One engraved vertical hairline: `height` pixels of ink at `at`, and the same
+/// again in [`Tone::Faint`] one pixel to its right.
+///
+/// Shared with [`crate::status`], which draws the same divider between the same
+/// two columns — see [`draw_divider`] for why it is two columns and not one.
+#[inline(never)]
+pub(crate) fn engrave<D>(frame: &mut D, at: Point, height: u32)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
+    for (dx, tone) in [(0, Tone::Ink), (1, Tone::Faint)] {
+        let _ = Rectangle::new(at + Point::new(dx, 0), Size::new(1, height))
+            .into_styled(PrimitiveStyle::with_fill(tone.color()))
+            .draw(frame);
+    }
 }
 
 // -- right column, top: the week ---------------------------------------------
@@ -483,7 +528,7 @@ where
         },
         Point::new(area.top_left.x, area.top_left.y + SECTION_LABEL_DY),
         HorizontalAlignment::Left,
-        Tone::Muted,
+        Tone::Ink,
     );
 
     // `day` against `days` by CLDR's cardinal rule rather than by an `if`,
@@ -501,7 +546,7 @@ where
         basis.as_str(),
         Point::new(layout::right(area), area.top_left.y + SECTION_LABEL_DY),
         HorizontalAlignment::Right,
-        Tone::Muted,
+        Tone::Ink,
     );
 
     let mut cells = [Cell::Gap; 7];
@@ -529,7 +574,7 @@ where
                 base.y + WEEK_BARS.caption_dy,
             ),
             HorizontalAlignment::Center,
-            Tone::Muted,
+            Tone::Ink,
         );
     }
 
@@ -598,7 +643,7 @@ where
         },
         Point::new(layout::centre_x(note), note.top_left.y + FIRST_DAY_NOTE_DY),
         HorizontalAlignment::Center,
-        Tone::Muted,
+        Tone::Ink,
     );
 }
 
@@ -631,7 +676,7 @@ where
         "TODAY BY HOUR",
         Point::new(area.top_left.x, area.top_left.y + SECTION_LABEL_DY),
         HorizontalAlignment::Left,
-        Tone::Muted,
+        Tone::Ink,
     );
 
     // The row's own summary, and deliberately today's rather than the typical
@@ -646,7 +691,7 @@ where
             peak.as_str(),
             Point::new(layout::right(area), area.top_left.y + SECTION_LABEL_DY),
             HorizontalAlignment::Right,
-            Tone::Muted,
+            Tone::Ink,
         );
     }
 
@@ -669,7 +714,7 @@ where
             "waiting for the clock",
             Point::new(layout::centre_x(area), base.y - HOUR_BARS.max_height / 2),
             HorizontalAlignment::Center,
-            Tone::Muted,
+            Tone::Ink,
         );
     }
 
@@ -684,7 +729,7 @@ where
                 base.y + HOUR_BARS.caption_dy,
             ),
             HorizontalAlignment::Center,
-            Tone::Muted,
+            Tone::Ink,
         );
     }
 }
@@ -709,10 +754,26 @@ fn busiest_hour(view: &View) -> Option<(usize, u16)> {
 
 // -- the shared bar row ------------------------------------------------------
 
-/// The rule a row stands on, spanning exactly its slots.
+/// The two gridlines a row is read against and the rule it stands on, spanning
+/// exactly its slots.
 ///
 /// Drawn by the caller rather than by [`draw_cells`] because a row can want its
 /// axis without its cells — see the clockless hour row.
+///
+/// # The gridlines
+///
+/// [`Tone::Faint`] hairlines at the row's ceiling and at half of it, i.e. at the
+/// peak of the row and at half the peak, since the marks are scaled against
+/// their own largest count. They are the row's only scale — there is no room
+/// for a printed one — and they cost nothing when they are not wanted: Faint is
+/// paper in black & white, so the 1-bit panel draws the same bars on the same
+/// rule it always did.
+///
+/// A tint rather than a plate on purpose. A [`Tone::Faint`] *field* behind the
+/// slots was the first cut and it reads as data from across the room: a
+/// full-height grey rectangle behind an hour that has not happened yet is a
+/// shape the eye takes for a bar before it takes it for a background. A
+/// hairline cannot be mistaken for a column.
 #[inline(never)]
 fn row_axis<D>(frame: &mut D, base: Point, bars: BarGeometry, slots: usize)
 where
@@ -720,6 +781,16 @@ where
     D::Color: ToneColor,
 {
     let span = i32::try_from(slots).unwrap_or(0) * (bars.width + bars.gap) - bars.gap;
+
+    for dy in [bars.max_height, bars.max_height / 2] {
+        let _ = Rectangle::new(
+            Point::new(base.x, base.y - dy),
+            Size::new(u32::try_from(span).unwrap_or(0), 1),
+        )
+        .into_styled(PrimitiveStyle::with_fill(Tone::Faint.color()))
+        .draw(frame);
+    }
+
     Rule::new(base.x, base.x + span, base.y).draw(frame);
 }
 
@@ -794,13 +865,32 @@ where
 
 // -- footer ------------------------------------------------------------------
 
-/// The ticker line, the alert strip and the lifetime figure, under a rule.
+/// The ticker line, the alert strip and the lifetime figure, on a tray under a
+/// rule.
+///
+/// The tray is a [`Tone::Faint`] plate filling the strip below the rule, and it
+/// is the largest grey on the screen for the same reason it is the safest one:
+/// nothing down here is drawn to scale, so a tinted ground cannot be mistaken
+/// for a reading. What it buys is that the strip stops being "whatever is left
+/// at the bottom" and becomes a shelf — and the solid [`Badge`]s standing on it
+/// gain the contrast a paper background was costing them.
+///
+/// In black & white the tray is paper and the footer is exactly the line, the
+/// badges and the figure it has always been.
 #[inline(never)]
 fn draw_footer<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
 where
     D: DrawTarget,
     D::Color: ToneColor,
 {
+    let rule_h = u32::try_from(Rule::height()).unwrap_or(0);
+    let _ = Rectangle::new(
+        area.top_left + Point::new(0, Rule::height()),
+        Size::new(area.size.width, area.size.height.saturating_sub(rule_h)),
+    )
+    .into_styled(PrimitiveStyle::with_fill(Tone::Faint.color()))
+    .draw(frame);
+
     Rule::across(area, area.top_left.y).draw(frame);
     draw_ticker(frame, theme, l10n, area, view);
     let reserved = draw_lifetime(frame, theme, l10n, area, view);
@@ -886,7 +976,7 @@ where
         line.as_str(),
         Point::new(layout::right(area), area.top_left.y + LIFETIME_DY),
         HorizontalAlignment::Right,
-        Tone::Muted,
+        Tone::Ink,
     );
     epd_ui::text_width(theme.caption, line.as_str()) + BADGE_GAP
 }

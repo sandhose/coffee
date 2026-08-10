@@ -24,6 +24,18 @@
 //! reader might want to catch from across the kitchen, and a badge is the kit's
 //! way of saying so — solid when somebody should act, quiet otherwise.
 //!
+//! # Where the greys go
+//!
+//! Same rule as [`super::dashboard`]'s, and the same reason: every word on this
+//! screen is [`Tone::Ink`], because grey type at this pitch reads as smudged
+//! (see [`epd_ui`]). What the panel's mid levels buy here is the *table*: a
+//! [`Tone::Faint`] strip behind each section heading, [`ListRow`]'s Faint
+//! hairline under each row, the engraved column between the two halves, and the
+//! [`Tone::Muted`] outline of the quiet [`Badge`] on the BLE heading. All of it
+//! is decoration over a layout that already worked, and all of it is either
+//! Faint (paper in black & white) or an outline that was already Muted — so the
+//! 1-bit rendering of this screen is unchanged, to the pixel.
+//!
 //! # A row of zeros is the point
 //!
 //! The DATA block at the bottom right is the first thing in this firmware to
@@ -51,8 +63,8 @@ use epd_ui::{
 };
 use heapless::String;
 
-use crate::band;
 use crate::view::StatusView;
+use crate::{band, dashboard};
 
 // -- geometry ----------------------------------------------------------------
 //
@@ -112,27 +124,41 @@ where
     draw_divider(frame, body);
 }
 
-/// A section heading, returning the column below it.
+/// A section heading on a [`Tone::Faint`] strip, returning the column below it.
 ///
 /// The same small-caps label [`super::dashboard`] puts over its two charts, so
-/// the two screens read as one design rather than as two.
+/// the two screens read as one design rather than as two — with a tinted strip
+/// behind it, which this screen wants and the dashboard does not: twenty rows
+/// of the same face need something that says where one block of them ends and
+/// the next begins, and a strip does it without adding a single rule to a
+/// screen that already has one under every row.
+///
+/// The strip is the heading's full slot, so the [`Badge`] the BLE section puts
+/// on this line lands on it too — a paper pill punched out of the tint, which
+/// is exactly what a state badge should look like.
 fn heading<D>(frame: &mut D, theme: &Theme, area: Rectangle, label: &str) -> Rectangle
 where
     D: DrawTarget,
     D::Color: ToneColor,
 {
+    let (strip, _) = layout::take_top(area, SECTION_H);
+    let _ = strip
+        .into_styled(PrimitiveStyle::with_fill(Tone::Faint.color()))
+        .draw(frame);
+
     epd_ui::text(
         frame,
         theme.label,
         label,
         Point::new(area.top_left.x, area.top_left.y + SECTION_LABEL_DY),
         HorizontalAlignment::Left,
-        Tone::Muted,
+        Tone::Ink,
     );
     layout::take_top(area, SECTION_H).1
 }
 
-/// The hairline between the two columns.
+/// The hairline between the two columns, engraved exactly as
+/// [`super::dashboard`]'s is — same shape, same tones, different x.
 #[inline(never)]
 fn draw_divider<D>(frame: &mut D, body: Rectangle)
 where
@@ -142,9 +168,7 @@ where
     let width = i32::try_from(body.size.width).unwrap_or(0);
     let x = body.top_left.x + (width - GUTTER) / 2 + GUTTER / 2;
     let height = body.size.height.saturating_sub(8);
-    let _ = Rectangle::new(Point::new(x, body.top_left.y + 4), Size::new(1, height))
-        .into_styled(PrimitiveStyle::with_fill(Tone::Muted.color()))
-        .draw(frame);
+    dashboard::engrave(frame, Point::new(x, body.top_left.y + 4), height);
 }
 
 // -- left column -------------------------------------------------------------
@@ -260,7 +284,7 @@ where
         dbm.as_str(),
         Point::new(right - bars.width() - SIGNAL_GAP, baseline),
         HorizontalAlignment::Right,
-        Tone::Muted,
+        Tone::Ink,
     );
 
     rest
@@ -488,7 +512,7 @@ where
                 rest.top_left.y + DATA_DY + i32::try_from(index).unwrap_or(0) * DATA_PITCH,
             ),
             HorizontalAlignment::Left,
-            Tone::Muted,
+            Tone::Ink,
         );
     }
 }

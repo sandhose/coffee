@@ -20,7 +20,7 @@ const SEPARATOR: &str = "\u{b7}";
 /// How a [`StatusBar`] separates itself from the screen it sits against.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StatusBarStyle {
-    /// [`Tone::Muted`] content on [`Tone::Paper`], with the engraved
+    /// [`Tone::Ink`] content on [`Tone::Paper`], with the engraved
     /// [`Rule`] along the bar's outer-facing edge.
     ///
     /// This is the coffee dashboard's footer generalised, and it is the right
@@ -33,10 +33,10 @@ pub enum StatusBarStyle {
     /// the band is its own separator.
     ///
     /// Reads as a proper status bar, and it is the one place in this kit where
-    /// the fold to black & white makes a widget *better*: a Muted-on-Paper line
-    /// loses its hierarchy in 1-bit (see the [module docs](super)), whereas an
-    /// inverted band becomes hard white-on-black and gains contrast the
-    /// grayscale version cannot reach.
+    /// the fold to black & white makes a widget *better*: an engraved line is
+    /// the same ink-on-paper in both modes, whereas an inverted band becomes
+    /// hard white-on-black and gains contrast the grayscale version cannot
+    /// reach (see the [module docs](super)).
     ///
     /// It is also expensive on e-paper — a 25x480 black band is 12 000 pixels
     /// that have to be driven every refresh, and on the grayscale waveform that
@@ -237,7 +237,7 @@ impl StatusBar {
             right_x: layout::right(self.area) - theme.status_bar_padding_x,
             center_x: layout::centre_x(self.area),
             tone: match self.style {
-                StatusBarStyle::Engraved => Tone::Muted,
+                StatusBarStyle::Engraved => Tone::Ink,
                 StatusBarStyle::Inverted => Tone::Paper,
             },
             separators: self.separators,

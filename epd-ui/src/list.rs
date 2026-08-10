@@ -48,7 +48,9 @@ pub struct ListRow<'a> {
     /// The row's label, in [`Theme::caption`] and [`Tone::Ink`].
     pub label: &'a str,
     /// The trailing value, right-aligned, in [`Theme::caption`] and
-    /// [`Tone::Muted`].
+    /// [`Tone::Ink`] — like the label, and for the reason the [module
+    /// docs](super) give: a row's two halves are told apart by which edge they
+    /// hang off, not by one of them being paler.
     ///
     /// `None` leaves the right of the row empty, which is what a row that is
     /// only a heading wants.
@@ -137,7 +139,7 @@ impl<'a> ListRow<'a> {
         icon(
             target,
             Point::new(area.top_left.x, baseline - theme.status_icon_rise),
-            Tone::Muted,
+            Tone::Ink,
             glyph,
         );
 
@@ -184,7 +186,7 @@ impl<'a> ListRow<'a> {
                 value,
                 Point::new(right, baseline),
                 HorizontalAlignment::Right,
-                Tone::Muted,
+                Tone::Ink,
             );
         }
 

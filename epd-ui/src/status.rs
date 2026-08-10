@@ -11,10 +11,12 @@ use super::{HorizontalAlignment, Theme, Tone, ToneColor, glyph_size, icon, text,
 /// A small icon followed by a short string, on one baseline.
 ///
 /// The building block of a footer: a link state, a refresh stamp, a battery
-/// figure. Both parts are [`Tone::Muted`] by default, because this is
-/// *provenance* — which machine, how fresh the numbers are, whether they can
-/// still be trusted — and it has to be legible without ever competing with the
-/// data above it.
+/// figure. Both parts are [`Tone::Ink`] by default: this is *provenance* —
+/// which machine, how fresh the numbers are, whether they can still be trusted
+/// — and it has to stay legible, which on this panel means ink. Its place in
+/// the hierarchy comes from the face it is set in ([`Theme::caption`]) and from
+/// sitting in a footer, not from being paler than the data above it. See the
+/// [module docs](super) on why no mid tone carries text here.
 ///
 /// The icon is placed relative to the text rather than the other way round,
 /// which is what makes right-alignment work: the width of the string is
@@ -36,18 +38,18 @@ impl<'a, I> StatusItem<'a, I>
 where
     I: IconoirIcon + Copy,
 {
-    /// A [`Tone::Muted`] item.
+    /// A [`Tone::Ink`] item.
     #[must_use]
     pub const fn new(glyph: I, text: &'a str) -> Self {
         Self {
             glyph,
             text,
-            tone: Tone::Muted,
+            tone: Tone::Ink,
         }
     }
 
-    /// The same item in a different tone — [`Tone::Ink`] for a state the reader
-    /// must not miss.
+    /// The same item in a different tone — [`Tone::Paper`] for an item sitting
+    /// on an inverted band.
     #[must_use]
     pub const fn with_tone(mut self, tone: Tone) -> Self {
         self.tone = tone;

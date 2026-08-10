@@ -26,27 +26,26 @@ use super::{HorizontalAlignment, Theme, Tone, ToneColor, line_extent, text};
 /// [`HeroPanel::compact`] drops it to [`Theme::metric`], which is worth doing
 /// when the figure shares a screen with cards drawn in that same metric face
 /// and a title-sized hero would tower over them. The label is [`Theme::label`]
-/// in [`Tone::Muted`] and the caption [`Theme::caption`] in [`Tone::Muted`],
-/// matching the small-caps label and caption of every card so a hero screen and
-/// a card screen read as the same family.
+/// and the caption [`Theme::caption`], matching the small-caps label and
+/// caption of every card so a hero screen and a card screen read as the same
+/// family.
 ///
 /// # How it degrades
 ///
-/// Nothing here relies on grey: the value is [`Tone::Ink`] and the two
-/// supporting lines are [`Tone::Muted`], which is also Ink in black & white
-/// (see the [module docs](super)). A hero panel looks the same in grayscale and
-/// in a 1-bit partial-refresh window, which is what makes it safe on the NFC
-/// screen as well as the dashboard.
+/// Not at all: all three lines are [`Tone::Ink`] and differ only in face, so a
+/// hero panel is the same pixels in grayscale and in a 1-bit partial-refresh
+/// window. That is what makes it safe on the NFC screen as well as the
+/// dashboard — and it is the [module docs](super)' rule about text in general,
+/// not a concession this widget makes.
 #[derive(Clone, Copy, Debug)]
 pub struct HeroPanel<'a> {
     /// The figure itself, already formatted — `"09:24"`, `"5,503"`, `"62%"`.
     /// This widget does no number formatting; the unit and the grouping are the
     /// caller's business, exactly as for [`Gauge`](super::Gauge)'s value text.
     pub value: &'a str,
-    /// Optional small-caps line above the value, in [`Theme::label`] /
-    /// [`Tone::Muted`].
+    /// Optional small-caps line above the value, in [`Theme::label`].
     pub label: Option<&'a str>,
-    /// Optional caption below the value, in [`Theme::caption`] / [`Tone::Muted`].
+    /// Optional caption below the value, in [`Theme::caption`].
     pub caption: Option<&'a str>,
     /// Whether the value uses [`Theme::metric`] rather than the larger
     /// [`Theme::title`]. See the font note in the type docs.
@@ -140,7 +139,7 @@ impl<'a> HeroPanel<'a> {
                 label,
                 Point::new(centre_x, cursor + rise),
                 HorizontalAlignment::Center,
-                Tone::Muted,
+                Tone::Ink,
             );
             cursor += label_h.unwrap_or(0) + STACK_GAP;
         }
@@ -164,7 +163,7 @@ impl<'a> HeroPanel<'a> {
                 caption,
                 Point::new(centre_x, cursor + rise),
                 HorizontalAlignment::Center,
-                Tone::Muted,
+                Tone::Ink,
             );
         }
     }

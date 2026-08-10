@@ -25,12 +25,15 @@ pub enum BadgeStyle {
     /// 1px [`Tone::Ink`] stroke, Ink text, [`Tone::Paper`] fill.
     #[default]
     Outline,
-    /// 1px [`Tone::Muted`] stroke and Muted text.
+    /// 1px [`Tone::Muted`] stroke, Ink text.
     ///
-    /// Quieter than [`BadgeStyle::Outline`] on the grayscale panel and *exactly
-    /// the same* in black & white, where Muted is already ink. So a screen that
-    /// has to work in both must not distinguish two states by Quiet against
-    /// Outline alone — the difference is decoration, not information.
+    /// The pill recedes, the word does not: the mid tone is spent on the
+    /// *outline*, which is a box, and never on the label, which is text (see
+    /// the [module docs](super)). Quieter than [`BadgeStyle::Outline`] on the
+    /// grayscale panel and *exactly the same* in black & white, where Muted is
+    /// already ink. So a screen that has to work in both must not distinguish
+    /// two states by Quiet against Outline alone — the difference is
+    /// decoration, not information.
     Quiet,
 }
 
@@ -57,8 +60,7 @@ impl BadgeStyle {
     const fn label(self) -> Tone {
         match self {
             Self::Solid => Tone::Paper,
-            Self::Outline => Tone::Ink,
-            Self::Quiet => Tone::Muted,
+            Self::Outline | Self::Quiet => Tone::Ink,
         }
     }
 }

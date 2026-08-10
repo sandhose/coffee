@@ -45,11 +45,9 @@ pub struct Gauge<'a> {
     /// Full scale. Zero draws an empty track rather than dividing by it — a
     /// gauge whose scale is unknown should look empty, not full.
     pub max: u32,
-    /// Optional caption above the track, on the left, in
-    /// [`Theme::label`] and [`Tone::Muted`].
+    /// Optional caption above the track, on the left, in [`Theme::label`].
     pub label: Option<&'a str>,
-    /// Optional figure above the track, right-aligned, in [`Theme::caption`]
-    /// and [`Tone::Muted`].
+    /// Optional figure above the track, right-aligned, in [`Theme::caption`].
     ///
     /// A string rather than a percentage this widget works out, because the unit
     /// is the caller's business: `"1.4 l"`, `"62%"` and `"3 of 5"` are all the
@@ -189,7 +187,7 @@ impl<'a> Gauge<'a> {
                 label,
                 Point::new(area.top_left.x, baseline),
                 HorizontalAlignment::Left,
-                Tone::Muted,
+                Tone::Ink,
             );
         }
         if let Some(value_text) = self.value_text {
@@ -199,7 +197,7 @@ impl<'a> Gauge<'a> {
                 value_text,
                 Point::new(layout::right(area), baseline),
                 HorizontalAlignment::Right,
-                Tone::Muted,
+                Tone::Ink,
             );
         }
     }

@@ -68,6 +68,36 @@ gates rendering, so a publish that changes nothing visible costs nothing.
   snapshot is documented-noisy for the first seconds) — with the
   machine's lifetime counter right-aligned on the same row.
 
+### Where the greys go
+
+The panel has four levels in its slow mode, the firmware drives it in
+1-bit today (see "Mode" above), and the slow screens — dashboard, status,
+and the band they share — are written so that both are true at once: the
+greys are only ever spent on *objects*, never on type.
+
+- **Text is always Ink.** Every label, caption, figure, ticker line and
+  badge word on these screens is `Tone::Ink` (or `Tone::Paper` on the
+  inverted band). A mid-tone glyph has no anti-aliasing to hold its edges
+  at this pitch and reads as smudged across a kitchen, so hierarchy comes
+  from the theme's font roles and from position — never from paling a
+  line out. `epd-ui`'s widgets follow the same rule.
+- **The greys are the furniture.** The `StatCard`'s Muted drop shadow;
+  the Faint tray the ticker and the alert badges stand on; two Faint
+  hairlines per bar row, at the row's peak and half its peak, which are
+  the rows' only scale; the engraved (Ink + Faint) column dividing each
+  screen's two halves; the Faint lip under the band; on the status screen
+  a Faint strip behind each section heading and `ListRow`'s Faint
+  hairline under each row.
+- **The fold is free.** Every one of those is either Faint — paper in
+  black & white — or a shadow that was already Muted, so a `BwFrame`
+  render of these screens is *pixel for pixel* what it was before the
+  greys arrived. `cargo run -p coffee-preview --bin gallery` renders both
+  depths, and that identity is the test a new grey has to pass.
+
+Nothing in the data is tone-coded. The gap-versus-zero distinction stays
+shape-coded (hollow box against solid stub, below), because the fast
+screens and the partial-refresh window have two levels and no more.
+
 ### First-class degraded states
 
 - **No machine in range** (the normal state at home): everything renders
