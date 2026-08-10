@@ -76,6 +76,18 @@
 //!
 //! [`Scene`] is where that conversion is written down, once per scene, so the
 //! brewing screen can pick a scene without knowing what a pipe or a mug is.
+//!
+//! # What the coffee is going into
+//!
+//! A scene draws whatever [`Vessel`] the product code asks for — an espresso
+//! goes into a demitasse, two espressi into two demitasses filling together off
+//! the machine's dual spout, a pot into a carafe — and the unit count is the
+//! *vessel's*, not the scene's, because a seven-row cup and a thirteen-row
+//! carafe are different denominators for the same percentage. That is why both
+//! [`Scene::measured_fill`] and [`Scene::blind_fill`] are handed one: the
+//! honesty rule is unchanged, a measured face converts its percentage and a
+//! blind one takes a fixed fraction, but the *number of rows* either lands in
+//! is whatever the cup on the counter actually holds.
 
 use coffee_core::brew::{Brew, Phase};
 use coffee_core::clock::Uptime;
@@ -175,57 +187,166 @@ impl Scene {
         area: Rectangle,
         phase: Phase,
         beat: u32,
+        vessel: Vessel,
         fill: Fill,
     ) where
         D: DrawTarget,
         D::Color: ToneColor,
     {
         match self {
-            Self::Clawd => clawd::draw(target, area, phase, beat, fill),
-            Self::Machine => machine::draw(target, area, phase, beat, fill),
+            Self::Clawd => clawd::draw(target, area, phase, beat, vessel, fill),
+            Self::Machine => machine::draw(target, area, phase, beat, vessel, fill),
         }
     }
 
     /// This scene's fill for a brew that carries a percentage.
     ///
     /// The per-scene half of [`units_of`]: each scene publishes what its units
-    /// are and this is the only place a percentage meets them. Clawd reads
+    /// are — for `volume`, by way of whichever [`Vessel`] is on the counter —
+    /// and this is the only place a percentage meets them. Clawd reads
     /// [`Fill::volume`] alone, so his progress stays zero rather than being
     /// handed a number he would ignore.
-    pub(crate) const fn measured_fill(self, percent: u8) -> Fill {
+    pub(crate) const fn measured_fill(self, vessel: Vessel, percent: u8) -> Fill {
         match self {
             Self::Clawd => Fill {
                 progress: 0,
-                volume: units_of(percent, clawd::VOLUME_UNITS),
+                volume: units_of(percent, clawd::volume_units(vessel)),
             },
             Self::Machine => Fill {
                 progress: units_of(percent, machine::PROGRESS_UNITS),
-                volume: units_of(percent, machine::VOLUME_UNITS),
+                volume: units_of(percent, machine::volume_units(vessel)),
             },
         }
     }
 
     /// This scene's fill for a brew that carries no percentage at all.
     ///
-    /// **A constant, and required to stay one.** [`super`]'s honesty rule is
-    /// that the face drawn for a brew with no PROGRESS payload must not invent
-    /// the number it does not have: the mug holds the same
-    /// [`BLIND_DENOMINATOR`]th of a cup at the first second and at the
+    /// **A constant for a given vessel, and required to stay one.** [`super`]'s
+    /// honesty rule is that the face drawn for a brew with no PROGRESS payload
+    /// must not invent the number it does not have: the cup holds the same
+    /// [`BLIND_DENOMINATOR`]th of itself at the first second and at the
     /// fortieth, and the pipe's front sits where it sat. Everything that moves
     /// on that face — a crank, a flame, a dashed pour — cycles with the beat
     /// and asserts only that the board is still watching. A fill derived from
     /// the elapsed time would be a progress bar in a costume.
-    pub(crate) const fn blind_fill(self) -> Fill {
+    ///
+    /// The vessel argument is not an exception to that: it comes from the
+    /// product code, which is a *fact about the brew* rather than a function of
+    /// how long it has been running, and a blind brew has no product code at
+    /// all (see [`super::stage_of`]) — so in practice this is the mug, a third
+    /// full, every time.
+    pub(crate) const fn blind_fill(self, vessel: Vessel) -> Fill {
         match self {
             Self::Clawd => Fill {
                 progress: 0,
-                volume: clawd::VOLUME_UNITS / BLIND_DENOMINATOR,
+                volume: clawd::volume_units(vessel) / BLIND_DENOMINATOR,
             },
             Self::Machine => Fill {
                 progress: machine::PROGRESS_UNITS / BLIND_DENOMINATOR,
-                volume: machine::VOLUME_UNITS / BLIND_DENOMINATOR,
+                volume: machine::volume_units(vessel) / BLIND_DENOMINATOR,
             },
         }
+    }
+}
+
+/// What the coffee is running into: the cup a scene draws on its counter.
+///
+/// A closed set of *shapes*, not a copy of the product table. Twelve product
+/// codes come off the machine and five silhouettes tell them apart at kitchen
+/// distance, which is the resolution this is worth: what a reader gets from the
+/// glass is "that is an espresso, not a pot", and the badge row underneath
+/// spells the rest out in words.
+///
+/// The mapping is [`vessel_of`]; each scene draws all five in its own style and
+/// at its own scale, and publishes what each one holds through its
+/// `volume_units`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Vessel {
+    /// A small espresso cup: ristretto, espresso, doppio.
+    ///
+    /// The doppio is here rather than in a variant of its own on purpose. Two
+    /// passes of grind-and-pour go into *one* cup, so there is nothing extra to
+    /// draw — what makes a doppio look like a doppio is the data, whose
+    /// per-shot percentage restarts halfway through and takes the level back
+    /// down with it.
+    Demitasse,
+    /// Two demitasses side by side, filling together off the dual spout: the
+    /// twin products, `2 Ristretti` through `2 coffee special`.
+    Twin,
+    /// The ordinary mug: `Coffee`, `1 coffee special`, and everything this
+    /// firmware has no code for.
+    Mug,
+    /// A tall glass for hot water — a portion, or the green-tea one.
+    TallGlass,
+    /// A jug with a handle and a spout: `Pot`.
+    Carafe,
+}
+
+impl Vessel {
+    /// Every vessel, in the order they were drawn.
+    pub const ALL: [Self; 5] = [
+        Self::Demitasse,
+        Self::Twin,
+        Self::Mug,
+        Self::TallGlass,
+        Self::Carafe,
+    ];
+
+    /// A short name, for a filename or a test's failure message.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Demitasse => "demitasse",
+            Self::Twin => "twin",
+            Self::Mug => "mug",
+            Self::TallGlass => "tall-glass",
+            Self::Carafe => "carafe",
+        }
+    }
+
+    /// Where this vessel sits in [`Vessel::ALL`].
+    ///
+    /// What each scene indexes its table of crockery with — the tables live in
+    /// `static`s rather than in a `match` that builds one, so a scene picking a
+    /// cup reads a pointer out of flash instead of assembling a record on a
+    /// stack this crate keeps a lint on.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Demitasse => 0,
+            Self::Twin => 1,
+            Self::Mug => 2,
+            Self::TallGlass => 3,
+            Self::Carafe => 4,
+        }
+    }
+}
+
+/// Which vessel a product code is served in.
+///
+/// The codes are the EF562 table's — the same space
+/// [`product_name_ef562`](jura_protocol::stats::product_name_ef562) names, and
+/// the same one the dashboard's ticker counts in — so this table and that one
+/// can be read side by side.
+///
+/// Everything unlisted, and every brew with no product code at all, gets the
+/// [`Mug`](Vessel::Mug). That is the honest default twice over: a brew tracked
+/// off the status bits has no idea what is being made, and a code this firmware
+/// has never seen is far more likely to be some kind of coffee than to be a
+/// pot of it.
+#[must_use]
+pub const fn vessel_of(product: Option<u8>) -> Vessel {
+    match product {
+        // Ristretto, Espresso, Espresso Doppio.
+        Some(0x01 | 0x02 | 0x30) => Vessel::Demitasse,
+        // 2 Ristretti, 2 Espressi, 2 Coffee, 2 coffee special.
+        Some(0x11 | 0x12 | 0x13 | 0x3f) => Vessel::Twin,
+        // Hotwater Portion, and the green-tea one.
+        Some(0x0d | 0x2d) => Vessel::TallGlass,
+        // Pot.
+        Some(0x0c) => Vessel::Carafe,
+        // Coffee, 1 coffee special, everything unnamed, and no code at all.
+        _ => Vessel::Mug,
     }
 }
 
@@ -250,15 +371,16 @@ pub(crate) const SCALE: i32 = 4;
 /// same quantity: one is how far the brew has got, the other is how much
 /// liquid has arrived. Clawd has one mug and reads `volume` alone.
 ///
-/// Each scene publishes what its units are (`PROGRESS_UNITS`, `VOLUME_UNITS`);
-/// [`units_of`] turns a percentage into them. Anything larger than a scene's
+/// Each scene publishes what its units are (`PROGRESS_UNITS` for the pipe,
+/// `volume_units` for whichever [`Vessel`] is standing on the counter);
+/// [`units_of`] turns a percentage into them. Anything larger than a vessel's
 /// unit count is clamped rather than drawn, so an over-eager caller cannot
 /// push coffee through the side of the mug.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) struct Fill {
     /// How far along the brew is, in a scene's `PROGRESS_UNITS`.
     pub(crate) progress: u16,
-    /// How much is in the cup, in a scene's `VOLUME_UNITS`.
+    /// How much is in the cup, in the vessel's own rows.
     pub(crate) volume: u16,
 }
 
@@ -700,7 +822,7 @@ mod tests {
     use embedded_graphics::primitives::Rectangle;
 
     use super::harness::Recorder;
-    use super::{ART_H, ART_W, Canvas, Fill, SCALE, Scene, cells, units_of};
+    use super::{ART_H, ART_W, Canvas, Fill, SCALE, Scene, Vessel, cells, units_of, vessel_of};
 
     /// [`cells`] with nothing clipped, which is what the free blitter was
     /// before every scene went through a [`Canvas`].
@@ -886,32 +1008,93 @@ mod tests {
 
     #[test]
     fn a_blind_fill_is_the_same_whatever_is_asked_of_it() {
-        // The honesty rule, as arithmetic: `blind_fill` takes no argument, so
-        // there is nothing about the brew it could encode. What this checks is
-        // the other half — that it is not accidentally zero or full, either of
-        // which reads as a claim.
+        // The honesty rule, as arithmetic: `blind_fill` takes nothing about the
+        // brew's *progress*, so there is nothing about it that could be
+        // encoded. What this checks is the other half — that it is not
+        // accidentally zero or full, either of which reads as a claim — and
+        // that it holds for every vessel, not just the one a blind brew
+        // actually gets.
         for scene in Scene::ALL {
-            let fill = scene.blind_fill();
-            let full = scene.measured_fill(100);
-            assert!(fill.volume > 0, "{scene:?}: a blind cup is empty");
-            assert!(fill.volume < full.volume, "{scene:?}: a blind cup is full");
-            assert!(fill.progress <= full.progress);
+            for vessel in Vessel::ALL {
+                let fill = scene.blind_fill(vessel);
+                let full = scene.measured_fill(vessel, 100);
+                assert!(
+                    fill.volume > 0,
+                    "{scene:?}/{vessel:?}: a blind cup is empty"
+                );
+                assert!(
+                    fill.volume < full.volume,
+                    "{scene:?}/{vessel:?}: a blind cup is full"
+                );
+                assert!(fill.progress <= full.progress);
+            }
         }
     }
 
     #[test]
-    fn a_measured_fill_is_the_percentage_in_each_scenes_own_units() {
+    fn a_measured_fill_is_the_percentage_in_each_vessels_own_units() {
         for scene in Scene::ALL {
-            assert_eq!(scene.measured_fill(0), Fill::default());
-            let full = scene.measured_fill(100);
-            assert_eq!(full.volume, scene.measured_fill(u8::MAX).volume);
-            // Half a brew is half of everything the scene draws.
-            let half = scene.measured_fill(50);
-            assert_eq!(half.volume * 2, full.volume);
+            for vessel in Vessel::ALL {
+                assert_eq!(scene.measured_fill(vessel, 0), Fill::default());
+                let full = scene.measured_fill(vessel, 100);
+                assert_eq!(full.volume, scene.measured_fill(vessel, u8::MAX).volume);
+                // Half a brew is half of what the vessel holds — rounded up,
+                // because a cup with an odd number of rows has no half and
+                // [`units_of`] rounds rather than truncates.
+                let half = scene.measured_fill(vessel, 50);
+                assert_eq!(half.volume, full.volume.div_ceil(2), "{scene:?}/{vessel:?}");
+            }
+            // Every vessel is a different denominator, or one of them is
+            // pretending to be a shape it is not.
+            let mut seen: [u16; Vessel::ALL.len()] = [0; Vessel::ALL.len()];
+            for (index, vessel) in Vessel::ALL.into_iter().enumerate() {
+                seen[index] = scene.measured_fill(vessel, 100).volume;
+                assert!(seen[index] > 0, "{scene:?}/{vessel:?} holds nothing");
+            }
+            assert!(
+                seen[Vessel::ALL.len() - 1] > seen[0],
+                "{scene:?}: a carafe holds no more than a demitasse"
+            );
         }
-        // Clawd has one mug and no second signal; the machine fills its pipe.
-        assert_eq!(Scene::Clawd.measured_fill(100).progress, 0);
-        assert!(Scene::Machine.measured_fill(100).progress > 0);
+        // Clawd has cups and no second signal; the machine fills its pipe.
+        assert_eq!(Scene::Clawd.measured_fill(Vessel::Mug, 100).progress, 0);
+        assert!(Scene::Machine.measured_fill(Vessel::Mug, 100).progress > 0);
+        // And the pipe is the *brew's* progress, not the cup's: it is the same
+        // length whatever is standing under it.
+        for vessel in Vessel::ALL {
+            assert_eq!(
+                Scene::Machine.measured_fill(vessel, 100).progress,
+                Scene::Machine.measured_fill(Vessel::Mug, 100).progress
+            );
+        }
+    }
+
+    #[test]
+    fn every_vessel_is_at_its_own_index() {
+        for (index, vessel) in Vessel::ALL.into_iter().enumerate() {
+            assert_eq!(vessel.index(), index, "{vessel:?} is not at its own index");
+        }
+    }
+
+    #[test]
+    fn every_product_code_lands_on_the_vessel_it_is_served_in() {
+        // The EF562 table, read as shapes. Written out code by code rather than
+        // looped, because the table is the assertion.
+        for code in [0x01, 0x02, 0x30] {
+            assert_eq!(vessel_of(Some(code)), Vessel::Demitasse, "{code:#04x}");
+        }
+        for code in [0x11, 0x12, 0x13, 0x3f] {
+            assert_eq!(vessel_of(Some(code)), Vessel::Twin, "{code:#04x}");
+        }
+        for code in [0x0d, 0x2d] {
+            assert_eq!(vessel_of(Some(code)), Vessel::TallGlass, "{code:#04x}");
+        }
+        assert_eq!(vessel_of(Some(0x0c)), Vessel::Carafe);
+        // The default, three ways: a named coffee, a code nobody has a name
+        // for, and a brew with no code at all.
+        for product in [Some(0x03), Some(0x2f), Some(0x77), None] {
+            assert_eq!(vessel_of(product), Vessel::Mug, "{product:?}");
+        }
     }
 
     #[test]

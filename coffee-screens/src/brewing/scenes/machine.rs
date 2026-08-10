@@ -6,6 +6,21 @@
 //! burner sits under it, and a stepped pipe runs from the chamber's right-hand
 //! port over the top of the whole scene and down into the cup.
 //!
+//! # What is under the spout
+//!
+//! One of [`Vessel`]'s five, from the product code. They all stand on the same
+//! saucer with their left wall on the pipe's last cell ([`CUP_X`],
+//! [`CUP_BOTTOM`]) — the plumbing is generated and does not move — so what a
+//! product changes is the rim: a demitasse's is five rows down from the mug's
+//! and a tall glass's four rows up, and the coffee fills however many rows that
+//! leaves.
+//!
+//! The twin is the one that changes the picture rather than the box. Two cups
+//! sit side by side with a crossfeed between them, which is this scene's answer
+//! to a dual spout: they fill together because a cutaway can *show* them
+//! plumbed together, and a level that rises in one and not the other would be a
+//! machine nobody makes.
+//!
 //! # The pipe is the progress bar
 //!
 //! [`PIPE_INTERIOR`] is every cell of that pipe's bore **in path order**, and
@@ -49,7 +64,7 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use epd_ui::ToneColor;
 
-use super::{Canvas, Fill};
+use super::{Canvas, Fill, Vessel};
 
 // -- layout, in art pixels ---------------------------------------------------
 
@@ -57,10 +72,10 @@ use super::{Canvas, Fill};
 ///
 /// The bore's length, so a caller converting a percentage with
 /// [`units_of`](super::units_of) gets a front that moves for roughly every
-/// 1.5% of a brew.
+/// 1.5% of a brew. It is a property of the plumbing and not of the cup, so
+/// unlike [`volume_units`] it is the same however small the thing under the
+/// spout is.
 pub(crate) const PROGRESS_UNITS: u16 = PIPE_INTERIOR.len() as u16;
-/// How many rows of coffee the cup holds: the scene's volume unit.
-pub(crate) const VOLUME_UNITS: u16 = (CUP_H - 3) as u16;
 
 /// The hopper's top-left.
 const HOPPER_X: i32 = 5;
@@ -110,18 +125,29 @@ const FLAME_X: i32 = 19;
 /// See [`FLAME_X`].
 const FLAME_Y: i32 = 24;
 
-/// The cup's top-left.
+/// The column every vessel's left wall stands on: where the pipe delivers.
+///
+/// The plumbing is generated ([`PIPE_INTERIOR`]) and its last cell is at
+/// `CUP_X - 1`, so a vessel that stood anywhere else would be a vessel the pipe
+/// stops short of. Whatever the product, the spout meets the cup here.
 const CUP_X: i32 = 97;
-/// See [`CUP_X`].
-const CUP_Y: i32 = 9;
-/// See [`CUP_X`].
+/// The row every vessel's base sits on. See [`CUP_X`] for why these two are
+/// shared rather than per-vessel: one anchor moves, and the picture stops being
+/// plumbed.
+const CUP_BOTTOM: i32 = 23;
+/// The lowest row liquid can occupy: inside the base, and above the washed
+/// floor the coffee sits on.
+const FILL_BOT: i32 = CUP_BOTTOM - 2;
+/// The mug's own width and height. Nothing draws with them — [`CUP_BOX`]
+/// carries its own — so they live with the test that reads the generated box
+/// against the layout it is placed by.
+#[cfg(test)]
 const CUP_W: i32 = 15;
-/// See [`CUP_X`].
+/// See [`CUP_W`].
+#[cfg(test)]
 const CUP_H: i32 = 15;
-/// The saucer under it, two pixels proud either side.
+/// The saucer under a vessel, two pixels proud either side.
 const CUP_SAUCER_Y: i32 = 24;
-/// The row the celebration's steam starts on.
-const STEAM_Y: i32 = 6;
 
 /// The flag pole, to the right of the cup.
 const FLAG_X: i32 = 114;
@@ -137,19 +163,202 @@ const COUNTER_Y: i32 = 26;
 /// See [`COUNTER_X`].
 const COUNTER_W: i32 = 114;
 
+// -- what is under the spout -------------------------------------------------
+
+/// One vessel as this scene places it.
+///
+/// The two anchors it does *not* carry are [`CUP_X`] and [`CUP_BOTTOM`]: every
+/// vessel's left wall is where the pipe ends and every vessel's base is on the
+/// same saucer, so what varies between a demitasse and a carafe is how far up
+/// from that base the rim is — and therefore how many rows of coffee fit under
+/// it.
+#[derive(Clone, Copy)]
+struct Cup {
+    /// The box itself.
+    grid: &'static [&'static str],
+    /// Where its top-left art pixel sits.
+    x: i32,
+    /// See [`Cup::x`].
+    y: i32,
+    /// The liquid's left edge, inside the wall.
+    fill_x: i32,
+    /// Its width, wall to wall.
+    fill_w: i32,
+    /// How many rows of liquid it holds: this vessel's `Fill` unit.
+    units: u16,
+    /// A handle, or a sprig of tea: one sprite blitted over the box.
+    trim: Option<(&'static [&'static str], i32, i32)>,
+}
+
+impl Cup {
+    /// The row the liquid's meniscus sits on when it is `rows` deep.
+    const fn surface(self, rows: i32) -> i32 {
+        FILL_BOT - rows + 1
+    }
+
+    /// How wide the box is, in art pixels.
+    fn width(self) -> i32 {
+        i32::try_from(self.grid[0].len()).unwrap_or(0)
+    }
+}
+
+/// What each product is served in, and where it stands, in [`Vessel::ALL`]'s
+/// order.
+///
+/// A `static` rather than a `match` that builds one, for the reason every draw
+/// in this crate is one frame: a table this size assembled on a stack is a
+/// stack frame the crate lints against, and a table in flash is a pointer and
+/// an index.
+static CUPS: [(Cup, Option<Cup>); Vessel::ALL.len()] = [
+    // Demitasse.
+    (
+        Cup {
+            grid: CUP_TINY,
+            x: CUP_X,
+            y: 14,
+            fill_x: CUP_X + 1,
+            fill_w: 9,
+            units: SHORT_UNITS,
+            trim: Some((HANDLE_TINY, CUP_X + 10, 17)),
+        },
+        None,
+    ),
+    // Twin: the dual spout, drawn the way a cutaway can draw it — two cups on
+    // one crossfeed. They fill together because they are *plumbed* together,
+    // which is a picture of the fact rather than a coincidence of two levels
+    // that happen to be handed the same number.
+    (
+        Cup {
+            grid: CUP_TWIN_L,
+            x: CUP_X,
+            y: 14,
+            fill_x: CUP_X + 1,
+            fill_w: 7,
+            units: SHORT_UNITS,
+            trim: None,
+        },
+        Some(Cup {
+            grid: CUP_TWIN_R,
+            x: TWIN_RIGHT_X,
+            y: 14,
+            fill_x: TWIN_RIGHT_X + 1,
+            fill_w: 7,
+            units: SHORT_UNITS,
+            trim: None,
+        }),
+    ),
+    // Mug.
+    (
+        Cup {
+            grid: CUP_BOX,
+            x: CUP_X,
+            y: 9,
+            fill_x: CUP_X + 1,
+            fill_w: 13,
+            units: MUG_UNITS,
+            trim: Some((CUP_HANDLE, CUP_X + 14, 13)),
+        },
+        None,
+    ),
+    // Tall glass.
+    (
+        Cup {
+            grid: GLASS_TALL,
+            x: CUP_X,
+            y: 5,
+            fill_x: CUP_X + 1,
+            fill_w: 9,
+            units: GLASS_UNITS,
+            trim: Some((LEAF, CUP_X + 8, 3)),
+        },
+        None,
+    ),
+    // Carafe.
+    (
+        Cup {
+            grid: CARAFE,
+            x: CUP_X,
+            y: 5,
+            fill_x: CUP_X + 1,
+            fill_w: 11,
+            units: CARAFE_UNITS,
+            trim: None,
+        },
+        None,
+    ),
+];
+
+/// Rows of coffee in an espresso cup, and so in each half of the twin.
+const SHORT_UNITS: u16 = 7;
+/// Rows of coffee in the mug.
+const MUG_UNITS: u16 = 12;
+/// Rows of water in the tall glass, whose rim is the highest on the counter.
+const GLASS_UNITS: u16 = 16;
+/// Rows of coffee in the carafe, whose rim is two under the glass's — it has a
+/// beak above it where the glass has only a leaf.
+const CARAFE_UNITS: u16 = 14;
+
+/// What `vessel` is served in.
+fn cups(vessel: Vessel) -> (Cup, Option<Cup>) {
+    CUPS[vessel.index()]
+}
+
+/// How many rows of coffee this scene's `vessel` holds: its volume unit.
+pub(crate) const fn volume_units(vessel: Vessel) -> u16 {
+    match vessel {
+        Vessel::Demitasse | Vessel::Twin => SHORT_UNITS,
+        Vessel::Mug => MUG_UNITS,
+        Vessel::TallGlass => GLASS_UNITS,
+        Vessel::Carafe => CARAFE_UNITS,
+    }
+}
+
+/// The twin's second cup, three columns clear of the first.
+///
+/// Three, because that is a bore and two walls: the gap is exactly what the
+/// crossfeed needs and nothing more, so the pair still reads as a pair.
+const TWIN_RIGHT_X: i32 = CUP_X + 12;
+/// The crossfeed's left column: the first of the three between the cups.
+const CROSSFEED_X: i32 = CUP_X + 9;
+/// The row its bore runs along — low in both cups, where a tube joining two
+/// vessels belongs, and far enough down that it is under the coffee for all but
+/// the first row of the fill.
+const CROSSFEED_Y: i32 = 20;
+
+/// Where the celebration's steam rises, per vessel: three rows over the rim,
+/// wherever the rim is.
+const fn steam_of(vessel: Vessel) -> &'static [(i32, i32)] {
+    match vessel {
+        Vessel::Mug => &[(CUP_X + 3, 6), (CUP_X + 8, 6)],
+        Vessel::Demitasse => &[(CUP_X + 3, 11), (CUP_X + 7, 11)],
+        // The right cup's wisp is short of its middle, which is where the
+        // flag's pole comes down.
+        Vessel::Twin => &[(CUP_X + 3, 11), (TWIN_RIGHT_X + 2, 11)],
+        Vessel::TallGlass => &[(CUP_X + 2, 2), (CUP_X + 6, 2)],
+        Vessel::Carafe => &[(CUP_X + 4, 4), (CUP_X + 9, 4)],
+    }
+}
+
 // -- the scene ---------------------------------------------------------------
 
 /// Paint the machine into `area`.
 ///
 /// `beat` is the brewing screen's four-beat cycle, taken modulo 4 here. `fill`
 /// is read for both of its numbers: [`progress`](Fill::progress) fills the
-/// pipe in [`PROGRESS_UNITS`], [`volume`](Fill::volume) fills the cup in
-/// [`VOLUME_UNITS`]. They are separate because they are separate facts — a
+/// pipe in [`PROGRESS_UNITS`], [`volume`](Fill::volume) fills whatever
+/// `vessel` is under the spout, in that vessel's own
+/// [`volume_units`]. They are separate because they are separate facts — a
 /// brew can be 80% through its cycle with rather less than 80% of the liquid
 /// delivered — and this scene has a place to show each.
 #[inline(never)]
-pub(crate) fn draw<D>(target: &mut D, area: Rectangle, phase: Phase, beat: u32, fill: Fill)
-where
+pub(crate) fn draw<D>(
+    target: &mut D,
+    area: Rectangle,
+    phase: Phase,
+    beat: u32,
+    vessel: Vessel,
+    fill: Fill,
+) where
     D: DrawTarget,
     D::Color: ToneColor,
 {
@@ -193,10 +402,10 @@ where
         GAUGE_Y,
     );
 
-    cup(target, canvas, fill.volume);
+    vessels(target, canvas, vessel, fill.volume);
 
     if phase == Phase::Finishing {
-        celebrating(target, canvas, beat);
+        celebrating(target, canvas, beat, steam_of(vessel));
     }
 }
 
@@ -343,44 +552,216 @@ where
     }
 }
 
-/// The cup, its handle, its saucer, and the coffee in it.
+/// Whatever is under the spout: one saucer, one or two boxes, and the coffee.
 #[inline(never)]
-fn cup<D>(target: &mut D, canvas: Canvas, volume: u16)
+fn vessels<D>(target: &mut D, canvas: Canvas, vessel: Vessel, volume: u16)
 where
     D: DrawTarget,
     D::Color: ToneColor,
 {
-    canvas.blit(target, CUP_BOX, CUP_X, CUP_Y);
-    canvas.blit(target, CUP_HANDLE, CUP_X + CUP_W - 1, CUP_Y + 4);
-    canvas.fill(target, CUP_X - 2, CUP_SAUCER_Y, CUP_W + 4, 1);
+    let (left, right) = cups(vessel);
+    let rows = i32::from(volume.min(left.units));
 
-    let rows = i32::from(volume.min(VOLUME_UNITS));
-    if rows > 0 {
-        // A solid meniscus over a washed body: the top line is the edge a
-        // reader measures the level by and has to be as hard as the cup's own
-        // walls, while a solid cup at a full fill is a black rectangle with a
-        // handle. See `Canvas::wash`.
-        let surface = CUP_Y + CUP_H - 2 - rows;
-        canvas.fill(target, CUP_X + 1, surface, CUP_W - 2, 1);
-        canvas.wash(target, CUP_X + 1, surface + 1, CUP_W - 2, rows - 1);
+    // One saucer under the lot, two pixels proud of the outermost walls — so a
+    // pair of cups shares a tray rather than balancing on two of them.
+    let far = right.unwrap_or(left);
+    let span = far.x + far.width() - left.x;
+    canvas.fill(target, left.x - 2, CUP_SAUCER_Y, span + 4, 1);
+
+    cup(target, canvas, left, rows);
+    if let Some(right) = right {
+        crossfeed(target, canvas, left, rows);
+        cup(target, canvas, right, rows);
     }
 }
 
-/// Enjoy: two curls of steam and a flag on a pole.
+/// One vessel: its box, its trim, and the coffee in it.
+///
+/// A solid meniscus over a washed body: the top line is the edge a reader
+/// measures the level by and has to be as hard as the cup's own walls, while a
+/// solid cup at a full fill is a black rectangle with a handle. See
+/// [`Canvas::wash`](super::Canvas::wash).
 #[inline(never)]
-fn celebrating<D>(target: &mut D, canvas: Canvas, beat: i32)
+fn cup<D>(target: &mut D, canvas: Canvas, cup: Cup, rows: i32)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
+    canvas.blit(target, cup.grid, cup.x, cup.y);
+    if let Some((grid, x, y)) = cup.trim {
+        canvas.blit(target, grid, x, y);
+    }
+    if rows > 0 {
+        let surface = cup.surface(rows);
+        canvas.fill(target, cup.fill_x, surface, cup.fill_w, 1);
+        canvas.wash(target, cup.fill_x, surface + 1, cup.fill_w, rows - 1);
+    }
+}
+
+/// The tube the twin's two cups share: a wall over it, a wall under it, and a
+/// bore that goes black once the level is above it.
+///
+/// Solid rather than washed, because it is a fitting rather than a body of
+/// liquid — and because it changes with the fill, which is the one thing a wash
+/// may not do on a stage refreshed this often (see
+/// [`Canvas::blit`](super::Canvas::blit)).
+#[inline(never)]
+fn crossfeed<D>(target: &mut D, canvas: Canvas, left: Cup, rows: i32)
+where
+    D: DrawTarget,
+    D::Color: ToneColor,
+{
+    canvas.fill(target, CROSSFEED_X, CROSSFEED_Y - 1, 3, 1);
+    canvas.fill(target, CROSSFEED_X, CROSSFEED_Y + 1, 3, 1);
+    if rows > 0 && left.surface(rows) <= CROSSFEED_Y {
+        // A column wider either side than the tube, so the run of coffee is
+        // continuous through the two ports rather than stopping at each wall.
+        canvas.fill(target, CROSSFEED_X - 1, CROSSFEED_Y, 5, 1);
+    }
+}
+
+/// Enjoy: a curl of steam over each vessel and a flag on a pole.
+#[inline(never)]
+fn celebrating<D>(target: &mut D, canvas: Canvas, beat: i32, curls: &[(i32, i32)])
 where
     D: DrawTarget,
     D::Color: ToneColor,
 {
     let steam = if beat % 2 == 0 { STEAM_A } else { STEAM_B };
-    canvas.blit(target, steam, CUP_X + 3, STEAM_Y);
-    canvas.blit(target, steam, CUP_X + 8, STEAM_Y);
+    for (x, y) in curls.iter().copied() {
+        canvas.blit(target, steam, x, y);
+    }
 
     canvas.fill(target, FLAG_X, FLAG_POLE_Y, 1, FLAG_POLE_H);
     let flag = if beat % 2 == 0 { FLAG_A } else { FLAG_B };
     canvas.blit(target, flag, FLAG_X + 1, FLAG_POLE_Y);
 }
+
+// ---- the other four vessels, drawn by hand ----------------------------------
+//
+// Above the sentinel on purpose: the prototype only ever made one drink, so
+// these have no line in `machine.draw.js` to be regenerated from and a rerun of
+// the port would delete them if they sat with the grids that do. They follow
+// [`CUP_BOX`]'s conventions exactly — an outline, a transparent interior, and
+// the quarter wash down the inner right edge and along the floor that gives the
+// glass a far corner — so all five read as the same contraption's crockery.
+
+/// The demitasse: an espresso cup, five rows shorter than the mug and four
+/// narrower. Interior rows 1..=7 — seven fillable rows — 11x10 art px.
+#[rustfmt::skip]
+const CUP_TINY: &[&str] = &[
+    "###########",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#---------#",
+    "###########",
+];
+
+/// The demitasse's handle, hung on its right wall — 3x5 art px.
+#[rustfmt::skip]
+const HANDLE_TINY: &[&str] = &[
+    "###",
+    "..#",
+    "..#",
+    "..#",
+    "###",
+];
+
+/// The twin's left cup. The gap in its right wall is the crossfeed's port, and
+/// it is why the pair fills as one — 9x10 art px.
+#[rustfmt::skip]
+const CUP_TWIN_L: &[&str] = &[
+    "#########",
+    "#......-#",
+    "#......-#",
+    "#......-#",
+    "#......-#",
+    "#......-#",
+    "#......-.",
+    "#......-#",
+    "#-------#",
+    "#########",
+];
+
+/// The twin's right cup: [`CUP_TWIN_L`] with its port on the other side — 9x10
+/// art px.
+#[rustfmt::skip]
+const CUP_TWIN_R: &[&str] = &[
+    "#########",
+    "#......-#",
+    "#......-#",
+    "#......-#",
+    "#......-#",
+    "#......-#",
+    ".......-#",
+    "#......-#",
+    "#-------#",
+    "#########",
+];
+
+/// The tall glass, for hot water: four rows over the mug and four columns
+/// under it. Interior rows 1..=16 — sixteen fillable rows — 11x19 art px.
+#[rustfmt::skip]
+const GLASS_TALL: &[&str] = &[
+    "###########",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#........-#",
+    "#---------#",
+    "###########",
+];
+
+/// A leaf on the tall glass's rim, so a glass of hot water reads as the tea it
+/// is about to become — 3x2 art px.
+#[rustfmt::skip]
+const LEAF: &[&str] = &[
+    ".##",
+    "##.",
+];
+
+/// The carafe, for a pot: a beak at the top left and a ring handle on the
+/// right, both inside the grid so nothing of it reaches the flag pole.
+/// Interior rows 3..=16 — fourteen fillable rows — 16x19 art px.
+#[rustfmt::skip]
+const CARAFE: &[&str] = &[
+    "###.............",
+    "#..#............",
+    "#############...",
+    "#..........-#...",
+    "#..........-#...",
+    "#..........-#...",
+    "#..........-####",
+    "#..........-#..#",
+    "#..........-#..#",
+    "#..........-#..#",
+    "#..........-####",
+    "#..........-#...",
+    "#..........-#...",
+    "#..........-#...",
+    "#..........-#...",
+    "#..........-#...",
+    "#..........-#...",
+    "#-----------#...",
+    "#############...",
+];
 
 // ---- generated sprite data (scripts/sprite_port.mjs) ----
 
@@ -669,6 +1050,13 @@ mod tests {
             ("CUP_HANDLE", CUP_HANDLE, 4, 7),
             ("DOT", DOT, 1, 1),
             ("DRIP", DRIP, 1, 2),
+            ("CUP_TINY", CUP_TINY, 11, 10),
+            ("HANDLE_TINY", HANDLE_TINY, 3, 5),
+            ("CUP_TWIN_L", CUP_TWIN_L, 9, 10),
+            ("CUP_TWIN_R", CUP_TWIN_R, 9, 10),
+            ("GLASS_TALL", GLASS_TALL, 11, 19),
+            ("LEAF", LEAF, 3, 2),
+            ("CARAFE", CARAFE, 16, 19),
         ] {
             dimensions(name, sprite, width, height);
         }
@@ -722,6 +1110,98 @@ mod tests {
     }
 
     #[test]
+    fn every_vessel_stands_where_the_pipe_delivers() {
+        // The two anchors the plumbing pins: a left wall on the pipe's last
+        // cell and a base on the saucer. A vessel that missed either would be
+        // one the machine pours beside.
+        for vessel in Vessel::ALL {
+            let (left, right) = cups(vessel);
+            let name = vessel.name();
+            assert_eq!(left.x, CUP_X, "{name}: not under the spout");
+            for cup in [Some(left), right].into_iter().flatten() {
+                let rows = i32::try_from(cup.grid.len()).unwrap();
+                assert_eq!(cup.y + rows - 1, CUP_BOTTOM, "{name}: not on the saucer");
+                // A full cup's meniscus is the first row inside the box, with
+                // the rim drawn directly over it — which is the claim
+                // `units` makes, checked against the grid that has to honour
+                // it rather than restated as a second number.
+                let inside = usize::try_from(cup.surface(i32::from(cup.units)) - cup.y).unwrap();
+                let column = usize::try_from(cup.fill_x - cup.x).unwrap();
+                assert_eq!(
+                    cup.grid[inside].as_bytes()[column],
+                    b'.',
+                    "{name}: the top of the fill is not inside the box"
+                );
+                assert_eq!(
+                    cup.grid[inside - 1].as_bytes()[column],
+                    b'#',
+                    "{name}: no rim over a full cup"
+                );
+                // And it is walled on both sides: the liquid runs wall to wall,
+                // which for the carafe is *not* grid to grid — its handle is
+                // inside its sprite.
+                assert_eq!(cup.fill_x, cup.x + 1);
+                let interior = cup.grid[inside].as_bytes();
+                assert_eq!(
+                    interior[column - 1],
+                    b'#',
+                    "{name}: no wall left of the fill"
+                );
+                let beyond = usize::try_from(cup.fill_x + cup.fill_w - cup.x).unwrap();
+                assert_eq!(interior[beyond], b'#', "{name}: no wall right of the fill");
+                // The flag pole is drawn over the top of whatever is standing
+                // here, so a vessel either stops short of it or stands below
+                // it.
+                assert!(
+                    cup.x + cup.width() <= FLAG_X || cup.y > FLAG_POLE_Y + FLAG_POLE_H - 1,
+                    "{name}: stands in the flag pole"
+                );
+            }
+        }
+        // The pipe delivers into the left cup's wall, at a row inside it.
+        let entry = PIPE_INTERIOR[PIPE_INTERIOR.len() - 1];
+        for vessel in Vessel::ALL {
+            let cup = cups(vessel).0;
+            assert_eq!(
+                entry.0 + 1,
+                cup.x,
+                "{}: the pipe stops short",
+                vessel.name()
+            );
+            assert!(entry.1 > cup.y && entry.1 < CUP_BOTTOM, "{:?}", vessel);
+        }
+    }
+
+    #[test]
+    fn the_crossfeed_joins_the_twins_two_cups() {
+        // Three columns of gap: a bore and its two walls, with a port through
+        // each cup's wall on the bore's row. The pair fills as one because it
+        // is one vessel with a waist.
+        let (left, right) = cups(Vessel::Twin);
+        let right = right.expect("the twin is two cups");
+        assert_eq!(left.x + left.width(), CROSSFEED_X);
+        assert_eq!(CROSSFEED_X + 3, right.x);
+        // The ports: a gap in the left cup's right wall and the right cup's
+        // left wall, both on the bore's row.
+        let row = usize::try_from(CROSSFEED_Y - left.y).unwrap();
+        let last = left.grid[row].len() - 1;
+        assert_eq!(
+            left.grid[row].as_bytes()[last],
+            b'.',
+            "no port out of the left cup"
+        );
+        assert_eq!(
+            right.grid[row].as_bytes()[0],
+            b'.',
+            "no port into the right cup"
+        );
+        // And it sits low enough to be under the coffee for all but the first
+        // row of it, which is the whole reason to draw a tube rather than a
+        // bridge.
+        assert!(left.surface(2) <= CROSSFEED_Y);
+    }
+
+    #[test]
     fn the_bore_is_the_path_the_waypoints_describe() {
         // The one thing the generated cell list could get wrong is being a
         // different path from the walls this module draws, so walk the
@@ -755,25 +1235,28 @@ mod tests {
     }
 
     #[test]
-    fn nothing_leaves_the_stage_at_any_phase_beat_or_fill() {
-        for phase in PHASES {
-            for beat in 0..8u32 {
-                for step in 0..=10u16 {
-                    let fill = Fill {
-                        progress: step * PROGRESS_UNITS / 10,
-                        volume: step * VOLUME_UNITS / 10,
-                    };
-                    let mut target = Recorder::new(frame());
-                    draw(&mut target, stage(), phase, beat, fill);
-                    assert!(
-                        target.drawn() > 0,
-                        "{phase:?} beat {beat} fill {fill:?} drew nothing"
-                    );
-                    assert!(
-                        target.stayed_within(stage()),
-                        "{phase:?} beat {beat} fill {fill:?} left the stage: {:?}",
-                        target.touched()
-                    );
+    fn nothing_leaves_the_stage_at_any_vessel_phase_beat_or_fill() {
+        for vessel in Vessel::ALL {
+            let units = volume_units(vessel);
+            for phase in PHASES {
+                for beat in 0..8u32 {
+                    for volume in 0..=units {
+                        let fill = Fill {
+                            progress: volume * PROGRESS_UNITS / units,
+                            volume,
+                        };
+                        let mut target = Recorder::new(frame());
+                        draw(&mut target, stage(), phase, beat, vessel, fill);
+                        assert!(
+                            target.drawn() > 0,
+                            "{vessel:?} {phase:?} beat {beat} fill {fill:?} drew nothing"
+                        );
+                        assert!(
+                            target.stayed_within(stage()),
+                            "{vessel:?} {phase:?} beat {beat} fill {fill:?} left the stage: {:?}",
+                            target.touched()
+                        );
+                    }
                 }
             }
         }
@@ -781,30 +1264,34 @@ mod tests {
 
     #[test]
     fn a_fill_beyond_the_plumbing_is_clamped_rather_than_spilt() {
-        let mut full = Recorder::new(frame());
-        let mut over = Recorder::new(frame());
-        draw(
-            &mut full,
-            stage(),
-            Phase::Finishing,
-            0,
-            Fill {
-                progress: PROGRESS_UNITS,
-                volume: VOLUME_UNITS,
-            },
-        );
-        draw(
-            &mut over,
-            stage(),
-            Phase::Finishing,
-            0,
-            Fill {
-                progress: u16::MAX,
-                volume: u16::MAX,
-            },
-        );
-        assert_eq!(full.drawn(), over.drawn());
-        assert_eq!(full.touched(), over.touched());
+        for vessel in Vessel::ALL {
+            let mut full = Recorder::new(frame());
+            let mut over = Recorder::new(frame());
+            draw(
+                &mut full,
+                stage(),
+                Phase::Finishing,
+                0,
+                vessel,
+                Fill {
+                    progress: PROGRESS_UNITS,
+                    volume: volume_units(vessel),
+                },
+            );
+            draw(
+                &mut over,
+                stage(),
+                Phase::Finishing,
+                0,
+                vessel,
+                Fill {
+                    progress: u16::MAX,
+                    volume: u16::MAX,
+                },
+            );
+            assert_eq!(full.drawn(), over.drawn(), "{vessel:?}");
+            assert_eq!(full.touched(), over.touched(), "{vessel:?}");
+        }
     }
 
     #[test]
@@ -820,6 +1307,7 @@ mod tests {
                 stage(),
                 Phase::Finishing,
                 0,
+                Vessel::Mug,
                 Fill {
                     progress,
                     volume: 0,
@@ -838,18 +1326,28 @@ mod tests {
 
     #[test]
     fn a_beat_past_the_cycle_is_the_same_frame_as_the_beat_itself() {
-        for phase in PHASES {
-            for beat in 0..4u32 {
-                let fill = Fill {
-                    progress: PROGRESS_UNITS / 2,
-                    volume: VOLUME_UNITS / 2,
-                };
-                let mut first = Recorder::new(frame());
-                let mut again = Recorder::new(frame());
-                draw(&mut first, stage(), phase, beat, fill);
-                draw(&mut again, stage(), phase, beat + 4, fill);
-                assert_eq!(first.drawn(), again.drawn(), "{phase:?} beat {beat}");
-                assert_eq!(first.touched(), again.touched(), "{phase:?} beat {beat}");
+        for vessel in Vessel::ALL {
+            for phase in PHASES {
+                for beat in 0..4u32 {
+                    let fill = Fill {
+                        progress: PROGRESS_UNITS / 2,
+                        volume: volume_units(vessel) / 2,
+                    };
+                    let mut first = Recorder::new(frame());
+                    let mut again = Recorder::new(frame());
+                    draw(&mut first, stage(), phase, beat, vessel, fill);
+                    draw(&mut again, stage(), phase, beat + 4, vessel, fill);
+                    assert_eq!(
+                        first.drawn(),
+                        again.drawn(),
+                        "{vessel:?} {phase:?} beat {beat}"
+                    );
+                    assert_eq!(
+                        first.touched(),
+                        again.touched(),
+                        "{vessel:?} {phase:?} beat {beat}"
+                    );
+                }
             }
         }
     }

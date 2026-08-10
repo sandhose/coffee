@@ -408,6 +408,12 @@ where
 /// [`BrewVariant::Blind`] has no percentage by definition, and
 /// [`BrewStage::Done`] carries none. Beats are always swept, including where
 /// nothing moves — those frames coming out identical is itself the assertion.
+///
+/// The product is *not* swept here: this sweep is about the animation, every
+/// point of it would otherwise be multiplied by six, and one drink is enough to
+/// answer the questions it asks. [`BASE_PRODUCT`] is the one it uses, and the
+/// other five get their own smaller sweep in [`vessel_matrix`], which this
+/// appends so that everything asserted of a frame is asserted of those too.
 #[must_use]
 pub fn brewing_matrix() -> Vec<(String, BrewingView)> {
     let mut frames = Vec::new();
@@ -428,7 +434,7 @@ pub fn brewing_matrix() -> Vec<(String, BrewingView)> {
                                 variant.name(),
                                 stage.name()
                             ),
-                            fixtures::brewing(scene, variant, stage, *percent, beat),
+                            fixtures::brewing(scene, variant, BASE_PRODUCT, stage, *percent, beat),
                         ));
                     }
                 }
@@ -436,7 +442,124 @@ pub fn brewing_matrix() -> Vec<(String, BrewingView)> {
         }
     }
 
+    frames.extend(vessel_matrix());
+    frames.extend(doppio_matrix());
     frames
+}
+
+/// The drink the animation sweep is drawn with: a plain coffee, in the mug.
+///
+/// The default vessel on purpose — it is what this screen drew before it could
+/// tell one product from another, so the big sweep keeps asking the questions
+/// it was written to ask and the vessels are a dimension beside it rather than
+/// a change underneath it.
+pub const BASE_PRODUCT: fixtures::BrewProduct = fixtures::BrewProduct::Coffee;
+
+/// One representative sweep per vessel: scene x product x a few fills.
+///
+/// Deliberately not the full matrix. What a vessel frame has to answer is
+/// whether the cup reads as that cup and whether the level in it is legible at
+/// the two ends and the middle — which is three fills, one beat and the
+/// celebration, per scene. Multiplying that by four beats and five deciles
+/// would be forty times the files for nothing a person would look at.
+#[must_use]
+pub fn vessel_matrix() -> Vec<(String, BrewingView)> {
+    /// The fills a vessel is worth a picture at: a first row, half, and full.
+    const FILLS: [u8; 3] = [10, 50, 100];
+
+    let mut frames = Vec::new();
+    for scene in Scene::ALL {
+        for product in fixtures::BrewProduct::ALL {
+            if product == BASE_PRODUCT {
+                continue;
+            }
+            for percent in FILLS {
+                frames.push((
+                    format!(
+                        "{}-vessel-{}-pouring-p{percent:03}",
+                        scene.name(),
+                        product.name()
+                    ),
+                    fixtures::brewing(
+                        scene,
+                        BrewVariant::Measured,
+                        product,
+                        BrewStage::Active(coffee_core::brew::Phase::Pouring),
+                        percent,
+                        0,
+                    ),
+                ));
+            }
+            frames.push((
+                format!("{}-vessel-{}-done", scene.name(), product.name()),
+                fixtures::brewing(
+                    scene,
+                    BrewVariant::Measured,
+                    product,
+                    BrewStage::Done,
+                    100,
+                    0,
+                ),
+            ));
+        }
+    }
+    frames
+}
+
+/// A doppio, both scenes, as a sequence of frames.
+///
+/// See [`doppio_timeline`] for what it is a picture of.
+#[must_use]
+pub fn doppio_matrix() -> Vec<(String, BrewingView)> {
+    let mut frames = Vec::new();
+    for scene in Scene::ALL {
+        for (index, view) in doppio_timeline(scene).into_iter().enumerate() {
+            frames.push((format!("{}-doppio-t{index:02}", scene.name()), view));
+        }
+    }
+    frames
+}
+
+/// One Espresso Doppio, second by second: two passes into one cup.
+///
+/// A doppio is not two coffees, it is one — ground and pulled twice into the
+/// same demitasse — and the PROGRESS payload reports it per *shot*: the
+/// percentage climbs to a hundred, the machine grinds again, and the percentage
+/// starts over. So the level in the cup climbs, drops back and climbs again,
+/// and **that is the honest picture**: the number on the wire fell, the screen's
+/// only rule is to draw the number it was given, and a cup that held its level
+/// through the second grind would be the screen deciding it knew better than
+/// the machine. The elapsed seconds keep climbing throughout, which is what
+/// tells a reader the brew did not restart.
+///
+/// The vessel is a demitasse for every frame of it: the second pass is a fact
+/// about the data, not about the crockery.
+#[must_use]
+pub fn doppio_timeline(scene: Scene) -> Vec<BrewingView> {
+    use coffee_core::brew::Phase;
+
+    let mut script: Vec<(BrewStage, u8)> = Vec::new();
+    for _shot in 0..2 {
+        script.push((BrewStage::Active(Phase::Grinding), 0));
+        script.push((BrewStage::Active(Phase::Heating), 10));
+        script.extend([40, 80, 100].map(|percent| (BrewStage::Active(Phase::Pouring), percent)));
+    }
+    script.push((BrewStage::Done, 100));
+
+    script
+        .into_iter()
+        .enumerate()
+        .map(|(index, (stage, percent))| {
+            fixtures::brewing(
+                scene,
+                BrewVariant::Measured,
+                fixtures::BrewProduct::Doppio,
+                stage,
+                percent,
+                index as u32 % fixtures::BEATS,
+            )
+        })
+        .collect()
 }
 
 /// A whole brew, one frame per second, for the animated preview.
@@ -468,6 +591,7 @@ pub fn brew_timeline(scene: Scene, variant: BrewVariant) -> Vec<BrewingView> {
             fixtures::brewing(
                 scene,
                 variant,
+                BASE_PRODUCT,
                 stage,
                 percent,
                 index as u32 % fixtures::BEATS,
@@ -494,6 +618,7 @@ pub fn golden_view() -> BrewingView {
     fixtures::brewing(
         Scene::Clawd,
         BrewVariant::Blind,
+        BASE_PRODUCT,
         BrewStage::Active(coffee_core::brew::Phase::Pouring),
         0,
         0,

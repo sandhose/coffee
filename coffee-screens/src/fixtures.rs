@@ -62,6 +62,10 @@ use crate::view::{
 /// scene by picking the `since` that selects it (see [`brewing`]), so the two
 /// cannot drift.
 pub use crate::brewing::Scene;
+/// What the coffee is going into, and the mapping a fixture's product code
+/// reaches it through. Re-exported for the same reason [`Scene`] is: a harness
+/// naming a picture after the cup in it should be naming the screen's own cup.
+pub use crate::brewing::{Vessel, vessel_of};
 
 // -- the instant everything is measured from ---------------------------------
 
@@ -560,6 +564,76 @@ impl BrewStage {
     ];
 }
 
+/// Which drink a brewing fixture asks the machine for.
+///
+/// Product codes out of the EF562 table, chosen so that the set covers every
+/// [`Vessel`] once — and then the doppio, which shares the espresso's cup and
+/// differs only in what its numbers do over time (see
+/// [`Vessel::Demitasse`]).
+///
+/// A code rather than a vessel because that is what the wire carries and what
+/// [`Brew`] holds: a fixture that named a shape would be a fixture that could
+/// not be wrong about the mapping, which is exactly the thing worth a picture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BrewProduct {
+    /// `0x02` — a demitasse.
+    Espresso,
+    /// `0x12` — two of them, filling together.
+    TwoEspressi,
+    /// `0x03` — the mug, and the default this screen wore before it could tell.
+    Coffee,
+    /// `0x2d` — the tall glass.
+    GreenTea,
+    /// `0x0c` — the carafe.
+    Pot,
+    /// `0x30` — a demitasse again, poured into twice.
+    Doppio,
+}
+
+impl BrewProduct {
+    /// Every one of them, for a harness that sweeps.
+    pub const ALL: [Self; 6] = [
+        Self::Espresso,
+        Self::TwoEspressi,
+        Self::Coffee,
+        Self::GreenTea,
+        Self::Pot,
+        Self::Doppio,
+    ];
+
+    /// The code the machine would report.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Espresso => 0x02,
+            Self::TwoEspressi => 0x12,
+            Self::Coffee => 0x03,
+            Self::GreenTea => 0x2d,
+            Self::Pot => 0x0c,
+            Self::Doppio => 0x30,
+        }
+    }
+
+    /// A short name, for a filename or a test's failure message.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Espresso => "espresso",
+            Self::TwoEspressi => "two-espressi",
+            Self::Coffee => "coffee",
+            Self::GreenTea => "green-tea",
+            Self::Pot => "pot",
+            Self::Doppio => "doppio",
+        }
+    }
+
+    /// The cup this one comes in.
+    #[must_use]
+    pub const fn vessel(self) -> Vessel {
+        vessel_of(Some(self.code()))
+    }
+}
+
 /// The percentages worth a picture: both ends and three points between.
 ///
 /// Zero and one hundred because they are where a gauge's own geometry breaks
@@ -584,9 +658,17 @@ pub const PERCENTS: [u8; 5] = [0, 10, 40, 70, 100];
 /// that there is no number, and for [`BrewStage::Done`], which carries none;
 /// [`BrewStage::takes_percent`] is how a caller avoids asking for the same
 /// picture five times.
+///
+/// `product` is ignored for [`BrewVariant::Blind`] too, and for the same kind
+/// of reason: a brew tracked off the status bits has no code either, so a blind
+/// fixture is always drawn with the default mug. It is what picks the cup on
+/// the stage, and it is the *same* code at every stage of one fixture — a brew
+/// that changed drink halfway through the celebration would be a picture of
+/// something the machine cannot do.
 pub fn brewing(
     scene: Scene,
     variant: BrewVariant,
+    product: BrewProduct,
     stage: BrewStage,
     percent: u8,
     beat: u32,
@@ -598,7 +680,7 @@ pub fn brewing(
         (BrewVariant::Measured, BrewStage::Active(phase)) => Brew::Active {
             since,
             phase,
-            product: Some(0x02),
+            product: Some(product.code()),
             percent: Some(percent),
             dispensed_ml: Some(u16::from(percent) * TARGET_ML / 100),
             target_ml: Some(TARGET_ML),
@@ -608,7 +690,7 @@ pub fn brewing(
         (BrewVariant::Measured, BrewStage::Done) => Brew::Done {
             since,
             at: NOW,
-            product: Some(0x12),
+            product: Some(product.code()),
         },
         (BrewVariant::Blind, BrewStage::Active(phase)) => Brew::Active {
             since,
@@ -669,7 +751,7 @@ mod tests {
             for beat in 0..BEATS {
                 for stage in BrewStage::ALL {
                     for variant in BrewVariant::ALL {
-                        let view = brewing(scene, variant, stage, 40, beat);
+                        let view = brewing(scene, variant, BrewProduct::Coffee, stage, 40, beat);
                         assert_eq!(view.scene(), scene, "{} beat {beat}", stage.name());
                         assert_eq!(view.beat(), beat, "{} beat {beat}", stage.name());
                         assert_eq!(view.elapsed(), 20 + u64::from(beat));
@@ -683,8 +765,89 @@ mod tests {
     #[test]
     fn the_scene_reaches_the_content_hash() {
         let stage = BrewStage::Active(Phase::Pouring);
-        let first = brewing(Scene::ALL[0], BrewVariant::Measured, stage, 40, 0);
-        let second = brewing(Scene::ALL[1], BrewVariant::Measured, stage, 40, 0);
+        let first = brewing(Scene::ALL[0], BrewVariant::Measured, PRODUCT, stage, 40, 0);
+        let second = brewing(Scene::ALL[1], BrewVariant::Measured, PRODUCT, stage, 40, 0);
         assert_ne!(first.content(), second.content());
+    }
+
+    /// The product a fixture asks for, for the tests that vary something else.
+    const PRODUCT: BrewProduct = BrewProduct::Coffee;
+
+    /// Two fixtures differing only in their product are two different screens.
+    ///
+    /// The gate the firmware skips a repaint on is
+    /// [`BrewingView::content`](crate::view::BrewingView::content), and the
+    /// product has been in it since the screen was written — which is what a
+    /// vessel drawn *from* the product needs and does not have to add, because
+    /// a shape derived from a hashed field is already covered. This is that,
+    /// checked rather than reasoned about.
+    #[test]
+    fn the_product_reaches_the_content_hash() {
+        let stage = BrewStage::Active(Phase::Pouring);
+        for pair in BrewProduct::ALL.windows(2) {
+            let first = brewing(Scene::Clawd, BrewVariant::Measured, pair[0], stage, 40, 0);
+            let second = brewing(Scene::Clawd, BrewVariant::Measured, pair[1], stage, 40, 0);
+            assert_ne!(
+                first.content(),
+                second.content(),
+                "{} and {} are the same screen",
+                pair[0].name(),
+                pair[1].name()
+            );
+        }
+        // Including once it is over: `Done` carries the code too, so the
+        // celebration is held in the cup the coffee was made in.
+        let first = brewing(
+            Scene::Clawd,
+            BrewVariant::Measured,
+            PRODUCT,
+            BrewStage::Done,
+            0,
+            0,
+        );
+        let second = brewing(
+            Scene::Clawd,
+            BrewVariant::Measured,
+            BrewProduct::Pot,
+            BrewStage::Done,
+            0,
+            0,
+        );
+        assert_ne!(first.content(), second.content());
+    }
+
+    /// Every vessel is asked for by at least one fixture, and the doppio shares
+    /// the espresso's.
+    #[test]
+    fn the_products_cover_every_vessel() {
+        for vessel in Vessel::ALL {
+            assert!(
+                BrewProduct::ALL.iter().any(|p| p.vessel() == vessel),
+                "no fixture asks for a {}",
+                vessel.name()
+            );
+        }
+        assert_eq!(BrewProduct::Doppio.vessel(), BrewProduct::Espresso.vessel());
+        assert_eq!(BrewProduct::Coffee.vessel(), Vessel::Mug);
+    }
+
+    /// A blind brew has no product, so it has no vessel to choose with.
+    #[test]
+    fn a_blind_fixture_is_drawn_in_the_default_mug() {
+        for product in BrewProduct::ALL {
+            let view = brewing(
+                Scene::Clawd,
+                BrewVariant::Blind,
+                product,
+                BrewStage::Active(Phase::Pouring),
+                40,
+                0,
+            );
+            let Brew::Active { product: code, .. } = view.brew else {
+                panic!("an active fixture is not active");
+            };
+            assert_eq!(code, None, "{} leaked into a blind brew", product.name());
+            assert_eq!(vessel_of(code), Vessel::Mug);
+        }
     }
 }

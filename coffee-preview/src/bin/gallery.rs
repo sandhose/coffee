@@ -14,7 +14,15 @@
 //!   frame through [`LINEAR`] instead of [`PANEL`], so the four levels can be
 //!   told apart by eye rather than admired.
 //! - `brewing/<scene>-<variant>-<phase>-p<pct>-b<beat>.png`, the whole
-//!   animation space — every scene in the gallery, both faces, every phase.
+//!   animation space — every scene in the gallery, both faces, every phase —
+//!   all of it in the mug, which is the cup a plain coffee comes in.
+//! - `brewing/<scene>-vessel-<product>-pouring-p<pct>.png` and
+//!   `...-vessel-<product>-done.png`, one cup per product family at three
+//!   fills and at the celebration: the demitasse, the twin pair, the tall
+//!   glass and the carafe.
+//! - `brewing/<scene>-doppio-t<nn>.png`, one Espresso Doppio second by second,
+//!   which is the one product whose *timeline* is the picture — the level
+//!   climbs, drops back for the second pull, and climbs again.
 //! - `brewing-<scene>-<variant>-strip.png`, a contact sheet of one brew — and
 //!   drawn through the *partial window*, i.e. the 8.4 KiB the panel actually
 //!   receives per tick.
@@ -137,6 +145,29 @@ fn main() {
         }
     }
 
+    // -- one sheet of crockery per scene --------------------------------------
+    //
+    // The same frames as the per-vessel PNGs above, laid out as a grid so that
+    // five silhouettes can be compared with one another rather than one at a
+    // time: a carafe has to read as a carafe *beside* a mug, and a demitasse
+    // has to be visibly the smaller of the two.
+    for scene in Scene::ALL {
+        let stages: Vec<RgbImage> = preview::vessel_matrix()
+            .into_iter()
+            .filter(|(name, _)| name.starts_with(scene.name()))
+            .map(|(_, view)| {
+                let mut window = stage_window();
+                brewing::draw_window(&mut window, &view);
+                window_to_image(&window, PANEL, NATIVE_SCALE)
+            })
+            .collect();
+        written.push(save(
+            &out,
+            &format!("brewing-{}-vessels.png", scene.name()),
+            &sheet(&stages, VESSEL_COLUMNS, STRIP_GAP, PANEL),
+        ));
+    }
+
     // -- the golden's candidate ----------------------------------------------
     written.push(save(
         &out.join("golden"),
@@ -213,6 +244,42 @@ fn strip(images: &[RgbImage], gap: u32, palette: Palette) -> RgbImage {
     for image in images {
         image::imageops::replace(&mut sheet, image, x, 0);
         x += i64::from(image.width() + gap);
+    }
+    sheet
+}
+
+/// How many frames of the vessel sheet share a row: one product's whole
+/// entry in [`preview::vessel_matrix`], which is three fills and a
+/// celebration.
+const VESSEL_COLUMNS: usize = 4;
+
+/// Lay images out in a grid `columns` wide, separated by `gap` pixels of the
+/// palette's muted tone.
+///
+/// [`strip`]'s two-dimensional twin, and it exists for the one question a row
+/// of frames cannot answer: whether five *different* cups read as five
+/// different cups, which needs them stacked as well as lined up.
+fn sheet(images: &[RgbImage], columns: usize, gap: u32, palette: Palette) -> RgbImage {
+    let rows: Vec<RgbImage> = images
+        .chunks(columns)
+        .map(|row| strip(row, gap, palette))
+        .collect();
+
+    let width = rows.iter().map(RgbImage::width).max().unwrap_or(1);
+    let height = rows.iter().map(RgbImage::height).sum::<u32>()
+        + gap * u32::try_from(rows.len().saturating_sub(1)).unwrap_or(0);
+
+    let separator = palette.muted;
+    let mut sheet = RgbImage::from_pixel(
+        width.max(1),
+        height.max(1),
+        Rgb([separator.r(), separator.g(), separator.b()]),
+    );
+
+    let mut y = 0i64;
+    for row in &rows {
+        image::imageops::replace(&mut sheet, row, 0, y);
+        y += i64::from(row.height() + gap);
     }
     sheet
 }

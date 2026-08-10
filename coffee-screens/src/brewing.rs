@@ -94,7 +94,7 @@ use crate::view::BrewingView;
 /// gallery filing a picture under it), and a sprite grid is not.
 mod scenes;
 
-pub use scenes::Scene;
+pub use scenes::{Scene, Vessel, vessel_of};
 
 // -- geometry ----------------------------------------------------------------
 //
@@ -222,14 +222,19 @@ enum Stage {
 impl Stage {
     /// How full to draw `scene`, in that scene's own units.
     ///
-    /// The whole of what this screen tells a scene about the brew, and the one
-    /// place the module's honesty rule is actually enforced: a measured face
-    /// converts its percentage, a blind one hands over a constant that no
-    /// argument of this function can move. See [`Scene::blind_fill`].
-    const fn fill(self, scene: Scene) -> scenes::Fill {
+    /// The whole of what this screen tells a scene about *how far along* the
+    /// brew is, and the one place the module's honesty rule is actually
+    /// enforced: a measured face converts its percentage, a blind one hands
+    /// over a constant that no argument of this function can move. See
+    /// [`Scene::blind_fill`].
+    ///
+    /// `vessel` is the denominator rather than the numerator — how many rows
+    /// there are to fill, not how many are filled — and it comes from the
+    /// product code, which is a fact about the brew and not about its progress.
+    const fn fill(self, scene: Scene, vessel: Vessel) -> scenes::Fill {
         match self {
-            Self::Measured { percent, .. } => scene.measured_fill(percent),
-            Self::Blind => scene.blind_fill(),
+            Self::Measured { percent, .. } => scene.measured_fill(vessel, percent),
+            Self::Blind => scene.blind_fill(vessel),
         }
     }
 }
@@ -342,6 +347,11 @@ where
 {
     let stage = stage_of(view.brew);
     let scene = view.scene();
+    // The cup on the glass is the cup the machine is filling: the product code
+    // as a shape, beside the same code as a word in the strip below. A brew
+    // with no code — every brew tracked off the status bits — gets the mug,
+    // which is what this screen drew before it could tell.
+    let vessel = vessel_of(product_code(view.brew));
     let (art, row) = layout::take_top(area, SCENE_H);
 
     scene.draw(
@@ -349,7 +359,8 @@ where
         art,
         scene_phase(view.brew),
         view.beat(),
-        stage.fill(scene),
+        vessel,
+        stage.fill(scene, vessel),
     );
     draw_badge_row(target, theme, layout::inset_xy(row, MARGIN_X, 0), view, stage);
 }
@@ -533,9 +544,19 @@ const fn phase_word(brew: Brew) -> &'static str {
 /// Falls back to [`UNNAMED`] for a code the EF562 table does not have *and* for
 /// a brew with no code at all, which is every brew tracked off the status bits.
 fn product_name(brew: Brew) -> &'static str {
-    let code = match brew {
+    product_code(brew)
+        .and_then(product_name_ef562)
+        .unwrap_or(UNNAMED)
+}
+
+/// The product code a brew carries, if it carries one.
+///
+/// Read twice: once for the word in the strip and once for the shape of the cup
+/// on the stage ([`vessel_of`]), which is what keeps the two from ever
+/// disagreeing about what is being made.
+const fn product_code(brew: Brew) -> Option<u8> {
+    match brew {
         Brew::Active { product, .. } | Brew::Done { product, .. } => product,
         Brew::Idle => None,
-    };
-    code.and_then(product_name_ef562).unwrap_or(UNNAMED)
+    }
 }

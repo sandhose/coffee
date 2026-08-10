@@ -19,9 +19,12 @@
 
 use coffee_preview::{
     GOLDEN, LINEAR, NATIVE_SCALE, PANEL, brewing_matrix, bw_frame, bw_ink, bw_to_image,
-    draw_screen, golden_image, gray4_frame, gray4_ink, l10n, screens, stage_window,
+    doppio_timeline, draw_screen, golden_image, gray4_frame, gray4_ink, l10n, screens,
+    stage_window,
 };
 use coffee_screens::brewing::{self, STAGE_H, STAGE_W, STAGE_X, STAGE_Y};
+use coffee_screens::fixtures::Scene;
+use coffee_screens::view::BrewingView;
 use embedded_graphics::pixelcolor::BinaryColor;
 use embedded_graphics::prelude::*;
 use image::Rgb;
@@ -197,6 +200,86 @@ fn brewing_stage_agrees_between_full_frame_and_window() {
              window at {mismatches} pixels, first at {first:?}"
         );
     }
+}
+
+// -- the doppio ---------------------------------------------------------------
+
+/// A doppio's cup fills, empties and fills again, and the screen draws it.
+///
+/// The one product whose *timeline* is the picture. An Espresso Doppio is one
+/// cup pulled twice, and the PROGRESS payload reports each pull separately: the
+/// percentage climbs to a hundred, the machine grinds again, and it starts from
+/// zero. So the level goes back down partway through, and it is supposed to —
+/// the number on the wire fell, and this screen's whole design is that it draws
+/// the number it was given rather than the one it would prefer. A cup that held
+/// its level through the second grind would be the firmware quietly editing the
+/// machine.
+///
+/// The two frames compared are the same phase on the same beat, one in each
+/// pass, so the only thing that can differ between their pictures is how much
+/// coffee is on the glass.
+#[test]
+fn a_doppio_pours_twice_and_the_cup_says_so() {
+    /// The last pouring frame of the first pass.
+    const EARLIER: usize = 3;
+    /// A pouring frame of the second, four beats later — the same point of the
+    /// cycle, so the crank, the flame and the dashes are all where they were.
+    const LATER: usize = 7;
+
+    for scene in Scene::ALL {
+        let timeline = doppio_timeline(scene);
+        let name = scene.name();
+
+        // The percentage restarts, exactly once, because there are exactly two
+        // passes and one grind between them.
+        // Read off the running frames alone: `Brew::Done` carries no
+        // percentage at all, so the end of the timeline is not a third pass.
+        let percents: Vec<u64> = timeline
+            .iter()
+            .filter(|view| matches!(view.brew, coffee_core::brew::Brew::Active { .. }))
+            .map(percent_of)
+            .collect();
+        let restarts = percents.windows(2).filter(|pair| pair[1] < pair[0]).count();
+        assert_eq!(
+            restarts, 1,
+            "{name}: a doppio is two shots, not {restarts}+1"
+        );
+        assert_eq!(percents[0], 0, "{name}: a doppio starts empty");
+        assert_eq!(
+            percents[percents.len() - 1],
+            100,
+            "{name}: a doppio's second shot does not finish"
+        );
+
+        // And the cup follows it down: less coffee, later in the brew, with
+        // everything else about the frame identical.
+        let (earlier, later) = (&timeline[EARLIER], &timeline[LATER]);
+        assert_eq!(earlier.beat(), later.beat(), "{name}: not the same beat");
+        assert!(percent_of(later) < percent_of(earlier));
+        assert!(
+            stage_ink(later) < stage_ink(earlier),
+            "{name}: the second shot's cup is no emptier than the first's"
+        );
+    }
+}
+
+/// A brewing view's percentage, or `0` once there is none.
+fn percent_of(view: &BrewingView) -> u64 {
+    match view.brew {
+        coffee_core::brew::Brew::Active { percent, .. } => u64::from(percent.unwrap_or(0)),
+        _ => 0,
+    }
+}
+
+/// How many pixels of the animated stage are ink, through the partial window
+/// the panel actually receives.
+fn stage_ink(view: &BrewingView) -> usize {
+    let mut window = stage_window();
+    brewing::draw_window(&mut window, view);
+    (0..i32::from(STAGE_H))
+        .flat_map(|y| (0..i32::from(STAGE_W)).map(move |x| Point::new(x, y)))
+        .filter(|point| window.pixel(*point) == Some(BinaryColor::On))
+        .count()
 }
 
 // -- the golden --------------------------------------------------------------
