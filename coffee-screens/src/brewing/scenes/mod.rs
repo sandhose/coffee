@@ -104,10 +104,10 @@ pub(crate) mod rocket;
 
 /// Which pixel-art scene a brew is being told through.
 ///
-/// The gallery, as a closed set. Adding one is a module beside `clawd` and
-/// `machine` plus a variant here: [`Scene::ALL`] is what [`Scene::for_brew`]
-/// chooses out of and what a harness sweeps, so nothing else has to be told
-/// the gallery grew.
+/// The gallery, as a closed set. Adding one is a module beside the others
+/// plus a variant here: [`Scene::ALL`] is what [`Scene::for_brew`] chooses out
+/// of and what a harness sweeps, so nothing else has to be told the gallery
+/// grew.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scene {
     /// `clawd`: a crab making the coffee by hand.
@@ -150,8 +150,8 @@ impl Scene {
     ///   the celebration, and including a frame the panel redraws whole after
     ///   a hundred windowed ones.
     /// - **Different between brews.** The last digit of a millisecond clock
-    ///   nobody is synchronised to is as good as a coin toss, so which crab or
-    ///   contraption somebody gets is a small surprise per coffee.
+    ///   nobody is synchronised to is as good as a die roll, so which of the
+    ///   gallery somebody gets is a small surprise per coffee.
     /// - **No stored state.** Nothing has to be persisted, seeded or reset;
     ///   the board can reboot mid-brew and land on the same scene.
     ///

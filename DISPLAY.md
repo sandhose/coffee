@@ -274,7 +274,7 @@ Mechanics, all of them in `firmware/src/display.rs`:
   so the now-brewing screen can be reviewed on the glass without making
   coffee. Nothing synthetic reaches `/metrics` or the history, and a real
   brew takes the tracker straight back off it. Successive holds cycle the
-  scene and the vessel, so ten of them tour every pairing. The hold also
+  scene and the vessel, so thirty of them tour every pairing. The hold also
   counts as an ordinary press (the screen advances first) — see
   `firmware::button` for why the press is not withheld.
 - The `Stamp` carries the screen, so a switch always reaches the glass
@@ -716,19 +716,41 @@ needs for the rest of the glass), and a windowed push that errored all
 fall back the same way; any full-screen refresh resets the budget.
 
 **The stage is filled from one of a small gallery of pixel-art scenes.**
-`Scene` (`coffee-screens/src/brewing/scenes/mod.rs`) is a closed set, two
-members so far: Clawd the barista, cranking a burr grinder by hand at a
-mug that never moves, and a cutaway glass machine plumbing coffee across
-a counter through a pipe that is its own progress bar. Which one a brew
-gets is `Scene::for_brew` — the millisecond the brew was first seen on,
-modulo the gallery — which is stable for as long as that brew exists (so
-every windowed tick, and the celebration frame after them, agree on the
-picture), effectively a coin toss between brews since nobody is
-synchronised to the low digit of an uptime clock, and needs nothing
-persisted or reset across a reboot mid-brew. The gallery grows by adding
-a module beside `clawd` and `machine` plus one more `Scene` variant:
+`Scene` (`coffee-screens/src/brewing/scenes/mod.rs`) is a closed set, six
+members so far:
+
+- **`clawd`** — Clawd the barista, cranking a burr grinder by hand at a
+  cup that never moves.
+- **`machine`** — a cutaway glass contraption plumbing coffee across a
+  counter through a pipe that is its own progress bar.
+- **`rocket`** — a launch pad where the cup *is* the vehicle: the coffee
+  is its propellant and the gantry's six-lamp ladder is the count.
+- **`beans`** — nobody at the machine: a crowd of bean-people run it,
+  diving one per beat into the hopper, and one surfaces in a cup that is
+  more than half full.
+- **`railway`** — a steam branch line, one wagon doing two jobs (beans in
+  the top, coffee out of the chute), whose single journey from the yard
+  to the terminus is where the brew has got to.
+- **`alchemist`** — a laboratory bench: mortar, retort over a tripod
+  fire, worm condenser dripping the elixir into glassware, and a hanging
+  sigil naming the phase in salt, fire, water and sol. **A trial
+  member**, in on the owner's call over a review that said to cut it —
+  the open question is how it reads on the glass from across a kitchen,
+  which no contact sheet answers, and dropping it again is one variant
+  and one module.
+
+Which one a brew gets is `Scene::for_brew` — the millisecond the brew was
+first seen on, modulo the gallery — which is stable for as long as that
+brew exists (so every windowed tick, and the celebration frame after
+them, agree on the picture), effectively a coin toss between brews since
+nobody is synchronised to the low digit of an uptime clock, and needs
+nothing persisted or reset across a reboot mid-brew. The gallery grows by
+adding a module beside the six plus one more `Scene` variant:
 `Scene::ALL` is what the rotation, the content hash and every fixture
-sweep read out of, so nothing else has to be told it grew.
+sweep read out of, so nothing else has to be told it grew. One finished
+scene is *not* in it: `docs/scene-bench/mountain/` holds a terraced
+hillside, benched rather than deleted, to be re-judged against the
+gallery as it then stands.
 
 **Each scene is pixel art, not a drawing, in a five-character alphabet.**
 `#` is `Tone::Ink`, `o` is a *forced* `Tone::Paper` that punches out

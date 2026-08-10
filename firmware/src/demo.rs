@@ -39,9 +39,9 @@
 //!
 //! One demo shows one scene and one cup, and the point of holding the button
 //! is usually to look at the *others*. So a counter advances per run and
-//! drives both, at different periods — [`Scene::COUNT`] (2) and
-//! [`PRODUCTS`] (5) — so ten holds tour every pairing and no two consecutive
-//! demos are the same picture.
+//! drives both, at different periods — [`Scene::COUNT`] (6) and
+//! [`PRODUCTS`] (5) — so thirty holds tour every pairing and no two
+//! consecutive demos are the same picture.
 //!
 //! The cup follows from the product code in byte 2, through
 //! [`coffee_screens::brewing::vessel_of`], which is nothing this module has to
