@@ -95,6 +95,7 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use epd_ui::{Tone, ToneColor};
 
+pub(crate) mod alchemist;
 pub(crate) mod beans;
 pub(crate) mod clawd;
 pub(crate) mod machine;
@@ -119,16 +120,19 @@ pub enum Scene {
     Beans,
     /// `railway`: a steam branch line delivering it to the terminus.
     Railway,
+    /// `alchemist`: a laboratory bench transmuting beans into the elixir.
+    Alchemist,
 }
 
 impl Scene {
     /// Every scene, in the order they were drawn.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Clawd,
         Self::Machine,
         Self::Rocket,
         Self::Beans,
         Self::Railway,
+        Self::Alchemist,
     ];
 
     /// How many there are — the modulus [`Scene::for_brew`] picks with.
@@ -182,6 +186,7 @@ impl Scene {
             Self::Rocket => 2,
             Self::Beans => 3,
             Self::Railway => 4,
+            Self::Alchemist => 5,
         }
     }
 
@@ -194,6 +199,7 @@ impl Scene {
             Self::Rocket => "rocket",
             Self::Beans => "beans",
             Self::Railway => "railway",
+            Self::Alchemist => "alchemist",
         }
     }
 
@@ -220,6 +226,7 @@ impl Scene {
             Self::Rocket => rocket::draw(target, area, phase, beat, vessel, fill),
             Self::Beans => beans::draw(target, area, phase, beat, vessel, fill),
             Self::Railway => railway::draw(target, area, phase, beat, vessel, fill),
+            Self::Alchemist => alchemist::draw(target, area, phase, beat, vessel, fill),
         }
     }
 
@@ -251,6 +258,10 @@ impl Scene {
             Self::Railway => Fill {
                 progress: 0,
                 volume: units_of(percent, railway::volume_units(vessel)),
+            },
+            Self::Alchemist => Fill {
+                progress: 0,
+                volume: units_of(percent, alchemist::volume_units(vessel)),
             },
         }
     }
@@ -292,6 +303,10 @@ impl Scene {
             Self::Railway => Fill {
                 progress: 0,
                 volume: railway::volume_units(vessel) / BLIND_DENOMINATOR,
+            },
+            Self::Alchemist => Fill {
+                progress: 0,
+                volume: alchemist::volume_units(vessel) / BLIND_DENOMINATOR,
             },
         }
     }
