@@ -619,6 +619,81 @@ not `Ready` (a window covering one band cannot create the diff base DU
 needs for the rest of the glass), and a windowed push that errored all
 fall back the same way; any full-screen refresh resets the budget.
 
+**The stage is filled from one of a small gallery of pixel-art scenes.**
+`Scene` (`coffee-screens/src/brewing/scenes/mod.rs`) is a closed set, two
+members so far: Clawd the barista, cranking a burr grinder by hand at a
+mug that never moves, and a cutaway glass machine plumbing coffee across
+a counter through a pipe that is its own progress bar. Which one a brew
+gets is `Scene::for_brew` — the millisecond the brew was first seen on,
+modulo the gallery — which is stable for as long as that brew exists (so
+every windowed tick, and the celebration frame after them, agree on the
+picture), effectively a coin toss between brews since nobody is
+synchronised to the low digit of an uptime clock, and needs nothing
+persisted or reset across a reboot mid-brew. The gallery grows by adding
+a module beside `clawd` and `machine` plus one more `Scene` variant:
+`Scene::ALL` is what the rotation, the content hash and every fixture
+sweep read out of, so nothing else has to be told it grew.
+
+**Each scene is pixel art, not a drawing, in a five-character alphabet.**
+`#` is `Tone::Ink`, `o` is a *forced* `Tone::Paper` that punches out
+whatever it lands on (so a later sprite can overlap an earlier one —
+Clawd's claws over his shell, the kettle over his grip — without erasing
+first), `.` is transparent, and `+`/`-` are the two washes below. A scene
+is authored once, on a 120x28 grid of *art pixels*, and painted through
+`Canvas::fit`'s largest whole scale that fits the target — 4 on the
+full-size stage, exactly the 480x112 top of it with nothing left over,
+and shrunk and centred whenever a caller hands it less room than that.
+**Provenance**: `scripts/sprite_port.mjs` ran once against the vendored
+JS prototypes in `scripts/anim/` (`clawd.draw.js`, `machine.draw.js`) and
+wrote the sprite tables committed below the generated sentinel in
+`coffee-screens/src/brewing/scenes/{clawd,machine}.rs` — the prototypes
+stay in the tree as the record of where every shape came from, not as a
+build step, since composing Clawd's ten poses or the machine's chamber
+and pipe interior happens once, at port time, and never again on the
+board. Hand-edits below that sentinel are sanctioned, and both scenes
+carry some: a quarter wash painted onto the mug, both kettles, the
+grinder and the machine's two boxes, along their inner bottom and right
+edges — a character the 256-grey JS canvas never needed and the
+generator therefore cannot express. A rerun does not silently discard
+that: it warns, by name, when a const it is about to overwrite currently
+holds a `+` or a `-`, so re-applying the wash by hand after a rerun is a
+deliberate step rather than a change nobody notices went missing.
+
+**The honesty rule reaches all the way into the units a scene fills
+itself in.** A measured brew's fill is `units_of(percent, units)` —
+`round(percent / 100 * units)` against whichever unit count that scene
+publishes for its mug or its pipe, rounded rather than truncated so every
+decile moves the smallest of them by at least one art pixel — a real
+percentage, in the scene's own scale. A blind brew's fill is
+`BLIND_DENOMINATOR` (a third) of each unit count, always, whatever second
+of the brew it is asked for: no argument to `Scene::blind_fill` exists
+that could move it, which is the same guarantee the `brewing` module's
+own docs describe as prose, now written as arithmetic a caller cannot
+get around.
+Everything that moves on a blind face — a crank, a flame, a dashed pour —
+cycles with the beat instead, and asserts only that the board is still
+watching; a fill derived from elapsed time, or from anything else the
+firmware does not actually know, would be a progress bar in a costume.
+
+**The two washes are dither, constrained twice over.** `+` (half) and
+`-` (quarter) are resolved at *device* pixel resolution, keyed on the
+target's own coordinate parity rather than the art-pixel cell being
+painted — so neighbouring washed cells continue one lattice instead of
+each restarting its own, and the stage's window sitting at a
+multiple-of-8 offset from the frame's origin (`STAGE_Y`) means a scene
+painted through the partial window lands on the same device pixels as
+the same scene painted whole. And a wash may never sit on a sprite that
+gets swapped between beats — never a crank, a flame, a bean, a drip, a
+gear or the pipe's own advancing front, all of which stay solid always.
+The reason is ghosting, not taste: a checker landing on different device
+pixels every second is the fastest way there is to build up the DU
+residue the firmware's every-40th-tick full refresh (`WINDOWS_PER_FULL`)
+exists to flush, and it builds it fastest exactly where the spatial
+frequency is already highest. Each scene's tests assert exactly that over
+every sprite it swaps. Judging whether two washes read as distinct tones
+rather than blurring into one has to be done under `coffee_preview::PANEL`,
+never `LINEAR` — see "PANEL vs LINEAR" above.
+
 **`BUSY` gets a pull-down.** The driver's busy wait deliberately has no
 timeout, so a floating input on a board with no panel attached — which is
 every board running this build until the HAT is wired — would park the
