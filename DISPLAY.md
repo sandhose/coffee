@@ -390,7 +390,13 @@ The display (like the history it draws) is always-on — the former
 subtraction round after never once being varied. The 16.8 KiB `BwFrame`,
 the 32.8 KiB `Gray4Frame` and the brewing stage's 8.4 KiB `PartialFrame`
 are heap-allocated once at task start and kept (steady-state, no
-per-render churn), against the 128 KiB heap.
+per-render churn), against the 160 KiB heap.
+
+That heap is 160 KiB and not 128 because of the `Gray4Frame`: the
+pre-4-gray firmware measured ~89 KiB of steady-state use, and 32.8 KiB
+more would have left ~6 KiB free. Raising it is not free, though —
+`main.rs` explains why at the `heap_allocator!` calls, and `build.rs`
+now fails the link rather than let the stack pay for it silently.
 
 Stack discipline carried over from epd-ui: one `#[inline(never)]` draw
 fn per screen section; main.rs's `deny(large_stack_frames)` stays.

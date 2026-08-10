@@ -265,6 +265,15 @@ sections, so the 48 KiB of new `.bss` comes straight out of HP SRAM headroom.
 The link still succeeds with room; the next feature that wants 48 KiB of `.bss`
 should measure before assuming.
 
+**Followed up, 2026-08-10.** That headroom has a name, and it is the stack:
+esp-hal's `stack.x` gives `.stack` whatever RWDATA is left over after `.bss`,
+with no floor and no warning. Doubling the second `heap_allocator!` to 128 KiB
+for the display's new 4-gray buffer took the stack from 82.6 KiB to 18.6 KiB
+and the firmware corrupted itself inside the Wi-Fi blob on its trial boot. The
+heap is 96 + 64 = 160 KiB now (stack 50.6 KiB), and `build.rs` asserts the
+floor at link time — the ~89 KiB figure above is still the number to size the
+next change against.
+
 ## Seams (as built)
 
 | Seam | Where |

@@ -6,6 +6,44 @@ fn main() {
     println!("cargo:rustc-link-arg=-Tdefmt.x");
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
     println!("cargo:rustc-link-arg=-Tlinkall.x");
+    stack_floor();
+}
+
+/// The stack the CPU0 stack may never fall below, in bytes.
+///
+/// `main`'s own frame measures 8–12 KiB (see the note above `main`), and the
+/// interrupt handlers and the executor loop run on this same stack; 48 KiB is
+/// four times that frame and still well under the 82.6 KiB the firmware ran on
+/// for its first year. It is a floor, not a target.
+const STACK_FLOOR: u32 = 48 * 1024;
+
+/// Fails the link when the CPU0 stack has been squeezed below [`STACK_FLOOR`].
+///
+/// esp-hal's `stack.x` places `.stack` last in RWDATA and lets it take whatever
+/// `.bss` did not — so growing a `static` (most sharply, the `heap_allocator!`
+/// sizes in `main`) silently shortens the stack instead of failing to link. The
+/// failure mode that buys is a stack that overflows into the top of `.bss` at
+/// runtime and corrupts whatever lives there, which in this firmware surfaced
+/// as a fault deep inside the Wi-Fi blob with no visible connection to the
+/// commit that caused it (2026-08-10).
+///
+/// One `ASSERT` closes that gap: the same mistake now costs a build, not a
+/// board. It has to be linked *after* `linkall.x`, which is what defines the
+/// two symbols, and lives in `OUT_DIR` because nothing else needs to read it.
+fn stack_floor() {
+    let out = std::env::var("OUT_DIR").expect("cargo always sets OUT_DIR for a build script");
+    let script = format!(
+        "ASSERT(_stack_start - _stack_end >= {STACK_FLOOR}, \"\
+the CPU0 stack has been squeezed under {} KiB. esp-hal gives .stack whatever \
+RWDATA is left after .bss, so something static grew - most likely one of the \
+heap_allocator! sizes in src/bin/main.rs, which trade against the stack byte \
+for byte. See the table in that file before raising STACK_FLOOR in build.rs.\")\n",
+        STACK_FLOOR / 1024,
+    );
+    std::fs::write(std::path::Path::new(&out).join("stack-floor.x"), script)
+        .expect("the build script's own OUT_DIR is writable");
+    println!("cargo:rustc-link-search={out}");
+    println!("cargo:rustc-link-arg=-Tstack-floor.x");
 }
 
 /// Exports `BUILD_ID`: `git describe --always --dirty`, or `unknown`.

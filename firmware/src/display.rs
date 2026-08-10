@@ -756,8 +756,9 @@ pub async fn run(mut panel: Panel) {
     let mut frame = BwFrame::with_rotation(Rotation::Rotate90);
     // The 4-gray buffer for the two screens `mode_of` sends there: 280 / 4 = 70
     // bytes per native row over 480 rows, so 32.8 KiB beside the `BwFrame`'s
-    // 16.8 and the stage's 8.4 — 58 KiB of the 128 KiB heap, held for the life
-    // of the task.
+    // 16.8 and the stage's 8.4 — 58 KiB of the 160 KiB heap, held for the life
+    // of the task. This buffer is why that heap is 160 and not 128 KiB; see
+    // `main`'s `heap_allocator!` calls for what paid for the difference.
     //
     // Two buffers rather than one converted at push time, and the same
     // rotation as the `BwFrame` above so that a screen composes identically
@@ -769,7 +770,7 @@ pub async fn run(mut panel: Panel) {
     let mut gray = Gray4Frame::with_rotation(Rotation::Rotate90);
     // The brewing screen's animated band, as its own small buffer: 144 / 8 =
     // 18 bytes per native row over 480 rows, so 8 640 bytes beside the frame's
-    // 16.8 KiB, against a 128 KiB heap (`main`'s two `heap_allocator!` calls).
+    // 16.8 KiB, against a 160 KiB heap (`main`'s two `heap_allocator!` calls).
     // Taken once here rather than per brew, and here rather than anywhere
     // later, for the reason the `BwFrame` above is: this is the least
     // fragmented the heap will ever be, and the moment somebody is standing at

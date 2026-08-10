@@ -63,8 +63,35 @@ async fn main(spawner: Spawner) -> ! {
     firmware::status::set(firmware::status::SystemStatus::Booting);
 
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 65536);
-    // COEX needs more RAM - so we've added some more
-    esp_alloc::heap_allocator!(size: 64 * 1024);
+    // COEX needs more RAM - so we've added some more.
+    //
+    // READ THIS BEFORE CHANGING THE NUMBER. This one is not free RAM: it is a
+    // `static` array in `.bss`, and esp-hal's `stack.x` gives the CPU0 stack
+    // *whatever is left* of RWDATA after `.bss` — with no minimum and no
+    // diagnostic. Every byte added here is a byte taken off the stack, one for
+    // one. The two together are a constant 146.6 KiB on this chip:
+    //
+    // |  this size | `.bss`  |   stack  |
+    // |------------|---------|----------|
+    // |     64 KiB | 240 KiB | 82.6 KiB |
+    // |     96 KiB | 272 KiB | 50.6 KiB |  <- here
+    // |    128 KiB | 304 KiB | 18.6 KiB |  crashes: see below
+    //
+    // 128 KiB was tried (OTA, 2026-08-10) and rolled itself back: an 18.6 KiB
+    // stack against `main`'s own measured 8–12 KiB frame overflowed into the
+    // top of `.bss`, and the corruption surfaced as a `Store/AMO access fault`
+    // inside the Wi-Fi blob's `cnx_auth_done` — nowhere near the actual bug.
+    // esp-hal's stack-guard watchpoint does not catch it, because a frame that
+    // big steps straight over the 4-byte guard word.
+    //
+    // 96 KiB is sized from the measurement in PROVISIONING.md — ~89 KiB of
+    // steady-state use before the display's 4-gray buffer, plus that buffer's
+    // 32.8 KiB, is ~122 KiB — so 64 + 96 = 160 KiB keeps the ~38 KiB of free
+    // heap the pre-4-gray firmware ran on, and leaves the stack 4× `main`'s
+    // frame. `build.rs` now fails the link if that stack floor is ever crossed
+    // again, so the next person to raise this gets a build error, not a
+    // rollback at the office.
+    esp_alloc::heap_allocator!(size: 96 * 1024);
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     // Armed before `esp_rtos::start`: a panic or a wedged task during Wi-Fi/BLE
