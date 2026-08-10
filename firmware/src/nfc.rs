@@ -33,11 +33,27 @@
 //! This does not read cards; it *identifies* them. Every poll stops at
 //! anticollision — the three numbers a reader gets for free while activating a
 //! target — and the target is released again immediately. No NDEF, no MIFARE
-//! key dictionary, no DESFire probe, even though `nfc-cards` and
-//! `pn532_async::desfire` implement all three. The question this screen answers
-//! is "what does the hardware see when I put this card on it", and the answer
-//! is an ATQA, a SAK, a UID and a family. Reading further is a different
-//! feature with a different power budget.
+//! key dictionary, even though `nfc-cards` implements both. The question this
+//! screen answers is "what does the hardware see when I put this card on it",
+//! and the answer is an ATQA, a SAK, a UID and a family. Reading further is a
+//! different feature with a different power budget.
+//!
+//! The one exception is [`pn532_async::desfire`]'s keyless probe, and it is
+//! scoped so tightly it does not disturb any of the above. It runs only when
+//! the fingerprint says [`FollowUp::Desfire`], only on the poll that *first*
+//! sees a given card (a badge left sitting on the reader is not re-probed), and
+//! it reaches nothing but [`defmt`]: no [`State`] field, no glass, no metric.
+//! It exists because `GetVersion` and `GetApplicationIDs` answer without
+//! authentication, and what they answer — chip generation, storage size,
+//! production batch and week, the vendor's application IDs — is the only
+//! per-card provenance a reader can obtain at all. It is a bring-up log, so
+//! failures are a `warn!` and the scan carries on: a probe is emphatically not
+//! load-bearing either.
+//!
+//! Two costs to know about. It allocates (the report collects into `Vec`s,
+//! bounded by the probe's own `MAX_APPS`/`MAX_FILES`/`READ_CAP` caps), and it
+//! holds the RF field up for the extra round trips — both only on a DESFire
+//! tap, neither on the empty-reader path that runs all day.
 //!
 //! [`State`] is therefore a small, flat, `Copy` record of what has been seen:
 //! the last scan, a short most-recently-used ring of distinct identifiers with
@@ -74,8 +90,9 @@ use embedded_hal_async::digital::Wait;
 use esp_hal::Async;
 use esp_hal::gpio::{Input, Output};
 use esp_hal::spi::master::SpiDmaBus;
-use nfc_cards::fingerprint::{self, CardKind};
-use pn532_async::{FelicaBaud, MAX_UID_LEN, Pn532};
+use nfc_cards::fingerprint::{self, CardKind, FollowUp};
+use pn532_async::desfire::{self, DesfireReport, Verdict};
+use pn532_async::{FelicaBaud, MAX_UID_LEN, Pn532, Uid};
 
 use crate::display::Screen;
 
@@ -379,7 +396,11 @@ pub async fn run(mut reader: Reader) {
                     screen = latest;
                 }
 
-                match scan_once(&mut reader).await {
+                // `shown` doubles as the probe's "already done this one" mark:
+                // it is exactly the card currently on the reader, so passing it
+                // down is what keeps a resting badge from being re-probed once
+                // per poll. See `poll`.
+                match scan_once(&mut reader, shown).await {
                     Ok(Some(scan)) => {
                         // A successful exchange is what earns the backoff its
                         // reset — not a successful bring-up, which a chip that
@@ -502,9 +523,12 @@ async fn bring_up(reader: &mut Reader) -> Option<pn532_async::FirmwareVersion> {
 /// [`IrqTimeout`]: the bound is on the wait for a frame, which only ever starts
 /// after a transaction has completed and the bus is back.
 #[inline(never)]
-async fn scan_once(reader: &mut Reader) -> Result<Option<Scan>, ReaderError> {
+async fn scan_once(
+    reader: &mut Reader,
+    seen: Option<(Family, Id)>,
+) -> Result<Option<Scan>, ReaderError> {
     reader.rf_field(true).await?;
-    let found = poll(reader).await;
+    let found = poll(reader, seen).await;
     let down = reader.rf_field(false).await;
     // The poll's own error wins: it is the one that says what went wrong,
     // and a field that could not be lowered afterwards is a consequence of it.
@@ -519,18 +543,30 @@ async fn scan_once(reader: &mut Reader) -> Result<Option<Scan>, ReaderError> {
 /// Each activated target is released before returning, so the chip's
 /// two-target table can never fill up. The RF field is assumed already up.
 #[inline(never)]
-async fn poll(reader: &mut Reader) -> Result<Option<Scan>, ReaderError> {
+async fn poll(
+    reader: &mut Reader,
+    seen: Option<(Family, Id)>,
+) -> Result<Option<Scan>, ReaderError> {
     // The one place a poll is stamped: everything downstream (`State::record`,
     // the display's `NfcView::age`) works in `Uptime`, coffee-core's
     // embassy-free clock — see `coffee_core::reader`'s module docs.
     let at = crate::clock::uptime(Instant::now());
 
     if let Some(target) = reader.detect_card().await? {
-        reader.release_target(target.tg).await?;
         let print = fingerprint::identify(target.atqa, target.sak, target.uid.len());
+        let id = Id::new(target.uid.as_bytes());
+
+        // Before the release, because the probe needs the target still
+        // selected — and only for a card that was not already on the reader
+        // last time round, so a resting badge costs one probe, not one a poll.
+        if print.follow_up == FollowUp::Desfire && seen != Some((Family::TypeA, id)) {
+            probe_desfire(reader, target.tg, &target.uid).await;
+        }
+
+        reader.release_target(target.tg).await?;
         return Ok(Some(Scan {
             family: Family::TypeA,
-            id: Id::new(target.uid.as_bytes()),
+            id,
             atqa: Some(target.atqa),
             sak: Some(target.sak),
             label: match print.kind {
@@ -578,6 +614,114 @@ async fn poll(reader: &mut Reader) -> Result<Option<Scan>, ReaderError> {
     }
 
     Ok(None)
+}
+
+/// Run the keyless DESFire probe on an activated target and log what it found.
+///
+/// Infallible on purpose. The probe is a bring-up curiosity bolted onto a task
+/// whose one rule is that nothing about the reader may be load-bearing, so a
+/// transport failure here is a `warn!` and nothing else — in particular it is
+/// *not* returned to [`poll`], where it would count against `state.errors` and
+/// tip the loop into its back-off as though the chip had died.
+///
+/// Card-level refusals never even reach this: `probe` records a
+/// `PERMISSION_DENIED` or `AUTHENTICATION_ERROR` in the report and walks on,
+/// which on a vendor-locked access badge is the *expected* result rather than
+/// a failure of any kind.
+#[inline(never)]
+async fn probe_desfire(reader: &mut Reader, tg: u8, uid: &Uid) {
+    match desfire::probe(reader, tg, uid).await {
+        Ok(report) => log_desfire(&report),
+        Err(error) => warn!("nfc: DESFire probe failed ({})", Debug2Format(&error)),
+    }
+}
+
+/// Spell out a [`DesfireReport`], which cannot spell out itself.
+///
+/// `pn532-async` is taken without its `defmt` feature (Cargo.toml says why),
+/// and the report's `Vec`-bearing halves would not derive `Format` anyway, so
+/// every field is written out by hand. That is no loss: a probe is read by a
+/// human over USB once per new card, and the interesting parts — the batch, the
+/// access-rights nibbles — want naming rather than a derive's field dump.
+#[inline(never)]
+fn log_desfire(report: &DesfireReport) {
+    if let Some(version) = report.version {
+        // Storage is `2^(code>>1)` bytes; the code is logged raw because an odd
+        // code means "between this size and the next", which no single number
+        // states honestly.
+        info!(
+            "nfc: desfire hw {=u8}.{=u8} sw {=u8}.{=u8} storage=0x{=u8:02x} \
+             batch={=[u8]:02x} produced week {=u8:02x} of '{=u8:02x} uid={=[u8]:02x}",
+            version.hw_major,
+            version.hw_minor,
+            version.sw_major,
+            version.sw_minor,
+            version.storage_size_code,
+            &version.batch[..],
+            version.prod_week,
+            version.prod_year,
+            &version.uid[..]
+        );
+    } else {
+        info!("nfc: desfire GetVersion gave nothing usable");
+    }
+
+    if report.uid_looks_random {
+        info!("nfc: desfire UID is randomised — the visible UID is not an identifier");
+    }
+    if report.app_listing_denied {
+        info!("nfc: desfire application listing refused without a key");
+    }
+
+    info!(
+        "nfc: desfire {=usize} application(s)",
+        report.applications.len()
+    );
+    for app in &report.applications {
+        info!(
+            "nfc:   aid {=[u8]:02x} select_ok={=bool} listing_denied={=bool} files={=usize}",
+            &app.aid[..],
+            app.select_ok,
+            app.file_listing_denied,
+            app.files.len()
+        );
+        for file in &app.files {
+            info!(
+                "nfc:     file {=u8} type=0x{=u8:02x} comm=0x{=u8:02x} \
+                 rights r={=u8:x} w={=u8:x} rw={=u8:x} change={=u8:x} free={=bool}",
+                file.file_no,
+                file.file_type,
+                file.comm_mode,
+                file.read,
+                file.write,
+                file.read_write,
+                file.change,
+                file.free_readable
+            );
+            if let Some(data) = &file.data {
+                info!(
+                    "nfc:       data {=[u8]:02x} truncated={=bool}",
+                    &data[..], file.data_truncated
+                );
+            }
+        }
+    }
+
+    match report.verdict() {
+        Verdict::StaticUidLikely => {
+            info!("nfc: desfire verdict: static UID, linkable by any reader");
+        }
+        Verdict::FreeReadableData { aid, file_no } => {
+            info!(
+                "nfc: desfire verdict: file {=u8} of aid {=[u8]:02x} read with no key",
+                file_no,
+                &aid[..]
+            );
+        }
+        Verdict::LockedNeedsKey => {
+            info!("nfc: desfire verdict: locked, everything needs a key");
+        }
+    }
 }
 
 /// One line per presented card, which is what makes a bring-up session over

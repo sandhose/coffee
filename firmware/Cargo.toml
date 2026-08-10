@@ -261,8 +261,9 @@ epd-ui  = { path = "../epd-ui" }
 #
 # `pn532-async` needs `alloc` unconditionally (its DESFire client collects into
 # a `Vec`); the binary's `esp_alloc::heap_allocator!` is what satisfies that.
-# The `desfire` module itself is not used here — see `firmware::nfc` for why
-# exploration mode stops at anticollision.
+# `firmware::nfc` does call the `desfire` module, but only for its keyless probe
+# on the first sight of a DESFire card, and only into the log — see that
+# module's "Exploration mode" for the scope and what it costs.
 pn532-async = { path = "../drivers/pn532-async" }
 nfc-cards   = { path = "../drivers/nfc-cards" }
 # Needed in scope to *implement* the two GPIO traits `firmware::nfc`'s bounded
