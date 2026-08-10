@@ -7,17 +7,27 @@ pin map in WIRING.md, and the read API docs/archive/STATS.md already reserved se
 for (`history::SUMMARY`/`DETAIL`, the `PUBLISHED` watch's display slot,
 `clock`'s receiver slot).
 
-## Mode: B/W, landscape, Fast-refresh-first
+## Mode: one per screen, landscape
 
-`BwFrame` with `Rotation::Rotate90` → 480×280 landscape. Not 4-gray:
-`Gray4` is full-flash-only in the driver, and this display's cadence is
-"a few quiet updates per hour" — `RefreshMode::Fast` (DU, ~0.5 s, no
-flash) full-frame updates are the workhorse, with `RefreshMode::Full`
-flashes only for hygiene. Partial windows (the driver supports them) are
-deliberately **not** used in v1: a full-frame Fast update is visually
-equivalent for our update rate, and skipping the window/chrome
-bookkeeping keeps the first version honest and small. Revisit only if
-Fast updates prove distracting.
+`Rotation::Rotate90` → 480×280 landscape, in both of the panel's modes.
+Which of the two a screen is drawn in is a property of the screen
+(`display::mode_of`):
+
+- **4-gray** (`Gray4Frame`, `init_gray4`, `display_gray4`) for the
+  dashboard and the status screen. `Gray4` is full-flash-only in the
+  driver — one ~2.5 s GC refresh, no DU and no partial window — which is
+  affordable exactly where the cadence is "a few quiet updates per hour"
+  and nobody is standing at the glass waiting for the next frame. It is
+  what puts real greys under the furniture ("Where the greys go", below).
+- **B/W** (`BwFrame`, `init_bw`) for the NFC, provisioning and brewing
+  screens, where somebody *is* watching: `RefreshMode::Fast` (DU, ~0.5 s,
+  no flash) full-frame updates are the workhorse, `RefreshMode::Full`
+  flashes are hygiene, and the brewing animation's partial window is the
+  whole reason that screen can move at 1 Hz.
+
+A mode switch is a full re-init (hardware reset plus the register
+sequence, ~1–2 s) and wipes the controller's diff base, so the first
+refresh after one is always `Full` — which a screen change forces anyway.
 
 The frame is drawn fresh every render (no diffing inside the frame); a
 `Stamp` — a small projection of exactly the values that appear on glass —
@@ -70,10 +80,11 @@ gates rendering, so a publish that changes nothing visible costs nothing.
 
 ### Where the greys go
 
-The panel has four levels in its slow mode, the firmware drives it in
-1-bit today (see "Mode" above), and the slow screens — dashboard, status,
-and the band they share — are written so that both are true at once: the
-greys are only ever spent on *objects*, never on type.
+The panel has four levels in its slow mode, the firmware drives the slow
+screens there and the fast ones in 1-bit (see "Mode" above), and the slow
+screens — dashboard, status, and the band they share — are written so
+that both renders are true at once: the greys are only ever spent on
+*objects*, never on type.
 
 - **Text is always Ink.** Every label, caption, figure, ticker line and
   badge word on these screens is `Tone::Ink` (or `Tone::Paper` on the
@@ -326,8 +337,9 @@ spawned task taking the constructed device + pins; main.rs only wires.
 
 The display (like the history it draws) is always-on — the former
 `display`/`history` feature flags were collapsed in 2026-08-09's
-subtraction round after never once being varied. The 16.8 KiB `BwFrame`
-is heap-allocated once at task start and kept (steady-state, no
+subtraction round after never once being varied. The 16.8 KiB `BwFrame`,
+the 32.8 KiB `Gray4Frame` and the brewing stage's 8.4 KiB `PartialFrame`
+are heap-allocated once at task start and kept (steady-state, no
 per-render churn), against the 128 KiB heap.
 
 Stack discipline carried over from epd-ui: one `#[inline(never)]` draw

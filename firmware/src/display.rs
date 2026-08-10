@@ -1,8 +1,10 @@
 //! The e-paper stats display: what reaches the glass, and when.
 //!
 //! DISPLAY.md is the design; this module is that design with the numbers
-//! filled in. It owns one task, which owns the panel and a single 16.8 KiB
-//! [`BwFrame`], and it reads the rest of the firmware through the seams
+//! filled in. It owns one task, which owns the panel, a 16.8 KiB [`BwFrame`]
+//! and a 32.8 KiB [`Gray4Frame`] — one buffer per panel mode, because which of
+//! the two a screen is drawn in is a property of the screen ([`mode_of`]) —
+//! and it reads the rest of the firmware through the seams
 //! docs/archive/STATS.md already reserved for it: [`crate::history`]'s two
 //! statics, [`crate::metrics`]'s publish watch, [`crate::clock`]'s receiver,
 //! and [`crate::net::rssi_dbm`] — plus, for the status screen, the accessors
@@ -108,9 +110,34 @@
 //! [`REDRAW_FLOOR`]-wide epoch so the floor itself always counts as a change.
 //! Equal stamps mean the refresh is skipped outright.
 //!
-//! Waveform hygiene follows the driver's own guidance: [`RefreshMode::Fast`]
-//! (DU, no flash) normally, [`RefreshMode::Full`] on the first draw and then
-//! every [`FULL_EVERY`] refreshes or [`FULL_AFTER`], whichever comes first.
+//! # Two panel modes, one per screen
+//!
+//! Which of the panel's two modes a screen is drawn in is a property of the
+//! screen and of nothing else ([`mode_of`]). The two the kitchen looks at for
+//! hours — [`Screen::Dashboard`] and [`Screen::Status`] — are drawn in the
+//! real four-level [`Mode::Gray4`], where the shadows, trays and hairlines
+//! DISPLAY.md calls the furniture are actual greys instead of paper. The three
+//! that have somebody standing in front of them — a card, a setup hotspot, a
+//! pour — stay in [`Mode::Bw`], because 4-gray has exactly one waveform and it
+//! is the flashing ~2.5 s one: no DU, no partial window, and those two are
+//! what those screens are made of.
+//!
+//! The price of a switch is a full re-init (hardware reset plus the register
+//! sequence, one to two seconds), which also wipes the controller's diff base
+//! — so the first refresh after one is always [`RefreshMode::Full`]. That
+//! costs nothing extra in practice: a mode change can only happen on a screen
+//! change, and a screen change already forces `Full` on its own ("entering",
+//! below).
+//!
+//! # When the glass is flashed
+//!
+//! On the black-and-white screens, waveform hygiene follows the driver's own
+//! guidance: [`RefreshMode::Fast`] (DU, no flash) normally,
+//! [`RefreshMode::Full`] on the first draw and then every [`FULL_EVERY`]
+//! refreshes or [`FULL_AFTER`], whichever comes first. On the 4-gray ones
+//! there is nothing to schedule — every render is the GC flash — so a 4-gray
+//! render simply resets the counters below and the black-and-white screen that
+//! comes after it starts from a clean slate it was going to get anyway.
 //!
 //! [`Screen::Brewing`]'s repeat frames are the one exception, and they are a
 //! different *shape* of refresh rather than a different waveform: a tick that
@@ -121,9 +148,9 @@
 //!
 //! # Why the panel stays awake between renders
 //!
-//! No [`Epd3in7::sleep`] between renders: [`init_bw`](Epd3in7::init_bw) only
-//! ever runs once, on the first render or after a driver error, not before
-//! every one. [`RefreshMode::Fast`] renders go through `display_partial`
+//! No [`Epd3in7::sleep`] between renders: an init runs on the first render, on
+//! a mode change and after a driver error, not before every one.
+//! [`RefreshMode::Fast`] renders go through `display_partial`
 //! (see [`run`]'s doc comment), which keeps the panel's two RAM banks
 //! honestly diffed from one render to the next — that is what makes DU work
 //! at all. Deep sleep wipes those banks, so waking is a full hardware reset
@@ -140,7 +167,7 @@
 //! A panel that is not plugged in (which is the state this code ships in) draws
 //! into a driver whose `BUSY` pin reads low — see `main`'s pull-down, which
 //! exists because the driver's busy wait deliberately has no timeout — and
-//! every driver error is logged and retried from a fresh `init_bw` on the next
+//! every driver error is logged and retried from a fresh init on the next
 //! render rather than ending the task.
 
 use coffee_core::brew::Brew;
@@ -160,7 +187,7 @@ use coffee_screens::view::{
     STATUS_TITLE, SetupReason, Status, StatusView, View,
 };
 use coffee_screens::{brewing, dashboard, nfc, provisioning, status};
-use epd3in7::{BwFrame, Epd3in7, PartialFrame, RefreshMode, Rotation};
+use epd3in7::{BwFrame, Epd3in7, Gray4Frame, Mode, PartialFrame, RefreshMode, Rotation};
 use esp_hal::Async;
 use esp_hal::gpio::{Input, Output};
 use esp_hal::spi::master::SpiDmaBus;
@@ -408,6 +435,29 @@ const fn home(provisioning: Option<net::Provisioning>) -> Screen {
     match provisioning {
         Some(_) => Screen::Provisioning,
         None => Screen::Dashboard,
+    }
+}
+
+/// Which panel mode a screen is drawn in.
+///
+/// The whole of the two-mode decision, in one total match, and deliberately a
+/// function of the screen and nothing else: no counter, no deadline and no
+/// hardware state feeds into it, so "which mode is the panel in" is always
+/// answerable from "which screen is up" — which is what lets [`run`] pick the
+/// buffer after the render match rather than threading a mode out of every arm.
+///
+/// The split is the panel's, not a taste: [`Mode::Gray4`] has one waveform, the
+/// flashing GC one, and neither DU nor a partial window. The screens that get
+/// it are the ones nobody is waiting in front of and that hold the glass for
+/// hours, where two and a half seconds once every few minutes buys real greys
+/// under the furniture. The screens that do not are the ones where a person is
+/// watching the panel — a card just presented, a hotspot to join, coffee coming
+/// out of a spout at 1 Hz — and every one of those is built out of exactly the
+/// two things 4-gray cannot do.
+const fn mode_of(screen: Screen) -> Mode {
+    match screen {
+        Screen::Dashboard | Screen::Status => Mode::Gray4,
+        Screen::Nfc | Screen::Provisioning | Screen::Brewing => Mode::Bw,
     }
 }
 
@@ -669,6 +719,19 @@ async fn build_status(
 )]
 pub async fn run(mut panel: Panel) {
     let mut frame = BwFrame::with_rotation(Rotation::Rotate90);
+    // The 4-gray buffer for the two screens `mode_of` sends there: 280 / 4 = 70
+    // bytes per native row over 480 rows, so 32.8 KiB beside the `BwFrame`'s
+    // 16.8 and the stage's 8.4 — 58 KiB of the 128 KiB heap, held for the life
+    // of the task.
+    //
+    // Two buffers rather than one converted at push time, and the same
+    // rotation as the `BwFrame` above so that a screen composes identically
+    // whichever it is drawn into (every screen draw is generic over the frame;
+    // see `coffee_screens`). Allocated here, at task start, for the reason the
+    // `BwFrame` and the stage are: this is the least fragmented the heap will
+    // ever be, and a failure to find 32 KiB two hours in would take the
+    // dashboard away rather than a screen nobody was looking at.
+    let mut gray = Gray4Frame::with_rotation(Rotation::Rotate90);
     // The brewing screen's animated band, as its own small buffer: 144 / 8 =
     // 18 bytes per native row over 480 rows, so 8 640 bytes beside the frame's
     // 16.8 KiB, against a 128 KiB heap (`main`'s two `heap_allocator!` calls).
@@ -809,7 +872,7 @@ pub async fn run(mut panel: Panel) {
     let mut armed = Some(Instant::now());
 
     info!(
-        "display: 480x280 B/W, redraw floor {} s",
+        "display: 480x280, 4-gray dashboard and status, B/W elsewhere, redraw floor {} s",
         REDRAW_FLOOR.as_secs()
     );
 
@@ -1156,7 +1219,11 @@ pub async fn run(mut panel: Panel) {
                 if painted == Some(stamp) {
                     continue;
                 }
-                dashboard::draw(&mut frame, &l10n, &view);
+                // Into the 4-gray buffer, and by exactly the same call that
+                // used to fill the black-and-white one: the screen is generic
+                // over the frame, so the mode is chosen here and nowhere in
+                // `coffee_screens`.
+                dashboard::draw(&mut gray, &l10n, &view);
                 stamp
             }
             Screen::Status => {
@@ -1181,7 +1248,7 @@ pub async fn run(mut panel: Panel) {
                 if painted == Some(stamp) {
                     continue;
                 }
-                status::draw(&mut frame, &l10n, &view);
+                status::draw(&mut gray, &l10n, &view);
                 stamp
             }
             // No `build_` step and nothing awaited: `crate::nfc` publishes a
@@ -1282,7 +1349,7 @@ pub async fn run(mut panel: Panel) {
                     continue;
                 }
                 if painted.is_some_and(|painted| painted.screen == Screen::Brewing)
-                    && panel_state == PanelState::Ready
+                    && panel_state == PanelState::Ready(Mode::Bw)
                     && windows_since_full < WINDOWS_PER_FULL
                 {
                     brewing::draw_window(&mut stage, &view);
@@ -1303,6 +1370,15 @@ pub async fn run(mut panel: Panel) {
             }
         };
 
+        // Which buffer the arm above drew into, and so which mode the panel has
+        // to be in to receive it. Read back from `mode_of` rather than carried
+        // out of the match, because it is a function of the screen alone and
+        // every arm has finished with its frame by the time it yields a stamp.
+        let surface = match mode_of(screen) {
+            Mode::Bw => Surface::Bw(&frame),
+            Mode::Gray4 => Surface::Gray4(&gray),
+        };
+
         // Full on the first draw, on entering a screen, and then on the
         // driver's hygiene schedule. "Entering" is the esp32-epaper rule and it
         // is not optional: DU drives only the pixels where the panel's two RAM
@@ -1310,19 +1386,29 @@ pub async fn run(mut panel: Panel) {
         // leaves the outgoing screen ghosting under the incoming one wherever
         // they happen to agree.
         let entering = painted.is_none_or(|painted| painted.screen != stamp.screen);
-        let mode = if entering
-            || windows_since_full >= WINDOWS_PER_FULL
-            || fast_since_full >= FULL_EVERY
-            || now.saturating_duration_since(last_full) >= FULL_AFTER
-        {
-            RefreshMode::Full
-        } else {
-            RefreshMode::Fast
+        let refresh = match surface {
+            // Nothing to decide: 4-gray has one waveform and it is the GC
+            // flash. Saying `Full` here is not a policy choice dressed up as
+            // one — it is what `display_gray4` is going to do whatever it is
+            // handed, and `show` reports the same back.
+            Surface::Gray4(_) => RefreshMode::Full,
+            Surface::Bw(_) => {
+                if entering
+                    || windows_since_full >= WINDOWS_PER_FULL
+                    || fast_since_full >= FULL_EVERY
+                    || now.saturating_duration_since(last_full) >= FULL_AFTER
+                {
+                    RefreshMode::Full
+                } else {
+                    RefreshMode::Fast
+                }
+            }
         };
 
-        // `show` may upgrade a Fast render to Full (a fresh panel has no diff
-        // base) — the hygiene counters track what actually ran on the glass.
-        let Some(ran) = show(&mut panel, &mut panel_state, &frame, mode).await else {
+        // `show` may upgrade a Fast render to Full (a fresh panel, or one in
+        // the other mode, has no diff base) — the hygiene counters track what
+        // actually ran on the glass.
+        let Some(ran) = show(&mut panel, &mut panel_state, surface, refresh).await else {
             continue;
         };
 
@@ -1331,6 +1417,13 @@ pub async fn run(mut panel: Panel) {
         // the animation's budget starts again from here.
         windows_since_full = 0;
         match ran {
+            // Every 4-gray render lands here, and that is the whole of the
+            // hygiene bookkeeping the two gray screens need: `fast_since_full`
+            // and `last_full` bound DU ghosting, which is a black-and-white
+            // concept, and a flash has just cleared the glass anyway. The B/W
+            // screen that follows one therefore starts from zero — and would
+            // have got a `Full` regardless, because arriving on it is both a
+            // screen change and a mode change.
             RefreshMode::Full => {
                 fast_since_full = 0;
                 last_full = now;
@@ -1405,18 +1498,48 @@ fn arm(armed: &mut Option<Instant>, at: Instant) {
     *armed = Some(armed.map_or(at, |already| already.min(at)));
 }
 
-/// Whether the panel's RAM banks can be trusted as a diff base.
+/// Whether the panel's RAM banks can be trusted as a diff base, and in which
+/// mode.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelState {
-    /// Never initialised, or the last attempt failed — needs `init_bw`, and
-    /// the first refresh after it must be `Full` (init auto-fills both RAM
-    /// banks with a fixed pattern, so there is nothing valid to diff against).
+    /// Never initialised, or the last attempt failed — needs an init, and the
+    /// first refresh after it must be `Full` (init auto-fills both RAM banks
+    /// with a fixed pattern, so there is nothing valid to diff against).
     Fresh,
-    /// Initialised, awake, and both RAM banks hold what is on the glass.
-    Ready,
+    /// Initialised, awake, and both RAM banks hold what is on the glass — in
+    /// this [`Mode`]. Against a frame wanting the other one this is worth
+    /// exactly as much as [`PanelState::Fresh`]: the two init sequences differ
+    /// by a single register, but only a reset gets from one to the other, and
+    /// the reset wipes the banks.
+    Ready(Mode),
 }
 
-/// Initialise the panel if needed and push `frame`.
+/// A composed frame, and with it the mode the panel must be in to take it.
+///
+/// The one place the two buffers meet. [`show`] is a single function rather
+/// than a pair because everything around the push — the init decision, the
+/// error path back to [`PanelState::Fresh`], the mode it reports having run —
+/// is the same for both, and only the two lines that stream the bytes differ.
+#[derive(Clone, Copy)]
+enum Surface<'a> {
+    /// 1bpp: `display_bw` for a flash, `display_partial` for DU.
+    Bw(&'a BwFrame),
+    /// 2bpp: `display_gray4`, always a GC flash.
+    Gray4(&'a Gray4Frame),
+}
+
+impl Surface<'_> {
+    /// The panel mode this frame can be pushed in.
+    const fn mode(self) -> Mode {
+        match self {
+            Self::Bw(_) => Mode::Bw,
+            Self::Gray4(_) => Mode::Gray4,
+        }
+    }
+}
+
+/// Initialise the panel into `surface`'s mode if it is not already there, and
+/// push `surface`.
 ///
 /// Returns the refresh mode that actually ran, or `None` if the frame never
 /// reached the glass. Every failure drops the panel back to
@@ -1424,7 +1547,7 @@ enum PanelState {
 /// talking to a controller in an unknown state — which is also what makes a
 /// panel that is plugged in halfway through a session start working on its own.
 ///
-/// Two hardware facts shape this function, both learned on the panel (see
+/// Three hardware facts shape this function, all learned on the panel (see
 /// DISPLAY.md's as-built notes):
 ///
 /// - `display_bw` writes the frame to *both* RAM banks before refreshing, so
@@ -1435,6 +1558,11 @@ enum PanelState {
 ///   wipes the banks and would force every render back to a flashing `Full`.
 ///   The redraw floor refreshes the glass at least every 20 minutes, which is
 ///   the periodic-refresh hygiene the deep-sleep advice exists to protect.
+/// - A *mode* change is that same wake, spelled differently: the two init
+///   sequences differ by one register but are reached only through a hardware
+///   reset, so switching costs a second or two and wipes the diff base. Hence
+///   `mode` being an argument the black-and-white path may still lose: an init,
+///   whatever provoked it, forces the refresh that follows to `Full`.
 ///
 /// Split out of [`run`] and `#[inline(never)]` for the reason every SPI helper
 /// in this tree is: one esp-hal DMA transaction future is around a kilobyte, and
@@ -1451,29 +1579,48 @@ enum PanelState {
 async fn show(
     panel: &mut Panel,
     state: &mut PanelState,
-    frame: &BwFrame,
+    surface: Surface<'_>,
     mode: RefreshMode,
 ) -> Option<RefreshMode> {
     let mut delay = Delay;
+    let want = surface.mode();
 
-    let mode = match state {
-        PanelState::Fresh => {
-            if let Err(error) = panel.init_bw(&mut delay).await {
-                warn!("display: panel init failed ({})", Debug2Format(&error));
-                return None;
-            }
-            RefreshMode::Full
+    // A panel that is not already in this frame's mode has to be reset into it,
+    // and that leaves both RAM banks holding the init pattern rather than the
+    // glass — so whatever the caller asked for, what runs next is `Full`.
+    let mode = if *state == PanelState::Ready(want) {
+        mode
+    } else {
+        let started = match want {
+            Mode::Bw => panel.init_bw(&mut delay).await,
+            Mode::Gray4 => panel.init_gray4(&mut delay).await,
+        };
+        if let Err(error) = started {
+            warn!("display: panel init failed ({})", Debug2Format(&error));
+            *state = PanelState::Fresh;
+            return None;
         }
-        PanelState::Ready => mode,
+        // One line per re-init, and it is the only trace of the mode map there
+        // is: a session that shows this on every screen change is the two-mode
+        // panel working, and one that never shows it is a panel stuck in
+        // whichever mode it booted into.
+        info!("display: panel initialised for {}", Debug2Format(&want));
+        RefreshMode::Full
     };
 
-    let pushed = match mode {
-        RefreshMode::Full => panel.display_bw(frame.buffer(), RefreshMode::Full).await,
-        fast => {
-            panel
-                .display_partial(frame.buffer(), 0, 0, epd3in7::WIDTH, epd3in7::HEIGHT, fast)
-                .await
-        }
+    let pushed = match surface {
+        // No waveform argument to pass: 4-gray loads its own GC table, which is
+        // why the `mode` above is not consulted here and `Full` is what this
+        // reports back.
+        Surface::Gray4(frame) => panel.display_gray4(frame.buffer()).await,
+        Surface::Bw(frame) => match mode {
+            RefreshMode::Full => panel.display_bw(frame.buffer(), RefreshMode::Full).await,
+            fast => {
+                panel
+                    .display_partial(frame.buffer(), 0, 0, epd3in7::WIDTH, epd3in7::HEIGHT, fast)
+                    .await
+            }
+        },
     };
     if let Err(error) = pushed {
         warn!("display: refresh failed ({})", Debug2Format(&error));
@@ -1481,9 +1628,17 @@ async fn show(
         return None;
     }
 
-    *state = PanelState::Ready;
-    debug!("display: frame on the glass ({})", Debug2Format(&mode));
-    Some(mode)
+    let ran = match surface {
+        Surface::Gray4(_) => RefreshMode::Full,
+        Surface::Bw(_) => mode,
+    };
+    *state = PanelState::Ready(want);
+    debug!(
+        "display: frame on the glass ({}, {})",
+        Debug2Format(&want),
+        Debug2Format(&ran)
+    );
+    Some(ran)
 }
 
 /// Push one partial window, or refuse.
@@ -1496,12 +1651,14 @@ async fn show(
 ///
 /// Two things it will not do, both deliberate:
 ///
-/// - **It refuses a panel that is not [`PanelState::Ready`].** Every waveform
-///   a window can use drives the *difference* between the controller's two RAM
-///   banks, and a `Fresh` panel's banks hold whatever `init_bw` auto-filled
-///   them with. [`show`] can rescue that case by upgrading itself to a full
-///   frame; a window covering one band of the glass cannot create a diff base
-///   for the rest of it, so it declines and lets the caller do it properly.
+/// - **It refuses a panel that is not [`PanelState::Ready`] in [`Mode::Bw`].**
+///   Every waveform a window can use drives the *difference* between the
+///   controller's two RAM banks, and a `Fresh` panel's banks hold whatever the
+///   init auto-filled them with. A `Gray4` panel is refused for a blunter
+///   reason: the mode has no windowed refresh at all. [`show`] can rescue
+///   either case by re-initialising and pushing a full frame; a window covering
+///   one band of the glass cannot create a diff base for the rest of it, so it
+///   declines and lets the caller do it properly.
 /// - **It uses [`RefreshMode::Fast`] (DU), never [`RefreshMode::Turbo`] (A2).**
 ///   A2 is the obvious choice for a 1 Hz animation and it is the wrong one: the
 ///   driver's own hygiene note calls the fastest waveform the worst for
@@ -1525,14 +1682,14 @@ async fn show_window(
     state: &mut PanelState,
     window: &PartialFrame,
 ) -> Option<RefreshMode> {
-    if *state != PanelState::Ready {
+    if *state != PanelState::Ready(Mode::Bw) {
         return None;
     }
 
     if let Err(error) = panel.display_partial_frame(window, RefreshMode::Fast).await {
         // The same error path `show` takes, and it has to be: a controller that
         // failed mid-window is in an unknown state, and dropping to `Fresh` is
-        // what makes the next render re-run `init_bw` and repaint all of it.
+        // what makes the next render re-run the init and repaint all of it.
         warn!("display: window refresh failed ({})", Debug2Format(&error));
         *state = PanelState::Fresh;
         return None;
