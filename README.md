@@ -112,7 +112,9 @@ Over-the-air updates are [OTA.md](OTA.md) and `./ota.sh`.
 4. History + display: on-flash rings and aggregates (year heatmap, streaks,
    care countdowns — see docs/archive/STATS.md) feeding the on-device
    e-paper stats display (task and refresh policy in `firmware/src/display.rs`,
-   the screens themselves in `coffee-screens`; DISPLAY.md); anyone else
+   the screens themselves in `coffee-screens`; DISPLAY.md), each screen drawn
+   in whichever of the panel's two modes suits it — full-flash 4-gray for
+   the dashboard and status screen, fast B/W for the rest; anyone else
    consuming history does so off the same `/metrics` feed (see the
    Prometheus queries below) rather than a bespoke co-working website.
    ✅ shipped
@@ -120,7 +122,9 @@ Over-the-air updates are [OTA.md](OTA.md) and `./ota.sh`.
    tracker (`coffee-core/src/brew.rs`) off the decoded PROGRESS
    characteristic (`jura-protocol/src/progress.rs`), which feeds a
    windowed-partial-refresh animation (`coffee-screens/src/brewing.rs`,
-   DISPLAY.md) and brewing metrics. ✅ shipped
+   DISPLAY.md) and brewing metrics; holding the BOOT button brews a
+   scripted demo instead, for reviewing this screen on the glass without
+   making coffee. ✅ shipped
 
 ## Prometheus
 

@@ -28,6 +28,8 @@ Which of the two a screen is drawn in is a property of the screen
 A mode switch is a full re-init (hardware reset plus the register
 sequence, ~1–2 s) and wipes the controller's diff base, so the first
 refresh after one is always `Full` — which a screen change forces anyway.
+The redraw debounces are asymmetric between the two modes for the same
+reason; see "Refresh policy" below.
 
 The frame is drawn fresh every render (no diffing inside the frame); a
 `Stamp` — a small projection of exactly the values that appear on glass —
@@ -53,7 +55,9 @@ gates rendering, so a publish that changes nothing visible costs nothing.
 └──────────────────────────────────────────────────────────────┘
 ```
 
-- **StatusBar** (inverted — the one widget that gets *better* in B/W):
+- **StatusBar** (inverted — solid Ink/Paper blocks with no mid-tone to
+  lose, so it is the one widget that looks the same whichever of the
+  panel's two modes draws it):
   left = machine link state; center = local date; right =
   `status::updated` ("updated HH:MM") + Wi-Fi `SignalBars` (+ a `SIM`
   tag under `cfg(feature = "sim")`, so a synthetic screen can never be
@@ -104,6 +108,30 @@ that both renders are true at once: the greys are only ever spent on
   render of these screens is *pixel for pixel* what it was before the
   greys arrived. `cargo run -p coffee-preview --bin gallery` renders both
   depths, and that identity is the test a new grey has to pass.
+
+**History: this was not always four grey levels.** The first cut of this
+document ruled 4-gray out entirely:
+
+> `BwFrame` with `Rotation::Rotate90` → 480×280 landscape. Not 4-gray:
+> `Gray4` is full-flash-only in the driver, and this display's cadence is
+> "a few quiet updates per hour" — `RefreshMode::Fast` (DU, ~0.5 s, no
+> flash) full-frame updates are the workhorse, with `RefreshMode::Full`
+> flashes only for hygiene. Partial windows (the driver supports them)
+> are deliberately **not** used in v1: a full-frame Fast update is
+> visually equivalent for our update rate, and skipping the
+> window/chrome bookkeeping keeps the first version honest and small.
+> Revisit only if Fast updates prove distracting.
+
+What changed: `coffee-preview`'s gallery and render suite made it
+possible to look at four real grey levels, and judge them under `PANEL`
+(see below), before any of this ever reached a panel — and the tuning
+pass above, "Where the greys go", is what that harness turned the
+original "revisit only if" into. A ~2.5 s GC flash turned out to be
+worth paying for on the two screens nobody stands in front of. The
+brewing animation never got a rematch, on any harness: the panel's only
+*fast* waveform is DU, and DU is black-and-white — there is no fast grey
+waveform to revisit into, whatever the furniture argument decided for
+the slow screens.
 
 Nothing in the data is tone-coded. The gap-versus-zero distinction stays
 shape-coded (hollow box against solid stub, below), because the fast
@@ -305,9 +333,18 @@ against an `embassy_futures` that stops at four, so the first two share
 an arm — they are the pair that share a verb, both meaning "something
 upstream moved, arm a redraw":
 
-- **Publish debounce**: a publish arms a redraw ~5 s out; further
-  publishes inside the window don't re-arm it. A burst of publishes
-  inside five seconds is one update.
+- **Publish debounce**: a publish arms a redraw ~5 s out while a
+  `Mode::Bw` screen is up — in practice only the brewing screen, since
+  NFC and provisioning arm their own redraws below — and ~30 s out
+  while a `Mode::Gray4` one (dashboard, status) is up. Gray4 has no DU:
+  every redraw there is the panel's own ~2.5 s GC flash, so five seconds
+  would chain a flash to every counter publish in a morning rush; thirty
+  coalesces a burst into one flash instead of six. Further publishes
+  inside whichever window applies don't re-arm it, and which one applies
+  is read from the screen that is up *right now*, not the one that was
+  up when the publish fired — a screen switch between the two can only
+  move the deadline earlier, never later (see `arm`'s earliest-wins
+  rule, `firmware/src/display.rs`).
 - **Reader path**: a change in `firmware::nfc`'s published state arms a
   redraw ~1 s out — short because whoever is looking at a card screen is
   standing at the board, not zero like a press because a reader-state
@@ -320,15 +357,20 @@ upstream moved, arm a redraw":
   number of refreshes in it, and none of them should be spent reporting
   a diagnostic counter to an empty kitchen.
 - **Alerts path**: snapshot polled every 5 s; an alert-bit change that
-  holds across two polls arms a ~5 s redraw — a person at the machine
-  sees "fill water" fast, without the noisy-bit flicker.
+  holds across two polls arms a redraw — the same ~5 s (Bw) / ~30 s
+  (Gray4) split as the publish debounce above, and for the same reason,
+  so "fill water" still reaches a person at the machine fast on the
+  screens that show it in B/W, without chaining a flash to every
+  noisy-bit change on the two that don't.
 - **Redraw floor**: 20 min — keeps "updated HH:MM" and ages honest.
   (The status bar shows *updated* time, not a live clock, precisely so
   nothing on glass demands per-minute refreshes.)
 - **Stamp gate**: if the projection of on-glass values is unchanged,
   skip the refresh entirely.
-- **Waveform hygiene**: `Fast` normally; `Full` on first draw and every
-  5th refresh or 60 min since the last flash, whichever comes first.
+- **Waveform hygiene**: `Mode::Bw` only — `Gray4` has exactly one
+  waveform and every Gray4 redraw uses it (see "Mode" above). On Bw,
+  `Fast` normally; `Full` on first draw and every 5th refresh or 60 min
+  since the last flash, whichever comes first.
 - **Panel sleep**: `sleep()` after each render, `wake()` before the
   next (deep sleep wipes registers; `wake` re-inits, and every render
   uploads the full frame so DU has correct RAM state). If wake-then-DU
@@ -478,7 +520,11 @@ slot styles collapse in 1-bit: a zero-valued past slot is a 1px Ink
 outline and a not-yet slot is a 1px Muted one, and Muted *is* Ink here —
 so "nobody brewed" and "nobody was watching" would be the same three
 pixels, which is exactly the distinction this document asks the rows to
-draw. They therefore separate them by *shape*: a solid bar for a count,
+draw. The dashboard's later move to `Gray4Frame` did not undo that
+argument, only its urgency: Muted is a real, distinct tone there now,
+but "Where the greys go" spends the greys on furniture and never on
+data, so the same shape rule still carries the distinction it was
+written for. They therefore separate them by *shape*: a solid bar for a count,
 a flat 2px solid stub for an observed empty slot, a hollow 9px box for a
 gap, nothing at all for a slot that has not happened, and a rule under
 all of it so an empty slot is still countable. The geometry is still a
@@ -817,3 +863,32 @@ at an earlier commit and everything else has moved since, but the right
 order of magnitude and comfortably inside the slot. No heap at all: the
 driver's 262-byte frame buffer lives in the task's own future, which the
 executor allocates statically.
+
+## First flash after the mode split
+
+What to check at the machine, once a build with the per-screen mode
+split (this document's "Mode" section) is on the panel — everything
+below is visible without a laptop, and it is what a person standing at
+the board will do anyway:
+
+1. **Boot** flashes once and lands on the dashboard, in gray — four real
+   tone levels under the furniture, not the flat B/W the panel used to
+   show everywhere.
+2. **BOOT press → Status.** Both screens are `Mode::Gray4`, so this
+   redraw should *not* re-init the panel: no extra ~1–2 s pause before
+   the flash, and nothing logged for a mode switch.
+3. **BOOT press → NFC.** Gray4 → Bw is a real mode switch: expect the
+   re-init pause this time, followed by the crisp DU full-frame refresh
+   the NFC screen otherwise runs on.
+4. **BOOT press → Dashboard.** Bw → Gray4 again — same re-init pause in
+   the other direction, landing back on the four-tone dashboard.
+5. **Hold BOOT for a demo brew.** From any screen, this should switch to
+   Brewing (a cross-mode re-init if the screen it left was Gray4), run
+   the windowed 1 Hz animation for its scripted half-minute, and return
+   to gray on whichever screen is home — with nothing synthetic left
+   behind in `/metrics` or the history.
+
+The re-init pause is the tell: it belongs on exactly steps 3, 4 and the
+Brewing leg of step 5, and nowhere else. If a same-mode transition
+(dashboard ↔ status) shows it too, or a cross-mode one doesn't,
+`mode_of` or the panel-state tracking has regressed.
