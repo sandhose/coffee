@@ -98,6 +98,7 @@ use epd_ui::{Tone, ToneColor};
 pub(crate) mod beans;
 pub(crate) mod clawd;
 pub(crate) mod machine;
+pub(crate) mod railway;
 pub(crate) mod rocket;
 
 /// Which pixel-art scene a brew is being told through.
@@ -116,11 +117,19 @@ pub enum Scene {
     Rocket,
     /// `beans`: a crowd of bean-people running the machine themselves.
     Beans,
+    /// `railway`: a steam branch line delivering it to the terminus.
+    Railway,
 }
 
 impl Scene {
     /// Every scene, in the order they were drawn.
-    pub const ALL: [Self; 4] = [Self::Clawd, Self::Machine, Self::Rocket, Self::Beans];
+    pub const ALL: [Self; 5] = [
+        Self::Clawd,
+        Self::Machine,
+        Self::Rocket,
+        Self::Beans,
+        Self::Railway,
+    ];
 
     /// How many there are — the modulus [`Scene::for_brew`] picks with.
     pub const COUNT: u64 = Self::ALL.len() as u64;
@@ -172,6 +181,7 @@ impl Scene {
             Self::Machine => 1,
             Self::Rocket => 2,
             Self::Beans => 3,
+            Self::Railway => 4,
         }
     }
 
@@ -183,6 +193,7 @@ impl Scene {
             Self::Machine => "machine",
             Self::Rocket => "rocket",
             Self::Beans => "beans",
+            Self::Railway => "railway",
         }
     }
 
@@ -208,6 +219,7 @@ impl Scene {
             Self::Machine => machine::draw(target, area, phase, beat, vessel, fill),
             Self::Rocket => rocket::draw(target, area, phase, beat, vessel, fill),
             Self::Beans => beans::draw(target, area, phase, beat, vessel, fill),
+            Self::Railway => railway::draw(target, area, phase, beat, vessel, fill),
         }
     }
 
@@ -235,6 +247,10 @@ impl Scene {
             Self::Beans => Fill {
                 progress: 0,
                 volume: units_of(percent, beans::volume_units(vessel)),
+            },
+            Self::Railway => Fill {
+                progress: 0,
+                volume: units_of(percent, railway::volume_units(vessel)),
             },
         }
     }
@@ -272,6 +288,10 @@ impl Scene {
             Self::Beans => Fill {
                 progress: 0,
                 volume: beans::volume_units(vessel) / BLIND_DENOMINATOR,
+            },
+            Self::Railway => Fill {
+                progress: 0,
+                volume: railway::volume_units(vessel) / BLIND_DENOMINATOR,
             },
         }
     }
