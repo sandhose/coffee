@@ -70,16 +70,16 @@ fi
 # From firmware/, because that is where .cargo/config.toml sets the riscv32
 # target and build-std; from the repo root cargo would build for the host.
 #
-# The `touch` is load-bearing, not hygiene. OTA_TOKEN — the one compile-time
-# value left — is not wired to a `cargo:rerun-if-env-changed`, so cargo happily
-# reuses an object file built with a *different* token. Push that and the board
-# comes up with a token nobody knows, which means the next update has to be done
-# over USB. Half a minute of rebuild is the cheap side of that trade.
-#
-# One file, because since CONFIG.md the only `option_env!` in this firmware
-# lives in `config.rs` — that is half the reason they were gathered there.
+# A plain build, and it is safe to be one. This used to `touch
+# firmware/src/config.rs` first, to force a rebuild whenever OTA_TOKEN changed —
+# cargo cannot see through `option_env!` on its own, and reusing an object file
+# built against a *different* token would push an image the board answers to
+# with a token nobody knows, leaving USB as the only way back in. That is now
+# `cargo:rerun-if-env-changed=OTA_TOKEN` in firmware/build.rs, where it belongs:
+# it protects every `cargo build`, not just the ones that go through this
+# script, and it costs a rebuild only when the token actually changed rather
+# than on every push.
 echo "ota.sh: building"
-touch firmware/src/config.rs
 (cd firmware && cargo build --release)
 
 # `save-image` without --merge writes just the app image, which is exactly what

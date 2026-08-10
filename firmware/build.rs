@@ -62,18 +62,36 @@ for byte. See the table in that file before raising STACK_FLOOR in build.rs.\")\
 /// claim about the last checkout change, not about the working tree this second.
 fn build_identity() {
     println!("cargo:rerun-if-changed=build.rs");
+    // `OTA_TOKEN` is baked by `config.rs`'s `option_env!`, and cargo will not
+    // guess that on its own: without this line an object file built against a
+    // different token is happily reused, and pushing that image leaves the
+    // board answering to a token nobody knows — i.e. the next update has to go
+    // over USB. Naming it here is what lets `ota.sh` just call `cargo build`.
+    println!("cargo:rerun-if-env-changed=OTA_TOKEN");
+
     // `../.git`, because a build script runs in its own package directory. A
     // commit moves HEAD *or* the ref HEAD names, so both are watched; a branch
     // whose loose ref has been packed away leaves `packed-refs` as the only
     // file that moves.
-    println!("cargo:rerun-if-changed=../.git/HEAD");
-    println!("cargo:rerun-if-changed=../.git/packed-refs");
+    //
+    // Watched **only if they exist**. A `rerun-if-changed` naming a missing
+    // path is not "ignore it until it shows up" — cargo reads it as a stale
+    // item and re-runs the script, and re-declares this crate dirty, on every
+    // single build. This repo has no `packed-refs`, and that one line was
+    // rebuilding the firmware from scratch every time anyone typed `cargo
+    // build` (found 2026-08-10, ~13 s a go). The cost of checking first is
+    // that a file appearing later is not picked up until something else marks
+    // the script dirty; for the two paths here that is not a real loss, since
+    // a commit that packs a loose ref moves `HEAD` too.
+    for path in ["../.git/HEAD", "../.git/packed-refs"] {
+        watch_if_present(path);
+    }
     if let Ok(head) = std::fs::read_to_string("../.git/HEAD") {
         // `ref: refs/heads/main` on a branch, a bare object id when detached —
         // which is the state a jj-colocated checkout leaves the repo in, and
         // the one where there is no second file to watch at all.
         if let Some(reference) = head.trim().strip_prefix("ref: ") {
-            println!("cargo:rerun-if-changed=../.git/{reference}");
+            watch_if_present(&format!("../.git/{reference}"));
         }
     }
 
@@ -88,6 +106,16 @@ fn build_identity() {
         .unwrap_or_else(|| "unknown".to_owned());
 
     println!("cargo:rustc-env=BUILD_ID={described}");
+}
+
+/// `rerun-if-changed` for a path, but only when it is actually there.
+///
+/// See the note in [`build_identity`] for why the existence check is the whole
+/// point: cargo treats a watched path that does not exist as permanently stale.
+fn watch_if_present(path: &str) {
+    if std::path::Path::new(path).exists() {
+        println!("cargo:rerun-if-changed={path}");
+    }
 }
 
 fn linker_be_nice() {
