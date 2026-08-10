@@ -389,6 +389,15 @@ async fn main(spawner: Spawner) -> ! {
             ))
             .expect("Failed to spawn the BOOT button task"),
         );
+
+        // The other half of that button: a press held for a second and a half
+        // plays a demo brew through the tracker, so the now-brewing screen's
+        // animations can be looked at on the glass without making coffee (see
+        // `firmware::demo`). Nothing synthetic reaches `/metrics` or the
+        // history, and a real brew always wins the tracker back. Spawned here
+        // rather than beside the sim task because it is not a build-time mode
+        // — it is what the button does.
+        spawner.spawn(firmware::demo::run().expect("Failed to spawn the demo brew task"));
     }
 
     // find more examples https://github.com/embassy-rs/trouble/tree/main/examples/esp32

@@ -241,6 +241,14 @@ Mechanics, all of them in `firmware/src/display.rs`:
   landing during a two-second refresh is not lost) and folded by the
   display task: N queued presses are N screen advances and **one**
   redraw.
+- **Holding** BOOT for 1.5 s asks `firmware::demo` for a demo brew: a
+  scripted half-minute — grind, pour, celebrate — fed to the brew tracker
+  so the now-brewing screen can be reviewed on the glass without making
+  coffee. Nothing synthetic reaches `/metrics` or the history, and a real
+  brew takes the tracker straight back off it. Successive holds cycle the
+  scene and the vessel, so ten of them tour every pairing. The hold also
+  counts as an ordinary press (the screen advances first) — see
+  `firmware::button` for why the press is not withheld.
 - The `Stamp` carries the screen, so a switch always reaches the glass
   even when the content hash matches.
 - Entering a screen forces `RefreshMode::Full`. Not optional: DU drives

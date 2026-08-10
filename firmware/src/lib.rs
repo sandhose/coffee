@@ -20,6 +20,7 @@ pub mod brew;
 pub mod button;
 pub mod clock;
 pub mod config;
+pub mod demo;
 pub mod display;
 pub mod history;
 pub mod http;
