@@ -97,6 +97,7 @@ use epd_ui::{Tone, ToneColor};
 
 pub(crate) mod clawd;
 pub(crate) mod machine;
+pub(crate) mod rocket;
 
 /// Which pixel-art scene a brew is being told through.
 ///
@@ -110,11 +111,13 @@ pub enum Scene {
     Clawd,
     /// `machine`: a cutaway of a contraption making it.
     Machine,
+    /// `rocket`: a launch pad fuelling the cup that flies.
+    Rocket,
 }
 
 impl Scene {
     /// Every scene, in the order they were drawn.
-    pub const ALL: [Self; 2] = [Self::Clawd, Self::Machine];
+    pub const ALL: [Self; 3] = [Self::Clawd, Self::Machine, Self::Rocket];
 
     /// How many there are — the modulus [`Scene::for_brew`] picks with.
     pub const COUNT: u64 = Self::ALL.len() as u64;
@@ -164,6 +167,7 @@ impl Scene {
         match self {
             Self::Clawd => 0,
             Self::Machine => 1,
+            Self::Rocket => 2,
         }
     }
 
@@ -173,14 +177,15 @@ impl Scene {
         match self {
             Self::Clawd => "clawd",
             Self::Machine => "machine",
+            Self::Rocket => "rocket",
         }
     }
 
     /// Paint this scene into `area`.
     ///
-    /// Static dispatch over two functions with the identical signature, which
-    /// is the whole interface a scene has: no trait, no vtable, and one place
-    /// where a new scene is wired in.
+    /// Static dispatch over one function per scene, all with the identical
+    /// signature, which is the whole interface a scene has: no trait, no
+    /// vtable, and one place where a new scene is wired in.
     pub(crate) fn draw<D>(
         self,
         target: &mut D,
@@ -196,6 +201,7 @@ impl Scene {
         match self {
             Self::Clawd => clawd::draw(target, area, phase, beat, vessel, fill),
             Self::Machine => machine::draw(target, area, phase, beat, vessel, fill),
+            Self::Rocket => rocket::draw(target, area, phase, beat, vessel, fill),
         }
     }
 
@@ -215,6 +221,10 @@ impl Scene {
             Self::Machine => Fill {
                 progress: units_of(percent, machine::PROGRESS_UNITS),
                 volume: units_of(percent, machine::volume_units(vessel)),
+            },
+            Self::Rocket => Fill {
+                progress: units_of(percent, rocket::PROGRESS_UNITS),
+                volume: units_of(percent, rocket::volume_units(vessel)),
             },
         }
     }
@@ -244,6 +254,10 @@ impl Scene {
             Self::Machine => Fill {
                 progress: machine::PROGRESS_UNITS / BLIND_DENOMINATOR,
                 volume: machine::volume_units(vessel) / BLIND_DENOMINATOR,
+            },
+            Self::Rocket => Fill {
+                progress: rocket::PROGRESS_UNITS / BLIND_DENOMINATOR,
+                volume: rocket::volume_units(vessel) / BLIND_DENOMINATOR,
             },
         }
     }
@@ -747,7 +761,7 @@ pub(crate) mod harness {
 
 #[cfg(test)]
 pub(crate) mod check {
-    //! Assertions the two scene modules share.
+    //! Assertions the scene modules share.
 
     use embedded_graphics::prelude::*;
     use embedded_graphics::primitives::Rectangle;
@@ -993,12 +1007,13 @@ mod tests {
             let index = index as u64;
             assert_eq!(scene.index(), index, "{scene:?} is not at its own index");
             assert_eq!(Scene::for_brew(Uptime::from_millis(index)), scene);
-            // Whole seconds and minutes are not special: the modulus is over
-            // milliseconds, so a brew starting a full second later rotates.
-            assert_eq!(
-                Scene::for_brew(Uptime::from_millis(1_000_000 + index)),
-                scene
-            );
+            // Far from the epoch is not special either: the residue is all
+            // that decides, so the same offset from any whole multiple of the
+            // gallery lands on the same scene. Written against `COUNT` rather
+            // than against a round number of milliseconds, which only divides
+            // the gallery while the gallery has a size that divides it.
+            let base = 1_000_000 - 1_000_000 % Scene::COUNT;
+            assert_eq!(Scene::for_brew(Uptime::from_millis(base + index)), scene);
         }
 
         // Stable for a brew: the same `since` is the same scene, always.
