@@ -125,7 +125,7 @@ use esp_hal::system::software_reset;
 use static_cell::StaticCell;
 
 use crate::storage::{FlashError, FlashPartition, SECTOR_SIZE, Slot, Slots};
-use crate::{http, wdt};
+use crate::{history, http, wdt};
 
 /// Bytes of the ESP-IDF image header, all of which the pre-checks look at.
 const HEADER_LEN: usize = 24;
@@ -852,6 +852,20 @@ pub fn request_reset(why: &'static str) {
 /// (see [`crate::http`]) is how stored configuration is put into effect and has
 /// nothing to do with updates. Nothing here touches otadata, so a reset asked
 /// for that way comes back on the same slot.
+///
+/// It is also the one place a *graceful* reboot can be recognised as such, which
+/// is why the brew history's shutdown record is written from here — every
+/// requested reset arrives through [`request_reset`] and leaves through this
+/// line, an update and a `POST /reboot` alike. A user asking for a restart is
+/// exactly as deliberate as an update pushing one, so both get the record; the
+/// only reset in this module that does *not* is [`self_test`]'s rollback, which
+/// is a firmware already judged broken hurrying off the board.
+///
+/// The flush needs no handle from here: it asks the history task, which owns the
+/// rings and writes every other record this firmware stores, and waits a bounded
+/// half-second for the answer (see [`crate::history::flush_shutdown`]). A board
+/// with no history partition, or a history task that never started, costs this
+/// line that budget and nothing else.
 #[embassy_executor::task]
 pub async fn rebooter() {
     let why = RESET.wait().await;
@@ -861,6 +875,22 @@ pub async fn rebooter() {
         RESET_DELAY.as_millis()
     );
     Timer::after(RESET_DELAY).await;
+    // The last thing before the chip goes away, and the whole chain it belongs
+    // to: OTA push (or `POST /reboot`) -> one prefix-only baseline record
+    // stamped *now* -> the ~40 s of flash-and-restart -> the next boot's replay
+    // finds that record and takes it as its newest-record bound -> the first
+    // publish of the new session measures a hole of seconds, well inside the
+    // observation window, so its coverage run resumes from the hour the record
+    // implies. The reboot's hour therefore stays observed: no hatched cell, no
+    // "2 h missed" caption on a day nobody stopped watching, and no hedged week
+    // afterwards. Skipping it would cost an hour of coverage per reboot, which
+    // during an OTA session is most of an afternoon.
+    //
+    // After the response has drained rather than before, so it cannot delay the
+    // 200 the update is waiting on, and bounded on the other side by
+    // `history::FLUSH_BUDGET` so it cannot hold the reset up either: one sector
+    // write, or half a second and a log line.
+    history::flush_shutdown().await;
     software_reset();
 }
 

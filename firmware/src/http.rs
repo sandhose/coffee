@@ -132,9 +132,11 @@
 //! `POST /reboot` is how that is made to happen without a power cycle, and it
 //! goes through the very same [`crate::ota::rebooter`] an `/update` uses — the
 //! reset is signalled and performed out of band so the response drains first.
-//! It touches no otadata and changes no slot state: it is `software_reset()`
-//! and nothing else, so a board that reboots this way comes back on exactly the
-//! image it was running.
+//! It touches no otadata and changes no slot state — the only thing it does
+//! besides the reset is what any deliberate reboot does, let the brew history
+//! write the record that says when it happened (see [`crate::ota::rebooter`]) —
+//! so a board that reboots this way comes back on exactly the image it was
+//! running.
 //!
 //! # Dual stack, one listener
 //!
@@ -1181,7 +1183,9 @@ where
 /// here, for the reason the module docs give for `/update`: the response is
 /// only written after this handler returns. It is the *only* thing this does —
 /// no otadata, no slot selection — so the board comes back on the image it was
-/// already running.
+/// already running. Sharing that path is also what gets a user-requested restart
+/// the same shutdown record an update gets: a reboot somebody asked for is
+/// exactly as graceful as one an update pushed.
 async fn serve_reboot<T, const N: usize>(
     task_id: impl Display + Copy,
     conn: &mut Connection<'_, T, N>,

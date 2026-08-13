@@ -80,11 +80,11 @@
 //!
 //! # When the glass is refreshed
 //!
-//! Seven inputs, one deadline. The task selects on the publish watch, the
-//! reader watch, the setup watch, the brew watch, the clock watch, the button
-//! queue and a timer — the first four share an arm, for the reason [`run`]
-//! gives there — and every path ends in *arming* a redraw rather than
-//! performing one:
+//! Eight inputs, one deadline. The task selects on the publish watch, the
+//! reader watch, the setup watch, the brew watch, the status watch, the clock
+//! watch, the button queue and a timer — the first five share an arm, for the
+//! reason [`run`] gives there — and every path ends in *arming* a redraw rather
+//! than performing one:
 //!
 //! - a publish arms one [`PUBLISH_DEBOUNCE`] out — [`GRAY_PUBLISH_DEBOUNCE`]
 //!   instead while a 4-gray screen is up, because every redraw there is a
@@ -96,11 +96,19 @@
 //! - a change in [`crate::nfc`]'s published state arms one [`SCAN_DEBOUNCE`]
 //!   out, which covers a card, a reader that failed to start and a reader that
 //!   stopped answering alike;
+//! - a change in the published [`SystemStatus`] — the level the status LED
+//!   renders, and the only signal here that a *person* has already seen react —
+//!   arms one [`STATUS_DEBOUNCE`] out, on every screen and in either mode. It is
+//!   what makes "the LED went orange" and "the glass says so" the same event
+//!   rather than two events forty seconds apart;
 //! - the alert mask is polled every [`ALERT_POLL`] and a change that survives
 //!   two consecutive polls arms one [`ALERT_DEBOUNCE`] out — again
-//!   [`GRAY_PUBLISH_DEBOUNCE`] on a 4-gray screen — which is what gets
-//!   "fill water" in front of a person at the machine without letting the
-//!   dongle's documented-noisy first seconds flicker the strip;
+//!   [`GRAY_PUBLISH_DEBOUNCE`] on a 4-gray screen — which is what carries the
+//!   detail the status watch cannot: the advisory [`AlertKind::Info`] bits ("no
+//!   beans", "descale due"), and a blocking bit coming or going while another
+//!   one holds the aggregate at [`SystemStatus::MachineAlert`]. Slow on purpose:
+//!   that mask flickers seventeen times in twelve minutes around a brew, and
+//!   none of those may cost a flash;
 //! - a clock step arms one immediately, because the date, every ticker stamp
 //!   and both day windows appear at once when it lands;
 //! - a BOOT press arms one for *now*, because the reader is standing there
@@ -118,8 +126,11 @@
 //! Which of the panel's two modes a screen is drawn in is a property of the
 //! screen and of nothing else ([`mode_of`]). The two the kitchen looks at for
 //! hours — [`Screen::Dashboard`] and [`Screen::Status`] — are drawn in the
-//! real four-level [`Mode::Gray4`], where the shadows, trays and hairlines
-//! DISPLAY.md calls the furniture are actual greys instead of paper. The three
+//! real four-level [`Mode::Gray4`], where the shadows, lips and hairlines
+//! DISPLAY.md calls the furniture are actual greys instead of paper. (Trays used
+//! to be on that list; the footer's Faint one is gone — see `dashboard`'s
+//! "Where the greys go", which now ends at hairlines, shadows and lips, none of
+//! them with type sitting on top.) The three
 //! that have somebody standing in front of them — a card, a setup hotspot, a
 //! pour — stay in [`Mode::Bw`], because 4-gray has exactly one waveform and it
 //! is the flashing ~2.5 s one: no DU, no partial window, and those two are
@@ -181,7 +192,7 @@ use coffee_core::time::{self, SECS_PER_HOUR};
 use coffee_l10n::L10n;
 use defmt::{Debug2Format, debug, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
-use embassy_futures::select::{Either4, select4};
+use embassy_futures::select::{Either4, Either5, select4, select5};
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::watch::{self, Watch};
 use embassy_time::{Delay, Duration, Instant, Timer};
@@ -268,6 +279,61 @@ const ALERT_POLL: Duration = Duration::from_secs(5);
 /// for every mask change the poll's own two-consecutive-polls hold lets
 /// through.
 const ALERT_DEBOUNCE: Duration = Duration::from_secs(5);
+
+/// How far out a change in the published [`SystemStatus`] arms a redraw — the
+/// arm the status LED and the glass share.
+///
+/// Three seconds, and deliberately **not** routed through [`redraw_debounce`]:
+/// this is the one debounce a 4-gray screen does not get to stretch to
+/// [`GRAY_PUBLISH_DEBOUNCE`]. The complaint it answers is exactly that stretch —
+/// a blocking alert lit the LED at once and took the alert poll's two
+/// consecutive samples plus a thirty-second gray window (up to forty seconds) to
+/// reach the dashboard, so a person read "the machine is fine" off the panel
+/// while the LED beside it said otherwise. A publish is bookkeeping nobody is
+/// waiting for; a status change is the one event on this task somebody has
+/// already *seen*.
+///
+/// Not zero either, for two reasons that both point at three seconds. A 4-gray
+/// render is a ~2.5 s flash, so nothing shorter is perceptible next to the LED —
+/// the redraw would still be settling. And [`SystemStatus`] moves in short runs:
+/// a session teardown publishes `Scanning` immediately after clearing
+/// `connected`, and the way back up walks `Scanning` → `Connecting` →
+/// `Connected` with a GATT handshake between the last two. Three seconds draws
+/// the end of such a run once instead of drawing each step of it, which is the
+/// same bargain [`CLOCK_DEBOUNCE`] makes for the same duration.
+///
+/// # How this composes with the alert poll
+///
+/// The two mechanisms overlap on purpose and cannot compound, because [`arm`] is
+/// earliest-wins and a render *consumes* the pending deadline (`armed = None`):
+///
+/// - **Status change while a gray publish/alert window is pending.** The poll
+///   armed `now + 30 s`; the status change arms `now + 3 s`, which wins. The
+///   render at +3 s draws everything that has moved — the publish's counters
+///   too — and clears the arm; it does not draw at +3 s *and* again at +30 s.
+///   The cost of a status change is therefore at most one extra flash, never a
+///   pair.
+/// - **The poll's hold coming due after a status-driven render.** `stable !=
+///   held` fires whenever it fires and arms its own `now + 30 s` from there, so
+///   the advisory half of the strip keeps its own budget. A status change does
+///   not shorten that window for the *next* publish; it only pre-empts the
+///   pending one it happens to overlap.
+/// - **The hold mid-flight when the status changes.** A blocking flip would
+///   otherwise be armed by this and still draw the *old* mask, because the badge
+///   strip's content is `held` and `held` is up to two polls behind — so the
+///   status arm collapses the hold onto a fresh sample before arming (see
+///   [`run`]). That is safe because the mask has already been trust-gated at
+///   its source (`ble::session` publishes no alerts until its
+///   `STATUS_TRUST_AFTER` settling window has passed) and because a status flip
+///   is a single event, not the stream of info-level edges the hold exists for.
+///
+/// What keeps all of this from costing flashes it has not earned is the content
+/// gate, not another timer: a status change the dashboard does not render —
+/// `Scanning` → `Connecting` on a board nobody is standing at — hashes to the
+/// same [`Stamp`] and is skipped outright. The screens that *do* show it (the
+/// state row on [`Screen::Status`], the badge strip and the band's link mark on
+/// the dashboard) are the screens that should.
+const STATUS_DEBOUNCE: Duration = Duration::from_secs(3);
 
 /// How far out the arrival of a clock (or a step) arms a redraw. Not zero: the
 /// history task is re-anchoring on the same signal, and letting it republish
@@ -614,10 +680,18 @@ async fn build_dashboard(band: Band, alerts: u64, machine_total: Option<u32>) ->
     // `today` is absent while `observed_hours` already counts real, empty
     // hours. Absent is under-claiming there: every observed hour of today is a
     // measured zero (had any of them counted, the slot would exist), so the
-    // honest reading is "at least zero, over the hours we watched" — which is
-    // exactly what the screen's `~` plus its "N h observed" caption say. The
-    // alternative is a `-` on a board that has been watching an empty kitchen
-    // all morning and knows perfectly well what it saw.
+    // honest reading is "nobody brewed, over the hours we watched" — and the
+    // card can now say exactly that, because the figure is a plain count and
+    // the caption carries the day's one hedge: a `0` under "brews today" when
+    // the board watched the whole day, and a `0` under "N h missed" when it did
+    // not (see `dashboard::today_metric` and `today_caption` — the old `~`
+    // prefix and the "N h observed" caption are both gone). The alternative is a
+    // `-` on a board that has been watching an empty kitchen all morning and
+    // knows perfectly well what it saw.
+    //
+    // `observed_hours` is the input to that decision and — uniquely on `View` —
+    // is not itself drawn anywhere; it stays plumbed through here because this
+    // is the promotion that reads it.
     if view.today.is_none() && view.observed_hours > 0 {
         view.today = Some(0);
     }
@@ -806,6 +880,11 @@ pub async fn run(mut panel: Panel) {
     // Held for the whole task rather than taken per render: a `Watch` receiver
     // is a cursor, and `crate::status`'s slot count is what decides whether
     // there is one to be had at all.
+    //
+    // Both halves of this one are used, unlike the reader's: the status screen
+    // renders from `try_get` at draw time, *and* the schedule waits on
+    // `changed()` below, which is what puts the panel on the same signal the
+    // status LED is on.
     let mut system = crate::status::receiver();
     // The reader's wake half. Its *content* half is `crate::nfc::snapshot`,
     // which is a non-blocking read taken at render time — so this receiver is
@@ -828,9 +907,12 @@ pub async fn run(mut panel: Panel) {
         warn!("display: no publish receiver left, falling back to the redraw floor");
     }
     if system.is_none() {
-        // Same bargain: the status screen's state row degrades to "unknown"
-        // and everything else on it is unaffected.
-        warn!("display: no status receiver left, the status screen loses its state row");
+        // Same bargain, and it now costs the schedule as well as the row: the
+        // status screen's state row degrades to "unknown", and a blocking alert
+        // or a link coming and going falls back to the alert poll and the redraw
+        // floor — the pre-`STATUS_DEBOUNCE` behaviour, i.e. up to forty seconds
+        // rather than three. Everything else on the glass is unaffected.
+        warn!("display: no status receiver left, alerts fall back to the poll and the floor");
     }
     if scans.is_none() {
         // And again: the NFC screen still draws whatever `nfc::snapshot` says,
@@ -905,6 +987,21 @@ pub async fn run(mut panel: Panel) {
     let mut seen = 0u64;
     let mut held = 0u64;
     let mut next_poll = Instant::now();
+    // The last published [`SystemStatus`] this task has acted on.
+    //
+    // Compared rather than trusted-as-a-notification, exactly as
+    // `last_attention` is for the reader, and here it is not an optimisation but
+    // the difference between a wake and a stampede: `crate::status` is a *level*
+    // and `ble::session::publish_status` republishes it at the end of every
+    // status read, so the watch fires once a second for the whole life of a
+    // session with the same value in it. What this task means by "the status
+    // changed" is the value moving.
+    //
+    // Seeded from the receiver rather than left `None` so that `main`'s
+    // `Booting` — or whatever the radios have published by the time this task is
+    // spawned — is not re-reported as a change on the first pass. The first
+    // frame goes up regardless (`armed` below starts at zero).
+    let mut last_state = system.as_mut().and_then(|receiver| receiver.try_get());
     // Armed at zero so the first frame goes up immediately.
     let mut armed = Some(Instant::now());
 
@@ -961,19 +1058,28 @@ pub async fn run(mut panel: Panel) {
                 None => core::future::pending().await,
             }
         };
-        // Four watches on one arm, and not because anything stops at four —
-        // `embassy_futures` has `select5` and `select6`, and this used to say
-        // otherwise. The grouping is a statement of meaning: every one of these
-        // says "something upstream moved, arm a redraw", and they differ only
-        // in how far out and in whether the screen should come to meet it. The
-        // other three arms of the outer select — the clock, the button and the
-        // deadline — are a different sentence.
+        // The status watch: the level the LED renders, and the reason this arm
+        // exists at all. `changed()` here and `try_get` at draw time are the two
+        // halves of one receiver — see `system` above.
+        let state = async {
+            match system.as_mut() {
+                Some(receiver) => receiver.changed().await,
+                None => core::future::pending().await,
+            }
+        };
+        // Five watches on one arm, and not because anything stops at five —
+        // `embassy_futures` has `select6` too. The grouping is a statement of
+        // meaning: every one of these says "something upstream moved, arm a
+        // redraw", and they differ only in how far out and in whether the screen
+        // should come to meet it. The other three arms of the outer select — the
+        // clock, the button and the deadline — are a different sentence.
         let upstream = async {
-            match select4(publish, scan, setup, brewed).await {
-                Either4::First(()) => Woke::Publish,
-                Either4::Second(()) => Woke::Scan,
-                Either4::Third(reason) => Woke::Provisioning(reason),
-                Either4::Fourth(update) => Woke::Brew(update),
+            match select5(publish, scan, setup, brewed, state).await {
+                Either5::First(()) => Woke::Publish,
+                Either5::Second(()) => Woke::Scan,
+                Either5::Third(reason) => Woke::Provisioning(reason),
+                Either5::Fourth(update) => Woke::Brew(update),
+                Either5::Fifth(state) => Woke::Status(state),
             }
         };
 
@@ -1113,6 +1219,47 @@ pub async fn run(mut panel: Panel) {
                 }
                 continue;
             }
+            // The signal the status LED runs on, and now the glass with it. This
+            // is the arm that answers "the LED went orange the moment the machine
+            // said so, and the panel took most of a minute to agree".
+            //
+            // The value, not the notification, is the event: see `last_state` for
+            // why (a live session republishes the same level once a second).
+            Either4::First(Woke::Status(state)) => {
+                if last_state == Some(state) {
+                    continue;
+                }
+                last_state = Some(state);
+                let now = Instant::now();
+                // Collapse the alert strip's two-poll hold onto the mask as it
+                // stands right now, and do it here rather than leaving it to the
+                // poll below.
+                //
+                // Without this the arm would be honest and useless on the
+                // dashboard: the badge strip draws `held`, `held` is up to two
+                // `ALERT_POLL`s behind the bit that just lit the LED, so the
+                // redraw three seconds from now would hash identically to the
+                // frame already on the glass and be skipped — the whole
+                // forty-second delay, minus nothing.
+                //
+                // It does not weaken the hold, because the hold is not what makes
+                // this mask trustworthy: `ble::session` publishes no alerts at all
+                // until its `STATUS_TRUST_AFTER` window has passed, precisely so
+                // the dongle's stale opening snapshot never reaches anybody (and
+                // `SystemStatus::MachineAlert` is computed from that same trusted
+                // read). What the hold is for is the *stream* of info-level edges
+                // a brew produces — seventeen in twelve minutes, measured — and a
+                // status flip is not one of those: `SystemStatus` is a coarse
+                // level that moves a handful of times an hour on a healthy board.
+                // `seen` moves with `held` so the next poll differences against
+                // what was actually promoted rather than re-firing on it.
+                let mask = badge_worthy(metrics::snapshot().alerts.unwrap_or(0));
+                seen = mask;
+                held = mask;
+                arm(&mut armed, now + STATUS_DEBOUNCE);
+                debug!("display: status -> {}, redrawing shortly", state);
+                continue;
+            }
             // The clock changes the date, both day windows and every ticker
             // stamp at once, so it is worth its own short debounce.
             Either4::Second(()) => {
@@ -1164,6 +1311,14 @@ pub async fn run(mut panel: Panel) {
         }
 
         let now = Instant::now();
+        // The badge strip's detail: bits that survive two consecutive polls. It
+        // is no longer the *only* way a badge reaches the glass — a status change
+        // collapses this hold onto a fresh sample and arms a short redraw of its
+        // own — so what is left to this poll is what a `SystemStatus` cannot say:
+        // the advisory `Info` bits, and a blocking bit moving while another holds
+        // the aggregate at `MachineAlert`. The two do not fight, because `arm` is
+        // earliest-wins and a render consumes the pending deadline;
+        // `STATUS_DEBOUNCE` walks through every case of the overlap.
         if now >= next_poll {
             next_poll = now + ALERT_POLL;
             let mask = badge_worthy(metrics::snapshot().alerts.unwrap_or(0));
@@ -1509,11 +1664,11 @@ impl Attention {
     }
 }
 
-/// Which of the four watches sharing [`run`]'s first `select4` arm fired.
+/// Which of the five watches sharing [`run`]'s first `select5` arm fired.
 ///
 /// Named variants rather than a bare `Either` at the match site: `First` and
 /// `Second` nested two deep read as an index into nothing, and these want
-/// visibly different handling — one arms a debounce, one may change which
+/// visibly different handling — two arm a debounce, one may change which
 /// screen is up, one takes the glass outright and one both changes the screen
 /// and carries the value that screen draws.
 enum Woke {
@@ -1528,6 +1683,13 @@ enum Woke {
     /// carrying it. The only one of these whose payload reaches the glass
     /// unchanged.
     Brew(Brew),
+    /// [`crate::status`] published a system status ([`crate::status::receiver`]),
+    /// carrying it — a blocking alert flipping, a link coming or going, a
+    /// refresh going stale. The payload is carried for one reason only: this
+    /// watch republishes the same level once a second while a session is up, so
+    /// the arm has to compare values to find out whether anything happened (see
+    /// [`STATUS_DEBOUNCE`] and `last_state` in [`run`]).
+    Status(SystemStatus),
 }
 
 /// Ask for a redraw no later than `at`.

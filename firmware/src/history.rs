@@ -33,15 +33,17 @@
 //!
 //! # Scheduling, in UTC only
 //!
-//! The task wakes on four things: a completed brew, an accepted publish, an
-//! hour tick, and a clock step. The tick is always a **UTC** hour mark — local
+//! The task wakes on five things: a completed brew, an accepted publish, an
+//! hour tick, a clock step, and a graceful reboot asking for its record
+//! ([`flush_shutdown`], the only one of the five that is a *request* and gets an
+//! answer). The tick is always a **UTC** hour mark — local
 //! time only ever *classifies* a tick that already happened, which is what
 //! kills the DST double-fire/skip bug class (docs/archive/STATS.md, "Schedule
 //! in UTC, always"). Before the first sync the grid is uptime hours instead;
 //! the clock arriving is its own wakeup precisely so the first synced tick
 //! re-aligns to the UTC grid immediately rather than up to an hour late.
 //!
-//! The brew wakeup is the only one of the four that is not a level being
+//! The brew wakeup is the only one of the five that is not a level being
 //! re-read: it is a [`coffee_core::event::BrewEvent`] off [`crate::brew`]'s
 //! queue, one per brew the session watched from its first grind to the terminal
 //! payload, and it is here so that a cup is credited at the second it happened
@@ -74,6 +76,12 @@
 //! [`History::on_clock_sync`] return the records that should be written, and
 //! [`write`] pushes them into [`crate::storage`]'s rings.
 //!
+//! [`History::on_shutdown`] is the fifth, and it is the odd one out twice over:
+//! it is not one of this task's wakeups but a call from the graceful-reboot path
+//! ([`flush_shutdown`], reached from [`crate::ota::rebooter`]), and it is the only
+//! one that changes nothing in the aggregate. What it writes is a timestamp for
+//! the *next* boot to be continuous against.
+//!
 //! Flash is strictly optional to this task. If [`crate::storage::init`] found no
 //! usable partition, or if the rings later fault, the records are dropped and
 //! everything above them keeps working: the RAM aggregates, `/metrics` and the
@@ -86,10 +94,11 @@ use coffee_core::history::{Batch, History, Now, Summary};
 use coffee_core::time::next_utc_hour_boundary;
 use critical_section::Mutex as CsMutex;
 use defmt::{debug, info, warn};
-use embassy_futures::select::{Either4, select4};
+use embassy_futures::select::{Either, Either5, select, select5};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_sync::pubsub::WaitResult;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 
 use crate::brew;
@@ -109,6 +118,33 @@ static SUMMARY: CsMutex<RefCell<Option<Summary>>> = CsMutex::new(RefCell::new(No
 
 /// The state machine and its ~17 KiB aggregate (see the module docs).
 static DETAIL: Mutex<CriticalSectionRawMutex, History> = Mutex::new(History::new());
+
+/// Raised by [`flush_shutdown`], served by [`run`]'s fifth arm: "this boot is
+/// ending on purpose, write the record that says when".
+///
+/// A [`Signal`] rather than a channel because it carries no payload and only the
+/// fact matters, and because two reboot requests racing must ask for one record,
+/// not queue two.
+static SHUTDOWN: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// The other half of [`SHUTDOWN`]: "written (or there was nothing to write)".
+///
+/// What makes [`flush_shutdown`] a *wait* rather than a hope — the reset that
+/// follows it must not land between the batch being built and the sector being
+/// programmed.
+static FLUSHED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Longest [`flush_shutdown`] will hold a reboot up for its record.
+///
+/// One sector write is an erase plus a program with interrupts masked — tens of
+/// milliseconds — and the only thing between the ask and the write is [`run`]
+/// coming round its select. 500 ms is an order of magnitude of headroom over
+/// that, and it is also what the budget is *for*: it bounds the cases where
+/// nobody is listening (the task returned early for want of a publish receiver)
+/// or is busy elsewhere (a boundary batch already being written), neither of
+/// which may turn a reboot into a hang. Against a reboot that takes ~40 s
+/// end to end, the worst case here is noise.
+const FLUSH_BUDGET: Duration = Duration::from_millis(500);
 
 /// A copy of the current summary, or `None` before the first one.
 ///
@@ -272,8 +308,30 @@ pub async fn run(rings: Option<Rings>) {
             }
         };
 
-        match select4(published.changed(), Timer::at(deadline), step, brewed).await {
-            Either4::First(published) => {
+        // Whether this pass owes [`flush_shutdown`] an answer. Set by the fifth
+        // arm and acted on below, after the write it is an acknowledgement *of*.
+        let mut shutting_down = false;
+        // Every arm hands its records back rather than writing them itself, and
+        // one `write` follows the match.
+        //
+        // Not a stylistic preference: `write` is `async`, so each *call site* of
+        // it is its own slot in this task's generator — a [`Batch`] plus the push
+        // it is handed to, measured at ~630 bytes — and `.bss` on this chip comes
+        // straight off the CPU0 stack (`build.rs`'s floor, and the table above
+        // `main`'s `heap_allocator!` calls). Four arms that write for themselves
+        // are four slots; four arms that decide and one line that writes is one.
+        // The two arms that write nothing say so by diverging, exactly as they
+        // did when they had nothing to write.
+        let batch = match select5(
+            published.changed(),
+            Timer::at(deadline),
+            step,
+            brewed,
+            SHUTDOWN.wait(),
+        )
+        .await
+        {
+            Either5::First(published) => {
                 let snapshot = metrics::snapshot();
                 let mut history = DETAIL.lock().await;
                 let batch = history.on_publish(now(), &snapshot, published.accepted);
@@ -284,21 +342,21 @@ pub async fn run(rings: Option<Rings>) {
                     published.accepted,
                     batch.len()
                 );
-                write(rings, &batch).await;
+                batch
             }
-            Either4::Second(()) => {
+            Either5::Second(()) => {
                 let snapshot = metrics::snapshot();
                 let mut history = DETAIL.lock().await;
                 let batch = history.on_boundary(now(), &snapshot);
                 drop(history);
                 debug!("history: hour tick, {=usize} records to write", batch.len());
-                write(rings, &batch).await;
+                batch
             }
             // A clock step re-arms the timer and nothing else: the aggregates
             // are keyed on the stamps the *next* event carries, and nothing
             // already folded in moves. The **first** sync additionally owes the
             // rings the two records that only it can write.
-            Either4::Third(_) => {
+            Either5::Third(_) => {
                 debug!("history: clock stepped, re-aligning to the UTC hour grid");
                 anchor(rings, &mut anchored).await;
                 continue;
@@ -307,7 +365,7 @@ pub async fn run(rings: Option<Rings>) {
             // payload, credited at its own instant. `on_brew` carries the
             // reconciliation obligation itself, so nothing here has to remember
             // that the counters are about to report this cup too.
-            Either4::Fourth(WaitResult::Message(event)) => {
+            Either5::Fourth(WaitResult::Message(event)) => {
                 let mut history = DETAIL.lock().await;
                 let batch = history.on_brew(now(), &event);
                 drop(history);
@@ -317,22 +375,54 @@ pub async fn run(rings: Option<Rings>) {
                     event.source,
                     batch.len()
                 );
-                write(rings, &batch).await;
+                batch
             }
             // More brews arrived than the queue could hold while this task was
             // busy. Self-healing rather than lost: the next publish's
             // reconciliation finds every cup this arm never saw in the counter
             // delta and synthesises it, so the cost is the resolution of those
             // `n` — dated to a refresh interval, and without their volume.
-            Either4::Fourth(WaitResult::Lagged(missed)) => {
+            Either5::Fourth(WaitResult::Lagged(missed)) => {
                 warn!(
                     "history: dropped {=u64} brew event(s), the counters will reconcile them",
                     missed
                 );
                 continue;
             }
-        }
+            // This boot is ending on purpose — an update, a commanded restart —
+            // and [`crate::ota::rebooter`] is holding the reset until this arm
+            // answers. One prefix-only baseline record, stamped now, whose whole
+            // job is to be found by the *next* boot's replay: a hole of seconds
+            // between it and the first publish after the restart is inside the
+            // observation window, so the hour the reboot happened in stays
+            // observed instead of being hatched (`History::on_shutdown` and
+            // `restored_coverage` have the argument).
+            //
+            // The one arm that changes nothing: `on_shutdown` takes `&self`, so
+            // no aggregate can be damaged by a second call and the republish this
+            // pass ends with is only ever redundant here. An empty batch is the
+            // no-clock case, which is not a failure — there is simply no datable
+            // record to write — and `FLUSHED` is raised either way, because what
+            // the caller waits for is "this is settled", not "this wrote".
+            Either5::Fifth(()) => {
+                let snapshot = metrics::snapshot();
+                let batch = DETAIL.lock().await.on_shutdown(now(), &snapshot);
+                info!(
+                    "history: graceful shutdown, {=usize} record(s) to write",
+                    batch.len()
+                );
+                shutting_down = true;
+                batch
+            }
+        };
 
+        write(rings, &batch).await;
+        // The reboot is waiting on exactly the line above, so this is the first
+        // statement after it — before the republish, which is bookkeeping for a
+        // board that is about to restart.
+        if shutting_down {
+            FLUSHED.signal(());
+        }
         republish().await;
     }
 }
@@ -364,6 +454,58 @@ async fn anchor(rings: Option<Rings>, done: &mut bool) {
     );
     write(rings, &batch).await;
     *done = true;
+}
+
+/// Asks for the shutdown record and waits for it, so a graceful reboot leaves a
+/// timestamp behind.
+///
+/// Call it from a reboot path immediately before the reset — see
+/// [`crate::ota::rebooter`], the one choke point every *requested* reset goes
+/// through. What gets written is one small baseline-ring record
+/// ([`History::on_shutdown`]: the prefix and nothing else, stamped now), and it
+/// exists entirely for the next boot: [`replay`] raises the newest-record bound
+/// to this instant, so the first publish after the restart measures a hole of
+/// seconds instead of one of up to an hour, and the hour the reboot happened in
+/// stays observed instead of being hatched.
+///
+/// # Why this asks rather than writes
+///
+/// The obvious shape — build the batch here and await [`write`] — was measured
+/// at **+1960 bytes of `.bss`** in [`crate::ota::rebooter`], and failed the link
+/// outright: a local that lives across an `await` lives in the task's future, a
+/// [`Batch`] plus the push it is handed to is that big, and `.bss` on this chip
+/// is taken off the CPU0 stack byte for byte (`build.rs`'s floor caught it on the
+/// first build). The rebooter's future is otherwise a pointer and a deadline;
+/// it is the wrong place to put a kilobyte of record.
+///
+/// Asking the task that already writes records costs +632 bytes in [`run`]
+/// instead — one more `write` future beside the four it already has, since the
+/// generator gives each call site its own slot — and keeps the invariant this
+/// module is built on: every record this firmware stores is written by the
+/// history task, under the [`DETAIL`] lock it also mutates under. A second
+/// writer that happens to write exactly once is still a second writer.
+///
+/// The wait is bounded by [`FLUSH_BUDGET`] and the failure is a log line: if the
+/// task is mid-write, or never started (no publish receiver, see [`run`]), a
+/// reboot that was asked for still happens on time. Losing this record costs the
+/// next boot an hour of coverage; not rebooting costs the update.
+///
+/// Safe to call more than once, and safe to be cancelled by the reset it is
+/// racing: [`History::on_shutdown`] takes `&self` and mutates nothing, so a
+/// second record is a duplicate that replay's duplicate window folds away.
+pub async fn flush_shutdown() {
+    // Cleared before asking, not after waiting: a previous call that timed out
+    // may have completed a moment later and left this set, and inheriting that
+    // would make this one return before its own record was written.
+    FLUSHED.reset();
+    SHUTDOWN.signal(());
+    match select(FLUSHED.wait(), Timer::after(FLUSH_BUDGET)).await {
+        Either::First(()) => {}
+        Either::Second(()) => warn!(
+            "history: no shutdown record within {=u64} ms, rebooting without one",
+            FLUSH_BUDGET.as_millis()
+        ),
+    }
 }
 
 /// Pushes a batch's records into their rings, if there are rings to push to.

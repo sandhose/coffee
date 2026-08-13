@@ -102,8 +102,10 @@ pub const fn session_status(blocking_alert: bool, refresh_failed: bool) -> Syste
     }
 }
 
-/// Three slots: [`crate::led::status_bridge`] takes one, [`crate::display`]'s
-/// status screen takes the second, and the third stays spare for a future
+/// Three slots: [`crate::led::status_bridge`] takes one, [`crate::display`]
+/// takes the second — its status screen renders the level, and its refresh
+/// schedule *waits* on it, which is what puts a blocking alert on the glass at
+/// the speed it reaches the LED — and the third stays spare for a future
 /// consumer (e.g. exposing status on `/metrics`) so that adding one is not
 /// also an edit here.
 ///

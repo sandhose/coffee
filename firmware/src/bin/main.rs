@@ -228,6 +228,11 @@ async fn main(spawner: Spawner) -> ! {
     // asked for it can drain first. Spawned unconditionally, unlike the
     // self-test: `POST /reboot` (see `firmware::http`) wants it on a board with
     // no usable OTA slots too, and it costs one parked task.
+    //
+    // The last thing it does before `software_reset` is ask the history task for
+    // its shutdown record, so the reboot's hour is not hatched on the way back up
+    // (see `firmware::history::flush_shutdown`) — which is why it needs no handle
+    // of its own here.
     spawner.spawn(firmware::ota::rebooter().expect("Failed to spawn the OTA reboot task"));
     // Makes the board reachable as `coffee.local` on the same LAN, so the
     // metrics endpoint does not depend on knowing the DHCP address.
