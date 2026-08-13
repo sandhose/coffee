@@ -7,7 +7,8 @@
 //! exposition, civil-time math, the on-flash record codec, the clock-offset
 //! conversion between monotonic uptime and unix time, the brew-tracking state
 //! machine that turns the session's per-second samples into something to
-//! render, and the Wi-Fi provisioning form's string handling.
+//! render — and into the [`event::BrewEvent`] values the statistics are built
+//! from — and the Wi-Fi provisioning form's string handling.
 //!
 //! The firmware keeps what genuinely cannot move: the statics, the critical
 //! sections and the timers. It converts `embassy_time::Instant` into
@@ -22,6 +23,7 @@
 
 pub mod brew;
 pub mod clock;
+pub mod event;
 pub mod history;
 pub mod label;
 pub mod reader;

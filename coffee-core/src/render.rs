@@ -34,6 +34,9 @@
 //! jura_brew_streak_days{kind="current"|"longest"}     gauge, consecutive local days
 //! jura_history_gap_hours_today                        gauge, hours today that overlap an outage
 //! jura_history_epoch_uncertain                        gauge, 1 = recent counts are not trustworthy
+//! jura_brew_events_total{source="live"|"synthetic"}    counter, brews by provenance
+//! jura_brew_volume_ml_total                           counter, millilitres of measured brews
+//! jura_brew_live_excess_total                         counter, live/counter disagreements
 //! jura_cups_since_care{kind="descaling"}              gauge, cups since that counter last moved
 //! jura_brewing                                        gauge, 1 = a brew is actively dispensing
 //! jura_last_brew_duration_seconds                     gauge, only once a brew has completed
@@ -605,6 +608,54 @@ pub fn render_into(
             u8::from(history.epoch_uncertain)
         );
 
+        // How the brews above came to be known, which is the honesty gauge for
+        // everything derived from them: `live` was watched happening on the
+        // progress characteristic, second-accurate and with a volume;
+        // `synthetic` was reconciled out of a counter delta afterwards and is
+        // located only to the refresh interval that caught it. A `synthetic`
+        // rate that climbs while `live` stands still is a bridge that is
+        // counting coffee but no longer watching it.
+        let _ = out.write_str(
+            "# HELP jura_brew_events_total Brews counted since boot by how they were learned: \
+             source=\"live\" watched happening on the machine's progress characteristic, \
+             source=\"synthetic\" reconciled out of a counter delta afterwards.\n\
+             # TYPE jura_brew_events_total counter\n",
+        );
+        let _ = writeln!(
+            out,
+            "jura_brew_events_total{{source=\"live\"}} {}",
+            history.brews_live
+        );
+        let _ = writeln!(
+            out,
+            "jura_brew_events_total{{source=\"synthetic\"}} {}",
+            history.brews_synthetic
+        );
+
+        // A lower bound by construction, and labelled as one: only the live
+        // brews measured a volume, so this is short by whatever the synthetic
+        // half poured.
+        let _ = out.write_str(
+            "# HELP jura_brew_volume_ml_total Millilitres dispensed by the brews that were \
+             measured; a lower bound, since the brews reconciled out of the counters \
+             (jura_brew_events_total{source=\"synthetic\"}) measured nothing.\n\
+             # TYPE jura_brew_volume_ml_total counter\n",
+        );
+        let _ = writeln!(out, "jura_brew_volume_ml_total {}", history.volume_ml_total);
+
+        // The disagreement counter: a brew watched from grind to terminal
+        // payload whose product counter then did not move. Nothing is lost or
+        // doubled when it happens, but a machine that does not count what it
+        // brews (or a tracker that sees brews the machine does not) shows up
+        // here and nowhere else.
+        let _ = out.write_str(
+            "# HELP jura_brew_live_excess_total Brews watched happening that the machine's own \
+             counters never accounted for; non-zero means the live observation and the counters \
+             disagree.\n\
+             # TYPE jura_brew_live_excess_total counter\n",
+        );
+        let _ = writeln!(out, "jura_brew_live_excess_total {}", history.live_excess);
+
         // Absent per kind until that counter has been *seen* to move: the
         // difference is measured from a machine total, and there is none
         // before the first movement.
@@ -997,6 +1048,12 @@ mod tests {
             // "cleaning" and "descaling" have been seen to move; the rest have
             // not, and must not render a fabricated 0.
             cups_since_care: [Some(140), None, Some(1204), None, None, None],
+            // Mostly watched happening, a handful caught up out of the counters,
+            // and one brew the machine declined to count.
+            brews_live: 214,
+            brews_synthetic: 17,
+            volume_ml_total: 21_450,
+            live_excess: 1,
             ..Summary::new()
         }
     }
@@ -1100,6 +1157,16 @@ jura_history_gap_hours_today 2
 # HELP jura_history_epoch_uncertain Whether the counters discontinued today (machine swapped or reset) or a bucket was refused as implausible; 1 = the recent windows are not trustworthy.
 # TYPE jura_history_epoch_uncertain gauge
 jura_history_epoch_uncertain 0
+# HELP jura_brew_events_total Brews counted since boot by how they were learned: source=\"live\" watched happening on the machine's progress characteristic, source=\"synthetic\" reconciled out of a counter delta afterwards.
+# TYPE jura_brew_events_total counter
+jura_brew_events_total{source=\"live\"} 214
+jura_brew_events_total{source=\"synthetic\"} 17
+# HELP jura_brew_volume_ml_total Millilitres dispensed by the brews that were measured; a lower bound, since the brews reconciled out of the counters (jura_brew_events_total{source=\"synthetic\"}) measured nothing.
+# TYPE jura_brew_volume_ml_total counter
+jura_brew_volume_ml_total 21450
+# HELP jura_brew_live_excess_total Brews watched happening that the machine's own counters never accounted for; non-zero means the live observation and the counters disagree.
+# TYPE jura_brew_live_excess_total counter
+jura_brew_live_excess_total 1
 # HELP jura_cups_since_care Cups brewed since each maintenance counter last moved.
 # TYPE jura_cups_since_care gauge
 jura_cups_since_care{kind=\"cleaning\"} 140
@@ -1409,9 +1476,12 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
             with.len()
         );
         // Most of that is HELP text, which is worth its bytes on an endpoint
-        // nobody has a schema for; the samples themselves are ~250 B.
+        // nobody has a schema for; the samples themselves are ~330 B. The
+        // ceiling went from 1280 to 2304 with the live/synthetic provenance
+        // series, whose three HELP lines are long because what they distinguish
+        // is the whole point of them.
         assert!(
-            with.len() - without.len() < 1280,
+            with.len() - without.len() < 2304,
             "the history block costs {} bytes",
             with.len() - without.len()
         );

@@ -173,6 +173,14 @@ pub enum Brew {
     /// Distinct from [`Brew::Idle`] so a renderer can celebrate; `since` and
     /// `at` bracket the brew, so its elapsed time is frozen rather than
     /// ticking on.
+    ///
+    /// This is also the whole-brew *measurement*: unlike the per-sample fields
+    /// of [`Brew::Active`], which describe the current step, the three below
+    /// describe the product that just came out of the machine — which is what
+    /// makes a completed brew a first-class statistic
+    /// ([`crate::event::BrewEvent`]) rather than something only a counter delta
+    /// can speak for. All three are `None` in the status-bit fallback, for the
+    /// usual reason: not observable in that mode, never zero.
     Done {
         /// When the brew started.
         since: Uptime,
@@ -180,6 +188,17 @@ pub enum Brew {
         at: Uptime,
         /// The product that was brewed, if it was observable.
         product: Option<u8>,
+        /// Millilitres the whole product dispensed, summed across every step —
+        /// so a doppio's two shots add up rather than the second replacing the
+        /// first. See [`Tracker::accumulate`] for how the step boundary is
+        /// found.
+        volume_ml: Option<u16>,
+        /// Shot 1 strength in half-bean units (value = beans × 2), exactly as
+        /// [`BrewProgress::strength1`] delivers it. `None` for a product the
+        /// strength does not apply to (hot water).
+        strength: Option<u8>,
+        /// Shot 2 strength, same units; `None` for a single-shot product.
+        strength2: Option<u8>,
     },
 }
 
@@ -257,6 +276,20 @@ pub struct Tracker {
     /// observed not brewing. Without it, a wedged payload would restart the
     /// timed-out brew on the very next sample and flap forever.
     stalled: bool,
+    /// Millilitres from the current brew's *completed* steps. A doppio's first
+    /// shot lands here when the second one starts; a single-shot product never
+    /// uses it.
+    banked_ml: u16,
+    /// The current step's dispensed volume as of the last sample.
+    ///
+    /// Kept because the terminal payload has already cleared it: the recipe
+    /// bytes and phase 0x3e arrive together, so the last *active* sample is the
+    /// only witness to how far the final step got.
+    step_ml: u16,
+    /// The strengths the payload last reported for the current brew, for the
+    /// same reason: they are cleared by the terminal payload too.
+    strength: Option<u8>,
+    strength2: Option<u8>,
 }
 
 impl Default for Tracker {
@@ -278,6 +311,10 @@ impl Tracker {
             pending_since: None,
             pending_polls: 0,
             stalled: false,
+            banked_ml: 0,
+            step_ml: 0,
+            strength: None,
+            strength2: None,
         }
     }
 
@@ -379,6 +416,7 @@ impl Tracker {
             Brew::Active { since, product, .. } => {
                 if payload.active() {
                     self.saw_terminal |= payload.finished();
+                    self.accumulate(payload);
                     self.publish_progress(payload, since);
                 } else {
                     // The captured end sequence sets phase 0x3e and clears the
@@ -386,12 +424,20 @@ impl Tracker {
                     // the usual signal and `saw_terminal` only covers a machine
                     // that separates the two.
                     self.state = if payload.finished() || self.saw_terminal {
+                        let (volume_ml, strength, strength2) = self.measurements();
                         Brew::Done {
                             since,
                             at: now,
                             product,
+                            volume_ml,
+                            strength,
+                            strength2,
                         }
                     } else {
+                        // An abort carries nothing: whatever was dispensed
+                        // before the user cancelled is not a product, and
+                        // reporting a partial volume would put it in the
+                        // statistics as if it were one.
                         Brew::Idle
                     };
                     self.saw_terminal = false;
@@ -401,10 +447,65 @@ impl Tracker {
                 if payload.active() && !self.stalled {
                     self.source = Source::Progress;
                     self.saw_terminal = payload.finished();
+                    self.begin_measuring(payload);
                     self.publish_progress(payload, now);
                 }
             }
         }
+    }
+
+    /// Start a fresh measurement from the sample that opened the brew.
+    ///
+    /// Not [`Tracker::accumulate`]: that one reads `step_ml` as the previous
+    /// sample of *this* brew, and at a start it still holds the last one's.
+    fn begin_measuring(&mut self, payload: &BrewProgress) {
+        self.banked_ml = 0;
+        self.step_ml = payload.step_dispensed_ml();
+        self.strength = payload.strength1;
+        self.strength2 = payload.strength2;
+    }
+
+    /// Fold one active sample into the running whole-product volume.
+    ///
+    /// The step boundary is `step_dispensed` **dropping**: the machine zeroes it
+    /// at the second shot of a double (docs/archive/RESEARCH.md), so the step
+    /// that just ended is banked on that edge and the total is the bank plus
+    /// however far the last step got. `step_target` is deliberately not
+    /// consulted — it tracks the volume knob live, so a knob turned mid-pour
+    /// moves it without any step having ended.
+    fn accumulate(&mut self, payload: &BrewProgress) {
+        let step = payload.step_dispensed_ml();
+        if step < self.step_ml {
+            self.banked_ml = self.banked_ml.saturating_add(self.step_ml);
+        }
+        self.step_ml = step;
+        // Last word wins, and the knob is why: the strength bytes follow the
+        // rotary knob mid-brew (a doppio was captured going 4 beans -> 1), so
+        // the value that produced the coffee is the last one the payload
+        // reported before it cleared its recipe bytes.
+        if payload.strength1.is_some() {
+            self.strength = payload.strength1;
+        }
+        if payload.strength2.is_some() {
+            self.strength2 = payload.strength2;
+        }
+    }
+
+    /// The whole-brew measurements for a brew that has just completed.
+    ///
+    /// All `None` unless PROGRESS started this brew: a status-bit brew has no
+    /// quantitative witness at all, and a brew that *began* in fallback mode
+    /// and only later got a payload was already part-poured by then, so its
+    /// bank would be a lower bound masquerading as a measurement.
+    fn measurements(&self) -> (Option<u16>, Option<u8>, Option<u8>) {
+        if self.source != Source::Progress {
+            return (None, None, None);
+        }
+        (
+            Some(self.banked_ml.saturating_add(self.step_ml)),
+            self.strength,
+            self.strength2,
+        )
     }
 
     /// Republish an active brew from a fresh payload, keeping its start instant.
@@ -444,6 +545,9 @@ impl Tracker {
                         since,
                         at: now,
                         product: None,
+                        volume_ml: None,
+                        strength: None,
+                        strength2: None,
                     }
                 } else if barred {
                     // Nothing was dispensed as far as this mode can tell, so
@@ -469,6 +573,13 @@ impl Tracker {
                         self.saw_terminal = false;
                         self.pending_since = None;
                         self.pending_polls = 0;
+                        // Nothing here can measure, and the previous brew's
+                        // bank must not be able to leak into this one's
+                        // completion if a payload turns up mid-brew.
+                        self.banked_ml = 0;
+                        self.step_ml = 0;
+                        self.strength = None;
+                        self.strength2 = None;
                         self.state = Brew::Active {
                             since,
                             phase: status_phase(mask),
@@ -667,6 +778,11 @@ mod tests {
                 since: started,
                 at: sim.now(),
                 product: Some(0x03),
+                // 0x15 × 5 ml, the last step volume the payload reported before
+                // the terminal read cleared it.
+                volume_ml: Some(105),
+                strength: Some(8),
+                strength2: Some(8),
             }
         );
         assert!(!done.active());
@@ -717,7 +833,94 @@ mod tests {
         sim.tick(&brewing(0x3c, 0x09, 0x09, 90)).expect("pouring");
         let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
         assert_eq!(done.started(), Some(started));
-        assert!(matches!(done, Brew::Done { .. }));
+        // Both shots add up: 45 ml banked at the reset plus 45 ml in the second
+        // step. A tracker that believed the last step alone would report a
+        // doppio as an espresso.
+        assert!(matches!(
+            done,
+            Brew::Done {
+                volume_ml: Some(90),
+                strength: Some(8),
+                strength2: Some(8),
+                ..
+            }
+        ));
+    }
+
+    /// A knob turned mid-pour moves `step_target`, and that must not read as a
+    /// step boundary: the dispensed volume kept climbing throughout, so there is
+    /// one step and nothing to bank.
+    #[test]
+    fn a_knob_turn_mid_pour_does_not_bank_a_step() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing(0x3c, 0x03, 0x30, 10)).expect("a start");
+        // 240 ml down to 120 ml, as captured, while the pour goes on.
+        sim.tick(&brewing(0x3c, 0x09, 0x18, 40)).expect("the knob");
+        sim.tick(&brewing(0x3c, 0x0f, 0x18, 80)).expect("pouring on");
+
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert!(matches!(done, Brew::Done { volume_ml: Some(75), .. }));
+    }
+
+    /// Hot water: the strengths do not apply, and `None` says so rather than
+    /// reporting zero beans.
+    #[test]
+    fn a_product_without_a_strength_reports_none() {
+        let mut sim = Sim::new();
+        let pouring = parse(&[
+            0x2a, 0x41, 0x0d, 0xff, 0xff, 0x09, 0x18, 0xff, 0xff, 0xff, 0xff, 0x22, 0xff, 0xff,
+            0x00, 0x00, 0x28, 0x00, 0x00, 0x00,
+        ]);
+        sim.tick(&pouring).expect("a start");
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert!(matches!(
+            done,
+            Brew::Done {
+                product: Some(0x0d),
+                volume_ml: Some(45),
+                strength: None,
+                strength2: None,
+                ..
+            }
+        ));
+    }
+
+    /// An abort carries no measurements at all, because it is not a product: the
+    /// 45 ml that did come out belong to no cup anybody drank, and publishing
+    /// them would put a brew in the statistics that never finished.
+    #[test]
+    fn an_abort_carries_no_measurements() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing(0x3c, 0x09, 0x17, 40)).expect("a start");
+        assert_eq!(sim.tick(&parse(&IDLE)), Some(Brew::Idle));
+
+        // ... and the next brew starts from zero rather than inheriting them.
+        sim.tick(&brewing(0x3c, 0x02, 0x17, 10)).expect("a start");
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert!(matches!(done, Brew::Done { volume_ml: Some(10), .. }));
+    }
+
+    /// Fallback mode measures nothing, and a payload arriving mid-brew does not
+    /// let it pretend otherwise: the brew was already part-poured by then, so a
+    /// bank started there would be a lower bound dressed up as a measurement.
+    #[test]
+    fn a_fallback_brew_measures_nothing_even_if_a_payload_turns_up() {
+        let mut sim = Sim::new();
+        sim.tick_mask(READY_BIT);
+        sim.tick_mask(0);
+        assert!(sim.tick_mask(0).expect("a start").active());
+
+        sim.tick(&brewing(0x3c, 0x09, 0x17, 40));
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert!(matches!(
+            done,
+            Brew::Done {
+                volume_ml: None,
+                strength: None,
+                strength2: None,
+                ..
+            }
+        ));
     }
 
     /// The volume knob turned mid-pour (240 ml down to 120 ml was the live
@@ -886,6 +1089,9 @@ mod tests {
                 since: fell_at,
                 at: sim.now(),
                 product: None,
+                volume_ml: None,
+                strength: None,
+                strength2: None,
             }
         );
         assert_eq!(done.elapsed_secs(sim.now()), Some(4));

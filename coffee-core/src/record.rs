@@ -19,6 +19,7 @@
 //!   0x04 machine serial    u16
 //!   0x05 reset reason      u8
 //!   0x06 anchor            u32 unix_minute matching the prefix's uptime
+//!   0x07 brew detail       volume_ml u16 (0xFFFF unknown), strength u8 (0xFF)
 //! ```
 //!
 //! Everything is little-endian and decoded with `from_le_bytes` on slices: the
@@ -41,6 +42,16 @@
 //!    read known sections out of a record whose version it has never heard of —
 //!    check [`RecordView::is_known_version`] if that matters to the caller.
 //!
+//! # Version history
+//!
+//! * **1** — sections `0x01`..=`0x06`.
+//! * **2** — adds `0x07` (brew detail: volume and strength on an event record).
+//!   Version 1 records decode unchanged under this build: the new data lives in
+//!   a new *optional* section, so a v1 event simply has no volume, which is the
+//!   same answer as a v2 event whose volume was never observable. That is the
+//!   whole point of rule 3 above, and it is why bumping [`VERSION`] is a
+//!   statement about what this build *writes*, not a filter on what it reads.
+//!
 //! # Robustness
 //!
 //! [`RecordView::decode`] validates the whole section chain before returning,
@@ -51,8 +62,8 @@
 
 use crate::clock::Uptime;
 
-/// Version written by this implementation.
-pub const VERSION: u8 = 1;
+/// Version written by this implementation. See the module's version history.
+pub const VERSION: u8 = 2;
 
 /// Length of the fixed prefix every record starts with.
 pub const PREFIX_LEN: usize = 12;
@@ -175,8 +186,26 @@ pub const BASELINE_MAX_LEN: usize = PREFIX_LEN
     + SECTION_HEADER_LEN
     + 4;
 
-/// Worst-case encoded length of an event record.
-pub const EVENT_MAX_LEN: usize = PREFIX_LEN + SECTION_HEADER_LEN + DELTA_ENTRY_LEN;
+/// Bytes of a brew-detail payload: `volume_ml` u16 then `strength` u8.
+pub const BREW_DETAIL_LEN: usize = 3;
+
+/// Sentinel for a brew whose volume was not observable — the status-bit
+/// fallback's completion, or a synthetic event reconciled out of a counter.
+///
+/// A sentinel rather than an absent section because the two fields are one
+/// section: a brew can have a known volume and an unknown strength (hot water),
+/// and the format would otherwise need a section per field to say so.
+pub const VOLUME_UNKNOWN: u16 = 0xFFFF;
+
+/// Sentinel for an unknown strength, in the same section. `0xFF` is what the
+/// machine itself sends for "not applicable" on the PROGRESS characteristic, so
+/// the record stores the wire's own value for it.
+pub const STRENGTH_UNKNOWN: u8 = 0xFF;
+
+/// Worst-case encoded length of an event record: the delta entry plus the brew
+/// detail a live brew carries.
+pub const EVENT_MAX_LEN: usize =
+    PREFIX_LEN + SECTION_HEADER_LEN + DELTA_ENTRY_LEN + SECTION_HEADER_LEN + BREW_DETAIL_LEN;
 
 /// Worst-case encoded length of any record this crate writes.
 pub const MAX_LEN: usize = BASELINE_MAX_LEN;
@@ -196,6 +225,9 @@ pub mod tag {
     pub const RESET_REASON: u8 = 0x05;
     /// `u32` — unix minute matching the prefix's uptime stamp.
     pub const ANCHOR: u8 = 0x06;
+    /// `volume_ml u16, strength u8` — what a live-observed brew measured, on an
+    /// event record. Version 2; see [`super::BREW_DETAIL_LEN`].
+    pub const BREW_DETAIL: u8 = 0x07;
 }
 
 /// Prefix flag bits.
@@ -694,26 +726,45 @@ impl<'a> Baseline<'a> {
     }
 }
 
-/// An events-ring record: one brew (or, later, one care operation) for the
-/// ticker.
+/// An events-ring record: one brew (or one care operation) for the ticker.
 ///
 /// Garnish, not backbone: the ring misses everything brewed while the bridge was
 /// down, and nothing downstream depends on it being complete.
+///
+/// The volume and strength below are what a live-observed brew measured. They
+/// are `None` on every event a counter delta produced and on every care event —
+/// nothing measured those — and `None` is also what a version 1 record decodes
+/// to, since it predates the section that carries them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
     /// The record prefix.
     pub prefix: Prefix,
     /// The single entry. Care codes are legal here and only here.
     pub entry: ProductDelta,
+    /// Millilitres the whole product dispensed, if it was measured.
+    pub volume_ml: Option<u16>,
+    /// Strength in half-bean units (value = beans × 2), if it applied and was
+    /// measured. Only shot 1: the second shot's strength is not worth a byte on
+    /// flash, where the ticker is the only reader.
+    pub strength: Option<u8>,
 }
 
 impl Event {
-    /// An event record.
+    /// An event record with nothing measured.
     pub const fn new(stamp: Stamp, boot_id: u16, total: u32, entry: ProductDelta) -> Self {
         Self {
             prefix: Prefix::new(stamp, boot_id, total),
             entry,
+            volume_ml: None,
+            strength: None,
         }
+    }
+
+    /// Attach what a live observation measured. Either half may be absent.
+    pub const fn with_brew_detail(mut self, volume_ml: Option<u16>, strength: Option<u8>) -> Self {
+        self.volume_ml = volume_ml;
+        self.strength = strength;
+        self
     }
 
     /// Mark the timestamp as fuzzy: a catch-up entry, i.e. a delta above 1 or a
@@ -729,6 +780,13 @@ impl Event {
         let mut w = Writer::new(buf);
         self.prefix.write(&mut w)?;
         write_deltas(&mut w, core::slice::from_ref(&self.entry), true)?;
+        // Omitted entirely when there is nothing to say, so the synthetic and
+        // care events — which is most of the ring — stay at their v1 size.
+        if self.volume_ml.is_some() || self.strength.is_some() {
+            w.section(tag::BREW_DETAIL, BREW_DETAIL_LEN)?;
+            w.u16(self.volume_ml.unwrap_or(VOLUME_UNKNOWN))?;
+            w.u8(self.strength.unwrap_or(STRENGTH_UNKNOWN))?;
+        }
         Ok(w.used)
     }
 }
@@ -962,6 +1020,28 @@ impl<'a> RecordView<'a> {
         self.section(tag::RESET_REASON)?.first().copied()
     }
 
+    /// Millilitres the event's brew dispensed, or `None` if the record does not
+    /// say.
+    ///
+    /// Three things come back `None` here and they are the same answer: a
+    /// version 1 record (written before the section existed), a record whose
+    /// producer measured nothing (a synthetic or care event), and one that
+    /// stored [`VOLUME_UNKNOWN`] because only the strength was known. A
+    /// consumer that needs to tell "no data" from "zero millilitres" already
+    /// has it — a completed brew never dispenses nothing.
+    pub fn brew_volume_ml(self) -> Option<u16> {
+        let p = self.section(tag::BREW_DETAIL)?;
+        let raw = u16::from_le_bytes([*p.first()?, *p.get(1)?]);
+        (raw != VOLUME_UNKNOWN).then_some(raw)
+    }
+
+    /// The event's brew strength in half-bean units, or `None` if the record
+    /// does not say (see [`RecordView::brew_volume_ml`]).
+    pub fn brew_strength(self) -> Option<u8> {
+        let raw = *self.section(tag::BREW_DETAIL)?.get(2)?;
+        (raw != STRENGTH_UNKNOWN).then_some(raw)
+    }
+
     /// The anchor's unix minute, if present.
     pub fn anchor_unix_minute(self) -> Option<u32> {
         let p = self.section(tag::ANCHOR)?;
@@ -988,7 +1068,7 @@ mod tests {
     /// Hourly record: two products moved in the 09:00 UTC hour.
     #[rustfmt::skip]
     const GOLDEN_HOURLY: [u8; 18] = [
-        0x01,                    // version 1
+        0x02,                    // version 2
         0x01,                    // flags: TIME_VALID
         0x23, 0x01,              // boot_id 0x0123
         0xBC, 0x3F, 0xC6, 0x01,  // time  = unix minute 29_769_660
@@ -1001,7 +1081,7 @@ mod tests {
     /// Baseline record: three absolute counters, care, serial, boot + reason.
     #[rustfmt::skip]
     const GOLDEN_BASELINE: [u8; 50] = [
-        0x01,                    // version 1
+        0x02,                    // version 2
         0x03,                    // flags: TIME_VALID | BOOT
         0x23, 0x01,              // boot_id 0x0123
         0xBC, 0x3F, 0xC6, 0x01,  // time  = unix minute 29_769_660
@@ -1024,6 +1104,36 @@ mod tests {
     /// Event record: a catch-up entry, so APPROX is set.
     #[rustfmt::skip]
     const GOLDEN_EVENT: [u8; 16] = [
+        0x02,                    // version 2
+        0x09,                    // flags: TIME_VALID | APPROX
+        0x23, 0x01,              // boot_id 0x0123
+        0xBC, 0x3F, 0xC6, 0x01,  // time  = unix minute 29_769_660
+        0x06, 0x16, 0x00, 0x00,  // total = 5638
+        0x01, 0x02,              // section 0x01, 2 bytes
+        0x02, 0x02,              //   Espresso ×2
+    ];
+
+    /// A live brew's event record: one cup, measured, so the version 2
+    /// brew-detail section is there.
+    #[rustfmt::skip]
+    const GOLDEN_LIVE_EVENT: [u8; 21] = [
+        0x02,                    // version 2
+        0x01,                    // flags: TIME_VALID (a measured cup is exact)
+        0x23, 0x01,              // boot_id 0x0123
+        0xBC, 0x3F, 0xC6, 0x01,  // time  = unix minute 29_769_660
+        0x06, 0x16, 0x00, 0x00,  // total = 5638
+        0x01, 0x02,              // section 0x01, 2 bytes
+        0x02, 0x01,              //   Espresso ×1
+        0x07, 0x03,              // section 0x07, 3 bytes
+        0x73, 0x00,              //   115 ml
+        0x08,                    //   strength 8 half-beans (4 beans)
+    ];
+
+    /// The same event as [`GOLDEN_EVENT`] as version 1 wrote it — byte for byte
+    /// what is on the flash of a device that has been running for months. This
+    /// is the fixture the compatibility contract is asserted against.
+    #[rustfmt::skip]
+    const GOLDEN_EVENT_V1: [u8; 16] = [
         0x01,                    // version 1
         0x09,                    // flags: TIME_VALID | APPROX
         0x23, 0x01,              // boot_id 0x0123
@@ -1037,7 +1147,7 @@ mod tests {
     /// minute that dates this boot's unsynced records.
     #[rustfmt::skip]
     const GOLDEN_ANCHOR: [u8; 18] = [
-        0x01,                    // version 1
+        0x02,                    // version 2
         0x10,                    // flags: ANCHOR (TIME_VALID clear!)
         0x23, 0x01,              // boot_id 0x0123
         0x2A, 0x00, 0x00, 0x00,  // time  = uptime minute 42
@@ -1073,6 +1183,16 @@ mod tests {
         .approx()
     }
 
+    fn live_event() -> Event {
+        Event::new(
+            Stamp::Unix(MINUTE),
+            BOOT_ID,
+            TOTAL,
+            ProductDelta::new(0x02, 1),
+        )
+        .with_brew_detail(Some(115), Some(8))
+    }
+
     fn anchor() -> Baseline<'static> {
         Baseline::anchor(BOOT_ID, 42, TOTAL, MINUTE)
     }
@@ -1090,6 +1210,8 @@ mod tests {
             ("hourly", GOLDEN_HOURLY.to_vec()),
             ("baseline", GOLDEN_BASELINE.to_vec()),
             ("event", GOLDEN_EVENT.to_vec()),
+            ("live_event", GOLDEN_LIVE_EVENT.to_vec()),
+            ("event_v1", GOLDEN_EVENT_V1.to_vec()),
             ("anchor", GOLDEN_ANCHOR.to_vec()),
         ]
     }
@@ -1102,6 +1224,10 @@ mod tests {
             GOLDEN_BASELINE
         );
         assert_eq!(encode::<MAX_LEN>(Record::Event(event())), GOLDEN_EVENT);
+        assert_eq!(
+            encode::<MAX_LEN>(Record::Event(live_event())),
+            GOLDEN_LIVE_EVENT
+        );
         assert_eq!(encode::<MAX_LEN>(Record::Baseline(anchor())), GOLDEN_ANCHOR);
     }
 
@@ -1170,6 +1296,64 @@ mod tests {
             view.product_deltas().collect::<Vec<_>>(),
             vec![ProductDelta::new(0x02, 2)]
         );
+        // A catch-up measured nothing, and the section is absent rather than
+        // full of sentinels.
+        assert_eq!(view.brew_volume_ml(), None);
+        assert_eq!(view.brew_strength(), None);
+        assert_eq!(view.sections().count(), 1);
+    }
+
+    /// The version 2 half: a measured brew round-trips its volume and strength,
+    /// and either of them may be absent on its own.
+    #[test]
+    fn round_trips_brew_detail() {
+        let view = RecordView::decode(&GOLDEN_LIVE_EVENT).unwrap();
+        assert!(view.is_known_version());
+        assert_eq!(view.brew_volume_ml(), Some(115));
+        assert_eq!(view.brew_strength(), Some(8));
+        assert_eq!(
+            view.product_deltas().collect::<Vec<_>>(),
+            vec![ProductDelta::new(0x02, 1)]
+        );
+
+        // Hot water: a volume, and a strength that does not apply.
+        let mut buf = [0u8; MAX_LEN];
+        for (volume, strength) in [
+            (Some(250u16), None),
+            (None, Some(4u8)),
+            (Some(0), Some(0)),
+            (Some(VOLUME_UNKNOWN - 1), Some(STRENGTH_UNKNOWN - 1)),
+        ] {
+            let record = event().with_brew_detail(volume, strength);
+            let used = record.encode(&mut buf).unwrap();
+            let view = RecordView::decode(&buf[..used]).unwrap();
+            assert_eq!(view.brew_volume_ml(), volume, "volume {volume:?}");
+            assert_eq!(view.brew_strength(), strength, "strength {strength:?}");
+        }
+    }
+
+    /// A version 1 event record off a device that has been running for months:
+    /// the retention window is 15 months, so this is the case that must not
+    /// break. It decodes as a whole, and the fields version 1 never had come
+    /// back absent rather than as garbage.
+    #[test]
+    fn version_one_event_records_still_decode() {
+        let view = RecordView::decode(&GOLDEN_EVENT_V1).unwrap();
+        assert!(!view.is_known_version(), "written by the previous version");
+        assert_eq!(view.prefix().version, 1);
+        assert_eq!(view.prefix().stamp(), Stamp::Unix(MINUTE));
+        assert_eq!(view.prefix().total, TOTAL);
+        assert!(view.prefix().flags.contains(Flags::APPROX));
+        assert_eq!(
+            view.product_deltas().collect::<Vec<_>>(),
+            vec![ProductDelta::new(0x02, 2)]
+        );
+        assert_eq!(view.brew_volume_ml(), None);
+        assert_eq!(view.brew_strength(), None);
+
+        // Byte for byte what version 2 writes for the same event, save the
+        // version marker: nothing about the old shape moved.
+        assert_eq!(&GOLDEN_EVENT_V1[1..], &GOLDEN_EVENT[1..]);
     }
 
     /// The anchor record is the one where TIME_VALID is clear on purpose: its
@@ -1270,8 +1454,11 @@ mod tests {
         assert_eq!(HOURLY_MAX_LEN, 140);
 
         let mut buf = [0u8; EVENT_MAX_LEN];
-        assert_eq!(event().encode(&mut buf), Ok(EVENT_MAX_LEN));
-        assert_eq!(EVENT_MAX_LEN, 16);
+        assert_eq!(live_event().encode(&mut buf), Ok(EVENT_MAX_LEN));
+        assert_eq!(EVENT_MAX_LEN, 21);
+        // The events with nothing to measure — every synthetic one, every care
+        // one — stay the size version 1 wrote.
+        assert_eq!(event().encode(&mut buf), Ok(16));
 
         assert_eq!(MAX_LEN, BASELINE_MAX_LEN);
         const { assert!(MAX_LEN >= HOURLY_MAX_LEN && MAX_LEN >= EVENT_MAX_LEN) };

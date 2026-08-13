@@ -15,6 +15,18 @@
 //! self-healing: a missed hour widens an interval instead of losing brews, and
 //! no record can double-count.
 //!
+//! # Live first, counters to reconcile
+//!
+//! A brew is *counted* by whichever path sees it first and by only one of them.
+//! [`History::on_brew`] credits a brew the session watched happening — an
+//! instant good to about a second, with a volume and a strength — and remembers
+//! it; [`History::on_publish`] then subtracts what it remembers from the counter
+//! delta and credits only the **remainder**, as the approximate, quantity-less
+//! *synthetic* events the whole module used to be built out of. The counters
+//! keep the last word on how many brews there were (they are absolute, so
+//! nothing can go missing), and the live path supplies the precision they never
+//! had.
+//!
 //! # Honesty rules (binding, from docs/archive/STATS.md)
 //!
 //! * **Absent is not zero.** A day slot the rolling year has not written this
@@ -51,6 +63,15 @@
 //!   [`MAX_CLOCK_BACKSTEP_SECS`]). Believing the signed difference instead
 //!   would mark cells as observed on the strength of a reading taken outside
 //!   them, which is the one thing the gap bitmap exists to prevent.
+//! * **A watched brew is a measurement; a counter delta is a lower bound with a
+//!   gap bit.** Both are counted, and neither is counted twice, but they are not
+//!   the same claim and nothing may present them as one: a live brew carries its
+//!   real instant and its volume, a synthetic one carries the publish instant
+//!   and no quantities at all, and [`TickerEntry::approx`] is set on every one of
+//!   the latter. Where the two disagree — a counter that never moved for a brew
+//!   this device watched — the disagreement is *counted*
+//!   ([`Detail::live_excess`]) and neither side is quietly adjusted to fit the
+//!   other.
 //! * **Unclocked data is counted, not dated.** Before the first SNTP sync
 //!   nothing can be put in a calendar bucket, so brews land in
 //!   [`Detail::unclocked_brews`] and the hourly record is stamped with uptime
@@ -74,6 +95,7 @@
 use heapless::Vec;
 
 use crate::clock::Uptime;
+use crate::event::{BrewEvent, BrewSource};
 use crate::record::{
     Baseline, CARE_KINDS, Event, Flags, HourlyDelta, MAX_PRODUCTS, Prefix, ProductCount,
     ProductDelta, Record, RecordView, Ring, Stamp, TOTAL_CODE, care_code, care_kind, is_care_code,
@@ -129,6 +151,20 @@ pub const WINDOW_PRODUCTS: usize = 32;
 
 /// Entries in the "last few coffees" ticker.
 pub const TICKER_LEN: usize = 8;
+
+/// Live-observed brews [`History`] can hold waiting for the counter read that
+/// will confirm them.
+///
+/// One entry per brew between two statistics refreshes. The background cadence
+/// is 300 s and a brew-completion alert pulls a refresh forward by 10 s, so the
+/// realistic depth is one or two; sixteen covers a refresh that keeps failing
+/// through a whole morning rush.
+///
+/// Overflow is *counted* ([`Detail::unreconciled_dropped`]) and degrades in the
+/// honest direction: a dropped entry cannot be subtracted from its counter
+/// delta, so the brew is credited a second time as a synthetic event — visible,
+/// flagged approximate, and never a brew that vanishes.
+pub const UNRECONCILED: usize = 16;
 
 /// Event records one publish may produce, care events included. A publish
 /// covers one refresh interval; more than this many distinct products *and*
@@ -332,6 +368,13 @@ impl<T: Copy, const N: usize> Recent<T, N> {
         }
         Some(&self.items[(self.next as usize + N - 1) % N])
     }
+
+    /// Forgets everything. The backing array is left as it is — nothing can
+    /// read past `len`.
+    pub fn clear(&mut self) {
+        self.len = 0;
+        self.next = 0;
+    }
 }
 
 /// Absolute per-product counters, packed into parallel arrays.
@@ -483,6 +526,20 @@ impl<const N: usize> DeltaSet<N> {
         (0..self.len as usize).map(move |i| (self.codes[i], self.deltas[i]))
     }
 
+    /// Removes `code`'s delta and returns it, or 0 if it holds none.
+    ///
+    /// The slot stays, holding zero, so [`DeltaSet::iter`] still yields the code
+    /// — which is what lets a caller drain a set entry by entry and then ask
+    /// what is left over, without a second container to remember what it took.
+    pub fn take(&mut self, code: u8) -> u8 {
+        for i in 0..self.len as usize {
+            if self.codes[i] == code {
+                return core::mem::take(&mut self.deltas[i]);
+            }
+        }
+        0
+    }
+
     /// Forgets everything.
     pub fn clear(&mut self) {
         self.len = 0;
@@ -560,9 +617,16 @@ pub struct TickerEntry {
     pub code: u8,
     /// Cups. Above 1 the entry is a catch-up, not a single brew.
     pub delta: u8,
-    /// Whether the timestamp is fuzzy: a catch-up entry, covering a wider
-    /// interval than one refresh. Renderers show "~14:32", not "14:32".
+    /// Whether the timestamp is fuzzy. True for a catch-up entry, and true for
+    /// every brew this device did not watch happen — see
+    /// [`History::on_publish`] on why a reconciled brew's instant is an
+    /// approximation now that a watched one's is not. Renderers show "~14:32",
+    /// not "14:32".
     pub approx: bool,
+    /// Millilitres the brew dispensed, or `None` when nothing measured it: a
+    /// synthetic entry, a care entry, or one replayed out of a version 1 record.
+    /// Never zero for a brew that happened.
+    pub volume_ml: Option<u16>,
 }
 
 impl TickerEntry {
@@ -573,6 +637,7 @@ impl TickerEntry {
         code: 0,
         delta: 0,
         approx: false,
+        volume_ml: None,
     };
 }
 
@@ -588,6 +653,12 @@ pub struct HourWindow {
     pub brews: u16,
     /// Whether the interval was wider than one hour, or contained an outage.
     pub approx: bool,
+    /// Millilitres dispensed by the brews in the interval that were watched
+    /// happening. A *lower bound* on the hour's volume, and unavoidably so: a
+    /// brew nobody watched has no volume to add, so this is short by whatever
+    /// `brews` was reconciled out of the counters. RAM only — the hourly flash
+    /// record does not carry it, so it does not survive a reboot.
+    pub volume_ml: u32,
     /// Which products moved.
     pub deltas: DeltaSet<WINDOW_PRODUCTS>,
 }
@@ -598,6 +669,7 @@ impl HourWindow {
         total: 0,
         brews: 0,
         approx: false,
+        volume_ml: 0,
         deltas: DeltaSet::new(),
     };
 }
@@ -772,6 +844,27 @@ pub struct Detail {
     dropped_events: u32,
     /// Counter discontinuities seen (machine swapped or reset).
     epoch_breaks: u32,
+    /// Brews watched happening, i.e. [`History::on_brew`] calls folded in.
+    brews_live: u32,
+    /// Brews reconciled out of a counter delta that no live observation
+    /// accounted for. `live + synthetic` is what the buckets hold.
+    brews_synthetic: u32,
+    /// Millilitres across every brew that was measured. Saturating, and a lower
+    /// bound for the same reason [`HourWindow::volume_ml`] is.
+    volume_ml_total: u32,
+    /// Live-observed brews the machine's own counter never accounted for.
+    ///
+    /// The tripwire for the whole live-first arrangement: a brew this device
+    /// watched from grind to terminal payload, whose product counter then did
+    /// not move. An aborted brew the machine counts anyway shows up as a
+    /// *synthetic* event, not here; this is the opposite mistake, and it means
+    /// the live path is crediting something the machine does not consider a
+    /// brew. Nothing is uncounted or double-counted when it happens — the brew
+    /// stays credited exactly once, because it was observed.
+    live_excess: u32,
+    /// Live brews evicted from the reconciliation ring before their counter read
+    /// arrived (see [`UNRECONCILED`]).
+    unreconciled_dropped: u32,
 }
 
 impl Detail {
@@ -801,6 +894,11 @@ impl Detail {
             implausible_deltas: 0,
             dropped_events: 0,
             epoch_breaks: 0,
+            brews_live: 0,
+            brews_synthetic: 0,
+            volume_ml_total: 0,
+            live_excess: 0,
+            unreconciled_dropped: 0,
         }
     }
 
@@ -1023,6 +1121,37 @@ impl Detail {
         self.epoch_breaks
     }
 
+    /// Brews watched happening on the PROGRESS characteristic.
+    pub fn brews_live(&self) -> u32 {
+        self.brews_live
+    }
+
+    /// Brews reconciled out of the machine's counters afterwards. Together with
+    /// [`Detail::brews_live`] this is every brew in the buckets, split by how it
+    /// came to be known.
+    pub fn brews_synthetic(&self) -> u32 {
+        self.brews_synthetic
+    }
+
+    /// Millilitres across every brew that was measured — a lower bound on the
+    /// volume actually dispensed, since the reconciled brews measured nothing.
+    pub fn volume_ml_total(&self) -> u32 {
+        self.volume_ml_total
+    }
+
+    /// Live-observed brews the machine's counters never accounted for (see the
+    /// field docs — this is the one to watch when the live path is suspect).
+    pub fn live_excess(&self) -> u32 {
+        self.live_excess
+    }
+
+    /// Live brews evicted from the reconciliation ring before their counter read
+    /// arrived, each of which is one brew credited twice: once live and once as
+    /// a synthetic catch-up (see [`UNRECONCILED`]).
+    pub fn unreconciled_dropped(&self) -> u32 {
+        self.unreconciled_dropped
+    }
+
     // -- mutation -----------------------------------------------------------
 
     /// Rolls a heatmap row over to a new epoch: the year has come round, so the
@@ -1163,6 +1292,18 @@ pub struct Summary {
     /// Publishes folded in since boot. Lets a consumer tell "the publish I was
     /// told about" from "three newer ones landed".
     pub generation: u32,
+    /// Brews watched happening since boot ([`Detail::brews_live`]).
+    pub brews_live: u32,
+    /// Brews reconciled out of the counters since boot
+    /// ([`Detail::brews_synthetic`]). The ratio against `brews_live` is how much
+    /// of the history is a measurement rather than an inference.
+    pub brews_synthetic: u32,
+    /// Millilitres across every brew that was measured
+    /// ([`Detail::volume_ml_total`]) — a lower bound.
+    pub volume_ml_total: u32,
+    /// Live-observed brews the machine's counters never accounted for
+    /// ([`Detail::live_excess`]).
+    pub live_excess: u32,
 }
 
 impl Summary {
@@ -1183,6 +1324,10 @@ impl Summary {
             epoch_uncertain: false,
             cups_since_care: [None; CARE_KINDS],
             generation: 0,
+            brews_live: 0,
+            brews_synthetic: 0,
+            volume_ml_total: 0,
+            live_excess: 0,
         }
     }
 }
@@ -1341,8 +1486,11 @@ struct Bucket {
     approx: bool,
     /// Start of the interval, when the clock was set.
     start_unix: Option<i64>,
-    /// Brews in the interval.
+    /// Brews in the interval, live and reconciled together.
     brews: u32,
+    /// Millilitres from the interval's *measured* brews (see
+    /// [`HourWindow::volume_ml`]).
+    volume_ml: u32,
     /// Which products moved.
     deltas: DeltaSet<WINDOW_PRODUCTS>,
 }
@@ -1353,6 +1501,7 @@ impl Bucket {
         approx: false,
         start_unix: None,
         brews: 0,
+        volume_ml: 0,
         deltas: DeltaSet::new(),
     };
 
@@ -1367,9 +1516,20 @@ impl Bucket {
 /// The brew-history state machine.
 ///
 /// One instance per device. The firmware's `history` task owns it behind an
-/// async mutex and calls three methods: [`History::on_publish`] when the BLE
-/// loop published counters, [`History::on_boundary`] on every UTC hour tick,
-/// and [`History::summary`] to republish the small view.
+/// async mutex and calls four methods: [`History::on_brew`] when a brew was
+/// watched from start to finish, [`History::on_publish`] when the BLE loop
+/// published counters, [`History::on_boundary`] on every UTC hour tick, and
+/// [`History::summary`] to republish the small view.
+///
+/// # Live first, counters to reconcile
+///
+/// A brew is credited by whichever of the two paths sees it first, and never by
+/// both. [`History::on_brew`] credits a watched brew at its real instant and
+/// remembers it in [`History::unreconciled`]; the next
+/// [`History::on_publish`] subtracts those remembered brews from the counter
+/// delta and credits only the *remainder* as synthetic events. The counters stay
+/// the ground truth for the count — they are absolute, so nothing can be lost —
+/// while the live path supplies the precision and the quantities they cannot.
 ///
 /// Not `Copy`, for [`Detail`]'s reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1400,6 +1560,12 @@ pub struct History {
     covered_from: Option<i64>,
     /// The bucket the next hourly record will describe.
     bucket: Bucket,
+    /// Brews credited live that no counter read has confirmed yet.
+    ///
+    /// Emptied by [`History::on_publish`], which subtracts them from the counter
+    /// deltas so the same brew is not credited twice. Entries newer than the
+    /// counter-read instant survive the publish: the read cannot have seen them.
+    unreconciled: Recent<Unreconciled, UNRECONCILED>,
     /// Set by a discontinuity or an implausible bucket, cleared at local
     /// midnight; surfaces as [`Summary::epoch_uncertain`].
     epoch_uncertain: bool,
@@ -1422,6 +1588,31 @@ pub struct History {
     /// then from this boot's own. What the once-an-hour rate limit is measured
     /// from, which is why it has to survive the reboot in the ring.
     last_boot_unix: Option<i64>,
+}
+
+/// One live-credited brew, waiting for the counter read that will account for
+/// it.
+///
+/// Whole seconds of uptime rather than a full [`Uptime`], which halves the
+/// entry: [`UNRECONCILED`] of these sit in `.bss` for the life of the device,
+/// and the comparison they exist for — "was this brew inside the blob the
+/// machine just handed over?" — is already only accurate to the several seconds
+/// the statistics handshake takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Unreconciled {
+    /// Whole seconds of uptime at which the brew completed.
+    at_secs: u32,
+    /// The product brewed, in the statistics code space.
+    code: u8,
+}
+
+impl Unreconciled {
+    /// The value the ring is initialised with; never read, since nothing past
+    /// `len` is.
+    const EMPTY: Self = Self {
+        at_secs: 0,
+        code: 0,
+    };
 }
 
 /// One boot's `(uptime, unix)` mapping, as an anchor record carries it.
@@ -1456,6 +1647,34 @@ struct Deferred {
     code: u8,
     /// Whether the record's interval was fuzzy.
     approx: bool,
+}
+
+/// One movement on its way to the ticker and to the event ring.
+///
+/// A struct rather than eight arguments to [`History::push_movement`], which is
+/// the single place a movement becomes something a person sees: its two callers
+/// disagree about every field, and a positional call would let a brew's instant
+/// and a descale's swap places without the compiler noticing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Movement {
+    /// Product or care code.
+    code: u8,
+    /// Operations, saturating into the record format's `u8` at the seam.
+    delta: u32,
+    /// Whether the instant is fuzzy — see [`History::push_event`].
+    approx: bool,
+    /// When it happened, if the clock was set.
+    at_unix: Option<i64>,
+    /// When it happened, in uptime.
+    uptime: Uptime,
+    /// The record stamp for the same instant.
+    stamp: Stamp,
+    /// The machine's total counter as of then.
+    total: u32,
+    /// Millilitres, for a movement that was measured.
+    volume_ml: Option<u16>,
+    /// Strength in half-bean units, likewise.
+    strength: Option<u8>,
 }
 
 /// What makes a replayed record the same record as another one.
@@ -1505,6 +1724,7 @@ impl History {
             last_publish_uptime: None,
             covered_from: None,
             bucket: Bucket::EMPTY,
+            unreconciled: Recent::new(Unreconciled::EMPTY),
             epoch_uncertain: false,
             generation: 0,
             replayed: Recent::new(ReplayKey::EMPTY),
@@ -1532,15 +1752,181 @@ impl History {
         self.generation
     }
 
+    // -- brews --------------------------------------------------------------
+
+    /// Folds one brew in at the instant it happened.
+    ///
+    /// This is the primary counting path: a brew [`crate::brew::Tracker`]
+    /// watched from its first grind to the terminal payload is a **measurement**
+    /// — its instant is good to about a second, and it carries the volume and
+    /// strength no counter delta can — so it is credited here and now, rather
+    /// than waiting for a refresh to notice a number moved.
+    ///
+    /// What that costs is a bookkeeping obligation, and [`History::unreconciled`]
+    /// is it: the counters will report this brew too, minutes later, and
+    /// [`History::on_publish`] has to subtract it there. Everything in this
+    /// method therefore has an inverse in that one.
+    ///
+    /// Expects a [`BrewSource::Live`] event; a synthetic one is credited
+    /// (honestly, as an approximation) but not queued for reconciliation,
+    /// because it *is* the reconciliation.
+    ///
+    /// Returns the records that should be written. Nothing here writes them.
+    pub fn on_brew(&mut self, now: Now, event: &BrewEvent) -> Batch {
+        let mut batch = Batch::new();
+        let brews = u32::from(event.count);
+        // A care code here would render as a descale that nobody performed, and
+        // block 0 is the machine total rather than a product.
+        if brews == 0 || event.code == TOTAL_CODE || is_care_code(event.code) {
+            return batch;
+        }
+
+        // The brew's own instant, not the moment the caller got round to saying
+        // so: the tracker publishes a completion on the poll that saw it, and
+        // the seam between that and this call is a task wake-up.
+        let lag = i64::try_from(now.uptime.saturating_secs_since(event.at)).unwrap_or(0);
+        let at_unix = now.unix.map(|unix| unix.saturating_sub(lag));
+
+        let live = event.source == BrewSource::Live;
+        if live {
+            self.detail.brews_live = self.detail.brews_live.saturating_add(brews);
+            self.remember_unreconciled(event.code, event.at);
+        } else {
+            self.detail.brews_synthetic = self.detail.brews_synthetic.saturating_add(brews);
+        }
+
+        match at_unix {
+            Some(unix) => self.credit(self.bucket_instant(unix), brews),
+            // Real, but undatable: counted where it cannot lie about when —
+            // the same treatment the counter path gives an unclocked delta.
+            None => {
+                self.detail.unclocked_brews =
+                    self.detail.unclocked_brews.saturating_add(brews);
+            }
+        }
+
+        // The bucket is the union of both paths, so the hourly record that
+        // closes this hour carries the brew whichever way it was learned.
+        self.bucket.brews = self.bucket.brews.saturating_add(brews);
+        self.bucket.deltas.add(event.code, brews);
+        self.bucket.fresh = true;
+        if self.bucket.start_unix.is_none() {
+            self.bucket.start_unix = at_unix.or(now.unix);
+        }
+        if let Some(volume) = event.volume_ml {
+            let volume = u32::from(volume);
+            self.bucket.volume_ml = self.bucket.volume_ml.saturating_add(volume);
+            self.detail.volume_ml_total = self.detail.volume_ml_total.saturating_add(volume);
+        }
+
+        self.push_movement(
+            &mut batch,
+            Movement {
+                code: event.code,
+                delta: brews,
+                // A watched brew is the one thing in this module whose instant
+                // is not an interval: exact unless it stands for several.
+                approx: !live || brews > 1,
+                at_unix,
+                uptime: event.at,
+                stamp: stamp_at(at_unix, event.at),
+                // The last counter reading plus the brews credited since it —
+                // an estimate, and a deliberate one. `live_total` alone would
+                // stamp every brew of a busy five minutes with the same total,
+                // and a replay's duplicate suppression keys on `(time, total)`:
+                // two cups in one minute would come back as one.
+                total: self
+                    .live_total
+                    .unwrap_or(0)
+                    .saturating_add(self.unreconciled.len() as u32),
+                volume_ml: event.volume_ml,
+                strength: event.strength,
+            },
+        );
+
+        batch
+    }
+
+    /// Queues a live brew for the counter read that will account for it.
+    fn remember_unreconciled(&mut self, code: u8, at: Uptime) {
+        if self.unreconciled.len() == UNRECONCILED {
+            // The oldest entry is about to be evicted, so its counter delta will
+            // arrive with nothing to subtract and be credited a second time as
+            // a synthetic catch-up. Over-reporting the count, visibly, rather
+            // than dropping the brew — and never double-subtracting, which
+            // would lose one.
+            self.detail.unreconciled_dropped =
+                self.detail.unreconciled_dropped.saturating_add(1);
+        }
+        self.unreconciled.push(Unreconciled {
+            at_secs: u32::try_from(at.as_secs()).unwrap_or(u32::MAX),
+            code,
+        });
+    }
+
+    /// Empties the reconciliation ring of everything the counter read at
+    /// `read_at` can speak for, tallied per product, and returns the tally with
+    /// its total.
+    ///
+    /// Entries stamped *after* the read stay in the ring: the blob was assembled
+    /// before those brews happened, so subtracting them here would lose a brew
+    /// the next read is going to report. The boundary is the read instant rather
+    /// than "now" for the mirror-image reason — the statistics handshake takes
+    /// about ten seconds, and a brew that completed inside it is both in the blob
+    /// and already credited live.
+    fn mature_unreconciled(&mut self, read_at: Option<Uptime>) -> (DeltaSet<WINDOW_PRODUCTS>, u32) {
+        // No read instant at all means nothing has ever been published, so there
+        // is no later reading for an entry to be held back for.
+        let cutoff = match read_at {
+            Some(at) => u32::try_from(at.as_secs()).unwrap_or(u32::MAX),
+            None => u32::MAX,
+        };
+        let mut matured = DeltaSet::new();
+        let mut total = 0u32;
+        let mut kept: Vec<Unreconciled, UNRECONCILED> = Vec::new();
+        for entry in self.unreconciled.iter() {
+            if entry.at_secs <= cutoff {
+                matured.add(entry.code, 1);
+                total = total.saturating_add(1);
+            } else {
+                // Cannot fail: every retained entry came out of a ring of the
+                // same capacity.
+                let _ = kept.push(*entry);
+            }
+        }
+        self.unreconciled.clear();
+        for entry in kept {
+            self.unreconciled.push(entry);
+        }
+        (matured, total)
+    }
+
     // -- publish ------------------------------------------------------------
 
-    /// Folds a published snapshot into the aggregates.
+    /// Folds a published snapshot into the aggregates, reconciling it against
+    /// the brews already credited live.
     ///
     /// `outcome` comes from `Snapshot::publish`'s verdict (see
     /// [`crate::snapshot::Verdict::outcome`]): [`Accepted::Normal`] means the
     /// counters are comparable with the previous ones,
     /// [`Accepted::Discontinuity`] means the machine was swapped or reset and
     /// nothing may be differenced across the break.
+    ///
+    /// # Reconciliation
+    ///
+    /// The counters are still the ground truth for the *count* — they are
+    /// absolute, so no brew can be lost — but they are no longer the only
+    /// witness. Each product's delta is first offset by the brews
+    /// [`History::on_brew`] already credited and the counter read can vouch for
+    /// (see [`History::mature_unreconciled`]); only the remainder is credited,
+    /// as **synthetic** events flagged approximate at the publish instant, which
+    /// is exactly what this method used to do with the whole delta.
+    ///
+    /// The remainder can also come out negative, and that is a real signal
+    /// rather than an arithmetic accident: a brew this device watched whose
+    /// counter never moved. It is clamped at zero — nothing is ever
+    /// double-credited or un-credited — and counted in
+    /// [`Detail::live_excess`].
     ///
     /// Returns the records that should be written. Nothing here writes them.
     pub fn on_publish(&mut self, now: Now, snapshot: &Snapshot, outcome: Accepted) -> Batch {
@@ -1559,6 +1945,13 @@ impl History {
         if outcome == Accepted::Discontinuity {
             // Re-baseline silently. No events: differencing across the break
             // would produce ~20 ticker entries with underflowed deltas.
+            //
+            // The reconciliation queue goes with them, and for the same reason:
+            // the new baseline is an absolute reading that already includes
+            // whatever those brews were, so there is no delta left for them to
+            // be subtracted from. Keeping them would make the next publish
+            // subtract them from an unrelated interval and lose a brew.
+            self.unreconciled.clear();
             self.detail.epoch_breaks = self.detail.epoch_breaks.saturating_add(1);
             self.epoch_uncertain = true;
             if let Some(unix) = now.unix {
@@ -1580,6 +1973,12 @@ impl History {
             // The first reading of a session establishes where the counters
             // are. It credits nothing (there is nothing to difference against)
             // and its hour is only partly observed, so it is a gap.
+            //
+            // Anything live-credited before it — a brew watched while the
+            // statistics handshake was still running — is already inside the
+            // absolute counters being seeded here, so the queue is dropped
+            // rather than carried into the first real delta.
+            self.unreconciled.clear();
             if let Some(unix) = now.unix {
                 self.detail.mark_gap_at(unix);
                 self.covered_from = Some(unix);
@@ -1594,6 +1993,11 @@ impl History {
 
         if brews > MAX_PLAUSIBLE_BUCKET_BREWS {
             // "Epoch reset, no reliable count" — honesty over fabrication.
+            // Nothing is credited here, and the rebaseline below leaves the
+            // queued live brews with no delta to be subtracted from, so they go
+            // too. They keep the credit they were given: they were observed, and
+            // this refusal is about a counter reading nobody believes.
+            self.unreconciled.clear();
             self.detail.implausible_buckets = self.detail.implausible_buckets.saturating_add(1);
             self.epoch_uncertain = true;
             if let Some(unix) = now.unix {
@@ -1612,6 +2016,11 @@ impl History {
         // previous reading.
         self.cover(now, widened);
 
+        // Everything the counter read can account for, taken out of the
+        // reconciliation queue in one pass. The per-product loop draws down this
+        // tally; what is left when it finishes is a brew no counter reported.
+        let (mut matured, matured_total) = self.mature_unreconciled(snapshot.last_success);
+
         // The per-product half. Products with no baseline yet are seeded, not
         // differenced.
         for &(code, count) in snapshot.counters.iter() {
@@ -1623,11 +2032,15 @@ impl History {
             if code == TOTAL_CODE || is_care_code(code) {
                 continue;
             }
+            // Drawn down before the baseline check, so that a product's
+            // first-ever brew does not read as an excess: there is no delta to
+            // difference it against, and the seeding below covers it.
+            let live = u32::from(matured.take(code));
             let Some(previous) = self.live_counters.get(code) else {
                 continue;
             };
             let delta = count.saturating_sub(previous);
-            if delta == 0 {
+            if delta == 0 && live == 0 {
                 continue;
             }
             if delta > MAX_PLAUSIBLE_COUNTER_DELTA {
@@ -1637,27 +2050,58 @@ impl History {
                 // count and only loses the breakdown of the counter that
                 // misbehaved. The window says so — its per-product half is
                 // now incomplete, which is exactly what `approx` means.
+                //
+                // The live entries drawn down above are dropped without being
+                // counted as an excess: it is the counter that is not believed
+                // here, and the brews it refuses to confirm were measured.
                 self.detail.implausible_deltas =
                     self.detail.implausible_deltas.saturating_add(1);
                 self.bucket.approx = true;
                 continue;
             }
-            self.bucket.deltas.add(code, delta);
-            self.push_event(now, snapshot, &mut batch, code, delta, widened);
+            if live > delta {
+                // The machine counted fewer of this product than were watched
+                // being made. Refusing to go negative is not papering over it —
+                // the brews stay credited exactly once, because they were
+                // observed — but a counter that disagrees with a measurement is
+                // worth a number of its own.
+                self.detail.live_excess = self.detail.live_excess.saturating_add(live - delta);
+            }
+            let synthetic = delta.saturating_sub(live);
+            if synthetic == 0 {
+                continue;
+            }
+            self.bucket.deltas.add(code, synthetic);
+            // Always approximate: this is a brew that happened somewhere inside
+            // the interval this reading closes, and nobody watched it.
+            self.push_event(now, snapshot, &mut batch, code, synthetic, true);
         }
 
-        if brews > 0 {
+        // Live entries left over belong to products the blob reported no
+        // movement for at all — the same disagreement as above, one level up.
+        for (_, live) in matured.iter() {
+            self.detail.live_excess = self.detail.live_excess.saturating_add(u32::from(live));
+        }
+
+        // The machine's total is the ground truth for the count, so the offset
+        // is taken here rather than summed out of the per-product half: block 0
+        // and the product blocks are separate readings, and only block 0 is
+        // authoritative about how many brews there were.
+        let synthetic = brews.saturating_sub(matured_total);
+        self.detail.brews_synthetic = self.detail.brews_synthetic.saturating_add(synthetic);
+
+        if synthetic > 0 {
             match now.unix {
-                Some(unix) => self.credit(self.bucket_instant(unix), brews),
+                Some(unix) => self.credit(self.bucket_instant(unix), synthetic),
                 // Real, but undatable: counted where it cannot lie about when.
                 None => {
                     self.detail.unclocked_brews =
-                        self.detail.unclocked_brews.saturating_add(brews);
+                        self.detail.unclocked_brews.saturating_add(synthetic);
                 }
             }
         }
 
-        self.bucket.brews = self.bucket.brews.saturating_add(brews);
+        self.bucket.brews = self.bucket.brews.saturating_add(synthetic);
         self.bucket.fresh = true;
         self.bucket.approx |= widened;
         if self.bucket.start_unix.is_none() {
@@ -1707,6 +2151,7 @@ impl History {
                 total: snapshot.total.or(self.live_total).unwrap_or(0),
                 brews: u16::try_from(self.bucket.brews).unwrap_or(u16::MAX),
                 approx: self.bucket.approx,
+                volume_ml: self.bucket.volume_ml,
                 deltas: self.bucket.deltas,
             });
         }
@@ -2058,6 +2503,9 @@ impl History {
                         code: delta.code,
                         delta: delta.delta,
                         approx: prefix.flags.contains(Flags::APPROX),
+                        // Absent on every version 1 record and on every event
+                        // nothing measured, which is the same answer.
+                        volume_ml: view.brew_volume_ml(),
                     });
                     // A care event dates the maintenance it records, and its
                     // prefix carries the absolute total at that instant — which
@@ -2142,6 +2590,10 @@ impl History {
             peak_hour: self.detail.peak_hour(),
             epoch_uncertain: self.epoch_uncertain,
             generation: self.generation,
+            brews_live: self.detail.brews_live,
+            brews_synthetic: self.detail.brews_synthetic,
+            volume_ml_total: self.detail.volume_ml_total,
+            live_excess: self.detail.live_excess,
             ..Summary::new()
         };
 
@@ -2316,12 +2768,15 @@ impl History {
         }
     }
 
-    /// Appends one ticker entry and its event record.
+    /// Appends one ticker entry and its event record, from a counter movement.
     ///
-    /// The single place a movement becomes something a person sees, so that a
-    /// brew and a descale cannot drift apart in how they are flagged: `APPROX`
-    /// means "the timestamp is fuzzy", which is true both when the interval was
-    /// widened and when the delta caught up more than one operation.
+    /// `approx` is the caller's, because the two callers mean different things
+    /// by it. A **care** movement is fuzzy exactly when it caught up more than
+    /// one operation or the interval was widened — the old rule, and still the
+    /// right one, since maintenance has no live path to be more precise than.
+    /// A **brew** reconciled out of a counter is fuzzy always: now that a
+    /// watched brew is dated to the second, a brew located only to "somewhere in
+    /// the last refresh interval" must not render as though it were.
     fn push_event(
         &mut self,
         now: Now,
@@ -2329,24 +2784,47 @@ impl History {
         batch: &mut Batch,
         code: u8,
         delta: u32,
-        widened: bool,
+        approx: bool,
     ) {
-        let approx = widened || delta > 1;
-        let delta = u8::try_from(delta).unwrap_or(u8::MAX);
+        self.push_movement(
+            batch,
+            Movement {
+                code,
+                delta,
+                approx,
+                at_unix: now.unix,
+                uptime: now.uptime,
+                stamp: now.stamp(),
+                total: snapshot.total.or(self.live_total).unwrap_or(0),
+                volume_ml: None,
+                strength: None,
+            },
+        );
+    }
+
+    /// Appends one ticker entry and its event record.
+    ///
+    /// The single place a movement becomes something a person sees, so that a
+    /// watched brew, a catch-up and a descale cannot drift apart in how they are
+    /// flagged or in what a reboot recovers of them.
+    fn push_movement(&mut self, batch: &mut Batch, movement: Movement) {
+        let delta = u8::try_from(movement.delta).unwrap_or(u8::MAX);
         self.detail.ticker.push(TickerEntry {
-            at_unix: now.unix,
-            uptime: now.uptime,
-            code,
+            at_unix: movement.at_unix,
+            uptime: movement.uptime,
+            code: movement.code,
             delta,
-            approx,
+            approx: movement.approx,
+            volume_ml: movement.volume_ml,
         });
         let mut event = Event::new(
-            now.stamp(),
+            movement.stamp,
             self.boot_id,
-            snapshot.total.or(self.live_total).unwrap_or(0),
-            ProductDelta::new(code, delta),
-        );
-        if approx {
+            movement.total,
+            ProductDelta::new(movement.code, delta),
+        )
+        .with_brew_detail(movement.volume_ml, movement.strength);
+        if movement.approx {
             event = event.approx();
         }
         // Past [`MAX_EVENTS_PER_PUBLISH`] there is no room in the batch, and
@@ -2480,7 +2958,12 @@ impl History {
             }
             // Unwrap-free: `i` indexes an array of exactly CARE_KINDS entries.
             if let Some(code) = care_code(i) {
-                self.push_event(now, snapshot, batch, code, delta, widened);
+                // The old rule, kept: maintenance is fuzzy when it caught up
+                // more than one operation or the interval was widened. Unlike a
+                // brew, it has no live path to be more precise than, so a single
+                // descale inside one refresh interval is as exact as this device
+                // will ever know it.
+                self.push_event(now, snapshot, batch, code, delta, widened || delta > 1);
             }
         }
     }
@@ -2553,7 +3036,23 @@ impl Deferred {
             code: self.code,
             delta: u8::try_from(self.count).unwrap_or(u8::MAX),
             approx: self.approx,
+            // Not carried across the wait for an anchor: [`MAX_PENDING_REPLAY`]
+            // of these are held in `.bss`, and a volume on an entry that has no
+            // time at all buys less than the bytes cost.
+            volume_ml: None,
         }
+    }
+}
+
+/// The record stamp for an instant known in both clocks.
+///
+/// [`Now::stamp`]'s rule, applied to an instant that is not "now": the events a
+/// live brew produces are stamped from the brew, which may be a task wake-up
+/// behind the call that reports it.
+const fn stamp_at(at_unix: Option<i64>, uptime: Uptime) -> Stamp {
+    match at_unix {
+        Some(unix) if unix >= 0 => Stamp::Unix((unix / 60) as u32),
+        _ => Stamp::from_uptime(uptime),
     }
 }
 
@@ -2566,6 +3065,7 @@ impl Default for History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::brew::Brew;
     use crate::record::{RecordView, VERSION};
     use crate::snapshot::{Candidate, MachineId};
     use crate::time::{SECS_PER_DAY, is_local_midnight, next_utc_hour_boundary, unix_from_civil};
@@ -2711,6 +3211,58 @@ mod tests {
             }
         }
 
+        /// The same publish, but with the counters read at `read_at` and folded
+        /// in at the current time.
+        ///
+        /// [`Bridge::refresh`] collapses the two instants, and the firmware does
+        /// not: the statistics handshake takes about ten seconds, and the
+        /// history task is woken when it finishes. A brew that completed in
+        /// between is in neither the blob nor the reconciliation this read may
+        /// draw on, which is the case with an off-by-one in it.
+        fn publish_read_at(&mut self, blob: std::vec::Vec<(u8, u32)>, read_at: i64) {
+            let candidate = Candidate::from_counters(blob.into_iter());
+            let uptime = Uptime::from_secs((read_at - self.boot_unix).max(0) as u64);
+            let verdict = self.snapshot.publish(candidate, None, uptime);
+            self.snapshot.care = Some(self.machine.care);
+            match verdict.outcome() {
+                Some(outcome) => {
+                    let at = self.at();
+                    let batch = self.history.on_publish(at, &self.snapshot, outcome);
+                    self.record(batch);
+                }
+                None => self.rejected += 1,
+            }
+        }
+
+        /// A brew the session watched happening: the machine counts it *and* the
+        /// tracker's completion is folded in — the two seams the firmware has,
+        /// in the order it has them.
+        fn live_brew(&mut self, code: u8) {
+            self.live_brew_of(code, Some(115));
+        }
+
+        fn live_brew_of(&mut self, code: u8, volume_ml: Option<u16>) {
+            self.machine.brew(code);
+            self.observe_brew(code, volume_ml);
+        }
+
+        /// Only the tracker sees it; the machine's counter does not move. The
+        /// case [`Detail::live_excess`] exists for.
+        fn observe_brew(&mut self, code: u8, volume_ml: Option<u16>) {
+            let at = self.at();
+            let event = BrewEvent::from_done(Brew::Done {
+                since: Uptime::from_millis(at.uptime.as_millis().saturating_sub(30_000)),
+                at: at.uptime,
+                product: Some(code),
+                volume_ml,
+                strength: Some(8),
+                strength2: None,
+            })
+            .expect("a completion with a product is an event");
+            let batch = self.history.on_brew(at, &event);
+            self.record(batch);
+        }
+
         /// Moves time forward by `secs`, firing an hour tick on every boundary
         /// crossed — UTC hour marks when synced, uptime hours when not.
         fn advance(&mut self, secs: i64) {
@@ -2797,16 +3349,26 @@ mod tests {
         // 16_808 before the per-counter plausibility ceiling and the event
         // overflow counter; those are two more u32 tallies, deliberately. Down
         // to 16_792 with the removal of `Records::busiest_day` (a dead,
-        // write-only `Option<(i64, u16)>`).
-        assert_eq!(detail, 16_792, "Detail grew; is that deliberate?");
+        // write-only `Option<(i64, u16)>`). Back to 16_808 for the five tallies
+        // the live-first split needs (live/synthetic brews, total volume,
+        // `live_excess`, the reconciliation ring's overflow) — sixteen bytes for
+        // twenty, because `TickerEntry`'s volume and `HourWindow`'s both fit in
+        // padding those types already had.
+        assert_eq!(detail, 16_808, "Detail grew; is that deliberate?");
         // ~900 B above the aggregate itself is replay scaffolding — the
         // duplicate-suppression window, the boot anchors and the deferred
         // records — all of it fixed-size and all of it dead once
         // `finish_replay` has run. Kept in the same struct rather than handed
         // in per call because the firmware has exactly one of these, in `.bss`.
         // 18_240 before `weeks_seen` became derived, which retired the `u16`
-        // tally and the `Option<(i32, u8)>` last-week marker beside it.
-        assert_eq!(history, 18_224, "History grew; is that deliberate?");
+        // tally and the `Option<(i32, u8)>` last-week marker beside it. Then
+        // 18_224 -> 18_384 for the live-first split: `Detail`'s sixteen bytes of
+        // tallies plus the reconciliation ring and its alignment. That ring is
+        // why [`Unreconciled`] stores whole seconds rather than an `Uptime` —
+        // sixteen of the wider entry would have put this over the budget below
+        // on its own, and the comparison it exists for is only accurate to the
+        // several seconds a statistics handshake takes anyway.
+        assert_eq!(history, 18_384, "History grew; is that deliberate?");
         assert!(history <= 18 * 1024, "over docs/archive/STATS.md's ~18 KiB budget");
 
         // The Summary crosses a critical section on every republish and is
@@ -2814,8 +3376,9 @@ mod tests {
         // costs interrupt latency. Down from 160 with the removal of five
         // write-only fields (`yesterday`, `machine_total`, `busiest_day`,
         // `unclocked_brews`, `care_counts` — nothing outside this module's own
-        // tests ever read them).
-        assert_eq!(summary, 112);
+        // tests ever read them). Up to 128 for the four the `/metrics` block
+        // renders: live and synthetic brews, total volume, `live_excess`.
+        assert_eq!(summary, 128);
         assert!(summary <= 200, "docs/archive/STATS.md sizes the Summary at ~200 B");
 
         // The batch is returned by value from every step, so it lands on the
@@ -2921,13 +3484,24 @@ mod tests {
         assert_eq!(bridge.baselines[0].version, VERSION);
         assert_eq!(bridge.baselines[0].boot_id, 0x0123);
 
-        // ... and eight single-cup events, none of them flagged approximate.
+        // ... and eight single-cup events, every one of them approximate: this
+        // day was reconstructed from counter deltas alone (nothing called
+        // `on_brew`), so each cup is located only to the refresh interval that
+        // caught it. That is what tells this history apart from one watched
+        // happening, and no display may present the two the same way.
         assert_eq!(bridge.events.len(), 8);
         assert!(
             bridge
                 .events
                 .iter()
-                .all(|e| e.entry.delta == 1 && !e.prefix.flags.contains(Flags::APPROX))
+                .all(|e| e.entry.delta == 1 && e.prefix.flags.contains(Flags::APPROX))
+        );
+        assert!(
+            bridge
+                .events
+                .iter()
+                .all(|e| e.volume_ml.is_none() && e.strength.is_none()),
+            "a counter delta measures nothing"
         );
         assert_eq!(
             bridge
@@ -2942,7 +3516,11 @@ mod tests {
         let ticker: std::vec::Vec<_> = bridge.history.detail().ticker().copied().collect();
         assert_eq!(ticker.len(), TICKER_LEN);
         assert_eq!(ticker.last().unwrap().code, COFFEE);
-        assert!(ticker.iter().all(|t| !t.approx && t.delta == 1));
+        assert!(ticker.iter().all(|t| t.approx && t.delta == 1));
+        assert_eq!(summary.brews_live, 0, "nothing was watched happening");
+        assert_eq!(summary.brews_synthetic, 8);
+        assert_eq!(summary.volume_ml_total, 0);
+        assert_eq!(summary.live_excess, 0);
         assert!(ticker.windows(2).all(|w| w[0].at_unix <= w[1].at_unix));
     }
 
@@ -2975,6 +3553,438 @@ mod tests {
         // still were not watched.
         assert!(bridge.gap(utc_at(2026, 2, 2, 9, 0)));
         assert!(!bridge.gap(utc_at(2026, 2, 2, 10, 0)) || bridge.summary().today == Some(1));
+    }
+
+    // -----------------------------------------------------------------------
+    // Live brews and reconciliation
+    // -----------------------------------------------------------------------
+
+    /// The primary path, and the invariant the whole arrangement stands on: a
+    /// brew that was watched happening is credited once, at its own instant, and
+    /// the counter delta that reports the same brew a few minutes later adds
+    /// nothing.
+    #[test]
+    fn a_watched_brew_is_counted_once_and_not_again_by_its_counter() {
+        let midnight = utc_at(2026, 2, 1, 23, 0);
+        let mut bridge = Bridge::new(midnight);
+        bridge.refresh(); // seeds
+
+        bridge.advance(300);
+        bridge.live_brew(ESPRESSO);
+        let brewed_at = bridge.now;
+
+        // Credited on the spot, dated to the second, with its volume.
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(1));
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 0));
+        assert_eq!(summary.volume_ml_total, 115);
+        assert_eq!(bridge.cell(midnight), Some(1));
+        assert_eq!(bridge.events.len(), 1);
+        let entry = *bridge.history.detail().ticker().last().unwrap();
+        assert_eq!(
+            (entry.code, entry.delta, entry.approx, entry.volume_ml),
+            (ESPRESSO, 1, false, Some(115)),
+            "a watched brew is a measurement, not a hedge"
+        );
+        assert_eq!(entry.at_unix, Some(brewed_at));
+
+        // The refresh that follows finds the counter one higher, and that one is
+        // this cup. Nothing may be credited for it a second time.
+        bridge.advance(300);
+        bridge.refresh();
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(1), "the delta is the same cup");
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 0));
+        assert_eq!(summary.live_excess, 0);
+        assert_eq!(bridge.events.len(), 1, "no second event record");
+        assert_eq!(bridge.history.detail().ticker().count(), 1);
+        assert_eq!(bridge.cell(midnight), Some(1));
+
+        // The event record carries what was measured, and survives the codec.
+        let event = *bridge.events.last().unwrap();
+        assert_eq!(event.volume_ml, Some(115));
+        assert_eq!(event.strength, Some(8));
+        assert!(!event.prefix.flags.contains(Flags::APPROX));
+        let mut buf = [0u8; crate::record::MAX_LEN];
+        let used = Record::Event(event).encode(&mut buf).unwrap();
+        let view = RecordView::decode(&buf[..used]).unwrap();
+        assert_eq!(view.brew_volume_ml(), Some(115));
+    }
+
+    /// A brew nobody watched is still counted, because the counters are
+    /// absolute — but it is counted as what it is: an event at the publish
+    /// instant, flagged approximate, with no quantities behind it.
+    #[test]
+    fn a_brew_nobody_watched_becomes_a_synthetic_event() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh();
+
+        bridge.advance(300);
+        bridge.machine.brew(ESPRESSO); // the bridge was not looking
+        bridge.advance(300);
+        bridge.refresh();
+
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(1));
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (0, 1));
+        assert_eq!(summary.volume_ml_total, 0, "nothing measured it");
+        assert_eq!(summary.live_excess, 0);
+
+        let entry = *bridge.history.detail().ticker().last().unwrap();
+        assert_eq!(
+            (entry.code, entry.delta, entry.approx, entry.volume_ml),
+            (ESPRESSO, 1, true, None)
+        );
+        assert_eq!(
+            entry.at_unix,
+            Some(bridge.now),
+            "credited where it was found out about, not where it happened"
+        );
+        assert_eq!(bridge.events.len(), 1);
+        let event = *bridge.events.last().unwrap();
+        assert!(event.prefix.flags.contains(Flags::APPROX));
+        assert_eq!((event.volume_ml, event.strength), (None, None));
+    }
+
+    /// One cup watched, two cups counted: exactly one synthetic event, whichever
+    /// product the missed one was.
+    #[test]
+    fn a_counter_delta_beyond_what_was_watched_leaves_exactly_one_synthetic() {
+        // A different product: the deltas are told apart per counter.
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.live_brew(ESPRESSO);
+        bridge.machine.brew(COFFEE);
+        bridge.advance(300);
+        bridge.refresh();
+
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(2));
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 1));
+        assert_eq!(bridge.events.len(), 2);
+        assert_eq!(bridge.events[1].entry, ProductDelta::new(COFFEE, 1));
+        assert!(bridge.events[1].prefix.flags.contains(Flags::APPROX));
+
+        // The same product, which is the case a per-product tally is needed
+        // for: the counter says two espressos and one of them was watched.
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.live_brew(ESPRESSO);
+        bridge.machine.brew(ESPRESSO);
+        bridge.advance(300);
+        bridge.refresh();
+
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(2));
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 1));
+        assert_eq!(summary.live_excess, 0);
+        assert_eq!(bridge.events.len(), 2);
+        assert_eq!(bridge.events[1].entry, ProductDelta::new(ESPRESSO, 1));
+    }
+
+    /// A brew that completes *after* the counters were read is not in that blob,
+    /// so it must not be subtracted from that blob's delta — it has to roll into
+    /// the next window instead. Subtracting it early would drop the queue entry
+    /// and let the next delta credit the same cup a second time.
+    #[test]
+    fn a_brew_completing_after_the_counter_read_waits_for_the_next_round() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh();
+
+        // The statistics handshake starts: the blob is read here, with nothing
+        // new in it.
+        bridge.advance(300);
+        let blob = bridge.machine.blob();
+        let read_at = bridge.now;
+
+        // The button is pressed while the handshake is still running.
+        bridge.advance(2);
+        bridge.live_brew(ESPRESSO);
+
+        // The read lands six seconds later. It cannot possibly contain the cup.
+        bridge.advance(6);
+        bridge.publish_read_at(blob, read_at);
+
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(1), "the live credit, and only it");
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 0));
+        assert_eq!(
+            summary.live_excess, 0,
+            "a brew the read predates is not a counter that disagrees"
+        );
+        assert_eq!(bridge.events.len(), 1);
+
+        // The next read does contain it, and now the subtraction happens.
+        bridge.advance(300);
+        bridge.refresh();
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(1), "still one cup, not two");
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 0));
+        assert_eq!(summary.live_excess, 0);
+        assert_eq!(bridge.events.len(), 1);
+    }
+
+    /// The machine's counter does not move for a brew this device watched from
+    /// grind to terminal payload. Nothing goes negative and nothing is
+    /// un-credited — the brew was observed — but the disagreement is counted,
+    /// because it is the signal that the live path is crediting something the
+    /// machine does not consider a brew.
+    #[test]
+    fn a_counter_that_never_moved_counts_a_live_excess() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh();
+
+        bridge.advance(300);
+        bridge.observe_brew(ESPRESSO, Some(115));
+        assert_eq!(bridge.summary().today, Some(1));
+
+        bridge.advance(300);
+        bridge.refresh();
+
+        let summary = bridge.summary();
+        assert_eq!(summary.live_excess, 1);
+        assert_eq!(summary.today, Some(1), "neither doubled nor withdrawn");
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 0));
+        assert_eq!(bridge.events.len(), 1);
+        assert!(!summary.epoch_uncertain, "a disagreement is not a broken epoch");
+
+        // The baselines are intact: the very next real brew is one cup.
+        bridge.advance(300);
+        bridge.live_brew(COFFEE);
+        bridge.advance(300);
+        bridge.refresh();
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(2));
+        assert_eq!(summary.live_excess, 1, "not one per refresh from now on");
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (2, 0));
+    }
+
+    /// The two moments a baseline is (re-)seeded from absolute counters, both of
+    /// which already include whatever was queued: the queue is dropped, and
+    /// nothing is synthesised out of the re-seeding.
+    #[test]
+    fn seeding_and_a_discontinuity_clear_the_queue_without_synthesising() {
+        // Seeding: a brew watched while the first statistics handshake was still
+        // running is inside the counters the seed records.
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.live_brew(ESPRESSO);
+        bridge.refresh();
+
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(1));
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 0));
+        assert_eq!(bridge.events.len(), 1, "the live event, and no seed events");
+
+        // ... and the publish after it has nothing left to reconcile either way.
+        bridge.advance(300);
+        bridge.refresh();
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(1));
+        assert_eq!(summary.brews_synthetic, 0);
+        assert_eq!(summary.live_excess, 0);
+
+        // A machine swap: the loaner's counters are not comparable with
+        // anything, so a queued brew has no delta left to be subtracted from.
+        bridge.advance(300);
+        bridge.live_brew(COFFEE);
+        assert_eq!(bridge.summary().today, Some(2));
+
+        bridge.machine.total = 12;
+        bridge.machine.counters = std::vec![(RISTRETTO, 4), (ESPRESSO, 8), (COFFEE, 0)];
+        for _ in 0..4 {
+            bridge.advance(300);
+            bridge.refresh();
+        }
+        assert_eq!(bridge.rejected, 3, "three rejects, then the escape hatch");
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(2), "the swap credits nothing");
+        assert_eq!(summary.brews_synthetic, 0);
+        assert_eq!(summary.live_excess, 0);
+        assert_eq!(bridge.events.len(), 2);
+
+        // The new machine counts from its own baseline, and reconciliation
+        // works again immediately.
+        bridge.advance(300);
+        bridge.live_brew(ESPRESSO);
+        bridge.advance(300);
+        bridge.refresh();
+        let summary = bridge.summary();
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (3, 0));
+        assert_eq!(summary.live_excess, 0);
+    }
+
+    /// A morning rush with the refresh wedged: more brews are watched than the
+    /// reconciliation queue can hold. What is evicted cannot be subtracted, so
+    /// the counter reports it again and it is credited a second time — visibly,
+    /// as an approximate synthetic event, and counted. Over-reporting a count
+    /// this way is the honest failure: the alternative is subtracting an entry
+    /// twice, which loses a brew.
+    #[test]
+    fn a_full_reconciliation_queue_over_reports_rather_than_losing_a_brew() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh();
+
+        let overflow = 2;
+        for _ in 0..UNRECONCILED + overflow {
+            bridge.advance(10);
+            bridge.live_brew(ESPRESSO);
+        }
+        let watched = (UNRECONCILED + overflow) as u16;
+        assert_eq!(bridge.summary().today, Some(watched));
+        assert_eq!(
+            bridge.history.detail().unreconciled_dropped(),
+            overflow as u32
+        );
+
+        bridge.advance(300);
+        bridge.refresh();
+
+        let summary = bridge.summary();
+        assert_eq!(summary.brews_live, u32::from(watched));
+        assert_eq!(
+            summary.brews_synthetic, overflow as u32,
+            "the evicted entries come back as catch-ups"
+        );
+        assert_eq!(summary.today, Some(watched + overflow as u16));
+        assert_eq!(summary.live_excess, 0, "nothing was subtracted twice");
+        assert_eq!(
+            bridge.history.detail().unreconciled_dropped(),
+            overflow as u32,
+            "the eviction is counted once, at the eviction"
+        );
+    }
+
+    /// Volume is surfaced everywhere the brew count is, and stays a *lower*
+    /// bound: only the watched brews measured one.
+    #[test]
+    fn measured_volume_reaches_the_window_the_summary_and_the_ticker() {
+        let midnight = utc_at(2026, 2, 1, 23, 0);
+        let mut bridge = Bridge::new(midnight);
+        bridge.refresh();
+
+        bridge.advance(300);
+        bridge.live_brew_of(COFFEE, Some(115));
+        bridge.advance(300);
+        bridge.live_brew_of(ESPRESSO, Some(45));
+        // A brew whose payload never gave a volume: absent, not zero.
+        bridge.advance(300);
+        bridge.live_brew_of(RISTRETTO, None);
+        // ... and one nobody watched, which adds a cup and no millilitres.
+        bridge.machine.brew(COFFEE);
+        bridge.advance(300);
+        bridge.refresh();
+
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(4));
+        assert_eq!(summary.volume_ml_total, 160);
+        let volumes: std::vec::Vec<_> = bridge
+            .history
+            .detail()
+            .ticker()
+            .map(|entry| entry.volume_ml)
+            .collect();
+        assert_eq!(volumes, std::vec![Some(115), Some(45), None, None]);
+
+        // The hour's window carries the same lower bound; the hourly *record*
+        // deliberately does not, so this is the one thing here a reboot loses.
+        bridge.advance(utc_at(2026, 2, 2, 0, 0) - bridge.now);
+        let window = *bridge.history.detail().recent_hours().last().unwrap();
+        assert_eq!((window.brews, window.volume_ml), (4, 160));
+        assert_eq!(
+            window.deltas.iter().collect::<std::vec::Vec<_>>(),
+            std::vec![(COFFEE, 2), (ESPRESSO, 1), (RISTRETTO, 1)],
+            "the hour's breakdown is the union of both paths"
+        );
+    }
+
+    /// Before the first sync a watched brew is counted and not dated, exactly as
+    /// a counter delta is — the same code path, a different stamp — and its
+    /// counter still reconciles against it.
+    #[test]
+    fn an_unclocked_watched_brew_is_counted_but_not_dated() {
+        let mut bridge = Bridge::unsynced();
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.live_brew(ESPRESSO);
+
+        let summary = bridge.summary();
+        assert_eq!(summary.today, None, "there is no 'today' without a clock");
+        assert_eq!(summary.brews_live, 1);
+        assert_eq!(bridge.history.detail().unclocked_brews(), 1);
+        let entry = *bridge.history.detail().ticker().last().unwrap();
+        assert_eq!(entry.at_unix, None);
+        assert!(!bridge.events.last().unwrap().prefix.time_valid());
+
+        bridge.advance(300);
+        bridge.refresh();
+        assert_eq!(
+            bridge.history.detail().unclocked_brews(),
+            1,
+            "the counter delta is the same cup"
+        );
+        assert_eq!(bridge.summary().brews_synthetic, 0);
+    }
+
+    /// The version 2 event record's volume comes back out of the ring, and the
+    /// version 1 records a device has months of still replay — as entries with
+    /// no volume, which is the same answer as an event that measured none.
+    #[test]
+    fn event_records_replay_their_volume_and_version_one_still_replays() {
+        let unix = utc_at(2026, 2, 2, 6, 0);
+        let mut history = History::new();
+
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Event::new(
+                Stamp::Unix((unix / 60) as u32),
+                1,
+                START_TOTAL,
+                ProductDelta::new(COFFEE, 1),
+            )
+            .with_brew_detail(Some(115), Some(8))
+            .encode(b)
+            .unwrap()
+        });
+        history.replay_record(Ring::Events, view);
+
+        let entry = *history.detail().ticker().next().unwrap();
+        assert_eq!(
+            (entry.code, entry.delta, entry.approx, entry.volume_ml),
+            (COFFEE, 1, false, Some(115))
+        );
+        assert_eq!(entry.at_unix, Some(unix));
+
+        // The same record as version 1 wrote it. Nothing but the version byte
+        // moved, which is what makes this a byte-accurate stand-in for what is
+        // on a device's flash right now.
+        let mut buf = [0u8; 512];
+        let used = Event::new(
+            Stamp::Unix((unix / 60) as u32),
+            1,
+            START_TOTAL + 1,
+            ProductDelta::new(ESPRESSO, 2),
+        )
+        .approx()
+        .encode(&mut buf)
+        .unwrap();
+        buf[0] = 1;
+        let view = RecordView::decode(&buf[..used]).unwrap();
+        assert!(!view.is_known_version());
+        history.replay_record(Ring::Events, view);
+
+        let entries: std::vec::Vec<_> = history.detail().ticker().copied().collect();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            (
+                entries[1].code,
+                entries[1].delta,
+                entries[1].approx,
+                entries[1].volume_ml
+            ),
+            (ESPRESSO, 2, true, None)
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -3122,7 +4132,8 @@ mod tests {
 
         // A one-second correction is not a discontinuity: SNTP makes those
         // routinely, and hatching an hour for each would empty the bitmap of
-        // meaning.
+        // meaning. The cup's own entry is hedged either way — nobody watched it
+        // — but the *hour* it landed in is still a measured one.
         let mut steady = Bridge::new(utc_at(2026, 2, 2, 10, 0));
         steady.refresh();
         steady.poll_until(utc_at(2026, 2, 2, 10, 30));
@@ -3130,7 +4141,7 @@ mod tests {
         steady.machine.brew(ESPRESSO);
         steady.refresh();
         assert!(!steady.gap(utc_at(2026, 2, 2, 10, 30)));
-        assert!(!steady.history.detail().ticker().last().unwrap().approx);
+        assert_eq!(steady.summary().today, Some(1));
     }
 
     /// The same step, across an hour mark: every cell the step reaches back
@@ -3667,36 +4678,39 @@ mod tests {
     // Ticker
     // -----------------------------------------------------------------------
 
-    /// A catch-up entry — more than one cup between two readings, or a reading
-    /// after a wide interval — is flagged approximate so the ticker can render
-    /// "~14:32" instead of a falsely precise time.
+    /// Every entry a counter delta produces is flagged approximate, so the
+    /// ticker renders "~14:32" rather than a falsely precise time. A cup nobody
+    /// watched is located to the interval that caught it and no better, whether
+    /// that interval was one refresh or an outage — the count is certain either
+    /// way, the moment is not.
     #[test]
-    fn the_ticker_hedges_catch_ups() {
+    fn the_ticker_hedges_everything_it_did_not_watch() {
         let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
         bridge.refresh();
 
-        // One cup between two ordinary readings: exact.
+        // One cup between two ordinary readings: 300 s of uncertainty.
         bridge.advance(300);
         bridge.machine.brew(ESPRESSO);
         bridge.refresh();
 
-        // Two cups between two ordinary readings: a catch-up.
+        // Two cups between two ordinary readings, which are also indistinguishable
+        // from each other.
         bridge.advance(300);
         bridge.machine.brew(COFFEE);
         bridge.machine.brew(COFFEE);
         bridge.refresh();
 
-        // One cup, but seen after a wide interval: also a catch-up, because the
-        // *time* is uncertain even though the count is not.
+        // One cup, seen after a wide interval: the count is still certain.
         bridge.advance(MAX_OBSERVATION_GAP_SECS + 60);
         bridge.machine.brew(RISTRETTO);
         bridge.refresh();
 
         let ticker: std::vec::Vec<_> = bridge.history.detail().ticker().copied().collect();
         assert_eq!(ticker.len(), 3);
-        assert_eq!((ticker[0].code, ticker[0].delta, ticker[0].approx), (ESPRESSO, 1, false));
+        assert_eq!((ticker[0].code, ticker[0].delta, ticker[0].approx), (ESPRESSO, 1, true));
         assert_eq!((ticker[1].code, ticker[1].delta, ticker[1].approx), (COFFEE, 2, true));
         assert_eq!((ticker[2].code, ticker[2].delta, ticker[2].approx), (RISTRETTO, 1, true));
+        assert!(ticker.iter().all(|t| t.volume_ml.is_none()));
 
         // The event records agree with the ticker, entry for entry.
         assert_eq!(bridge.events.len(), 3);
@@ -4839,10 +5853,27 @@ mod tests {
         };
         let publish = bridge.history.on_publish(at, &bridge.snapshot, outcome);
         let boundary = bridge.history.on_boundary(at, &bridge.snapshot);
+        // The live path's records go through the same codec, brew detail and
+        // all — and a care-range code there must be refused before it is
+        // written rather than at the flash.
+        let brew = bridge.history.on_brew(
+            at,
+            &BrewEvent::from_done(Brew::Done {
+                since: at.uptime,
+                at: at.uptime,
+                product: Some(COFFEE),
+                volume_ml: Some(115),
+                strength: Some(8),
+                strength2: Some(8),
+            })
+            .unwrap(),
+        );
+        let care = BrewEvent::synthetic(0x81, 1, at.uptime);
+        assert!(bridge.history.on_brew(at, &care).is_empty());
 
-        assert!(!publish.is_empty() && !boundary.is_empty());
+        assert!(!publish.is_empty() && !boundary.is_empty() && !brew.is_empty());
         let mut buf = [0u8; crate::record::MAX_LEN];
-        for batch in [&publish, &boundary] {
+        for batch in [&publish, &boundary, &brew] {
             assert_eq!(batch.len(), batch.records().count());
             for (ring, record) in batch.records() {
                 assert_eq!(ring, record.ring());
