@@ -42,6 +42,9 @@
 //! jura_brewing                                        gauge, 1 = a brew is actively dispensing
 //! jura_last_brew_duration_seconds                     gauge, only once a brew has completed
 //! jura_brew_aborted_total                             counter, brews that never completed
+//! jura_mqtt_published_total                           counter, brew messages a broker took
+//! jura_mqtt_dropped_total                             counter, brews that will never publish
+//! jura_mqtt_connects_total                            counter, broker sessions established
 //! ```
 //!
 //! # The derived history series
@@ -349,6 +352,39 @@ pub struct Diagnostics {
     /// (`jura_brew_events_total{source="synthetic"}`), so counting it here would
     /// invent a failure out of a reconnect.
     pub brew_aborts: u32,
+    /// The MQTT publisher's counters, or `None` on a board with no broker
+    /// configured.
+    ///
+    /// Absent rather than three zeroes, which is [`Replay`]'s convention rather
+    /// than [`Diagnostics::brew_aborts`]': a board nobody has pointed at a
+    /// broker is not a board that has published nothing, it is a board where
+    /// the question does not arise. A configured board reports zeroes from its
+    /// first scrape, because there the zero is a real observation — and
+    /// `jura_mqtt_connects_total 0` is exactly the alert worth having.
+    pub mqtt: Option<Mqtt>,
+}
+
+/// The MQTT publisher's three counters, rendered together or not at all.
+///
+/// Grouped for the same reason [`Replay`]'s three are: they are one subsystem's
+/// story, and a partial answer ("published 4, connected never") would be a
+/// contradiction rather than a reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Mqtt {
+    /// `jura_mqtt_published_total`: brew *messages* the client accepted for
+    /// delivery, i.e. one per published event and not one per cup — a synthetic
+    /// event standing for three brews is one message.
+    pub published: u32,
+    /// `jura_mqtt_dropped_total`: brew events that will never be published,
+    /// whether because the catch-up ring overflowed during a long outage or
+    /// because the session refused the payload outright. The log line says
+    /// which; this is the number that says "some coffee is missing from the
+    /// stream", which is the question a consumer of it has.
+    pub dropped: u32,
+    /// `jura_mqtt_connects_total`: sessions established with the broker,
+    /// resumed ones included. A steadily climbing value is a link that keeps
+    /// dying, which is the MQTT-side twin of `jura_ble_disconnects_total`.
+    pub connects: u32,
 }
 
 /// Formats `snapshot` into `out`. Write errors are the buffer running out of
@@ -569,6 +605,32 @@ pub fn render_into(
          # TYPE jura_brew_aborted_total counter\n",
     );
     let _ = writeln!(out, "jura_brew_aborted_total {}", diagnostics.brew_aborts);
+
+    // The push half of this firmware's output, absent on a board with no broker
+    // configured (see [`Diagnostics::mqtt`]). Three counters and no gauge: what
+    // matters about a publisher is the rates — messages out, coffee lost,
+    // sessions re-established — and "connected right now" is a question a
+    // scrape of this endpoint has already answered about the board itself.
+    if let Some(mqtt) = diagnostics.mqtt {
+        let _ = out.write_str(
+            "# HELP jura_mqtt_published_total Brew messages the MQTT client accepted for delivery \
+             since boot; one per event, not one per cup.\n\
+             # TYPE jura_mqtt_published_total counter\n",
+        );
+        let _ = writeln!(out, "jura_mqtt_published_total {}", mqtt.published);
+        let _ = out.write_str(
+            "# HELP jura_mqtt_dropped_total Brew events that will never be published, because the \
+             catch-up ring overflowed or the session refused the payload.\n\
+             # TYPE jura_mqtt_dropped_total counter\n",
+        );
+        let _ = writeln!(out, "jura_mqtt_dropped_total {}", mqtt.dropped);
+        let _ = out.write_str(
+            "# HELP jura_mqtt_connects_total Sessions established with the broker since boot, \
+             resumed sessions included.\n\
+             # TYPE jura_mqtt_connects_total counter\n",
+        );
+        let _ = writeln!(out, "jura_mqtt_connects_total {}", mqtt.connects);
+    }
 
     // The device's own windowing of the counters. Cheap on purpose: a handful
     // of scalars out of a ~200-byte `Summary`, no heatmap (see the module
@@ -1045,6 +1107,13 @@ mod tests {
             brewing: true,
             last_brew_seconds: Some(23),
             brew_aborts: 2,
+            // A board that has published every brew it saw, lost one to a long
+            // outage, and reconnected once.
+            mqtt: Some(Mqtt {
+                published: 31,
+                dropped: 1,
+                connects: 2,
+            }),
         }
     }
 
@@ -1189,6 +1258,15 @@ jura_last_brew_duration_seconds 23
 # HELP jura_brew_aborted_total Brews watched starting that then ended without ever completing, since boot; a brew in flight when the link dropped is not counted, since it may have finished unobserved.
 # TYPE jura_brew_aborted_total counter
 jura_brew_aborted_total 2
+# HELP jura_mqtt_published_total Brew messages the MQTT client accepted for delivery since boot; one per event, not one per cup.
+# TYPE jura_mqtt_published_total counter
+jura_mqtt_published_total 31
+# HELP jura_mqtt_dropped_total Brew events that will never be published, because the catch-up ring overflowed or the session refused the payload.
+# TYPE jura_mqtt_dropped_total counter
+jura_mqtt_dropped_total 1
+# HELP jura_mqtt_connects_total Sessions established with the broker since boot, resumed sessions included.
+# TYPE jura_mqtt_connects_total counter
+jura_mqtt_connects_total 2
 # HELP jura_brews_today Brews so far in the current local day, as counted on the device.
 # TYPE jura_brews_today gauge
 jura_brews_today 6
@@ -1337,10 +1415,41 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
             "jura_brewing 1\n",
             "jura_last_brew_duration_seconds 23\n",
             "jura_brew_aborted_total 2\n",
+            "jura_mqtt_published_total 31\n",
+            "jura_mqtt_connects_total 2\n",
             "jura_ble_rounds_total{result=\"ok\"} 0\n",
             "jura_ble_connected 0\n",
             "jura_ble_disconnects_total 0\n",
             "jura_stats_rejected_total{reason=\"sanity\"} 0\n",
+        ] {
+            assert!(body.contains(present), "{present} must be present");
+        }
+    }
+
+    /// A board with no broker configured exports no MQTT series at all — not
+    /// three zeroes, which would read as a publisher that has never managed to
+    /// connect. A configured one exports them from its first scrape, zeroes
+    /// included, because there the zero is the observation.
+    #[test]
+    fn mqtt_series_are_absent_without_a_broker() {
+        let mut without = diagnostics();
+        without.mqtt = None;
+        let body = render(&full(), &without);
+        for absent in [
+            "jura_mqtt_published_total",
+            "jura_mqtt_dropped_total",
+            "jura_mqtt_connects_total",
+        ] {
+            assert!(!body.contains(absent), "{absent} must be absent");
+        }
+
+        let mut fresh = diagnostics();
+        fresh.mqtt = Some(Mqtt::default());
+        let body = render(&full(), &fresh);
+        for present in [
+            "jura_mqtt_published_total 0\n",
+            "jura_mqtt_dropped_total 0\n",
+            "jura_mqtt_connects_total 0\n",
         ] {
             assert!(body.contains(present), "{present} must be present");
         }

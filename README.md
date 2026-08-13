@@ -76,8 +76,8 @@ OTA_TOKEN=... cargo run --features sim
 
 ### Configuration
 
-The hostname, the Wi-Fi credentials and the bearer token live on the `nvs`
-flash partition at runtime, so one OTA image is generic across boards and
+The hostname, the Wi-Fi credentials, the bearer token and the MQTT broker and
+topic prefix live on the `nvs` flash partition at runtime, so one OTA image is generic across boards and
 reconfiguring one does not mean rebuilding it — see [CONFIG.md](CONFIG.md).
 
 **Wi-Fi credentials are not bakeable**: they come from the setup hotspot below
@@ -125,6 +125,10 @@ Over-the-air updates are [OTA.md](OTA.md) and `./ota.sh`.
    DISPLAY.md) and brewing metrics; holding the BOOT button brews a
    scripted demo instead, for reviewing this screen on the glass without
    making coffee. ✅ shipped
+6. MQTT push: each completed brew as one JSON message on
+   `<prefix>/brew`, at QoS 1, with a retained availability topic beside it —
+   the event-shaped half of the output, next to `/metrics`' windowed half
+   (`firmware/src/mqtt.rs`, see "MQTT" below). ✅ shipped
 
 ## Prometheus
 
@@ -255,6 +259,42 @@ Counter semantics do the right thing across machine resets and missed
 refreshes; `increase()`/`rate()` never double-count. For multi-year history on
 short-retention Prometheus, add a recording rule early, e.g.
 `jura:brews:increase1d = increase(jura_brews_total[1d])`.
+
+## MQTT
+
+`/metrics` answers "how many espressos, ever?", and a scrape's resolution is the
+scrape interval. MQTT is the other half: a brew is a thing that *happened at a
+moment*, and anything that wants to react to one needs it pushed. Set
+`mqtt_broker` (see [CONFIG.md](CONFIG.md)) and the board publishes:
+
+| topic | payload | QoS | retained |
+|---|---|---|---|
+| `<prefix>/brew` | one brew, as JSON | 1 | no |
+| `<prefix>/status` | `online` / `offline` (the latter as the MQTT will) | 1 | yes |
+
+`<prefix>` is `mqtt_topic` or, unset, `coffee/<hostname>`. The client id is the
+hostname; plain TCP, no TLS, no auth (this is a LAN broker).
+
+```json
+{"product":"Espresso","code":2,"count":1,"source":"live","volume_ml":45,
+ "strength":6,"strength2":8,"duration_secs":31,"ts":1755100000,
+ "started_ts":1755099969}
+```
+
+Absent is absent: every optional field is **omitted** rather than sent as `null`
+or zero, because a synthetic event (one the machine's counters revealed after
+the fact, `"source":"synthetic"`) genuinely has no volume, and a board whose
+clock has never been set genuinely cannot date anything — so `ts` disappears
+instead of lying. The formatter is `coffee-core/src/mqtt.rs`, host-tested
+against whole payloads.
+
+Unset `mqtt_broker` switches the whole thing off: no socket, no reconnect loop.
+When a broker *is* configured but down, brews go into a 16-deep catch-up ring
+and are published, oldest first, once it comes back — the QoS 1 session is kept
+by the broker for an hour, so an unacknowledged publish is replayed rather than
+lost. Consumers should therefore expect the occasional duplicate.
+`jura_mqtt_published_total`, `jura_mqtt_dropped_total` and
+`jura_mqtt_connects_total` on `/metrics` are how this half reports on itself.
 
 ## Empirical findings (EF562M, 2026-07-30, ESP32-C6 + trouble-host)
 

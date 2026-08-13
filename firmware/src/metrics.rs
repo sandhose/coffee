@@ -358,6 +358,7 @@ fn diagnostics() -> Diagnostics {
         brewing: crate::brew::snapshot().active(),
         last_brew_seconds: crate::brew::last_duration_secs(),
         brew_aborts: crate::brew::aborted(),
+        mqtt: crate::mqtt::counters(),
     }
 }
 

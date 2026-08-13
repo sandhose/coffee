@@ -77,6 +77,7 @@ use minimq::{
     Buffers, ConfigBuilder, ConnectEvent, Error, PubError, Publication, QoS, ResourceError,
     Session, Will,
 };
+use portable_atomic::{AtomicU32, Ordering};
 use static_cell::ConstStaticCell;
 
 use crate::config::{self, Key};
@@ -225,6 +226,33 @@ const _: () = {
     // shorter one has to fit the same buffer the longer one sized.
     assert!(BREW_SUFFIX.len() <= STATUS_SUFFIX.len());
 };
+
+/// Brew messages the client has accepted for delivery, since boot. Exported as
+/// `jura_mqtt_published_total`.
+///
+/// `Relaxed` throughout, like [`crate::brew`]'s counters: one writer (this task)
+/// and readers that only ever print the value.
+static PUBLISHED: AtomicU32 = AtomicU32::new(0);
+
+/// Brew events that will never be published — dropped by a full ring or refused
+/// by the session. Exported as `jura_mqtt_dropped_total`.
+static DROPPED: AtomicU32 = AtomicU32::new(0);
+
+/// Sessions established with the broker, resumed ones included. Exported as
+/// `jura_mqtt_connects_total`.
+static CONNECTS: AtomicU32 = AtomicU32::new(0);
+
+/// The three counters, or `None` on a board with no broker configured — where
+/// they are all structurally zero and [`coffee_core::render`] omits the series
+/// rather than claiming a publisher that never connects.
+pub fn counters() -> Option<coffee_core::render::Mqtt> {
+    config::mqtt_broker()?;
+    Some(coffee_core::render::Mqtt {
+        published: PUBLISHED.load(Ordering::Relaxed),
+        dropped: DROPPED.load(Ordering::Relaxed),
+        connects: CONNECTS.load(Ordering::Relaxed),
+    })
+}
 
 /// The TCP socket's buffers.
 ///
@@ -427,10 +455,11 @@ pub async fn publish(stack: Stack<'static>) {
             // anything it never acknowledged is being replayed right now.
             ConnectEvent::Reconnected => info!("mqtt: connected, session resumed"),
         }
-        // Only a connection that got this far resets the backoff. A broker that
-        // accepts a TCP connection and then rejects the `CONNECT` is still a
-        // broker to back off from.
+        // Only a connection that got this far resets the backoff, or counts. A
+        // broker that accepts a TCP connection and then rejects the `CONNECT` is
+        // still a broker to back off from.
         backoff_secs = INITIAL_BACKOFF_SECS;
+        CONNECTS.fetch_add(1, Ordering::Relaxed);
 
         // Availability first, so a subscriber that has been looking at a
         // retained `offline` sees it change before it sees a brew.
@@ -481,8 +510,16 @@ async fn serve<IO>(
         // it. `front()` rather than `pop_front()` for exactly that reason.
         while let Some(&event) = ring.front() {
             match send(connection, topic, event).await {
-                Outcome::Sent | Outcome::Undeliverable => {
+                // Both leave the ring; only one of them is coffee anybody will
+                // hear about, which is the whole difference between the two
+                // counters.
+                Outcome::Sent => {
                     ring.pop_front();
+                    PUBLISHED.fetch_add(1, Ordering::Relaxed);
+                }
+                Outcome::Undeliverable => {
+                    ring.pop_front();
+                    DROPPED.fetch_add(1, Ordering::Relaxed);
                 }
                 // Both mean "not now": stop draining and go drive the
                 // connection, which is what produces the ACK that frees the
@@ -598,6 +635,7 @@ fn note(ring: &mut Ring, message: WaitResult<BrewEvent>) {
         WaitResult::Message(event) => {
             if ring.is_full() {
                 let dropped = ring.pop_front();
+                DROPPED.fetch_add(1, Ordering::Relaxed);
                 warn!(
                     "mqtt: the catch-up ring is full at {=usize}, dropping the oldest brew \
                      (product 0x{=u8:02x})",
