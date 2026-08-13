@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 #
 # Read and write the board's runtime configuration over HTTP — CONFIG.md's
-# client, and the sibling of ota.sh. The four values it deals in (hostname,
-# Wi-Fi credentials, the bearer token) used to be compiled into the image;
-# they now live on the `nvs` flash partition, which is what makes one OTA image
-# generic across boards.
+# client, and the sibling of ota.sh. The values it deals in (hostname, Wi-Fi
+# credentials, the bearer token, the MQTT broker and topic) used to be compiled
+# into the image or not exist at all; they now live on the `nvs` flash
+# partition, which is what makes one OTA image generic across boards.
 #
 #   OTA_TOKEN=... ./config.sh get
 #   OTA_TOKEN=... ./config.sh set wifi_ssid MyNetwork wifi_password secret
 #   OTA_TOKEN=... ./config.sh set hostname ""            # clear it
+#   OTA_TOKEN=... ./config.sh set mqtt_broker mqtt.lan:1883
 #   OTA_TOKEN=... ./config.sh reboot
 #   OTA_TOKEN=... HOST=192.0.2.7 ./config.sh get
 #
@@ -35,9 +36,11 @@ usage: config.sh get
        config.sh set <key> <value> [<key> <value> ...]
        config.sh reboot
 
-keys: hostname, wifi_ssid, wifi_password, ota_token
+keys: hostname, wifi_ssid, wifi_password, ota_token,
+      mqtt_broker, mqtt_topic
       (an empty value clears the key, so the value compiled into the
-       image shows through again)
+       image shows through again — for mqtt_broker that means MQTT
+       off, and for mqtt_topic the coffee/<hostname> default)
 
 env:  OTA_TOKEN  required — the bearer token the running firmware holds
       HOST       default coffee.local

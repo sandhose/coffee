@@ -277,16 +277,21 @@ const MAX_HEADERS: usize = 32;
 /// echoed back in an error body (see [`clamp`]).
 const MAX_LOGGED_PATH: usize = 96;
 
-/// Largest `POST /config` body accepted. Four keys at their maximum, spelled
-/// out with their names, is under 400 bytes; this leaves room for comments and
-/// a repeated key or two without letting the endpoint become a place to park a
-/// kilobyte.
+/// Largest `POST /config` body accepted. Every key at its maximum, spelled out
+/// with its name, is 392 bytes (60 of names, 320 of values, 12 of `=` and
+/// newlines); this leaves room for comments and a repeated key without letting
+/// the endpoint become a place to park a kilobyte.
 const CONFIG_BODY_MAX: usize = 512;
-/// `key=value` lines one request may carry. Four keys plus slack — a request
-/// that repeats a key eight times is a client bug, not a use case.
+/// `key=value` lines one request may carry. [`config::Key::ALL`] plus slack — a
+/// request that repeats a key is a client bug, not a use case.
 const CONFIG_MAX_ENTRIES: usize = 8;
-/// Rendered `GET /config` listing. Five lines of at most ~95 bytes; the writer
-/// reports truncation rather than overflowing (see [`serve_config`]).
+// "Plus slack" as a fact rather than a claim: a body that sets every key at
+// once must fit, or the endpoint would refuse the one request that configures a
+// board from scratch.
+const _: () = assert!(CONFIG_MAX_ENTRIES >= config::Key::ALL.len());
+/// Rendered `GET /config` listing. One line per key plus a header, each at most
+/// ~95 bytes; the writer reports truncation rather than overflowing (see
+/// [`serve_config`]).
 const CONFIG_LISTING_LEN: usize = 768;
 /// Longest error body `POST /config` builds. One clamped key name plus a
 /// sentence.

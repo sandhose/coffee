@@ -1,8 +1,8 @@
 # Runtime configuration
 
-Four per-board strings — the hostname, the Wi-Fi credentials and the HTTP
-bearer token — live on flash instead of in the binary, so one OTA image is
-generic across boards. Implemented in `firmware/src/config.rs`, exposed by
+Six per-board strings — the hostname, the Wi-Fi credentials, the HTTP bearer
+token and where to publish brew events — live on flash instead of in the binary,
+so one OTA image is generic across boards. Implemented in `firmware/src/config.rs`, exposed by
 `firmware/src/http.rs`, driven by `config.sh`.
 
 ## Why
@@ -31,7 +31,7 @@ Three things followed from that, and all three were annoying in the same way:
   now only bites the bootstrap path.
 
 The values are unchanged in kind — they are still per-board facts, not tuning
-knobs — so this is not a general settings system. It is four strings, an
+knobs — so this is not a general settings system. It is a handful of strings, an
 endpoint, and the discipline that keeps them out of the log.
 
 ## The partition
@@ -140,6 +140,8 @@ the one way to get there and the log line would be the only clue.
 | `wifi_ssid` | 32 | no | none — unset until provisioned |
 | `wifi_password` | 64 | yes | none — unset until provisioned |
 | `ota_token` | 64 | yes | `option_env!("OTA_TOKEN")`, else unset |
+| `mqtt_broker` | 64 | no | none — **unset switches MQTT off** |
+| `mqtt_topic` | 64 | no | none — means `coffee/<hostname>` |
 
 `ota_token` is the only key with a build-time fallback left, and the only
 `option_env!` in the firmware. The Wi-Fi credentials deliberately have none:
@@ -159,11 +161,32 @@ The limits are not arbitrary:
   included).
 - **64 for `ota_token`**, comfortably past the 32 hex characters `ota.sh`
   suggests generating.
+- **64 for `mqtt_broker`**, which holds a fully qualified name and `:65535` with
+  room to spare. It is `host` or `host:port`, port 1883 when unspelled, and it
+  is validated on write with the same parser the publisher later resolves with —
+  so "stored successfully" cannot mean "fails silently at 3 a.m.". A DNS name or
+  an IPv4 literal; a **bare IPv6 literal is refused**, because its colons are
+  ambiguous with the port separator (`firmware::config::parse_broker` has the
+  argument).
+- **64 for `mqtt_topic`**, which is a *prefix* rather than a whole topic — it
+  bounds the firmware's topic buffer, not anything in MQTT (whose own limit is
+  64 KiB). Validated as a prefix: no `+` or `#` (those are subscription
+  wildcards) and no empty topic level, which is one rule covering a leading `/`,
+  a trailing `/` and a `//`. A trailing slash is the one somebody will actually
+  type, and `coffee/kitchen/` would publish to `coffee/kitchen//brew` — a
+  different topic that looks identical in a log line.
 
 No value may contain a control character. The wire format is `key=value` lines,
 so a newline would silently become two settings; the rest are refused because
 nothing legitimate needs them and a terminal escape in a value that
 `GET /config` echoes back is not a trade worth making.
+
+**MQTT is off unless asked for.** `mqtt_broker` unset means the publisher task
+logs one line and returns: no socket, no reconnect loop, no subscription. That
+is the whole opt-in, and it is why the key has no fallback. `mqtt_topic` unset
+is different — it is a *default*, `coffee/<hostname>`, built at boot rather than
+stored, so renaming a board moves its topics with it. See `firmware::mqtt` for
+the topics themselves (`<prefix>/brew` and a retained `<prefix>/status`).
 
 **An open Wi-Fi network needs nothing special.** `wifi_password` unset — never
 stored, or cleared with `wifi_password=` — reads back as unset, and
@@ -265,6 +288,8 @@ hostname = coffee (baked in)
 wifi_ssid = Guapitos Inc. (flash)
 wifi_password = (set) (flash)
 ota_token = (set) (baked in)
+mqtt_broker = mqtt.lan:1883 (flash)
+mqtt_topic = (unset)
 ```
 
 `(flash)` versus `(baked in)` is the question the endpoint exists to answer:
@@ -296,7 +321,7 @@ OTA_TOKEN=... ./config.sh set hostname ""             # clear it
   (send the same body again) is the same either way.
 
 **Format limitation: a value cannot contain a newline.** That is the price of
-not putting a JSON parser in `.bss` for four strings, none of which can contain
+not putting a JSON parser in `.bss` for six strings, none of which can contain
 one.
 
 ### `POST /reboot`
@@ -350,7 +375,7 @@ Two ways to lock yourself out, both worth saying out loud:
 This store has a second front door. When the board has no credentials at all,
 or has had credentials that did not work for five minutes, it brings up a
 `coffee-setup` hotspot and serves a bare HTML form on it that writes **these
-same four keys**, through `config::check` and `Config::set`/`Config::clear`,
+same keys**, through `config::check` and `Config::set`/`Config::clear`,
 and then reboots. PROVISIONING.md is the whole design; what matters here is
 that nothing about the store changes for it:
 
@@ -358,9 +383,11 @@ that nothing about the store changes for it:
 - Same clear-vs-set rule, and the form says so beside the field: an empty
   `wifi_password` **clears** the key, i.e. asks for an open network. It does
   not mean "leave it alone".
-- Empty `hostname` and `ota_token` are skipped rather than cleared. Clearing a
-  token from a page that never showed it would be a way to lock a board out of
-  OTA by accident; `POST /config` is where a key is deliberately cleared.
+- Every field but `wifi_password` is skipped when empty rather than cleared.
+  Clearing a token from a page that never showed it would be a way to lock a
+  board out of OTA by accident, and the same argument covers the MQTT pair: a
+  portal page is not where publishing gets switched off. `POST /config` is where
+  a key is deliberately cleared.
 - Secrets are never prefilled. The form prints `(set)`/`(unset)`, which is
   `describe()`'s rule applied one layer out.
 
@@ -378,6 +405,6 @@ that does and does not buy.
   schema.
 - **Not JSON.** See above.
 - **Not hot-reloading.** See "Boot and merge semantics".
-- **Not a general settings store.** Four keys, all of them facts about *this
+- **Not a general settings store.** Six keys, all of them facts about *this
   board on this network*. Tuning knobs (scan intervals, refresh cadences,
   thresholds) stay in code where they can be reasoned about and reviewed.
