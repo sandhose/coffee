@@ -199,9 +199,11 @@ pub enum Brew {
         product: Option<u8>,
         /// Millilitres the whole product dispensed, summed across every step —
         /// so a doppio's two shots add up rather than the second replacing the
-        /// first. See [`Tracker::accumulate`] for how the step boundary is
-        /// found, and [`Tracker::measurements`] for why a pair product's two
-        /// cups are doubled rather than banked.
+        /// first. Each completed step counts for the recipe the machine finished
+        /// rather than for the last dispensed reading anybody saw
+        /// ([`Tracker::step_poured`]); see [`Tracker::accumulate`] for how the
+        /// step boundary is found, and [`Tracker::measurements`] for why a pair
+        /// product's two cups are doubled rather than banked.
         volume_ml: Option<u16>,
         /// Shot 1 strength in half-bean units (value = beans × 2), exactly as
         /// [`BrewProgress::strength1`] delivers it. `None` for a product the
@@ -336,6 +338,13 @@ pub struct Tracker {
     /// bytes and phase 0x3e arrive together, so the last *active* sample is the
     /// only witness to how far the final step got.
     step_ml: u16,
+    /// The current step's *target* volume as of the last sample, kept for the
+    /// same reason and used the same way — see [`Tracker::step_poured`], which is
+    /// where the two are reconciled into "what this step actually poured".
+    ///
+    /// Always non-zero while a brew is tracked: [`BrewProgress::active`] requires
+    /// a non-zero target, and no inactive payload ever reaches either latch.
+    step_target_ml: u16,
     /// The strengths the payload last reported for the current brew, for the
     /// same reason: they are cleared by the terminal payload too.
     ///
@@ -367,6 +376,7 @@ impl Tracker {
             stalled: false,
             banked_ml: 0,
             step_ml: 0,
+            step_target_ml: 0,
             strength: None,
             strength2: None,
         }
@@ -515,6 +525,7 @@ impl Tracker {
     fn begin_measuring(&mut self, payload: &BrewProgress) {
         self.banked_ml = 0;
         self.step_ml = payload.step_dispensed_ml();
+        self.step_target_ml = payload.step_target_ml();
         self.strength = payload.strength1;
         self.strength2 = payload.strength2;
     }
@@ -523,16 +534,26 @@ impl Tracker {
     ///
     /// The step boundary is `step_dispensed` **dropping**: the machine zeroes it
     /// at the second shot of a double (docs/archive/RESEARCH.md), so the step
-    /// that just ended is banked on that edge and the total is the bank plus
-    /// however far the last step got. `step_target` is deliberately not
-    /// consulted — it tracks the volume knob live, so a knob turned mid-pour
-    /// moves it without any step having ended.
+    /// that just ended is banked on that edge — at [`Tracker::step_poured`],
+    /// which is what a *finished* step poured rather than what the last sample
+    /// of it had seen — and the total is the bank plus the same reading of the
+    /// step in progress.
+    ///
+    /// Both latches are updated *after* the bank, and that ordering is the whole
+    /// correctness of it: the payload that carries the reset is already the new
+    /// step's, so the target banked with it has to be the old step's last-seen
+    /// one.
     fn accumulate(&mut self, payload: &BrewProgress) {
         let step = payload.step_dispensed_ml();
         if step < self.step_ml {
-            self.banked_ml = self.banked_ml.saturating_add(self.step_ml);
+            self.banked_ml = self.banked_ml.saturating_add(self.step_poured());
         }
         self.step_ml = step;
+        // Last word wins for the target as well as for the strengths below, and
+        // for the same reason: the volume knob moves mid-pour (240 ml down to
+        // 120 ml in the 2026-08-09 capture) and the machine honours the turn, so
+        // the recipe that produced the coffee is the last one it reported.
+        self.step_target_ml = payload.step_target_ml();
         // Last word wins, and the knob is why: the strength bytes follow the
         // rotary knob mid-brew (a doppio was captured going 4 beans -> 1), so
         // the value that produced the coffee is the last one the payload
@@ -545,7 +566,53 @@ impl Tracker {
         }
     }
 
+    /// What a step that has just *ended* poured: the greater of the last
+    /// dispensed reading and the last target the machine asked for.
+    ///
+    /// Only ever asked about a step the machine has finished with — a step-reset
+    /// edge in [`Tracker::accumulate`], or the completion in
+    /// [`Tracker::measurements`], which runs on a terminal payload alone.
+    ///
+    /// # Why the target is believed at all
+    ///
+    /// Mid-brew it is not: `step_target` tracks the volume knob live, so a knob
+    /// turned during a pour moves it without any step having ended, which is why
+    /// no *progress* reading is taken from it. That objection stops at the step
+    /// boundary. A step the machine has closed is a recipe the machine has just
+    /// demonstrated it completed, and the last target it reported is exactly that
+    /// recipe — knob turns included, because the machine honours them (the
+    /// 2026-08-09 capture's 240 -> 120 ml pour stopped at 120).
+    ///
+    /// # Why dispensed is the worse witness
+    ///
+    /// Byte 5 counts in 5 ml quanta, rounded down, sampled a couple of times a
+    /// second, and the payload that ends a step clears the recipe bytes in the
+    /// same read — so the final quantum of a step has an almost zero-width window
+    /// in which to be seen. On 2026-08-13 a 2 Espressi recorded 10 ml a cup
+    /// against a 15 ml recipe for precisely that reason, and a pair product's
+    /// doubling then reported the shortfall twice.
+    ///
+    /// # Why `max` and not the target alone
+    ///
+    /// One case has dispensed genuinely ahead of the target: a knob turned *below*
+    /// what has already poured. The machine stops on the spot, so the cup holds
+    /// the dispensed figure and the target is behind it. The greater of the two is
+    /// the only reading that survives both that and the missed last quantum.
+    const fn step_poured(&self) -> u16 {
+        if self.step_target_ml > self.step_ml {
+            self.step_target_ml
+        } else {
+            self.step_ml
+        }
+    }
+
     /// The whole-brew measurements for a brew that has just completed.
+    ///
+    /// Only ever called for a *clean* completion — [`Tracker::observe_progress`]
+    /// reaches it on the terminal phase (or a `saw_terminal` latched earlier) and
+    /// nowhere else, so an abort still publishes nothing. That is what licenses
+    /// [`Tracker::step_poured`] to believe the last step's recipe target here: the
+    /// machine has said it finished, and a cancelled brew never gets this far.
     ///
     /// All `None` unless PROGRESS started this brew: a status-bit brew has no
     /// quantitative witness at all, and a brew that *began* in fallback mode
@@ -609,7 +676,7 @@ impl Tracker {
         let strength2 = self
             .strength2
             .filter(|_| product.is_some_and(strength2_is_genuine_ef562));
-        let poured = self.banked_ml.saturating_add(self.step_ml);
+        let poured = self.banked_ml.saturating_add(self.step_poured());
         let cups = if self.banked_ml == 0 {
             product.map_or(1, cup_count_ef562)
         } else {
@@ -692,6 +759,7 @@ impl Tracker {
                         // completion if a payload turns up mid-brew.
                         self.banked_ml = 0;
                         self.step_ml = 0;
+                        self.step_target_ml = 0;
                         self.strength = None;
                         self.strength2 = None;
                         self.state = Brew::Active {
@@ -906,9 +974,11 @@ mod tests {
                 since: started,
                 at: sim.now(),
                 product: Some(0x03),
-                // 0x15 × 5 ml, the last step volume the payload reported before
-                // the terminal read cleared it.
-                volume_ml: Some(105),
+                // The 115 ml recipe, not the 105 ml (0x15 × 5) that the last
+                // sample before the terminal read had witnessed: the machine
+                // reached its terminal phase, so it poured the step it was
+                // asked for — see `Tracker::step_poured`.
+                volume_ml: Some(115),
                 strength: Some(8),
                 // The capture's byte 4 also reads 0x08 here, and a Coffee has no
                 // second shot — see `the_phantom_second_shot_of_a_single_is_dropped`.
@@ -1246,6 +1316,11 @@ mod tests {
     /// A knob turned mid-pour moves `step_target`, and that must not read as a
     /// step boundary: the dispensed volume kept climbing throughout, so there is
     /// one step and nothing to bank.
+    ///
+    /// The volume is the *last* target, 120 ml, not the 75 ml the last sample of
+    /// the pour had witnessed and not the 240 ml the brew was started with: one
+    /// completed step, and the machine honours the turn (see
+    /// [`Tracker::step_poured`]).
     #[test]
     fn a_knob_turn_mid_pour_does_not_bank_a_step() {
         let mut sim = Sim::new();
@@ -1255,7 +1330,88 @@ mod tests {
         sim.tick(&brewing(0x3c, 0x0f, 0x18, 80)).expect("pouring on");
 
         let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
-        assert!(matches!(done, Brew::Done { volume_ml: Some(75), .. }));
+        assert!(matches!(
+            done,
+            Brew::Done {
+                volume_ml: Some(120),
+                ..
+            }
+        ));
+    }
+
+    /// The knob turned *below* what has already poured: 75 ml out, then a target
+    /// of 50 ml, and the machine stops on the spot. This is the one case where
+    /// dispensed is ahead of the recipe, so the reading has to be the dispensed
+    /// one — which is why [`Tracker::step_poured`] takes the greater of the two
+    /// rather than the target.
+    #[test]
+    fn a_knob_turned_below_what_poured_reports_what_poured() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing(0x3c, 0x03, 0x30, 10)).expect("a start");
+        sim.tick(&brewing(0x3c, 0x0f, 0x30, 60)).expect("pouring");
+        // 240 ml down to 50 ml with 75 ml already in the cup.
+        sim.tick(&brewing(0x3c, 0x0f, 0x0a, 100)).expect("the knob");
+
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert!(matches!(
+            done,
+            Brew::Done {
+                volume_ml: Some(75),
+                ..
+            }
+        ));
+    }
+
+    /// The missed last quantum, which is what the recipe rule exists for: byte 5
+    /// counts in 5 ml steps and the payload that ends the brew clears it, so the
+    /// last sample of a 115 ml Coffee can easily be 110. The cup still holds
+    /// 115 ml.
+    #[test]
+    fn a_brew_one_quantum_short_at_the_end_reports_its_recipe() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing(0x39, 0x00, 0x17, 0)).expect("a start");
+        sim.hold(20, 0, Some(&brewing(0x3c, 0x16, 0x17, 90)));
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert!(matches!(
+            done,
+            Brew::Done {
+                volume_ml: Some(115),
+                ..
+            }
+        ));
+    }
+
+    /// The 2026-08-13 2 Espressi, which is where the 5 ml quantum was actually
+    /// caught: a 15 ml-a-cup recipe whose last sample read 10 ml, doubled for the
+    /// pair into 20 ml on a ticker line that should have said 30. The recipe rule
+    /// and the pair doubling compose — the per-cup figure gets honest, and the
+    /// ×2 is untouched.
+    #[test]
+    fn a_pair_one_quantum_short_a_cup_doubles_its_recipe() {
+        let mut sim = Sim::new();
+        let cup = |phase: u8, dispensed: u8, percent: u8| {
+            let mut bytes = COFFEE_POURING;
+            bytes[1] = phase;
+            bytes[2] = 0x12;
+            bytes[5] = dispensed;
+            // 15 ml a cup, the recipe the machine was set to.
+            bytes[6] = 0x03;
+            bytes[15] = 0x00;
+            bytes[16] = percent;
+            parse(&bytes)
+        };
+
+        sim.tick(&cup(0x39, 0x00, 0)).expect("a start");
+        sim.hold(6, 0, Some(&cup(0x3c, 0x02, 90)));
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert!(matches!(
+            done,
+            Brew::Done {
+                product: Some(0x12),
+                volume_ml: Some(30),
+                ..
+            }
+        ));
     }
 
     /// Hot water: the strengths do not apply, and `None` says so rather than
@@ -1273,7 +1429,9 @@ mod tests {
             done,
             Brew::Done {
                 product: Some(0x0d),
-                volume_ml: Some(45),
+                // The 120 ml portion it was asked for, not the 45 ml the one
+                // pouring sample had seen.
+                volume_ml: Some(120),
                 strength: None,
                 strength2: None,
                 ..
@@ -1285,17 +1443,29 @@ mod tests {
 
     /// An abort carries no measurements at all, because it is not a product: the
     /// 45 ml that did come out belong to no cup anybody drank, and publishing
-    /// them would put a brew in the statistics that never finished.
+    /// them would put a brew in the statistics that never finished. Note that
+    /// this is also the case the recipe rule must not touch: the aborted brew had
+    /// a 115 ml target and it goes nowhere near
+    /// [`Tracker::measurements`] — [`Brew::Idle`] carries no volume field to fill
+    /// in.
     #[test]
     fn an_abort_carries_no_measurements() {
         let mut sim = Sim::new();
         sim.tick(&brewing(0x3c, 0x09, 0x17, 40)).expect("a start");
         assert_eq!(sim.tick(&parse(&IDLE)), Some(Brew::Idle));
 
-        // ... and the next brew starts from zero rather than inheriting them.
+        // ... and the next brew starts from zero rather than inheriting them: it
+        // reports its own 115 ml recipe, where an inherited bank would have made
+        // that 160.
         sim.tick(&brewing(0x3c, 0x02, 0x17, 10)).expect("a start");
         let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
-        assert!(matches!(done, Brew::Done { volume_ml: Some(10), .. }));
+        assert!(matches!(
+            done,
+            Brew::Done {
+                volume_ml: Some(115),
+                ..
+            }
+        ));
     }
 
     /// Fallback mode measures nothing, and a payload arriving mid-brew does not
