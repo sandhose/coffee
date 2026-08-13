@@ -39,7 +39,9 @@
 //! plays the scene's own celebration, and swaps the phase badge for `ENJOY`.
 //! Which face that is comes from the product code [`Brew::Done`] carries,
 //! because a product code is exactly the thing only the PROGRESS payload knows
-//! (see [`stage_of`]).
+//! (see [`stage_of`]). A measured face that also has a whole-product
+//! [`Brew::Done::volume_ml`] prints it beside the percentage, in the same
+//! spot the in-progress millilitres just vacated (see [`strip`]).
 //!
 //! # The stage, and why its rectangle is a constant
 //!
@@ -486,6 +488,13 @@ fn draw_badge_row<D>(
 /// total would be wrong exactly once per double. Under 1000 and a percentage
 /// besides, so `write!` rather than [`L10n::write_grouped`] — the same trade
 /// [`super::dashboard`] makes for its hour counts.
+///
+/// [`Brew::Done`] carries no `dispensed`/`target` pair — the payload that held
+/// them has already cleared — but it does carry the whole-product measurement
+/// [`Brew::Done::volume_ml`] tallies across every step, so the celebration gets
+/// its own figure rather than losing the millilitres this brew had a moment
+/// earlier. Same units, same trailing `ml`, one number instead of two because
+/// there is no longer a target to measure it against.
 fn strip(brew: Brew, stage: Stage) -> String<48> {
     let mut strip = String::<48>::new();
     let _ = strip.push_str(product_name(brew));
@@ -498,6 +507,12 @@ fn strip(brew: Brew, stage: Stage) -> String<48> {
         let _ = write!(strip, "   {percent}%");
         if let Some((dispensed, target)) = millilitres {
             let _ = write!(strip, "   {dispensed} / {target} ml");
+        } else if let Brew::Done {
+            volume_ml: Some(volume),
+            ..
+        } = brew
+        {
+            let _ = write!(strip, "   {volume} ml");
         }
     }
     strip

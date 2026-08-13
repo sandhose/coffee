@@ -216,6 +216,7 @@ impl View {
                     hash.byte(u8::from(entry.approx));
                     hash.word(entry.at_unix.unwrap_or(0) as u64);
                     hash.word(entry.uptime.as_secs());
+                    hash.word(entry.volume_ml.map_or(u64::MAX, u64::from));
                 }
                 None => hash.byte(0),
             }
@@ -594,8 +595,9 @@ impl BrewingView {
     /// deliver.
     ///
     /// Everything inside the stage is here at the resolution it is drawn at:
-    /// the variant, the phase word, the percentage, both millilitre counts, the
-    /// product behind the strip, the elapsed second, the beat — and the scene.
+    /// the variant, the phase word, the percentage, both millilitre counts (or
+    /// the finished volume, for [`Brew::Done`]), the product behind the strip,
+    /// the elapsed second, the beat — and the scene.
     ///
     /// The scene is in for completeness rather than because it moves. It cannot
     /// change inside one brew ([`BrewingView::scene`] is a function of a `since`
@@ -624,9 +626,12 @@ impl BrewingView {
                 hash.word(dispensed_ml.map_or(u64::MAX, u64::from));
                 hash.word(target_ml.map_or(u64::MAX, u64::from));
             }
-            Brew::Done { product, .. } => {
+            Brew::Done {
+                product, volume_ml, ..
+            } => {
                 hash.byte(2);
                 hash.word(product.map_or(u64::MAX, u64::from));
+                hash.word(volume_ml.map_or(u64::MAX, u64::from));
             }
         }
         hash.word(self.elapsed());

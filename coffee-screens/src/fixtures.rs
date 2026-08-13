@@ -196,28 +196,30 @@ const HOURS_BUSY: [Cell; 24] = {
 ///
 /// Carries one of everything the entry formatter can be handed: a plain
 /// product, a doubled product, an approximate delta, a maintenance code and a
-/// product this firmware has no name for.
+/// product this firmware has no name for — plus a mix of `volume_ml`, since
+/// only a live-watched brew ever carries one.
 fn ticker_busy() -> [Option<TickerEntry>; TICKER_LEN] {
     /// One entry, `secs` before [`NOW_UNIX`].
-    fn entry(secs: u64, code: u8, delta: u8, approx: bool) -> Option<TickerEntry> {
+    fn entry(secs: u64, code: u8, delta: u8, approx: bool, volume_ml: Option<u16>) -> Option<TickerEntry> {
         Some(TickerEntry {
             at_unix: Some(NOW_UNIX - secs as i64),
             uptime: ago(secs),
             code,
             delta,
             approx,
+            volume_ml,
         })
     }
 
     let mut ticker = [None; TICKER_LEN];
-    ticker[0] = entry(360, 0x02, 1, false); // Espresso
-    ticker[1] = entry(1_140, 0x12, 1, false); // 2 Espressi
-    ticker[2] = entry(2_220, 0x03, 2, true); // Coffee, x2, approximate
-    ticker[3] = entry(4_320, 0x01, 1, false); // Ristretto
-    ticker[4] = entry(5_640, CARE_CODE_BASE + 4, 1, false); // coffee rinse
-    ticker[5] = entry(6_780, 0x02, 1, false); // Espresso
-    ticker[6] = entry(9_960, 0x0D, 1, false); // Hotwater Portion
-    ticker[7] = entry(12_240, 0x77, 1, false); // no name for this one
+    ticker[0] = entry(360, 0x02, 1, false, Some(45)); // Espresso, live-watched
+    ticker[1] = entry(1_140, 0x12, 1, false, None); // 2 Espressi, tracked off the status bits
+    ticker[2] = entry(2_220, 0x03, 2, true, None); // Coffee, x2, approximate (reconciled, never measured)
+    ticker[3] = entry(4_320, 0x01, 1, false, Some(25)); // Ristretto, live-watched
+    ticker[4] = entry(5_640, CARE_CODE_BASE + 4, 1, false, None); // coffee rinse, no volume ever
+    ticker[5] = entry(6_780, 0x02, 1, false, Some(45)); // Espresso, live-watched
+    ticker[6] = entry(9_960, 0x0D, 1, false, None); // Hotwater Portion, tracked off the status bits
+    ticker[7] = entry(12_240, 0x77, 1, false, None); // no name for this one
     ticker
 }
 
@@ -246,6 +248,8 @@ pub fn dashboard_day_one() -> View {
         code: 0x03,
         delta: 1,
         approx: false,
+        // Live-watched: the board saw this brew happen.
+        volume_ml: Some(120),
     });
     ticker[1] = Some(TickerEntry {
         at_unix: Some(NOW_UNIX - 3_300),
@@ -253,6 +257,8 @@ pub fn dashboard_day_one() -> View {
         code: 0x02,
         delta: 1,
         approx: false,
+        // Tracked off the status bits, so nothing measured it.
+        volume_ml: None,
     });
 
     View {
@@ -687,10 +693,16 @@ pub fn brewing(
         },
         // A product code is what makes the finished stage draw a full bar
         // rather than a cup: it is the field only a PROGRESS-driven brew has.
+        // Measured means PROGRESS was watching, so the measurements are real
+        // too — the same [`TARGET_ML`] the active stage was dispensing towards,
+        // at a double espresso's strength (both shots, 4 beans each).
         (BrewVariant::Measured, BrewStage::Done) => Brew::Done {
             since,
             at: NOW,
             product: Some(product.code()),
+            volume_ml: Some(TARGET_ML),
+            strength: Some(8),
+            strength2: Some(8),
         },
         (BrewVariant::Blind, BrewStage::Active(phase)) => Brew::Active {
             since,
@@ -700,10 +712,14 @@ pub fn brewing(
             dispensed_ml: None,
             target_ml: None,
         },
+        // Blind means the status bits only: nothing here was ever measured.
         (BrewVariant::Blind, BrewStage::Done) => Brew::Done {
             since,
             at: NOW,
             product: None,
+            volume_ml: None,
+            strength: None,
+            strength2: None,
         },
     };
 

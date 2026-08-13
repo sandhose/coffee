@@ -981,11 +981,13 @@ where
     epd_ui::text_width(theme.caption, line.as_str()) + BADGE_GAP
 }
 
-/// One ticker entry: `~14:32 Espresso ×2`.
+/// One ticker entry: `~14:32 Espresso 45ml ×2`.
 ///
 /// The tilde is the aggregate's own `approx` flag — a catch-up entry covering a
 /// wider interval than one reading — and `--:--` is an entry the clock could
-/// not date, which is the same shape the status bar's stamp degrades to.
+/// not date, which is the same shape the status bar's stamp degrades to. The
+/// volume only ever follows a live-watched brew ([`TickerEntry::volume_ml`]),
+/// so a synthetic or care entry never grows one.
 fn write_entry(out: &mut String<48>, l10n: &L10n, entry: &TickerEntry) {
     if entry.approx {
         let _ = out.push('~');
@@ -1018,6 +1020,16 @@ fn write_entry(out: &mut String<48>, l10n: &L10n, entry: &TickerEntry) {
                 let _ = write!(out, "product {:#04x}", entry.code);
             }
         }
+    }
+
+    // A live-watched brew's own measurement, never a synthetic or care
+    // entry's. Appended to the name rather than measured separately: the
+    // outer loop in `draw_ticker` only ever fits or drops a whole entry, so
+    // "name + volume" is one atomic unit exactly the way "name + ×N" already
+    // was, and a name too long to share a line with its own volume is a name
+    // too long for this entry at all.
+    if let Some(volume_ml) = entry.volume_ml {
+        let _ = write!(out, " {volume_ml}ml");
     }
 
     // U+00D7, inside Latin-1 and therefore in every `_tf` cut (see [`ABSENT`]).
