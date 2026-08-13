@@ -49,7 +49,7 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(6);
 /// tolerance and long enough not to be a busy loop.
 const HEARTBEAT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 /// How often the machine status (the alert bitfield) is re-read inside a
-/// session.
+/// session while nothing is being dispensed.
 ///
 /// This is now the sample rate the live brew screen is built on, not just an
 /// alert-freshness knob: [`crate::brew::observe`] runs off every read, and a
@@ -58,6 +58,27 @@ const HEARTBEAT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 /// polls at, and it was validated for ~12 min against this dongle on
 /// 2026-08-09 without a single dropped or malformed read.
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
+/// The same read, while the PROGRESS payload says a brew is running.
+///
+/// A pour is the only part of a session where the *resolution* of the sampling
+/// matters: byte 5 counts dispensed volume in 5 ml quanta and the terminal
+/// payload clears the recipe bytes in the same read that ends the brew, so at
+/// 1 Hz the last quantum of a step can be live for less than one poll period
+/// and never be seen (a 2026-08-13 2 Espressi recorded 10 ml a cup against a
+/// 15 ml recipe that way). Twice the rate halves that window, and it puts a
+/// moving percentage on the glass twice as often while somebody is standing
+/// there watching it.
+///
+/// 2 Hz and not more, deliberately. Nothing is known about polling this dongle
+/// faster than the 2026-08-09 capture's 1 Hz; the BlueFrog is an old BLE module
+/// whose connection establishment already fails transiently at a 15 ms interval
+/// (see `crate::ble::app`'s `RequestedConnParams`, 30-50 ms), each poll is two
+/// GATT round trips rather than one (STATUS then PROGRESS), and this radio is
+/// shared with Wi-Fi under coex. So this buys the resolution that was actually
+/// missing and leaves the rest of the headroom alone — the honest fix for the
+/// missed quantum is [`coffee_core::brew::Tracker`] trusting the recipe target
+/// at a completed step, not out-sampling the machine.
+const BREW_STATUS_INTERVAL: Duration = Duration::from_millis(500);
 /// How often the lifetime (per-product) counters are re-read when nothing
 /// happens at the machine. Each handshake occupies the link for ~10 s and the
 /// counters only move when somebody brews — which the alert bitfield now
@@ -336,8 +357,13 @@ pub struct Session<'a, 'd, C: Controller, P: PacketPool> {
     blocking_alert: bool,
     refresh_failed: bool,
     /// Set once a PROGRESS read or decode has failed non-fatally, so repeats
-    /// warn only once per session instead of at the 1 Hz status cadence.
+    /// warn only once per session instead of at every status poll.
     progress_warned: bool,
+    /// The status cadence in force: [`STATUS_INTERVAL`], or
+    /// [`BREW_STATUS_INTERVAL`] while the last payload showed a brew running.
+    /// Session-local like every other cadence here, and it starts slow — a
+    /// session opens with nothing observed, which is not a pour.
+    status_interval: Duration,
     /// Last decoded PROGRESS payload, for the change-only capture log in
     /// [`Session::read_progress`] (byte 1's phase enum is only partially
     /// mapped; this is how future values get captured).
@@ -484,6 +510,7 @@ where
             blocking_alert: false,
             refresh_failed: false,
             progress_warned: false,
+            status_interval: STATUS_INTERVAL,
             last_progress: [0u8; PROGRESS_BUF_LEN],
             last_progress_len: 0,
             last_progress_active: false,
@@ -504,8 +531,9 @@ where
     //
     // Scheduling, in one place:
     //
-    // - status every STATUS_INTERVAL and a heartbeat every
-    //   HEARTBEAT_INTERVAL, both unconditional;
+    // - status every STATUS_INTERVAL — BREW_STATUS_INTERVAL while
+    //   the payload says a brew is running — and a heartbeat
+    //   every HEARTBEAT_INTERVAL, both unconditional;
     // - the lifetime counters right away, then every
     //   BACKGROUND_STATS_INTERVAL — but the status read diffs the
     //   alert mask and pulls that deadline in to
@@ -657,14 +685,17 @@ where
 
     /// Reads status if its deadline has passed. Checked from the main tick *and*
     /// from the stats handshake's polling loop, for the same reason
-    /// `heartbeat_if_due` is: a ~10 s handshake must not starve the 1 Hz status
-    /// poll a live brew screen is built on — a second coffee started right
-    /// behind a first would otherwise go unseen until the handshake ends.
+    /// `heartbeat_if_due` is: a ~10 s handshake must not starve the status poll
+    /// a live brew screen is built on — a second coffee started right behind a
+    /// first would otherwise go unseen until the handshake ends. (Those inner
+    /// loops iterate every [`STATS_POLL_INTERVAL`], which is
+    /// [`BREW_STATUS_INTERVAL`], so a brew that starts during a handshake is
+    /// sampled at the fast cadence too.)
     async fn status_if_due(&mut self) -> Result<(), BleHostError<C::Error>> {
         if Instant::now() < self.sched.next_status {
             return Ok(());
         }
-        self.sched.next_status = Instant::now() + STATUS_INTERVAL;
+        self.sched.next_status = Instant::now() + self.status_interval;
         self.read_status().await
     }
 
@@ -736,13 +767,34 @@ where
 
         metrics::publish_alerts(mask);
         // Every status poll also reads PROGRESS when this dongle serves it:
-        // it costs the same as the status read already happening at this
-        // 1 Hz cadence, and was validated for ~12 min against the EF562M on
+        // it costs the same as the status read already happening on this
+        // cadence, and 1 Hz was validated for ~12 min against the EF562M on
         // 2026-08-09 with zero failures. A dongle that doesn't serve it, or
         // a poll whose read/decode fails, falls back to the status bits
         // alone (`progress` stays `None` for that sample).
         let progress = self.read_progress().await?;
         crate::brew::observe(mask, progress.as_ref());
+
+        // Adaptive cadence (see `BREW_STATUS_INTERVAL`), decided by the
+        // *payload* rather than by the tracker's published state, and that is
+        // the load-bearing part: the tracker also reports `Active` for a brew
+        // it started from the alert bits alone, whose start is confirmed by
+        // counting polls (`coffee_core::brew::START_CONFIRM_POLLS` — a two-poll
+        // hold that means ~2 s only because the polls are seconds apart), and
+        // for `crate::demo`'s scripted brew, which has its own 1 Hz feeder.
+        // Neither wants its clock rescaled; only the mode that gains resolution
+        // from a faster poll asks for one.
+        //
+        // Dated from *after* the two reads rather than from the deadline they
+        // were due at, so a fast cadence can never compound their latency into
+        // a poll that is always overdue: what this promises is that much quiet
+        // between polls, not that many polls a second.
+        self.status_interval = if progress.as_ref().is_some_and(BrewProgress::active) {
+            BREW_STATUS_INTERVAL
+        } else {
+            STATUS_INTERVAL
+        };
+        self.sched.next_status = Instant::now() + self.status_interval;
 
         // Event-triggered refreshes: the machine announces the end of a
         // dispense and its care routines in this bitfield, so the counters can

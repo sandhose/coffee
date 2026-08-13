@@ -1,7 +1,8 @@
 //! Brew tracking: turning what a session reads every second into "the machine
 //! is grinding, 40% in, 45 of 115 ml".
 //!
-//! The session polls two things on its ~1 s cadence: the alert bitfield
+//! The session polls two things on its ~1 s cadence — twice that while the
+//! PROGRESS payload says a brew is running: the alert bitfield
 //! ([`jura_protocol::status`]) and, when the dongle serves the characteristic,
 //! the PROGRESS payload ([`jura_protocol::progress`]). Neither is a brew *event*
 //! — both are levels, sampled. [`Tracker`] is the edge detector that sits
@@ -77,6 +78,13 @@ pub const MAX_BREW_SECS: u64 = 180;
 /// Consecutive fallback-mode observations that must agree before a brew is
 /// declared started. At the ~1 s poll cadence this is a ~2 s hold, which is
 /// exactly the period of the rinse-prompt blink — see the module docs.
+///
+/// Counted in polls rather than in seconds, so it means what it says only for as
+/// long as fallback-mode polls stay a second apart. The firmware's faster
+/// in-brew cadence (`BREW_STATUS_INTERVAL`) is gated on the PROGRESS payload
+/// being active for exactly this reason: a mode with no payload at all can never
+/// ask for it, so this hold cannot silently shrink to one second and start
+/// mistaking the blink for a brew.
 pub const START_CONFIRM_POLLS: u8 = 2;
 
 /// `coffee_ready` (alert bit 13): set on the ready screen, clear while
@@ -794,7 +802,11 @@ mod tests {
         parse(&copy)
     }
 
-    /// A tracker plus a 1 Hz clock, matching the session's poll cadence.
+    /// A tracker plus a 1 Hz clock, matching the session's idle poll cadence
+    /// (and its fallback-mode one, which never speeds up). A pour is sampled
+    /// twice as often on the real thing; nothing here depends on that, since
+    /// every deadline the tracker owns is measured in seconds off the [`Uptime`]
+    /// it is handed rather than in polls.
     struct Sim {
         tracker: Tracker,
         secs: u64,

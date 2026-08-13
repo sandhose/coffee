@@ -6,7 +6,7 @@
 //! instead: the counter snapshot and its sanity window, the Prometheus
 //! exposition, civil-time math, the on-flash record codec, the clock-offset
 //! conversion between monotonic uptime and unix time, the brew-tracking state
-//! machine that turns the session's per-second samples into something to
+//! machine that turns the session's polled samples into something to
 //! render — and into the [`event::BrewEvent`] values the statistics are built
 //! from — and the Wi-Fi provisioning form's string handling.
 //!

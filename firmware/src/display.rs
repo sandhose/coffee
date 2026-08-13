@@ -393,9 +393,12 @@ const BREW_SCREEN_MAX: Duration = Duration::from_secs(240);
 
 /// The brewing screen's frame period.
 ///
-/// One second, which is also the session's poll cadence, so the animation and
-/// the data behind it move at the same rate and no frame is drawn from a
-/// sample the previous one already showed.
+/// One second, which is the session's idle poll cadence; a pour is now sampled
+/// twice that fast, and this deliberately does not follow it. What a faster poll
+/// buys is a *value* that moves sooner, and a value that moved already wakes
+/// this loop through the brew watch — an animation frame twice a second buys
+/// nothing but partial refreshes, and the stamp gate would throw most of them
+/// away anyway (the DU refresh alone costs ~0.5 s).
 const BREW_TICK: Duration = Duration::from_secs(1);
 
 /// Fast refreshes between two flashing full ones (driver's hygiene note).

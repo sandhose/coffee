@@ -118,7 +118,8 @@ Over-the-air updates are [OTA.md](OTA.md) and `./ota.sh`.
    consuming history does so off the same `/metrics` feed (see the
    Prometheus queries below) rather than a bespoke co-working website.
    ✅ shipped
-5. Live brewing screen: 1 Hz status+progress polling drives a brew-phase
+5. Live brewing screen: status+progress polling (1 Hz idle, 2 Hz during a
+   pour) drives a brew-phase
    tracker (`coffee-core/src/brew.rs`) off the decoded PROGRESS
    characteristic (`jura-protocol/src/progress.rs`), which feeds a
    windowed-partial-refresh animation (`coffee-screens/src/brewing.rs`,

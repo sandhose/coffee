@@ -30,9 +30,9 @@
 //!
 //! There is a second, occasional feeder: [`crate::demo`], which plays a
 //! scripted brew into the same tracker so that the screen's animations can be
-//! looked at on real glass with no coffee involved. Two feeders at the same
-//! 1 Hz cadence would fight — the session's idle payloads would end the
-//! demo's brew the second after it started — so a demo takes a *lease* on the
+//! looked at on real glass with no coffee involved. Two feeders polling the
+//! same tracker a second apart would fight — the session's idle payloads would
+//! end the demo's brew the second after it started — so a demo takes a *lease* on the
 //! tracker ([`demo_begin`]) and holds it to the end ([`demo_end`]).
 //!
 //! The lease is not a lock, because the priority is not symmetric: real coffee
@@ -103,7 +103,7 @@ static BREW: Watch<CriticalSectionRawMutex, Brew, 2> = Watch::new();
 /// * **1 publisher**, nominal. The publish site uses
 ///   [`PubSubChannel::immediate_publisher`], which takes no publisher slot at
 ///   all — this is the number of *awaiting* publishers, and there are none by
-///   construction: the only feeder is a sync 1 Hz poll that must never block.
+///   construction: the only feeder is a sync BLE poll that must never block.
 static EVENTS: PubSubChannel<CriticalSectionRawMutex, BrewEvent, 4, 2, 1> = PubSubChannel::new();
 
 /// The tracker itself. One per boot, not one per session: [`reset`] clears it
@@ -247,8 +247,8 @@ pub fn reset() {
 /// This is the sole detector of the two terminal edges, which is why it is also
 /// where they are recorded: an edge found twice is an edge that can be found
 /// twice differently. Percent/millilitre movement within an ongoing brew is
-/// deliberately silent — at a ~1 s poll cadence that would be a log line a
-/// second.
+/// deliberately silent — at the poll cadence a pour is sampled on (twice a
+/// second) that would be two log lines a second.
 fn on_transition(before: Brew, after: Brew, now: Uptime, feeder: Feeder) {
     match (before, after) {
         (Brew::Idle, Brew::Active { product, .. }) => {
@@ -311,7 +311,7 @@ fn on_transition(before: Brew, after: Brew, now: Uptime, feeder: Feeder) {
 
 /// Puts a completed brew on the event bus, if there is one honest to publish.
 ///
-/// `publish_immediate` because the only caller is a sync 1 Hz poll on the BLE
+/// `publish_immediate` because the only caller is a sync poll on the BLE
 /// session's task: it cannot await, and it must not be made to. When the queue
 /// is full that drops the **oldest** event, which is the right way round twice
 /// over — a stalled consumer must never be able to stall the session, and a
