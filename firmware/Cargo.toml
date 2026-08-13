@@ -378,6 +378,28 @@ edge-captive = { version = "0.8.0", default-features = false, features = [
 # drawn code is correct — only the getter lies — so nothing here calls it.
 qrcodegen-no-heap = "1.8.1"
 
+# The MQTT v5 client behind `mqtt`, i.e. the push half of this firmware's
+# output (`/metrics` is the pull half). Chosen because its whole dependency set
+# is already the tree's: embassy-time 0.5.1, embedded-io-async 0.7 and heapless
+# 0.9 are the exact versions everything else here resolves to, so it cannot fork
+# a runtime or a second `heapless`. It is `no_std`, no-alloc and buffer-explicit
+# — the packet buffers are ours (see `mqtt`'s size constants), which is what
+# makes its `.bss` cost a number in this repository rather than a surprise.
+#
+# What it adds to the lock file: **only itself**. `serde` (default features off,
+# `derive` on), `thiserror` and `num_enum` are all already resolved by the
+# edge-net crates. The serde dependency is worth naming anyway, since this repo
+# writes none: minimq uses it internally as its *packet* codec, with
+# hand-written no_std Serializer/Deserializer impls and no allocation, and
+# nothing we send goes through it — the brew payload is `coffee_core::mqtt`'s
+# hand-rolled writer, exactly like the Prometheus exposition.
+#
+# `defmt` is one of its default features (which is why the feature list is not
+# spelled out with `default-features = false`): it routes minimq's own protocol
+# logging into the same defmt sink as everything else, which is the difference
+# between "connection lost" and a silent reconnect loop.
+minimq = "0.13.0"
+
 critical-section = "1.2.0"
 heapless         = "0.9.3"
 static_cell      = "2.1.1"

@@ -215,8 +215,10 @@ use alloc::string::String;
 /// - 1 for the SNTP client's UDP socket ([`crate::clock::sync`]). Held only for the seconds a
 ///   query takes — `embassy-net`'s `Drop` removes it from the `SocketSet` outright — but the
 ///   pool has to cover the peak, and a query can overlap an mDNS answer and a scrape.
-/// - 1 spare for application use (e.g. the HTTP client that will eventually push
-///   coffee-machine counters).
+/// - 1 for the MQTT publisher's TCP socket ([`crate::mqtt::publish`]) — the slot that used to be
+///   the spare, now taken. Held for as long as a connection lasts, which is hours at a time, and
+///   never taken at all on a board with no `mqtt_broker` configured: that task returns before it
+///   creates a socket. There is no spare left, so the next application socket raises this count.
 ///
 /// IPv6 adds nothing here: SLAAC is a state machine inside smoltcp's `Interface` (router
 /// solicitations and advertisements are ICMPv6, dispatched by the interface itself), not a

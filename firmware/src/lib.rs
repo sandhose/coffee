@@ -27,6 +27,7 @@ pub mod http;
 pub mod led;
 pub mod mdns;
 pub mod metrics;
+pub mod mqtt;
 pub mod net;
 pub mod nfc;
 pub mod ota;

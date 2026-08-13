@@ -93,9 +93,11 @@ static BREW: Watch<CriticalSectionRawMutex, Brew, 2> = Watch::new();
 ///   something slow (a 17 KiB aggregate behind an async mutex, a flash write)
 ///   cannot lose one. Overflow drops the *oldest* rather than blocking the
 ///   publisher; see [`publish_event`] for why that is the right way round.
-/// * **2 subscribers.** [`crate::history`] takes one, and the second is for
-///   the MQTT publisher these events were shaped for. Same rule as [`BREW`]'s
-///   slots: raised by the consumer that takes it, in the same change, because
+/// * **2 subscribers, both taken.** [`crate::history`] has one and
+///   [`crate::mqtt`] — the publisher these events were shaped for — has the
+///   other on every board with a broker configured (it returns before
+///   subscribing on a board without one). Same rule as [`BREW`]'s
+///   slots: the next consumer raises this count in its own change, because
 ///   [`PubSubChannel::subscriber`] hands back an error past this count rather
 ///   than failing loudly.
 /// * **1 publisher**, nominal. The publish site uses

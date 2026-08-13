@@ -74,7 +74,8 @@ async fn main(spawner: Spawner) -> ! {
     // |  this size | `.bss`  |   stack  |
     // |------------|---------|----------|
     // |     64 KiB | 240 KiB | 82.6 KiB |
-    // |     96 KiB | 272 KiB | 50.6 KiB |  <- here
+    // |     88 KiB | 264 KiB | 58.6 KiB |  <- here
+    // |     96 KiB | 272 KiB | 50.6 KiB |
     // |    128 KiB | 304 KiB | 18.6 KiB |  crashes: see below
     //
     // 128 KiB was tried (OTA, 2026-08-10) and rolled itself back: an 18.6 KiB
@@ -84,14 +85,29 @@ async fn main(spawner: Spawner) -> ! {
     // esp-hal's stack-guard watchpoint does not catch it, because a frame that
     // big steps straight over the 4-byte guard word.
     //
-    // 96 KiB is sized from the measurement in PROVISIONING.md — ~89 KiB of
+    // 96 KiB was sized from the measurement in PROVISIONING.md — ~89 KiB of
     // steady-state use before the display's 4-gray buffer, plus that buffer's
-    // 32.8 KiB, is ~122 KiB — so 64 + 96 = 160 KiB keeps the ~38 KiB of free
-    // heap the pre-4-gray firmware ran on, and leaves the stack 4× `main`'s
+    // 32.8 KiB, is ~122 KiB — so 64 + 96 = 160 KiB kept the ~38 KiB of free
+    // heap the pre-4-gray firmware ran on, and left the stack 4× `main`'s
     // frame. `build.rs` now fails the link if that stack floor is ever crossed
     // again, so the next person to raise this gets a build error, not a
     // rollback at the office.
-    esp_alloc::heap_allocator!(size: 96 * 1024);
+    //
+    // 88 KiB, not 96, since the MQTT publisher landed. Measured, it costs
+    // 4.7 KiB of `.bss`: 2.0 KiB of packet buffers (`firmware::mqtt`'s size
+    // constants have the breakdown) and 2.7 KiB of task future, which is what
+    // `minimq`'s nested async call chain comes to. The stack had 1.5 KiB of room
+    // above `build.rs`'s floor and the heap has ~38 KiB free, so the publisher
+    // is paid for out of the pool with 30% headroom rather than the one with 3%.
+    //
+    // That is this table's trade run backwards, and it leaves both sides better
+    // than a coin flip: free heap ~38 -> ~30 KiB (the ~122 KiB of measured
+    // steady-state use, display buffer included, is unchanged), and the stack
+    // comes out at 52.4 KiB — 4.4 KiB above the floor, where it had 1.5. The 8
+    // KiB is deliberately more than the 4.7 needed, so the next `.bss` byte is
+    // not another round of this. Reversing it is one line, and the link ASSERT
+    // is what catches the other direction.
+    esp_alloc::heap_allocator!(size: 88 * 1024);
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     // Armed before `esp_rtos::start`: a panic or a wedged task during Wi-Fi/BLE
@@ -246,6 +262,13 @@ async fn main(spawner: Spawner) -> ! {
     // Keeps the wall clock set. Like the two above, it waits for the stack on
     // its own; nothing here blocks on it having succeeded.
     spawner.spawn(firmware::clock::sync(net_stack).expect("Failed to spawn the SNTP client task"));
+    // Pushes every completed brew to an MQTT broker, if this board has been
+    // told about one — `mqtt_broker` unset makes the task log a line and return
+    // (see `firmware::mqtt` and CONFIG.md). Like the three above it waits for a
+    // lease itself, and like the display it is deliberately not on the
+    // watchdog's list: a broker that is down is not a reason to reboot the
+    // bridge.
+    spawner.spawn(firmware::mqtt::publish(net_stack).expect("Failed to spawn the MQTT publisher"));
 
     // The RAM brew aggregates, and the records they imply. Needs neither radio,
     // and never waits for one: it wakes on an accepted publish, on the UTC
