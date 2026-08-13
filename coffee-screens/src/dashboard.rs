@@ -7,8 +7,9 @@
 //! the honesty rules made visible:
 //!
 //! - a count nobody can vouch for prints as `-`, never as `0`;
-//! - a count with unobserved hours behind it prints with a `~` and says how
-//!   many hours it does speak for;
+//! - a count with unobserved hours behind it says in its caption how many hours
+//!   it missed, and the figure itself is left alone — the count is a count, and
+//!   one place per card is enough to hedge it in;
 //! - an unobserved slot and a slot in which nobody brewed are different marks;
 //! - the alert strip only exists while a machine is in range.
 //!
@@ -37,6 +38,12 @@
 //! geometry stays a [`BarGeometry`] either way, so the numbers remain in the
 //! kit's vocabulary even where the drawing is not.
 //!
+//! The week row has one column that is not an average: today's own, which
+//! carries the live count the TODAY card prints and grows with it through the
+//! day (see [`week_cells`]). Same four marks, same scale, nothing above changes
+//! — but it is what makes the underlined column worth a look before the kitchen
+//! has finished the day.
+//!
 //! # Where the greys go
 //!
 //! The panel has four levels in its slow mode and this screen is the one that
@@ -48,7 +55,6 @@
 //! | grey | what it is |
 //! |---|---|
 //! | the [`StatCard`]'s [`Tone::Muted`] lip | the card's drop shadow |
-//! | the [`Tone::Faint`] tray under the footer | a shelf for the ticker and the badges |
 //! | two [`Tone::Faint`] hairlines per bar row | the rows' only scale |
 //! | the engraved column between the two halves | the divider ([`draw_divider`]) |
 //! | the [`Tone::Faint`] lip under the band | the band's own shadow ([`band`]) |
@@ -58,6 +64,13 @@
 //! **pixel for pixel what it was before the greys arrived**. That is the test a
 //! new grey has to pass here: the fast screens and the partial-refresh window
 //! are 1-bit, and nothing in the data may live in a level they cannot show.
+//!
+//! It is not the only test, and the largest grey this screen ever had is the one
+//! that failed the second: a Faint tray filling the footer passed the fold
+//! perfectly and still had to go, because a caption-sized line of Ink on it
+//! reads *dirty* on real glass rather than shelved. See [`draw_footer`] — every
+//! grey left in the table above is a hairline, a shadow or a lip, and none of
+//! them has type sitting on top of it.
 //!
 //! # Three ages of the same screen
 //!
@@ -319,42 +332,66 @@ where
 {
     let (card, captions) = layout::take_top(area, CARD_H);
 
-    let mut metric = String::<8>::new();
+    let metric = today_metric(view);
+    let caption = today_caption(view);
+
+    StatCard::new("TODAY", metric.as_str(), caption.as_str()).draw(frame, theme, card);
+    draw_captions(frame, theme, l10n, captions, view);
+}
+
+/// The figure in the card: the count, or `-` when nothing can vouch for one.
+///
+/// Nothing else. An earlier cut prefixed a `~` whenever some of today had gone
+/// unwatched, on the theory that a lower bound should say so in the figure
+/// itself — and at 40 px of serif on a wall it reads as decoration rather than
+/// as arithmetic: the reader sees a squiggle, not an "at least". The count is
+/// what the count is, [`today_caption`] says how much of the day is behind it,
+/// and one hedge per card is the most a glance from a metre away can carry.
+fn today_metric(view: &View) -> String<8> {
+    let mut metric = String::new();
     match view.today {
-        // A count with unobserved hours behind it is an *at least*, and the
-        // tilde is what says so before the caption gets a chance to.
         Some(count) => {
-            if view.gap_hours > 0 {
-                let _ = metric.push('~');
-            }
             let _ = write!(metric, "{count}");
         }
         None => {
             let _ = metric.push_str(ABSENT);
         }
     }
+    metric
+}
 
-    let mut caption = String::<24>::new();
+/// The line under the figure: what the count is, or what is missing from it.
+///
+/// The card's one hedge, and it names the *hole* rather than the coverage. "15 h
+/// observed" was the first wording and it asks the reader to do a subtraction
+/// against a day whose elapsed length they have to guess — sixteen hours in at
+/// 16:24, but they would have to know that — where "2 h missed" is the whole
+/// fact on its own: two hours of today are not in this number, and the rest of
+/// it is.
+///
+/// Figure first, like every caption around it ("120 this week", "412 since
+/// descale"), so the column reads as one voice.
+///
+/// The two absent arms stay as they were: an absent count is not a quiet day,
+/// and the wording has to hold that difference — "nothing today" would be the
+/// very claim the `-` above it refuses to make.
+fn today_caption(view: &View) -> String<24> {
+    let mut caption = String::new();
     match (view.today, view.gap_hours) {
         (Some(_), 0) => {
             let _ = caption.push_str("brews today");
         }
-        (Some(_), _) => {
-            let _ = write!(caption, "{} h observed", view.observed_hours);
+        (Some(_), gap) => {
+            let _ = write!(caption, "{gap} h missed");
         }
         (None, _) if view.band.now_unix.is_none() => {
             let _ = caption.push_str("no clock yet");
         }
-        // Absent rather than zero, and the wording has to hold the difference:
-        // "nothing today" would be the very claim the `-` above it refuses to
-        // make.
         (None, _) => {
             let _ = caption.push_str("nothing recorded yet");
         }
     }
-
-    StatCard::new("TODAY", metric.as_str(), caption.as_str()).draw(frame, theme, card);
-    draw_captions(frame, theme, l10n, captions, view);
+    caption
 }
 
 /// The three lines under the card: how long ago the last coffee was, the week,
@@ -506,14 +543,16 @@ where
 // -- right column, top: the week ---------------------------------------------
 
 /// The week by weekday: what each one averages over the days actually recorded,
-/// with today's column underlined.
+/// today's own column live in it, underlined.
 ///
 /// The section names itself after what it is holding. Until every weekday has
 /// been sampled [`TYPICAL_SAMPLES`] times it is "WEEKDAYS SO FAR" and the
 /// caption counts days; after that it is the typical week and the caption says
-/// what it averages over. Neither wording is ever a claim the columns cannot
-/// carry, and the columns themselves never invent one: a weekday with no day
-/// behind it is a hollow box, not a zero-height bar.
+/// what it averages over — with "+ today" on the end whenever the underlined
+/// column is today's actual rather than its average, because seven columns under
+/// the word *average* had better disclose the one that is not. Neither wording is
+/// ever a claim the columns cannot carry, and the columns themselves never invent
+/// one: a weekday with no day behind it is a hollow box, not a zero-height bar.
 #[inline(never)]
 #[allow(
     clippy::large_stack_frames,
@@ -547,12 +586,21 @@ where
 
     // `day` against `days` by CLDR's cardinal rule rather than by an `if`,
     // which is what used to render the first typical week as "avg of 1 days".
-    let mut basis = String::<20>::new();
+    let mut basis = String::<32>::new();
     let unit = l10n.days_unit(u32::from(days));
     if typical {
         let _ = write!(basis, "avg of {days} {unit}");
     } else {
         let _ = write!(basis, "{days} {unit} so far");
+    }
+    // The disclosure the live column owes this header: six averages and one
+    // actual are not "avg of N days", and the underline alone says *which*
+    // column is today without saying that it is measured differently. Eight
+    // characters, and at the widest wording the row can reach ("999 days so far
+    // + today") that is 140 px beside a 110 px label in a 300 px column — so it
+    // never has to compete with the label for room.
+    if today_column(view).is_some() {
+        let _ = basis.push_str(" + today");
     }
     epd_ui::text(
         frame,
@@ -563,15 +611,7 @@ where
         Tone::Ink,
     );
 
-    let mut cells = [Cell::Gap; 7];
-    for (cell, stat) in cells.iter_mut().zip(&view.weekdays) {
-        // `None` is "no day of this weekday has ever been recorded", which is a
-        // gap and not a quiet weekday — the aggregate is careful to hand out the
-        // difference and the screen is careful to keep it.
-        if let Some(average) = stat.average() {
-            *cell = Cell::Count(average);
-        }
-    }
+    let cells = week_cells(view);
 
     let base = Point::new(area.top_left.x + WEEK_INSET, area.top_left.y + WEEK_BASE_DY);
     row_axis(frame, base, WEEK_BARS, cells.len());
@@ -604,6 +644,82 @@ where
         .into_styled(PrimitiveStyle::with_fill(Tone::Ink.color()))
         .draw(frame);
     }
+}
+
+/// Which column of the week row is today's *own* count rather than an average,
+/// and what that count is.
+///
+/// Both halves have to be there. Without [`View::weekday`] there is no clock and
+/// therefore no column to be today, and without [`View::today`] there is no
+/// count worth drawing — that `None` is the same "nothing can vouch for a
+/// number" the card prints as `-`, and a row is better off showing the weekday's
+/// history than showing an absence twice.
+///
+/// Read twice: [`week_cells`] puts the count in the column, and [`draw_week`]'s
+/// header says that one column is not an average.
+fn today_column(view: &View) -> Option<(usize, u16)> {
+    let day = view.weekday?;
+    let today = view.today?;
+    (day < 7).then_some((day, today))
+}
+
+/// The row's seven marks: each weekday's average, with today's slot replaced by
+/// today itself.
+///
+/// Today is deliberately left out of the averages behind this row
+/// ([`coffee_core::history::Detail::weekday_profile`] excludes it, so a Friday
+/// morning cannot make "a typical Friday" sag all morning and climb all
+/// afternoon) — and the cost of that used to land on the one column a reader
+/// looks at first: the underlined slot held six past Fridays' arithmetic and did
+/// not move once between breakfast and going-home time, on the screen whose
+/// entire left column is about *today*. So the underlined column is today's live
+/// count, an actual standing beside six averages, which is the comparison
+/// somebody at the machine is making anyway.
+///
+/// **One scale, and today is in it.** [`draw_cells`] normalises every mark
+/// against the largest count it was handed, so putting today's count in the
+/// array is also what puts it in the maximum: a record day takes the ceiling and
+/// the averages shrink against it, rather than today clipping at the top
+/// gridline and lying about how much of a record it was. The row's two Faint
+/// hairlines ([`row_axis`]) stay peak and half-peak of whatever that tallest
+/// mark is, which is the same rule the hour row is read under.
+///
+/// The count carries the same caveat it carries in the card: with unwatched
+/// hours behind it, it is a lower bound. That is hedged once, in the card's
+/// caption ([`today_caption`]), and not again here — no bar can say "at least".
+///
+/// A live zero is not an absence either: it is `Cell::Count(0)`'s flat stub,
+/// "observed, and nobody has brewed yet", which is exactly true at eight in the
+/// morning.
+///
+/// **The column gets no mark of its own.** An actual standing among averages is
+/// a difference worth disclosing, and there were two tempting ways to draw it —
+/// a lighter fill, or a fifth shape — and both are refused on this screen's own
+/// rules: a Faint or Muted bar would put a grey inside the data, and a level the
+/// 1-bit face cannot show would make today's column *vanish* on every fast
+/// refresh, while a new shape would cost the four-mark vocabulary the two rows
+/// share for the sake of a distinction only one of them has. What discloses it
+/// instead is the 3 px underline that has meant "today" here since the row was
+/// drawn, plus the header saying "+ today" in words ([`draw_week`]) — a mark for
+/// *where* and type for *what*, which is the division of labour the rest of the
+/// screen is built on.
+fn week_cells(view: &View) -> [Cell; 7] {
+    let mut cells = [Cell::Gap; 7];
+    for (cell, stat) in cells.iter_mut().zip(&view.weekdays) {
+        // `None` is "no day of this weekday has ever been recorded", which is a
+        // gap and not a quiet weekday — the aggregate is careful to hand out the
+        // difference and the screen is careful to keep it.
+        if let Some(average) = stat.average() {
+            *cell = Cell::Count(average);
+        }
+    }
+
+    if let Some((day, today)) = today_column(view)
+        && let Some(cell) = cells.get_mut(day)
+    {
+        *cell = Cell::Count(today);
+    }
+    cells
 }
 
 /// The week row's stand-in on a board that has not completed a day yet.
@@ -844,14 +960,7 @@ where
     D::Color: ToneColor,
 {
     let pitch = bars.width + bars.gap;
-    let peak = cells
-        .iter()
-        .filter_map(|cell| match cell {
-            Cell::Count(count) => Some(*count),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
+    let peak = peak(cells);
 
     for (index, cell) in cells.iter().enumerate() {
         let x = base.x + i32::try_from(index).unwrap_or(0) * pitch;
@@ -869,6 +978,25 @@ where
             }
         }
     }
+}
+
+/// The count a row is drawn against: its own largest, and zero for a row that
+/// counted nothing.
+///
+/// Its own function because the week row's most interesting property is a
+/// property of *this* number — today's live column is in the array
+/// ([`week_cells`]), so it is in here, so a record day sets the ceiling instead
+/// of clipping against it. Worth being able to assert rather than to reason
+/// about.
+fn peak(cells: &[Cell]) -> u16 {
+    cells
+        .iter()
+        .filter_map(|cell| match cell {
+            Cell::Count(count) => Some(*count),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// One slot's mark: `solid` fills it, otherwise it is a 1px outline.
@@ -900,32 +1028,36 @@ where
 
 // -- footer ------------------------------------------------------------------
 
-/// The ticker line, the alert strip and the lifetime figure, on a tray under a
+/// The ticker line, the alert strip and the lifetime figure, on paper under a
 /// rule.
 ///
-/// The tray is a [`Tone::Faint`] plate filling the strip below the rule, and it
-/// is the largest grey on the screen for the same reason it is the safest one:
-/// nothing down here is drawn to scale, so a tinted ground cannot be mistaken
-/// for a reading. What it buys is that the strip stops being "whatever is left
-/// at the bottom" and becomes a shelf — and the solid [`Badge`]s standing on it
-/// gain the contrast a paper background was costing them.
+/// **On paper, not on a tray.** The strip below the rule was a [`Tone::Faint`]
+/// plate for one release, and the argument for it was the one the gridlines'
+/// argument is a version of ([`row_axis`]): nothing down here is drawn to scale,
+/// so a tinted ground could not be mistaken for a reading, and the solid
+/// [`Badge`]s would gain contrast by standing on a shelf instead of floating on
+/// paper. The first half of that held. The second was backwards — a solid Badge
+/// is Ink filled with Paper letters, so paper *around* it is the contrast, and a
+/// tint only narrows the step from its outside to its inside — and the whole of
+/// it lost on the glass: 54 px of Faint is by far the largest grey the screen
+/// ever had, the panel's Faint sits far closer to its white than to its black,
+/// and a caption-sized ticker line of Ink on it reads smudged from the far side
+/// of a kitchen. That is [`epd_ui`]'s no-mid-tone-under-type rule arriving at a
+/// background it was not written about, and this module's own rule is the same
+/// one: the greys are for what is seen, and every word down here is read.
 ///
-/// In black & white the tray is paper and the footer is exactly the line, the
-/// badges and the figure it has always been.
+/// So the [`Rule`] is the whole separator, exactly as it is between the two
+/// halves of the body, and the footer is the same paper as everything above it.
+/// It also makes the fold freer than it was: Faint is paper in black & white, so
+/// the 1-bit face never had a tray at all, and the tray was the biggest thing the
+/// two depths did not share. Now the only greys left on this screen are hairlines,
+/// a lip and two shadows — and neither face has anything under its type.
 #[inline(never)]
 fn draw_footer<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
 where
     D: DrawTarget,
     D::Color: ToneColor,
 {
-    let rule_h = u32::try_from(Rule::height()).unwrap_or(0);
-    let _ = Rectangle::new(
-        area.top_left + Point::new(0, Rule::height()),
-        Size::new(area.size.width, area.size.height.saturating_sub(rule_h)),
-    )
-    .into_styled(PrimitiveStyle::with_fill(Tone::Faint.color()))
-    .draw(frame);
-
     Rule::across(area, area.top_left.y).draw(frame);
     draw_ticker(frame, theme, l10n, area, view);
     let reserved = draw_lifetime(frame, theme, l10n, area, view);
@@ -1127,5 +1259,200 @@ where
         }
         badge.draw(frame, theme, Point::new(x, y));
         x += width + BADGE_GAP;
+    }
+}
+
+/// The wording and the arithmetic this screen composes, checked without a
+/// framebuffer.
+///
+/// Only the parts that are a *decision* rather than a drawing: which string a
+/// card's caption arm produces, and which count each column of the week row
+/// stands for. Whether the pixels land where the constants say they do is what
+/// `coffee-preview`'s render suite and the gallery are for — see that crate's
+/// docs for why the drawing tests live there and not here.
+///
+/// Behind the `fixtures` feature because that is where a coherent [`View`] comes
+/// from: every case below is one field moved on a fixture, which is both shorter
+/// than a twelve-field literal and the same view the pictures were looked at.
+#[cfg(all(test, feature = "fixtures"))]
+mod tests {
+    use coffee_core::history::WeekdayStat;
+
+    use super::*;
+    use crate::fixtures;
+
+    /// The figure is the count. No tilde, whatever the coverage.
+    ///
+    /// The `~` was there for a release and read as decoration at 40 px (see
+    /// [`today_metric`]); this is the regression test for the character coming
+    /// back, which is the sort of thing a well-meaning "restore the honesty
+    /// marker" patch does.
+    #[test]
+    fn the_today_figure_is_the_count_and_nothing_else() {
+        let mut view = fixtures::dashboard_busy();
+        assert!(view.gap_hours > 0, "the fixture stopped having a hole in it");
+        assert_eq!(today_metric(&view).as_str(), "31");
+
+        view.gap_hours = 0;
+        assert_eq!(today_metric(&view).as_str(), "31");
+
+        // A day nothing can vouch for is still a dash, and a watched, empty one
+        // is still a zero: the two absent-looking states stay different.
+        view.today = None;
+        assert_eq!(today_metric(&view).as_str(), ABSENT);
+        view.today = Some(0);
+        assert_eq!(today_metric(&view).as_str(), "0");
+    }
+
+    /// The caption names the hours that are missing, not the ones that are not.
+    #[test]
+    fn the_today_caption_names_what_it_missed() {
+        let mut view = fixtures::dashboard_busy();
+        assert_eq!(today_caption(&view).as_str(), "2 h missed");
+
+        // The wording must not depend on how much of the day *was* watched —
+        // that figure is exactly what the caption stopped asking the reader to
+        // subtract against.
+        view.observed_hours = 1;
+        assert_eq!(today_caption(&view).as_str(), "2 h missed");
+
+        view.gap_hours = 0;
+        view.observed_hours = 17;
+        assert_eq!(today_caption(&view).as_str(), "brews today");
+
+        // The longest it can get, against the buffer it is composed in.
+        view.gap_hours = 24;
+        assert_eq!(today_caption(&view).as_str(), "24 h missed");
+
+        view.today = None;
+        assert_eq!(today_caption(&view).as_str(), "nothing recorded yet");
+        view.band.now_unix = None;
+        assert_eq!(today_caption(&view).as_str(), "no clock yet");
+    }
+
+    /// Today's column is today's own count; the other six are averages.
+    #[test]
+    fn todays_column_is_todays_own_count() {
+        let view = fixtures::dashboard_busy();
+        let friday = view.weekday.expect("the fixture's weekday");
+        let cells = week_cells(&view);
+
+        assert_eq!(cells[friday], Cell::Count(31));
+        for (day, cell) in cells.iter().enumerate() {
+            if day == friday {
+                continue;
+            }
+            assert_eq!(
+                *cell,
+                Cell::Count(view.weekdays[day].average().expect("a sampled weekday")),
+                "column {day} stopped being its average"
+            );
+        }
+    }
+
+    /// A record day sets the row's scale rather than clipping against it.
+    ///
+    /// The whole reason today's count goes into the array [`draw_cells`]
+    /// normalises: at 31 against a typical Friday's 23 the row's peak has to be
+    /// today, or today's bar would be drawn taller than the ceiling and quietly
+    /// truncated to it.
+    #[test]
+    fn a_record_today_takes_the_rows_ceiling() {
+        let mut without = fixtures::dashboard_busy();
+        without.today = None;
+        let averages = peak(&week_cells(&without));
+
+        let mut view = fixtures::dashboard_busy();
+        assert!(
+            view.today.expect("the fixture's count") > averages,
+            "the busy fixture is no longer a record day, so this asserts nothing"
+        );
+        assert_eq!(peak(&week_cells(&view)), 31);
+
+        // And a quiet day does not: the tallest average still owns the scale, so
+        // the six columns behind today keep their heights.
+        view.today = Some(9);
+        assert_eq!(peak(&week_cells(&view)), averages);
+    }
+
+    /// Without a count or without a clock, the column falls back to the weekday
+    /// it belongs to.
+    #[test]
+    fn a_column_with_no_live_count_stays_an_average() {
+        let mut view = fixtures::dashboard_busy();
+        let friday = view.weekday.expect("the fixture's weekday");
+        let average = view.weekdays[friday]
+            .average()
+            .expect("the fixture's Fridays");
+
+        view.today = None;
+        assert_eq!(today_column(&view), None);
+        assert_eq!(week_cells(&view)[friday], Cell::Count(average));
+
+        // No clock: no column is today, so the row is seven averages and the
+        // header has nothing to disclose.
+        let mut view = fixtures::dashboard_busy();
+        view.weekday = None;
+        assert_eq!(today_column(&view), None);
+        assert_eq!(week_cells(&view)[friday], Cell::Count(average));
+
+        // And a weekday index the array cannot hold changes nothing rather than
+        // panicking — the one way a bad projection of the clock could take the
+        // panel down.
+        view.weekday = Some(9);
+        assert_eq!(today_column(&view), None);
+        for (day, cell) in week_cells(&view).into_iter().enumerate() {
+            assert_eq!(
+                cell,
+                Cell::Count(view.weekdays[day].average().expect("a sampled weekday")),
+                "column {day} is not its own average"
+            );
+        }
+    }
+
+    /// A weekday nothing is known about still draws today, and only today.
+    ///
+    /// The first-week case: the aggregate has no Friday to average, so the
+    /// column would be a hollow "nobody was watching" box — which would be a
+    /// lie about a day the board is watching right now.
+    #[test]
+    fn today_fills_a_column_with_no_history_behind_it() {
+        let mut view = fixtures::dashboard_busy();
+        let friday = view.weekday.expect("the fixture's weekday");
+        view.weekdays[friday] = WeekdayStat::default();
+        assert_eq!(week_cells(&view)[friday], Cell::Count(31));
+
+        // Without a count it is a hollow box again, which is the honest mark for
+        // a weekday nothing at all is known about.
+        view.today = None;
+        assert_eq!(week_cells(&view)[friday], Cell::Gap);
+    }
+
+    /// The no-gap fixture really is the picture the caption arm needs.
+    #[test]
+    fn the_watched_day_fixture_has_no_hole_in_it() {
+        let view = fixtures::dashboard_watched_day();
+        assert_eq!(view.gap_hours, 0);
+        assert_eq!(today_caption(&view).as_str(), "brews today");
+        assert!(
+            !view.hours.contains(&Cell::Gap),
+            "an hour row with a gap in it under a caption that says there is none"
+        );
+
+        // Its hours add up to the count the card prints, which is also the
+        // height of its column on the week row.
+        let counted: u16 = view
+            .hours
+            .iter()
+            .map(|cell| match cell {
+                Cell::Count(count) => *count,
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(Some(counted), view.today);
+
+        // Below its own average, which is the other half of the shared scale.
+        let friday = view.weekday.expect("the fixture's weekday");
+        assert!(view.today < view.weekdays[friday].average());
     }
 }

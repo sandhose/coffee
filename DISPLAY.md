@@ -41,11 +41,11 @@ gates rendering, so a publish that changes nothing visible costs nothing.
 ┌──────────────────────────────────────────────────────────────┐
 │ ██ machine · 5 min ago   FRI 8 AUG      updated 14:32  ▂▄▆ ██ │ inverted StatusBar
 ├───────────────┬──────────────────────────────────────────────┤
-│ TODAY         │  TYPICAL WEEK                 avg of 56 days │
-│               │  ▄ █ ▅ ▆ ▂ ▁ ▁   (7 marks, today underlined) │
-│   12          │  M T W T F S S                               │
-│ 9 h observed  │──────────────────────────────────────────────│
-│               │  TODAY BY HOUR   1,845ml · busiest 9 h · 6│
+│ TODAY         │  TYPICAL WEEK         avg of 56 days + today │
+│               │  ▄ █ ▅ ▆ █ ▁ ▁  (6 averages + today, live)   │
+│   12          │  M T W T F S S           (today underlined)  │
+│ 2 h missed    │──────────────────────────────────────────────│
+│               │  TODAY BY HOUR   1,845ml · busiest 9 h · 6   │
 │ last brew 12 m│  ▁▁▂▄█▆▂▁… (24 slim marks, gap hours hollow) │
 │ 43 this week  │  0     6     12     18                       │
 │ 128 since desc│                                              │
@@ -65,18 +65,23 @@ gates rendering, so a publish that changes nothing visible costs nothing.
 - **Left column** (~148 px): `StatCard` with the big TODAY count, then
   three caption lines: how long ago the last coffee was, this week,
   cups-since-descale. Honesty rules bind here: `gap_hours_today > 0` ⇒
-  the count renders with `~` and an "N h observed" caption;
-  `today == None` (no clock / no data) renders as "-", never 0.
-- **Right column**: the week by weekday (7 marks, today's column
-  underlined, M T W T F S S captions, and a caption saying what the row
-  averages over), then a 24-slim-mark "today by hour" row from the
-  heatmap's today row with today's measured millilitres and the busiest
-  hour called out beside it (the volume is here rather than under the
-  TODAY card, whose 148 px caption slot is already spent saying how much
-  of today was observed; it is absent when nothing today was measured,
-  and is a lower bound whenever it is not — only a watched brew has a
-  volume). Both rows draw the same four marks and gap hours draw hollow
-  (gap ≠ zero, the docs/archive/STATS.md rule made visible).
+  the caption names the hole ("N h missed") and the figure itself is left
+  alone; `today == None` (no clock / no data) renders as "-", never 0.
+  The count used to carry a `~` as well and no longer does — one hedge
+  per card is what a glance from a metre away can carry, and at 40 px of
+  serif a tilde reads as decoration rather than as "at least".
+- **Right column**: the week by weekday (7 marks — six weekday averages
+  and today's own live count in today's column, underlined — M T W T F S S
+  captions, and a caption saying what the row averages over, with
+  "+ today" on the end whenever that live column is drawn), then a
+  24-slim-mark "today by hour" row from the heatmap's today row with
+  today's measured millilitres and the busiest hour called out beside it
+  (the volume is here rather than under the TODAY card, whose 148 px
+  caption slot is already spent hedging the count; it is absent when
+  nothing today was measured, and is a lower bound whenever it is not —
+  only a watched brew has a volume). Both rows draw the same four marks
+  and gap hours draw hollow (gap ≠ zero, the docs/archive/STATS.md rule
+  made visible).
 - **Bottom band**: ticker line, newest first, from `Detail::ticker()` —
   `product_name_ef562`, then what the brew measured ("45ml", then
   "4 beans" / "3.5 beans" of grounds, shots summed) for the brews this
@@ -105,17 +110,34 @@ that both renders are true at once: the greys are only ever spent on
   from the theme's font roles and from position — never from paling a
   line out. `epd-ui`'s widgets follow the same rule.
 - **The greys are the furniture.** The `StatCard`'s Muted drop shadow;
-  the Faint tray the ticker and the alert badges stand on; two Faint
-  hairlines per bar row, at the row's peak and half its peak, which are
-  the rows' only scale; the engraved (Ink + Faint) column dividing each
-  screen's two halves; the Faint lip under the band; on the status screen
-  a Faint strip behind each section heading and `ListRow`'s Faint
-  hairline under each row.
+  two Faint hairlines per bar row, at the row's peak and half its peak,
+  which are the rows' only scale; the engraved (Ink + Faint) column
+  dividing each screen's two halves; the Faint lip under the band; on the
+  status screen a Faint strip behind each section heading and `ListRow`'s
+  Faint hairline under each row. Every one of them is a hairline, a lip or
+  a shadow, and **none of them has type sitting on it**.
 - **The fold is free.** Every one of those is either Faint — paper in
   black & white — or a shadow that was already Muted, so a `BwFrame`
   render of these screens is *pixel for pixel* what it was before the
   greys arrived. `cargo run -p coffee-preview --bin gallery` renders both
   depths, and that identity is the test a new grey has to pass.
+
+**The footer is paper, not a tray.** The dashboard's bottom strip — the
+ticker line, the alert badges and the lifetime counter — was a Faint plate
+under its rule for one release, on the argument that nothing down there is
+drawn to scale so a tint could not be mistaken for a reading, and that the
+solid `Badge`s would gain contrast by standing on a shelf. It passed "the
+fold is free" perfectly (Faint is paper at 1 bit, so the B/W face never
+had a tray at all) and still lost on the glass: 54 px of Faint was by far
+the largest grey the screen ever had, the panel's Faint sits far closer to
+its white than to its black, and a caption-sized ticker line of Ink on it
+reads smudged from across a kitchen — which is "text is always Ink"
+catching up with a *background* it was not written about. The badge half
+of the argument was backwards too: a solid `Badge` is Ink filled with
+Paper letters, so paper around it is the contrast and a tint only narrows
+the step across its edge. So the `Rule` is the whole separator, exactly as
+it is between the two halves of the body, and the two depths now agree
+down there as well — the tray was the biggest thing only one of them had.
 
 **History: this was not always four grey levels.** The first cut of this
 document ruled 4-gray out entirely:
@@ -176,10 +198,13 @@ it, and none of them changes the layout:
   is a hollow "unknown" mark rather than a zero-height bar, and the row
   says "N days so far" instead of "avg of N days" until every weekday
   has at least two days behind it. Only then does it call itself
-  *typical*.
-- **Today is real from hour one.** The TODAY count, the hour row and the
-  ticker all work from the first refresh, and they are exactly what the
-  hour-zero screen keeps rather than replaces.
+  *typical*. Today's own column is not an average at all — see "Today's
+  column on the week row is live" below — so a weekday with no history
+  behind it still draws a real bar on the day it *is* today.
+- **Today is real from hour one.** The TODAY count, the hour row, today's
+  column on the week row and the ticker all work from the first refresh,
+  and they are exactly what the hour-zero screen keeps rather than
+  replaces.
 
 ## Screens
 
@@ -474,13 +499,24 @@ not the fact of a file existing.
 
 **Fixtures are the harness's vocabulary.** `coffee-screens::fixtures`
 (behind the `fixtures` feature, which only `coffee-preview` turns on) names
-every state worth looking at — `dashboard_busy`, `status_faulty`,
-`nfc_presented`, `provisioning_unreachable`, `brewing(scene, variant, stage,
-percent, beat)`, and so on — and both the gallery and the render suite draw
-through the same named fixtures via `coffee_preview::screens()` and
-`brewing_matrix()`. A new state added to that catalogue reaches a picture
-and a test in the same place, rather than one of them drifting from the
-other.
+every state worth looking at — `dashboard_busy`, `dashboard_watched_day`,
+`status_faulty`, `nfc_presented`, `provisioning_unreachable`,
+`brewing(scene, variant, stage, percent, beat)`, and so on — and both the
+gallery and the render suite draw through the same named fixtures via
+`coffee_preview::screens()` and `brewing_matrix()`. A new state added to
+that catalogue reaches a picture and a test in the same place, rather than
+one of them drifting from the other.
+
+The two dashboards are deliberately a pair, because the card and the week
+row each have two faces that cannot be photographed at once.
+`dashboard_busy` is a day with a hole in it (`gap_hours` non-zero, so the
+caption hedges) whose count beats every weekday average behind it (so
+today's live column takes the row's ceiling and the averages are drawn
+against it). `dashboard_watched_day` is the same kitchen on a Friday it
+watched every hour of and brewed nine cups in: the unhedged "brews today",
+a live column well below its own average, and the only dashboard with an
+empty alert strip — which is the state the footer spends most of its life
+in.
 
 ## Open questions parked for later
 
@@ -582,12 +618,34 @@ which is both correct at every point in the week and able to report
 `None` for a weekday nothing is known about. Today is excluded from it on
 purpose: it is a partial day, and averaging a Friday morning into "a
 typical Friday" would make the column sag all morning and climb all
-afternoon while nothing about the kitchen changed. Today already has the
-whole left column.
+afternoon while nothing about the kitchen changed.
 
 Eight weeks rather than the year the daily totals cover, because "a
 typical Tuesday" is a claim about the kitchen's rhythm *now* and a
 Tuesday from ten months ago is not evidence for it.
+
+**Today's column on the week row is live.** The exclusion above is right
+about the averages and it used to be paid for by the one column a reader
+looks at first: the underlined slot held six past Fridays' arithmetic and
+did not move once between breakfast and going-home time, on a screen whose
+whole left column is about today. So the row draws six averages and one
+*actual* — today's own count, the same number the TODAY card prints, which
+grows with every brew (`dashboard::week_cells`). It is the comparison
+somebody standing at the machine is already making.
+
+The two consequences are worth stating. **One scale, and today is in it:**
+the marks are normalised against the largest count in the row, so a record
+day takes the ceiling and the averages shrink against it rather than
+today's bar clipping at the top gridline and under-reporting the record.
+And **the disclosure is type, not tone:** six averages under the word
+*average* plus one measured column need saying out loud, so the header
+reads "avg of N days + today", while *which* column is today stays the 3 px
+underline it has always been. A paler bar was refused for the reason every
+grey on this screen is refused inside the data — it would vanish on the
+1-bit face — and a fifth shape was refused because it would cost the
+four-mark vocabulary the two rows share. A live zero is not an absence: it
+is the flat stub, "watched, and nobody has brewed yet", which is exactly
+true at eight in the morning.
 
 **The peak-hour callout is today's, not the typical week's.** It moved
 from the week header to the hour row's, where it describes the row it
@@ -605,15 +663,33 @@ the screen and the one thing that answers "has anybody been here
 recently" at a glance. It is deliberately not the same fact as the
 ticker's newest entry, which prints that brew's clock time.
 
-**A watched, empty morning reads `~0`, not `-`.** A day the board watched
+**A watched, empty morning reads `0`, not `-`.** A day the board watched
 and on which nothing was brewed only gets a daily slot at the *next*
 local midnight, so on its first morning in a kitchen `Summary::today` is
 absent while `observed_hours_today` already counts real, empty hours.
 Absent under-claims there: had any observed hour counted anything the
-slot would exist, so every one of them is a measured zero, and "at least
-zero over the hours we watched" is exactly what the `~` plus the "N h
-observed" caption say. `build_dashboard` therefore promotes `None` to
-`Some(0)` when — and only when — some hour of today was observed.
+slot would exist, so every one of them is a measured zero, and a zero over
+the hours we watched — with the caption saying which hours we did not — is
+exactly what the card is for. `build_dashboard` therefore promotes `None`
+to `Some(0)` when, and only when, some hour of today was observed. (Its
+own comments still describe the `~` this card used to wear; the promotion
+they justify is unchanged.)
+
+**The card hedges once, and it names the hole.** "N h observed" was the
+first caption for a day with unwatched hours, and it asks the reader to
+subtract against a day whose elapsed length they have to know — sixteen
+hours in at 16:24, but only if they work that out. "N h missed" is the
+whole fact on its own: those hours are not in this number and the rest of
+the day is. `observed_hours_today` therefore no longer reaches the glass at
+all; it stays on the view model because the builder's promotion above reads
+it, which is documented on the field. This also cost the count its `~`
+prefix: with the caption naming the gap there is nothing left for the
+tilde to say, and it was reading as decoration on a 40 px serif figure
+rather than as "at least". One hedge per card is what a glance from a metre
+away can carry. It matters more now than it did — with short reboots no
+longer manufacturing gap hours, a non-zero `gap_hours_today` means the
+board really was off or away for a while, which is worth a sentence of its
+own rather than a squiggle.
 
 **The hour row without a clock draws its axis and nothing else.** All
 twenty-four cells would be "gap", i.e. "nobody was watching any of

@@ -120,6 +120,14 @@ pub fn band_lost(title: Option<&'static str>) -> Band {
 /// it the one to look at when a caption moves: every region is occupied, so
 /// anything that grows collides visibly instead of quietly using the space
 /// nobody had filled.
+///
+/// It is also the fixture that exercises the two things about today the week
+/// row has to get right at once: `gap_hours` is non-zero, so the card's caption
+/// has a hole to name, and `today` is **higher than any weekday average behind
+/// it** — 31 against a typical Friday's 23 — so today's live column takes the
+/// row's ceiling and every average beside it is drawn against today rather than
+/// today clipping against them. A record day is the case that would go wrong
+/// silently, so it is the case the busy picture holds.
 pub fn dashboard_busy() -> View {
     View {
         band: band(None),
@@ -128,7 +136,7 @@ pub fn dashboard_busy() -> View {
         // is drawn with its urgency ordering actually exercised.
         alerts: (1 << 2) | (1 << 33),
         machine_total: Some(11_482),
-        today: Some(23),
+        today: Some(31),
         gap_hours: 2,
         observed_hours: 15,
         // Four figures and a group separator, sharing the hour row's summary
@@ -136,30 +144,7 @@ pub fn dashboard_busy() -> View {
         volume_today_ml: Some(1_845),
         this_week: Some(120),
         since_descale: Some(412),
-        weekdays: [
-            WeekdayStat {
-                days: 6,
-                total: 132,
-            },
-            WeekdayStat {
-                days: 6,
-                total: 156,
-            },
-            WeekdayStat {
-                days: 6,
-                total: 168,
-            },
-            WeekdayStat {
-                days: 6,
-                total: 144,
-            },
-            WeekdayStat {
-                days: 5,
-                total: 115,
-            },
-            WeekdayStat { days: 5, total: 20 },
-            WeekdayStat { days: 5, total: 10 },
-        ],
+        weekdays: WEEKDAYS_KITCHEN,
         // Friday.
         weekday: Some(4),
         hours: HOURS_BUSY,
@@ -167,11 +152,51 @@ pub fn dashboard_busy() -> View {
     }
 }
 
+/// The co-working kitchen's weekday profile: a working week that dips towards
+/// Friday and all but stops at the weekend.
+///
+/// Averages of 22, 26, 28, 24, 23, 4 and 2, every weekday sampled at least
+/// twice — so the week row calls itself typical — and the whole of it under
+/// [`dashboard_busy`]'s 31 brews today, which is what makes that fixture a
+/// picture of a record day rather than of an ordinary one.
+///
+/// Shared by the two dashboards that have a week behind them, because they are
+/// the same kitchen on two different Fridays: a fixture whose history changed
+/// with the day being looked at would be two kitchens wearing one profile.
+const WEEKDAYS_KITCHEN: [WeekdayStat; 7] = [
+    WeekdayStat {
+        days: 6,
+        total: 132,
+    },
+    WeekdayStat {
+        days: 6,
+        total: 156,
+    },
+    WeekdayStat {
+        days: 6,
+        total: 168,
+    },
+    WeekdayStat {
+        days: 6,
+        total: 144,
+    },
+    WeekdayStat {
+        days: 5,
+        total: 115,
+    },
+    WeekdayStat { days: 5, total: 20 },
+    WeekdayStat { days: 5, total: 10 },
+];
+
 /// Today's hours for [`dashboard_busy`], summing to its `today`.
 ///
 /// Two unobserved hours in the small ones (the board was off its network),
 /// then an office's morning peak, then the hour we are in with nothing in it
 /// yet. Everything from 17:00 has not happened.
+///
+/// Thirty-one brews across them, which is the sum the card prints and the height
+/// today's own column on the week row is drawn at — see [`dashboard_busy`] for
+/// why that number is deliberately a record.
 const HOURS_BUSY: [Cell; 24] = {
     let mut hours = [Cell::Future; 24];
     hours[0] = Cell::Count(0);
@@ -182,14 +207,14 @@ const HOURS_BUSY: [Cell; 24] = {
     hours[5] = Cell::Count(0);
     hours[6] = Cell::Count(0);
     hours[7] = Cell::Count(1);
-    hours[8] = Cell::Count(4);
-    hours[9] = Cell::Count(6);
-    hours[10] = Cell::Count(3);
-    hours[11] = Cell::Count(2);
-    hours[12] = Cell::Count(1);
-    hours[13] = Cell::Count(3);
+    hours[8] = Cell::Count(5);
+    hours[9] = Cell::Count(8);
+    hours[10] = Cell::Count(4);
+    hours[11] = Cell::Count(3);
+    hours[12] = Cell::Count(2);
+    hours[13] = Cell::Count(4);
     hours[14] = Cell::Count(2);
-    hours[15] = Cell::Count(1);
+    hours[15] = Cell::Count(2);
     hours[16] = Cell::Count(0);
     hours
 };
@@ -243,6 +268,83 @@ fn ticker_busy() -> [Option<TickerEntry>; TICKER_LEN] {
     ticker[6] = entry(9_960, 0x0D, 1, false, Some(200), UNKNOWN);
     ticker[7] = entry(12_240, 0x77, 1, false, None, UNKNOWN); // no name for this one
     ticker
+}
+
+/// The same kitchen on a quiet Friday it watched all of: no unobserved hour, no
+/// alert, nine brews.
+///
+/// The counterpart to [`dashboard_busy`], and it is here for the two states that
+/// fixture cannot show at the same time as being busy:
+///
+/// - **A day with no hole in it.** `gap_hours` is zero, so the card's caption is
+///   the unhedged "brews today" — the wording every other dashboard fixture
+///   hides. A concurrent fix means short reboots no longer manufacture gap
+///   hours, so this is the *ordinary* face of the card and the busy one is the
+///   exception; both want a picture.
+/// - **A live column below its own average.** Nine brews against a typical
+///   Friday's 23, so today's column on the week row is a short bar in the middle
+///   of tall ones, which is the other half of what shared scaling has to look
+///   right doing.
+///
+/// It is also the only dashboard with an empty alert strip, so the footer is
+/// drawn here with nothing but the ticker line and the lifetime figure on it —
+/// the state the footer spends most of its life in, and the one where a grey
+/// tray had least to hold up.
+pub fn dashboard_watched_day() -> View {
+    let mut hours = [Cell::Future; 24];
+    let mut hour = 0;
+    // Every hour up to the one we are in was watched, and most of them counted
+    // nothing: a row of stubs with a working morning in the middle of it.
+    while hour <= 16 {
+        hours[hour] = Cell::Count(0);
+        hour += 1;
+    }
+    hours[7] = Cell::Count(1);
+    hours[8] = Cell::Count(2);
+    hours[9] = Cell::Count(2);
+    hours[10] = Cell::Count(1);
+    hours[12] = Cell::Count(1);
+    hours[13] = Cell::Count(1);
+    hours[14] = Cell::Count(1);
+
+    let mut ticker = [None; TICKER_LEN];
+    ticker[0] = Some(TickerEntry {
+        at_unix: Some(NOW_UNIX - 7_500),
+        uptime: ago(7_500),
+        code: 0x03,
+        delta: 1,
+        approx: false,
+        volume_ml: Some(120),
+        strength_half_beans: 7,
+    });
+    ticker[1] = Some(TickerEntry {
+        at_unix: Some(NOW_UNIX - 11_400),
+        uptime: ago(11_400),
+        code: 0x02,
+        delta: 1,
+        approx: false,
+        volume_ml: Some(45),
+        strength_half_beans: 8,
+    });
+
+    View {
+        band: band(None),
+        alerts: 0,
+        machine_total: Some(11_509),
+        // Nine, and the hour row above sums to it.
+        today: Some(9),
+        gap_hours: 0,
+        // The whole of today so far: seventeen local hours, 00:00 through the
+        // 16:00 we are in.
+        observed_hours: 17,
+        volume_today_ml: Some(640),
+        this_week: Some(98),
+        since_descale: Some(438),
+        weekdays: WEEKDAYS_KITCHEN,
+        weekday: Some(4),
+        hours,
+        ticker,
+    }
 }
 
 /// The first afternoon in a kitchen: the machine's own lifetime counter and

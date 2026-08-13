@@ -326,6 +326,10 @@ pub fn screens() -> Vec<Screen> {
             view: ScreenView::Dashboard(fixtures::dashboard_busy()),
         },
         Screen {
+            name: "dashboard-watched-day",
+            view: ScreenView::Dashboard(fixtures::dashboard_watched_day()),
+        },
+        Screen {
             name: "dashboard-day-one",
             view: ScreenView::Dashboard(fixtures::dashboard_day_one()),
         },

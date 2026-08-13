@@ -112,7 +112,7 @@ impl Band {
 /// both, and so is the vocabulary of shapes [`crate::dashboard`] draws it with.
 /// A reader who has learnt what a hollow box means on the hour row already
 /// knows what it means on the week row.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cell {
     /// Not yet: this slot has not happened. Only the hour row has these; every
     /// weekday of a typical week has happened.
@@ -149,9 +149,24 @@ pub struct View {
     pub machine_total: Option<u32>,
     /// Brews today, or `None` when no clock or no data can vouch for a number.
     pub today: Option<u16>,
-    /// Hours of today that nobody observed.
+    /// Hours of today that nobody observed. Printed, as the TODAY card's one
+    /// hedge: "N h missed".
     pub gap_hours: u8,
     /// Hours of today that somebody did.
+    ///
+    /// **The one field on this struct that is not on the glass**, and the
+    /// exception is worth spelling out because the contract above is otherwise
+    /// absolute. It was drawn until the card's caption said "15 h observed",
+    /// which asked a reader to subtract it from a day whose elapsed length they
+    /// had to guess; the caption now names [`View::gap_hours`] instead and this
+    /// number has no line. It stays because the *builder* reads it: an absent
+    /// count with observed hours behind it is a measured zero rather than an
+    /// unknown, and this is what says so.
+    ///
+    /// It stays in [`View::content`] too, where it is harmless rather than
+    /// load-bearing: the hour it counts becoming observed also flips a
+    /// [`Cell::Gap`] in [`View::hours`], which is hashed and *is* on the glass,
+    /// so it can never fire a refresh on its own.
     pub observed_hours: u8,
     /// Millilitres measured today, or `None` without a clock to say which day
     /// that is ([`coffee_core::history::Summary::volume_today_ml`]).
