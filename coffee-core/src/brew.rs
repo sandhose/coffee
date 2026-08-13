@@ -1077,14 +1077,15 @@ mod tests {
     /// volume that came out.
     ///
     /// Both halves of the answer are here. The volume is 200: per-cup figures,
-    /// two cups ([`Tracker::measurements`]). The strength is `None` — 0xfe is not
-    /// a strength ([`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`]) and byte 4 is not
-    /// believed on a pair ([`strength2_is_genuine_ef562`]), so nothing measured
-    /// the grounds and the line says so rather than guessing. Not `Some(0)`: a
-    /// zero byte 4 on a product whose byte 4 is a phantom is not a reading of
-    /// zero, and "no beans at all" is a different claim from "we do not know".
+    /// two cups ([`Tracker::measurements`]). The strength is 10 half-beans —
+    /// five beans, the top of the knob — because 0xfe is read as the knob's
+    /// maximum since 2026-08-13 ([`jura_protocol::progress::KNOB_MAX_MARKER`],
+    /// which also records the test that would take that reading away again).
+    /// Byte 4's zero contributes nothing: it is not believed on a pair
+    /// ([`strength2_is_genuine_ef562`]), and a zero on a product whose byte 4 is
+    /// a phantom is not a reading of "no beans at all".
     #[test]
-    fn the_live_2_coffee_reads_its_volume_and_admits_its_strength() {
+    fn the_live_2_coffee_reads_its_volume_and_its_maximum_strength() {
         let mut sim = Sim::new();
         let cup = |phase: u8, dispensed: u8, percent: u8| {
             let mut bytes = COFFEE_POURING;
@@ -1113,12 +1114,16 @@ mod tests {
             Brew::Done {
                 product: Some(0x13),
                 volume_ml: Some(200),
-                strength: None,
+                strength: Some(10),
                 strength2: None,
                 ..
             }
         ));
-        assert_eq!(done.strength_half_beans(), None, "254 is what this was");
+        assert_eq!(
+            done.strength_half_beans(),
+            Some(10),
+            "five beans, not the 127 that 254 half-beans read as"
+        );
     }
 
     /// A pair with a believable byte 4, which is the shape that would fool a

@@ -233,6 +233,16 @@ All-idle payload: bytes 1..20 all zero except byte 15 == `0x01`. After a
 brew, bytes 1-2 keep the last phase/product until the next brew rewrites
 them.
 
+**2026-08-13 addendum, bytes 3–4.** This capture only ever saw `0x00`, `0x02`,
+`0x04`, `0x07`, `0x08` and `0xff` in the strength bytes. Two live brews since
+have shown `0xfe`: a 2 Coffee (`0x13`) whose byte 3 held `0xfe` for the whole
+brew, and a 2 Espressi (`0x12`) brewed with the knob deliberately at its top
+notch. Since 2026-08-13 the decoder therefore reads `0xfe` as "knob at maximum"
+= 10 half-beans (5 beans) — a *hypothesis on trial*, with the evidence and the
+test that would kill it written down at
+`jura_protocol::progress::KNOB_MAX_MARKER`, which is the authority if that
+module and this table ever disagree.
+
 ### Brew lifecycle timings
 
 - The payload activates within ~1 s of the button press — `coffee_ready`

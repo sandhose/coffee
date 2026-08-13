@@ -19,8 +19,11 @@
 //! - bytes 3, 4: strength for shot 1 / shot 2, in half-bean units (value =
 //!   beans x 2, so 0x08 = 4 beans, 0x02 = 1 bean); 0xff means not applicable
 //!   (hot water), and so does anything else too large to be a strength — see
-//!   [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`], which 0xfe on a live 2 Coffee cost
-//!   us. These track the machine's rotary strength knob live, mid-brew.
+//!   [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`]. The single exception is 0xfe, read
+//!   since 2026-08-13 as "the knob is at its maximum": that is a *hypothesis
+//!   on trial*, and [`KNOB_MAX_MARKER`] is where the evidence for it and the
+//!   test that would kill it are written down. These bytes track the machine's
+//!   rotary strength knob live, mid-brew.
 //!   **Byte 4 is not evidence of a second shot**: on a plain Coffee
 //!   (0x03) the capture has bytes 3 and 4 both reading 0x08 for the whole brew,
 //!   so a consumer that sums the two shots must gate byte 4 on
@@ -49,30 +52,63 @@
 
 /// The largest value bytes 3 and 4 are believed to be able to mean as a
 /// strength, in half-bean units. Above this they are read as "not a strength"
-/// exactly like 0xff.
+/// exactly like 0xff — with the one exception [`KNOB_MAX_MARKER`] carves out.
 ///
-/// 0xff is *not* the only non-strength value these bytes carry. On 2026-08-13
-/// the co-working X300 (EF562M) brewed a 2 Coffee — product 0x13, a genuine
-/// double, so both bytes are believed — with byte 3 reading **0xfe** for the
-/// whole brew and byte 4 reading 0x00. A consumer that took both at face value
-/// summed the shots to 254 half-beans and put "127 beans" on the glass. 0xfe
-/// sits one below the documented 0xff "not applicable" sentinel and is almost
-/// certainly another marker (or a transient) that the 2026-08-09 capture never
-/// showed: across three products its bytes 3 and 4 only ever hold 0x00, 0x02,
-/// 0x04, 0x07, 0x08 and 0xff. Rather than guess what each high value means, a
-/// value that cannot be a strength is not reported as one.
+/// 0xff is *not* the only value these bytes carry that is not a half-bean
+/// count: the 2026-08-09 capture showed only 0x00, 0x02, 0x04, 0x07, 0x08 and
+/// 0xff across three products, and live brews have since produced 0xfe. Rather
+/// than guess what each high value means, a value that cannot be a strength is
+/// not reported as one — every high value, that is, except the one 0xfe that
+/// two brews gave a meaning to.
 ///
 /// 0x18 because the machine's own scale tops out around 12 half-beans a shot
 /// (six beans — the same ceiling
 /// `coffee_core::history::TickerEntry::code_of` leans on), so this is twice
 /// what we believe: a machine a whole notch beyond our belief still reads
-/// honestly, while a 0xfe-class marker never does.
+/// honestly, while a marker never does.
 ///
 /// 0x00 is deliberately *not* excluded: a zeroed strength byte mid-recipe means
 /// "no beans for this step", which is a fact about the brew and not a missing
 /// reading. In the capture the zeros only appear on idle and terminal payloads,
 /// which a consumer never latches a measurement from anyway.
 pub const MAX_PLAUSIBLE_STRENGTH_HALF_BEANS: u8 = 0x18;
+
+/// The strength byte read as "the rotary knob is at its maximum", worth
+/// [`KNOB_MAX_HALF_BEANS`].
+///
+/// **This is a hypothesis on trial, adopted 2026-08-13, not a decoded fact**,
+/// and it is the one place in this byte-faithful module where a byte is given a
+/// meaning no capture proves. Until that date 0xfe read as `None` like every
+/// other value above [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`].
+///
+/// What supports it: both live sightings of 0xfe on the co-working X300
+/// (EF562M) were maximum-strength brews — a 2 Coffee (0x13) on 2026-08-13 whose
+/// byte 3 held 0xfe for the whole brew, and a 2 Espressi (0x12) the same day,
+/// brewed with the knob deliberately at its top notch, which reported no
+/// strength at all under the old rule. And 0xfe sits exactly one below the
+/// documented 0xff "not applicable" sentinel, which is where a second
+/// deliberate marker would live.
+///
+/// What does not support it: nothing has ever been watched *walking* a strength
+/// byte up to 0xfe as the knob was turned. Two brews at one knob position is
+/// thin evidence, and a marker that merely happens to accompany the products
+/// those two brews were would fit the same observations.
+///
+/// **The falsification test.** Brew a pair product (0x11, 0x12, 0x13, 0x3F —
+/// their byte 4 is discarded by `stats::strength2_is_genuine_ef562`, so byte 3
+/// is the only strength that reaches a reader) with the knob at its
+/// **minimum**, and look at the strength the brew reports. A minimum-strength
+/// pair that still reports [`KNOB_MAX_HALF_BEANS`] kills the hypothesis: 0xfe
+/// is then not "maximum" but something else, and this constant goes away —
+/// 0xfe reverting to `None` as a value that cannot be a strength.
+pub const KNOB_MAX_MARKER: u8 = 0xfe;
+
+/// What [`KNOB_MAX_MARKER`] is read as, in half-bean units: 10, i.e. 5 beans.
+///
+/// The knob has five levels, so the top of its scale is 5 beans — 10 half-beans
+/// in these bytes' units. The arithmetic this rests on is the 2026-08-09
+/// capture's 0x08 (4 beans) on singles, one notch below the top.
+pub const KNOB_MAX_HALF_BEANS: u8 = 0x0a;
 
 /// A conservative classification of the phase byte (decoded byte 1).
 ///
@@ -124,8 +160,9 @@ pub struct BrewProgress {
     pub product: u8,
     /// Shot 1 strength in half-bean units (value = beans x 2), `None` for
     /// 0xff ("not applicable", e.g. hot water) and for anything above
-    /// [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`], which cannot be a strength. Zero
-    /// is a value, not an absence.
+    /// [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`], which cannot be a strength —
+    /// except [`KNOB_MAX_MARKER`], which reads as [`KNOB_MAX_HALF_BEANS`] on
+    /// the hypothesis that constant documents. Zero is a value, not an absence.
     pub strength1: Option<u8>,
     /// Byte 4, same units — the shot-2 strength *as the payload reports it*,
     /// which on a single-shot product is a phantom rather than absent.
@@ -137,9 +174,9 @@ pub struct BrewProgress {
     /// shots" — ask [`crate::stats::is_double_shot_ef562`] for that before
     /// summing the two, or a 4-bean coffee reads as 8 beans.
     ///
-    /// Also `None` for 0xff and for the implausible range, exactly as
-    /// [`Self::strength1`] — a live 0xfe here or in byte 3 is what
-    /// [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`] exists for.
+    /// Read exactly as [`Self::strength1`] is, [`KNOB_MAX_MARKER`] included:
+    /// `None` for 0xff and for the implausible range, and
+    /// [`KNOB_MAX_HALF_BEANS`] for 0xfe.
     pub strength2: Option<u8>,
     /// Current step's dispensed volume, in 5 ml units.
     pub step_dispensed: u8,
@@ -169,9 +206,16 @@ impl BrewProgress {
             return None;
         }
         // 0xff is the documented "not applicable", but it is not the only value
-        // these bytes hold that is not a strength — a live 0xfe is what taught
-        // us that. See [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`].
-        let half_bean = |raw: u8| (raw <= MAX_PLAUSIBLE_STRENGTH_HALF_BEANS).then_some(raw);
+        // these bytes hold that is not a half-bean count — a live 0xfe is what
+        // taught us that (see [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`]), and it is
+        // also the one such value we now read as something: the knob at its
+        // maximum, on the hypothesis [`KNOB_MAX_MARKER`] spells out. Both bytes
+        // go through here, so shot 1 and shot 2 cannot read a byte differently.
+        let half_bean = |raw: u8| match raw {
+            KNOB_MAX_MARKER => Some(KNOB_MAX_HALF_BEANS),
+            raw if raw <= MAX_PLAUSIBLE_STRENGTH_HALF_BEANS => Some(raw),
+            _ => None,
+        };
         Some(Self {
             raw_phase: decoded[1],
             phase: Phase::classify(decoded[1]),
@@ -355,25 +399,33 @@ mod tests {
     }
 
     /// The 2026-08-13 field report: a 2 Coffee (0x13, a genuine double) whose
-    /// byte 3 read 0xfe for the whole brew while byte 4 read 0x00. Believing
-    /// both put 254 half-beans — "127 beans" — on the ticker, so 0xfe must read
-    /// as "not a strength" and the zero must stay a zero.
+    /// byte 3 read 0xfe for the whole brew while byte 4 read 0x00.
+    ///
+    /// Believing 0xfe as a half-bean count put 254 of them — "127 beans" — on
+    /// the ticker, which is why it first read as `None`. Since 2026-08-13 it
+    /// reads as the knob's maximum instead, on the hypothesis
+    /// [`KNOB_MAX_MARKER`] documents; this test is what that hypothesis costs if
+    /// its falsification test ever comes back positive. The zero beside it stays
+    /// a zero either way.
     #[test]
-    fn the_live_0xfe_marker_is_not_a_strength() {
+    fn the_live_0xfe_marker_reads_as_the_knobs_maximum() {
         let decoded = [
             0x2a, 0x3c, 0x13, 0xfe, 0x00, 0x09, 0x17, 0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff,
             0x11, 0x00, 0x28, 0x00, 0x00, 0x00,
         ];
         let p = BrewProgress::parse(&decoded).unwrap();
         assert_eq!(p.product, 0x13);
-        assert_eq!(p.strength1, None);
+        // Five beans, the top of the knob's five-level scale — not 127 of them.
+        assert_eq!(p.strength1, Some(KNOB_MAX_HALF_BEANS));
+        assert_eq!(p.strength1, Some(10));
         // Zero is a reading ("no beans for this step"), not an absence.
         assert_eq!(p.strength2, Some(0));
     }
 
     /// The bound itself, from both sides: the last plausible half-bean count is
     /// a strength, the first implausible one is not, and every value from there
-    /// to 0xff — the markers and the documented sentinel alike — is `None`.
+    /// to 0xff — the documented sentinel included — is `None`. The lone
+    /// exception is [`KNOB_MAX_MARKER`], checked above.
     #[test]
     fn strengths_are_believed_only_up_to_the_plausible_bound() {
         let strength_of = |raw: u8| {
@@ -394,8 +446,20 @@ mod tests {
             assert_eq!(strength_of(raw), Some(raw), "{raw:#04x} is a strength");
         }
         for raw in 0x19..=0xff {
+            if raw == KNOB_MAX_MARKER {
+                // The one high value with a meaning attached, hypothesis and
+                // all: it reads as the knob's maximum, never as itself.
+                assert_eq!(strength_of(raw), Some(KNOB_MAX_HALF_BEANS));
+                continue;
+            }
             assert_eq!(strength_of(raw), None, "{raw:#04x} is not a strength");
         }
+        // Whatever the marker maps to must still be a value the machine could
+        // have sent as a plain half-bean count, or the rest of the pipeline's
+        // bounds arguments (summed strengths, the ticker's sentinel) would not
+        // cover it.
+        let marker = strength_of(KNOB_MAX_MARKER).expect("the marker reads as a strength");
+        assert!(marker <= MAX_PLAUSIBLE_STRENGTH_HALF_BEANS);
     }
 
     #[test]
