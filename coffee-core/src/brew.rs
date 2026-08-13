@@ -51,6 +51,7 @@
 //!   is a dropped GATT read, not a finished coffee.
 
 use jura_protocol::progress::{BrewProgress, Phase as ProgressPhase};
+use jura_protocol::stats::is_double_shot_ef562;
 use jura_protocol::status::{BREW_EVENT_BITS, mask_has_blocking};
 
 use crate::clock::Uptime;
@@ -197,7 +198,10 @@ pub enum Brew {
         /// [`BrewProgress::strength1`] delivers it. `None` for a product the
         /// strength does not apply to (hot water).
         strength: Option<u8>,
-        /// Shot 2 strength, same units; `None` for a single-shot product.
+        /// Shot 2 strength, same units. `None` for every single-shot product —
+        /// including the ones whose payload *did* report a second strength byte,
+        /// which is a phantom the machine sets on products that have no second
+        /// shot. [`Tracker::measurements`] is where it is dropped and why.
         strength2: Option<u8>,
     },
 }
@@ -321,6 +325,10 @@ pub struct Tracker {
     step_ml: u16,
     /// The strengths the payload last reported for the current brew, for the
     /// same reason: they are cleared by the terminal payload too.
+    ///
+    /// Byte-for-byte what the payload said, phantom shot 2 included — whether
+    /// the product has a second shot at all is [`Tracker::measurements`]'s
+    /// question, not this latch's.
     strength: Option<u8>,
     strength2: Option<u8>,
 }
@@ -457,7 +465,7 @@ impl Tracker {
                     // the usual signal and `saw_terminal` only covers a machine
                     // that separates the two.
                     self.state = if payload.finished() || self.saw_terminal {
-                        let (volume_ml, strength, strength2) = self.measurements();
+                        let (volume_ml, strength, strength2) = self.measurements(product);
                         Brew::Done {
                             since,
                             at: now,
@@ -530,14 +538,39 @@ impl Tracker {
     /// quantitative witness at all, and a brew that *began* in fallback mode
     /// and only later got a payload was already part-poured by then, so its
     /// bank would be a lower bound masquerading as a measurement.
-    fn measurements(&self) -> (Option<u16>, Option<u8>, Option<u8>) {
+    ///
+    /// # The phantom second shot
+    ///
+    /// `strength2` survives only for a product that has a second shot
+    /// ([`is_double_shot_ef562`]). The payload's byte 4 cannot be believed on its
+    /// own: the 2026-08-09 capture of a plain Coffee (0x03) has bytes 3 **and** 4
+    /// reading 0x08 for the whole brew, so summing them describes a 4-bean coffee
+    /// as "8 beans" — which is the number that reached the glass and the flash
+    /// records. On a doppio the same capture shows byte 4 genuinely following the
+    /// knob across the shot boundary, so the fix has to be a product test rather
+    /// than "ignore byte 4".
+    ///
+    /// Discarded *here* rather than at latching time on purpose:
+    /// [`Tracker::begin_measuring`] and [`Tracker::accumulate`] stay a faithful
+    /// copy of what the payload said (which is what makes them checkable against
+    /// a capture), and the one judgement about what the bytes *mean* is made in
+    /// the one place they become a measurement.
+    ///
+    /// An unknown product code drops it too. That is deliberate rather than
+    /// conservative-by-default: a code this crate cannot name cannot prove it has
+    /// a second shot, and on the machine actually in front of us the phantom is
+    /// what byte 4 usually is.
+    fn measurements(&self, product: Option<u8>) -> (Option<u16>, Option<u8>, Option<u8>) {
         if self.source != Source::Progress {
             return (None, None, None);
         }
+        let strength2 = self
+            .strength2
+            .filter(|_| product.is_some_and(is_double_shot_ef562));
         (
             Some(self.banked_ml.saturating_add(self.step_ml)),
             self.strength,
-            self.strength2,
+            strength2,
         )
     }
 
@@ -690,8 +723,16 @@ mod tests {
     /// Mutate the coffee capture: phase, dispensed and target (5 ml units) and
     /// percent, leaving every other byte exactly as the machine sent it.
     fn brewing(phase: u8, dispensed: u8, target: u8, percent: u8) -> BrewProgress {
+        brewing_of(0x03, phase, dispensed, target, percent)
+    }
+
+    /// The same mutation on a chosen product code, for the two-shot products —
+    /// the ones whose byte 4 is a real second shot rather than the phantom the
+    /// machine repeats on a single (see [`Tracker::measurements`]).
+    fn brewing_of(product: u8, phase: u8, dispensed: u8, target: u8, percent: u8) -> BrewProgress {
         let mut bytes = COFFEE_POURING;
         bytes[1] = phase;
+        bytes[2] = product;
         bytes[5] = dispensed;
         bytes[6] = target;
         bytes[15] = 0x00;
@@ -815,7 +856,9 @@ mod tests {
                 // the terminal read cleared it.
                 volume_ml: Some(105),
                 strength: Some(8),
-                strength2: Some(8),
+                // The capture's byte 4 also reads 0x08 here, and a Coffee has no
+                // second shot — see `the_phantom_second_shot_of_a_single_is_dropped`.
+                strength2: None,
             }
         );
         assert!(!done.active());
@@ -843,27 +886,32 @@ mod tests {
         let mut sim = Sim::new();
         sim.tick(&parse(&IDLE));
 
-        sim.tick(&brewing(0x39, 0x00, 0x09, 0)).expect("a start");
+        sim.tick(&brewing_of(0x30, 0x39, 0x00, 0x09, 0))
+            .expect("a start");
         let started = sim.tracker.state().started().expect("a start instant");
 
-        sim.tick(&brewing(0x3c, 0x09, 0x09, 50)).expect("pouring");
+        sim.tick(&brewing_of(0x30, 0x3c, 0x09, 0x09, 50))
+            .expect("pouring");
 
         // Second shot: dispensed back to zero, percent still 50, phase back to
         // grinding — and it is the *same* brew, not a second one.
-        let change = sim.tick(&brewing(0x39, 0x00, 0x09, 50)).expect("shot two");
+        let change = sim
+            .tick(&brewing_of(0x30, 0x39, 0x00, 0x09, 50))
+            .expect("shot two");
         assert_eq!(
             change,
             Brew::Active {
                 since: started,
                 phase: Phase::Grinding,
-                product: Some(0x03),
+                product: Some(0x30),
                 percent: Some(50),
                 dispensed_ml: Some(0),
                 target_ml: Some(45),
             }
         );
 
-        sim.tick(&brewing(0x3c, 0x09, 0x09, 90)).expect("pouring");
+        sim.tick(&brewing_of(0x30, 0x3c, 0x09, 0x09, 90))
+            .expect("pouring");
         let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
         assert_eq!(done.started(), Some(started));
         // Both shots add up: 45 ml banked at the reset plus 45 ml in the second
@@ -874,10 +922,110 @@ mod tests {
             Brew::Done {
                 volume_ml: Some(90),
                 strength: Some(8),
+                // A doppio's byte 4 is a real second shot, so it is kept and
+                // summed: 16 half-beans, eight beans of grounds for two shots.
                 strength2: Some(8),
                 ..
             }
         ));
+        assert_eq!(done.strength_half_beans(), Some(16));
+    }
+
+    /// The bug the 2026-08-09 capture caught: on a plain Coffee (0x03) the
+    /// payload puts shot 1's strength in byte 4 as well, for every sample of the
+    /// brew, and summing the two reported a 4-bean coffee as eight beans (and
+    /// "5.5 beans" once the knob moved mid-brew).
+    ///
+    /// The fixture is the capture's own shape — bytes 3 and 4 both 0x08
+    /// throughout — so this fails again the moment the phantom is believed.
+    #[test]
+    fn the_phantom_second_shot_of_a_single_is_dropped() {
+        let mut sim = Sim::new();
+        for byte in [3usize, 4] {
+            assert_eq!(
+                COFFEE_POURING[byte], 0x08,
+                "the capture has 0x08 in byte {byte}"
+            );
+        }
+
+        sim.tick(&brewing(0x39, 0x00, 0x17, 0)).expect("a start");
+        sim.hold(20, 0, Some(&brewing(0x3c, 0x15, 0x17, 90)));
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+
+        assert!(matches!(
+            done,
+            Brew::Done {
+                product: Some(0x03),
+                strength: Some(8),
+                strength2: None,
+                ..
+            }
+        ));
+        // Eight half-beans — four beans — not the sixteen the two bytes hold.
+        assert_eq!(done.strength_half_beans(), Some(8));
+    }
+
+    /// A product code this crate cannot name gets the same treatment: it cannot
+    /// prove it has a second shot, and on the machine in front of us byte 4 is
+    /// usually the phantom, so the sum stays shot 1's alone.
+    #[test]
+    fn an_unnamed_product_keeps_only_its_first_shot() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing_of(0x77, 0x3c, 0x09, 0x17, 40))
+            .expect("a start");
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert!(matches!(
+            done,
+            Brew::Done {
+                product: Some(0x77),
+                strength: Some(8),
+                strength2: None,
+                ..
+            }
+        ));
+    }
+
+    /// The doppio as the capture recorded it: the knob moved from 4 beans to 1
+    /// during the first shot (byte 3 going 0x07 → 0x02 while byte 4 held 0x08),
+    /// and the second shot's payload reported 0x02 in both bytes. Last word wins
+    /// per shot, so the brew used 2 + 2 half-beans — the *one* place two shots
+    /// are genuinely summed.
+    #[test]
+    fn a_doppios_two_shots_are_both_real_and_add_up() {
+        let mut sim = Sim::new();
+        let shot = |b3: u8, b4: u8, phase: u8, dispensed: u8, percent: u8| {
+            let mut bytes = COFFEE_POURING;
+            bytes[1] = phase;
+            bytes[2] = 0x30;
+            bytes[3] = b3;
+            bytes[4] = b4;
+            bytes[5] = dispensed;
+            bytes[6] = 0x09;
+            bytes[15] = 0x00;
+            bytes[16] = percent;
+            parse(&bytes)
+        };
+
+        // Shot 1, with the strength knob turned mid-grind.
+        sim.tick(&shot(0x07, 0x08, 0x39, 0x00, 0)).expect("a start");
+        sim.tick(&shot(0x02, 0x08, 0x39, 0x00, 10)).expect("the knob");
+        sim.tick(&shot(0x02, 0x08, 0x3c, 0x09, 50)).expect("pouring");
+        // Shot 2: the step volume resets and byte 4 follows the knob down too.
+        sim.tick(&shot(0x02, 0x02, 0x39, 0x00, 50)).expect("shot two");
+        sim.tick(&shot(0x02, 0x02, 0x3c, 0x09, 90)).expect("pouring");
+
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert!(matches!(
+            done,
+            Brew::Done {
+                product: Some(0x30),
+                volume_ml: Some(90),
+                strength: Some(2),
+                strength2: Some(2),
+                ..
+            }
+        ));
+        assert_eq!(done.strength_half_beans(), Some(4));
     }
 
     /// A knob turned mid-pour moves `step_target`, and that must not read as a
@@ -916,6 +1064,8 @@ mod tests {
                 ..
             }
         ));
+        // No beans at all is `None`, never a zero anybody could total up.
+        assert_eq!(done.strength_half_beans(), None);
     }
 
     /// An abort carries no measurements at all, because it is not a product: the

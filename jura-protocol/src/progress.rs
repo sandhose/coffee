@@ -19,7 +19,10 @@
 //! - bytes 3, 4: strength for shot 1 / shot 2, in half-bean units (value =
 //!   beans x 2, so 0x08 = 4 beans, 0x02 = 1 bean); 0xff means not applicable
 //!   (hot water). These track the machine's rotary strength knob live,
-//!   mid-brew.
+//!   mid-brew. **Byte 4 is not evidence of a second shot**: on a plain Coffee
+//!   (0x03) the capture has bytes 3 and 4 both reading 0x08 for the whole brew,
+//!   so a consumer that sums the two shots must gate byte 4 on
+//!   [`crate::stats::is_double_shot_ef562`] — see [`BrewProgress::strength2`].
 //! - byte 5: current step's dispensed volume, in 5 ml units. Resets to 0 for
 //!   the second shot of a double.
 //! - byte 6: current step's *target* volume, in 5 ml units. Tracks the volume
@@ -93,7 +96,15 @@ pub struct BrewProgress {
     /// Shot 1 strength in half-bean units (value = beans x 2), `None` for
     /// 0xff ("not applicable", e.g. hot water).
     pub strength1: Option<u8>,
-    /// Shot 2 strength, same units; `None` for a single-shot product.
+    /// Byte 4, same units — the shot-2 strength *as the payload reports it*,
+    /// which on a single-shot product is a phantom rather than absent.
+    ///
+    /// Byte-faithful, like every field here: the 2026-08-09 capture of a plain
+    /// Coffee (0x03) has bytes 3 and 4 both at 0x08 for the entire brew, while a
+    /// doppio's byte 4 genuinely follows the knob at the second shot's boundary.
+    /// So `Some` here means "the byte held a strength", not "this product has two
+    /// shots" — ask [`crate::stats::is_double_shot_ef562`] for that before
+    /// summing the two, or a 4-bean coffee reads as 8 beans.
     pub strength2: Option<u8>,
     /// Current step's dispensed volume, in 5 ml units.
     pub step_dispensed: u8,
@@ -199,6 +210,10 @@ mod tests {
     }
 
     /// Coffee, 115 ml, mid-pour at 40%.
+    ///
+    /// Byte 4 reading 0x08 here is the phantom second strength, kept exactly as
+    /// captured: this parser is byte-faithful and the product test lives in
+    /// [`crate::stats::is_double_shot_ef562`].
     #[test]
     fn parses_coffee_pouring_at_40_percent() {
         let decoded = [

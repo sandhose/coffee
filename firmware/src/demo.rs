@@ -57,6 +57,7 @@ use coffee_screens::brewing::Scene;
 use defmt::{debug, info};
 use embassy_time::{Duration, Instant, Timer};
 use jura_protocol::progress::BrewProgress;
+use jura_protocol::stats::is_double_shot_ef562;
 use portable_atomic::{AtomicU32, Ordering};
 
 /// How long the scripted brew spends grinding before it starts pouring.
@@ -211,12 +212,6 @@ fn feed(bytes: [u8; 20], mask: u64) -> bool {
     crate::brew::demo_observe(mask, &progress)
 }
 
-/// The two-shot products of `jura_protocol::stats::product_name_ef562`'s
-/// table: the pairs (0x11–0x13, 0x3f) and the doppio (0x30).
-fn double_shot(product: u8) -> bool {
-    matches!(product, 0x11 | 0x12 | 0x13 | 0x30 | 0x3f)
-}
-
 /// Decoded PROGRESS bytes for a brew that is grinding or pouring. Layout in
 /// [`jura_protocol::progress`].
 fn dispensing(
@@ -228,10 +223,19 @@ fn dispensing(
     percent: u8,
 ) -> [u8; 20] {
     let strength = if water { 0xff } else { 0x08 };
-    // The real payload carries a second strength byte only for a double-shot
-    // product; a single leaves byte 4 at 0xff (`jura_protocol::progress`).
-    // Getting this right matters since the shots are *summed* on the glass.
-    let strength2 = if double_shot(product) { strength } else { 0xff };
+    // Byte 4 is the second shot's strength, and only a double-shot product has
+    // one to report. The real machine is sloppier — the capture shows a plain
+    // Coffee repeating shot 1's strength there (`jura_protocol::progress`) — but
+    // the tracker discards that phantom by product code
+    // (`coffee_core::brew::Tracker::measurements`), so a fixture that writes the
+    // strength a second time would only be reproducing a byte nobody reads.
+    // 0xff, "not applicable", is the truthful one here, and it matters because
+    // the shots are *summed* on the glass.
+    let strength2 = if is_double_shot_ef562(product) {
+        strength
+    } else {
+        0xff
+    };
     let mut bytes = [0u8; 20];
     bytes[1] = phase;
     bytes[2] = product;

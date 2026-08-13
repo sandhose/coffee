@@ -222,6 +222,31 @@ pub fn product_name_ef562(code: u8) -> Option<&'static str> {
     })
 }
 
+/// Whether an EF562 product brews **two shots**, and therefore has a second
+/// strength worth believing.
+///
+/// Read straight off [`product_name_ef562`]'s table: the three "2 ×" pairs
+/// (0x11 2 Ristretti, 0x12 2 Espressi, 0x13 2 Coffee), the doppio (0x30) and
+/// the two-cup special (0x3F). See docs/archive/RESEARCH.md's product list for
+/// the provenance of the table itself.
+///
+/// Why a predicate rather than something a caller reads off the name: the
+/// PROGRESS payload's byte 4 carries a *phantom* shot-2 strength on products
+/// that have no second shot — a plain Coffee (0x03) was captured with bytes 3
+/// and 4 both reading 0x08 for the whole brew (2026-08-09, see
+/// [`crate::progress::BrewProgress::strength2`]) — so anything that sums the two
+/// shots has to know which products really have two. On the doppio the same
+/// capture shows byte 4 following the strength knob at the second shot's
+/// boundary, so the byte is genuine there and summing is right.
+///
+/// Conservative about what it does not know: a code this table does not name at
+/// all is a single shot here, because an unrecognised product cannot prove it
+/// has a second one. Pot (0x0C) is single by the same rule — it is many cups
+/// from one recipe and nothing captured shows it reporting a second strength.
+pub const fn is_double_shot_ef562(code: u8) -> bool {
+    matches!(code, 0x11 | 0x12 | 0x13 | 0x30 | 0x3F)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,5 +526,35 @@ mod tests {
         // still drops an incomplete tail rather than panicking.
         let blob = [0x00, 0x01, 0x4E, 0xAB, 0xCD];
         assert_eq!(counters(&blob).collect::<Vec<_>>(), vec![(0, 334)]);
+    }
+
+    /// Every code the EF562 table names, split the way the second strength byte
+    /// has to be read — and everything the table does not name treated as a
+    /// single shot, since an unknown product cannot prove it has two.
+    #[test]
+    fn only_the_pairs_and_the_doppio_are_two_shot() {
+        for code in [0x11, 0x12, 0x13, 0x30, 0x3F] {
+            assert!(
+                is_double_shot_ef562(code),
+                "{:#04x} ({:?}) should be two-shot",
+                code,
+                product_name_ef562(code)
+            );
+        }
+        // Named singles, Pot included: one recipe, one strength byte to trust.
+        for code in [0x01, 0x02, 0x03, 0x0C, 0x0D, 0x2D, 0x2F] {
+            assert!(
+                !is_double_shot_ef562(code),
+                "{:#04x} ({:?}) should be single-shot",
+                code,
+                product_name_ef562(code)
+            );
+        }
+        // Nothing outside the table claims a second shot.
+        for code in 0u8..=u8::MAX {
+            if product_name_ef562(code).is_none() {
+                assert!(!is_double_shot_ef562(code), "{code:#04x} is not a product");
+            }
+        }
     }
 }

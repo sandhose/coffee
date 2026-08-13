@@ -34,7 +34,15 @@
 //! * **A gap is not a quiet hour.** Every heatmap cell carries a bit saying
 //!   whether the interval behind it was actually observed. A quiet but
 //!   connected hour has the bit clear and a count of 0; an hour nobody watched
-//!   has the bit set. Displays must hatch the second, not draw a zero.
+//!   has the bit set. Displays must hatch the second, not draw a zero. A
+//!   *reboot* is neither of the two, and the rule that settles it is the
+//!   tolerance this model already states: a hole no wider than
+//!   [`MAX_OBSERVATION_GAP_SECS`] between the newest record on flash and the
+//!   first publish of the new boot is continuous coverage
+//!   ([`History::restored_coverage`], fed by [`History::on_shutdown`]).
+//!   Hatching an hour the device spent forty seconds of it restarting is its own
+//!   kind of lie, and on a device that takes three OTA updates a day it is three
+//!   hatched hours a day.
 //! * **Cross-boundary deltas land in the later bucket.** Counters are read
 //!   every few minutes, so a delta spans an interval; it is credited to the
 //!   bucket containing the *end* of that interval — exclusively, see
@@ -1265,6 +1273,22 @@ impl Detail {
         self.set_gap(slot.index as usize, hour, true);
     }
 
+    /// Marks the cell containing `unix` as observed.
+    ///
+    /// The mirror of [`Detail::mark_gap_at`], and used in exactly one place that
+    /// one is not: a seeding publish whose coverage run was *restored* from the
+    /// records on flash (see [`History::restored_coverage`]). Everywhere else a
+    /// cell is cleared it is [`History::cover`]'s job, from a reading this
+    /// session took.
+    fn mark_observed_at(&mut self, unix: i64) {
+        let slot = time::heatmap_slot(unix);
+        if !self.touch_heat_row(slot) {
+            return;
+        }
+        let hour = time::utc(unix).hour as usize;
+        self.set_gap(slot.index as usize, hour, false);
+    }
+
     /// Marks every UTC hour cell from `from` to `to` inclusive as unobserved.
     fn mark_gap_range(&mut self, from: i64, to: i64) {
         let mut hour = from - time::mod_floor(from, SECS_PER_HOUR);
@@ -2038,7 +2062,9 @@ impl History {
         if !self.seeded {
             // The first reading of a session establishes where the counters
             // are. It credits nothing (there is nothing to difference against)
-            // and its hour is only partly observed, so it is a gap.
+            // and its hour is only partly observed, so it is a gap — *unless*
+            // the records on flash reach close enough to bridge the hole, which
+            // is what a graceful reboot leaves behind.
             //
             // Anything live-credited before it — a brew watched while the
             // statistics handshake was still running — is already inside the
@@ -2046,8 +2072,24 @@ impl History {
             // rather than carried into the first real delta.
             self.unreconciled.clear();
             if let Some(unix) = now.unix {
-                self.detail.mark_gap_at(unix);
-                self.covered_from = Some(unix);
+                match self.restored_coverage(unix) {
+                    Some(from) => {
+                        self.covered_from = Some(from);
+                        // This publish may *clear* the cell it lands in — the
+                        // restored run reaches its start — but it never sets a
+                        // gap bit: what replay put in the bitmap is evidence
+                        // from flash, and a seed that observed nothing itself
+                        // has no standing to contradict it.
+                        let at = credit_instant(unix);
+                        if from <= at - time::mod_floor(at, SECS_PER_HOUR) {
+                            self.detail.mark_observed_at(at);
+                        }
+                    }
+                    None => {
+                        self.detail.mark_gap_at(unix);
+                        self.covered_from = Some(unix);
+                    }
+                }
             }
             self.rebaseline(now, snapshot);
             self.bucket.reset(now.unix);
@@ -2398,6 +2440,63 @@ impl History {
             self.last_boot_unix = Some(unix);
         }
 
+        batch
+    }
+
+    /// The record to write when this boot is about to end **on purpose** — an
+    /// OTA update, a commanded restart.
+    ///
+    /// One tiny baseline-ring record, stamped now and carrying nothing but the
+    /// prefix (the anchor record's shape: a record that exists for its
+    /// timestamp). Its whole job is to be there on the next boot: replay raises
+    /// [`History::newest_record_unix`] to this instant, and the first publish
+    /// after the reboot then finds the hole small enough to treat coverage as
+    /// continuous instead of hatching the hour — see
+    /// [`History::restored_coverage`], which is the half of this that does the
+    /// actual work. Without a record at the reboot instant there is nothing for
+    /// that check to measure against: the newest record on flash is usually the
+    /// last hour tick, up to an hour old, and every reboot loses its hour.
+    ///
+    /// Prefix-only for two reasons. It is written on *every* graceful reboot,
+    /// which is dozens of times a day during OTA development — the exact traffic
+    /// [`BOOT_RECORD_INTERVAL_SECS`] rate-limits full baselines against — so it
+    /// has to be a handful of bytes rather than the half-kilobyte a counter list
+    /// costs. And a counter section would push a [`DayWindow`] into the recent-day
+    /// ring on replay, evicting real daily baselines with a mid-day duplicate.
+    /// Nothing else on flash needs restating: whatever the counters were, a
+    /// baseline or an hourly record already said so.
+    ///
+    /// Deliberately **not** a [`Flags::BOOT`] record: it is not a boot, and it
+    /// must not spend that record's once-an-hour budget.
+    ///
+    /// Mutates nothing, so calling it twice (a shutdown path that runs then gets
+    /// cancelled, then runs again) is exactly as safe as calling it once — the
+    /// two records are identical, and replay's duplicate window keys on
+    /// `(stamp, total, boot_id, ring)` and folds the second one away.
+    ///
+    /// Empty batch when the clock was never set: an uptime-stamped record cannot
+    /// raise the wall-clock bound the next seed compares against (only an
+    /// [`Flags::ANCHOR`] from the same boot could date it, and that boot is
+    /// ending), and a boot that never knew the time had no calendar coverage to
+    /// preserve either. The same rule [`History::on_clock_sync`] returns early
+    /// on.
+    pub fn on_shutdown(&self, now: Now, snapshot: &Snapshot) -> Batch {
+        let mut batch = Batch::new();
+        let stamp = now.stamp();
+        if !stamp.is_unix() {
+            return batch;
+        }
+        batch.baseline = Some(PendingBaseline {
+            prefix: Prefix::new(
+                stamp,
+                self.boot_id,
+                snapshot.total.or(self.live_total).unwrap_or(0),
+            ),
+            counters: Vec::new(),
+            care: None,
+            machine_serial: None,
+            reset_reason: None,
+        });
         batch
     }
 
@@ -2779,6 +2878,49 @@ impl History {
                 _ => true,
             },
         }
+    }
+
+    /// Where a *seeding* publish may take its coverage run to have started, when
+    /// the records on flash reach close enough to speak for the hole in front of
+    /// it. `None` means there is nothing to be continuous against, and the seed
+    /// falls back to hatching its own hour.
+    ///
+    /// # Why a reboot is not an outage
+    ///
+    /// Every boot re-seeds ([`History::seeded`] starts false and RAM starts
+    /// empty), and a seed used to mark its hour a gap unconditionally. On a
+    /// device that takes an OTA update three times a day that is three hatched
+    /// hours a day, forever, for three ~40 s outages — the display then hedges
+    /// ("~23 cups", "15 h observed") on the strength of holes the model already
+    /// calls continuous everywhere else: [`MAX_OBSERVATION_GAP_SECS`] is exactly
+    /// the statement that one reading vouches for the quarter hour before it.
+    /// Applying that same tolerance here is not a loosening of the honesty rules
+    /// (history.rs's "a gap is not a quiet hour"); refusing to apply it is a
+    /// *different* lie, one that hatches time somebody did watch.
+    ///
+    /// The bound is [`History::newest_record_unix`] — the newest instant any
+    /// replayed record was stamped with, which is the only thing this boot knows
+    /// about the last one. The tolerance is [`History::observation_gap`]'s window
+    /// verbatim, backstep included, so a clock that came back disagreeing is
+    /// treated here exactly as it is between two publishes.
+    ///
+    /// The run is taken back to the **start of the hour** that record was
+    /// written in, not merely to the record's own instant, and that is the whole
+    /// point: [`History::cover`] only clears a cell once the run reaches the
+    /// cell's start, so a run beginning mid-hour would leave the reboot's hour
+    /// hatched for the rest of the day and change nothing. The claim it makes is
+    /// the one the pre-reboot session was making when it wrote that record — a
+    /// session publishing every 300 s had covered that hour — and its blast
+    /// radius is a single hour, the one the reboot happened in. It can overstate
+    /// that hour only when the previous session *itself* began inside it and then
+    /// rebooted; the alternative understates every reboot hour, which is the
+    /// error actually on the glass.
+    fn restored_coverage(&self, unix: i64) -> Option<i64> {
+        let newest = self.newest_record_unix?;
+        let step = unix.saturating_sub(newest);
+        (-MAX_CLOCK_BACKSTEP_SECS..=MAX_OBSERVATION_GAP_SECS)
+            .contains(&step)
+            .then(|| newest - time::mod_floor(newest, SECS_PER_HOUR))
     }
 
     /// Records what this reading did and did not observe.
@@ -3430,6 +3572,57 @@ mod tests {
         fn step_clock_back(&mut self, secs: i64) {
             self.boot_unix -= secs;
             self.now -= secs;
+        }
+
+        /// A reboot at `at`: a brand-new device that replays what this one wrote,
+        /// in the order the firmware's boot does it — every record off flash,
+        /// then `finish_replay`, then whatever the BLE loop manages to read.
+        ///
+        /// The snapshot starts empty on purpose. That is the real boot order —
+        /// flash replay finishes long before the machine is connected to — and it
+        /// is what makes the first publish of the new session a *seed*.
+        fn reboot(&self, at: i64) -> Self {
+            let mut next = Self::new(at);
+            next.machine = self.machine.clone();
+            let mut buf = [0u8; crate::record::MAX_LEN];
+            for (prefix, deltas) in &self.hourly {
+                let used = HourlyDelta {
+                    prefix: *prefix,
+                    deltas: deltas.as_slice(),
+                }
+                .encode(&mut buf)
+                .expect("a written record encodes");
+                let view = RecordView::decode(&buf[..used]).expect("and decodes");
+                next.history.replay_record(Ring::Hourly, view);
+            }
+            for prefix in &self.baselines {
+                // The prefix is all this bridge kept, which is all the records
+                // under test carry: `on_shutdown` writes a prefix and nothing
+                // else.
+                let used = Baseline {
+                    prefix: *prefix,
+                    counters: &[],
+                    care: None,
+                    machine_serial: None,
+                    reset_reason: None,
+                    anchor_unix_minute: None,
+                }
+                .encode(&mut buf)
+                .expect("a written record encodes");
+                let view = RecordView::decode(&buf[..used]).expect("and decodes");
+                next.history.replay_record(Ring::Baseline, view);
+            }
+            let now = next.at();
+            next.history.finish_replay(now, &next.snapshot);
+            next
+        }
+
+        /// The graceful-shutdown seam, as `ota` will call it: the record goes to
+        /// flash before the chip restarts.
+        fn shutdown(&mut self) -> Batch {
+            let batch = self.history.on_shutdown(self.at(), &self.snapshot);
+            self.record(batch.clone());
+            batch
         }
 
         fn summary(&self) -> Summary {
@@ -6041,6 +6234,181 @@ mod tests {
         );
     }
 
+    /// The bug three OTA updates a day made obvious: every boot re-seeds, and a
+    /// seed used to mark its hour a gap unconditionally, so a ~40 s reboot cost a
+    /// whole hour of coverage and the dashboard hedged ("~23 cups", "15 h
+    /// observed") for the rest of the day.
+    ///
+    /// End to end, in the order the firmware does it: a session that has been
+    /// watching, a graceful shutdown record, a reboot that replays it, and then
+    /// the seed and the publishes after it — none of which may hatch an hour
+    /// somebody was watching either side of the reboot.
+    #[test]
+    fn a_graceful_reboot_keeps_the_hour_it_lands_in_observed() {
+        let start = utc_at(2026, 3, 10, 9, 0);
+        let reboot_at = utc_at(2026, 3, 10, 11, 20);
+        let mut bridge = Bridge::new(start);
+        bridge.refresh();
+        bridge.machine.brew(ESPRESSO);
+        bridge.poll_until(reboot_at);
+        assert!(!bridge.gap(reboot_at), "the session was watching this hour");
+
+        assert_eq!(bridge.shutdown().len(), 1, "one record on the way out");
+
+        // Forty seconds of flash-and-restart, then the first counter read of the
+        // new session a moment after that.
+        let mut next = bridge.reboot(reboot_at + 40);
+        let earlier = utc_at(2026, 3, 10, 10, 30);
+        assert!(!next.gap(earlier), "replay restores the whole hours");
+        next.advance(20);
+        next.refresh();
+
+        assert!(
+            !next.gap(reboot_at),
+            "a 60 s hole is inside the observation window, so the hour holds"
+        );
+        // And it keeps holding: the restored run reaches the hour's start, so
+        // every publish after the seed confirms the cell rather than hatching it.
+        next.poll_until(reboot_at + 900);
+        assert!(!next.gap(reboot_at));
+        assert!(!next.gap(earlier));
+        assert!(!next.summary().epoch_uncertain);
+    }
+
+    /// The other side of the same rule: a hole wider than the observation window
+    /// is an outage, whether or not a reboot is in the middle of it, and an
+    /// outage hatches the hour it lands in exactly as it always did.
+    #[test]
+    fn a_long_outage_across_a_reboot_still_hatches_its_hour() {
+        let start = utc_at(2026, 3, 10, 9, 0);
+        let down_at = utc_at(2026, 3, 10, 11, 20);
+        let back_at = utc_at(2026, 3, 10, 12, 20);
+        let mut bridge = Bridge::new(start);
+        bridge.refresh();
+        bridge.poll_until(down_at);
+        bridge.shutdown();
+
+        let mut next = bridge.reboot(back_at);
+        next.refresh();
+        assert!(
+            next.gap(back_at),
+            "nobody watched the first twenty minutes of this hour"
+        );
+        next.poll_until(back_at + 900);
+        assert!(next.gap(back_at), "and the run cannot reach back into it");
+        // The hour the device went down in is not claimed either.
+        assert!(next.gap(down_at + 1800));
+    }
+
+    /// The window itself, since the whole argument rests on it being the module's
+    /// own tolerance rather than a new one.
+    #[test]
+    fn restored_coverage_holds_the_observation_window() {
+        let newest = utc_at(2026, 3, 10, 11, 20);
+        let hour_start = utc_at(2026, 3, 10, 11, 0);
+        let mut history = History::new();
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| {
+            Baseline::new(Stamp::Unix((newest / 60) as u32), 1, START_TOTAL, &[])
+                .encode(b)
+                .unwrap()
+        });
+        history.replay_record(Ring::Baseline, view);
+
+        assert_eq!(
+            history.restored_coverage(newest + MAX_OBSERVATION_GAP_SECS),
+            Some(hour_start),
+            "the boundary itself is continuous"
+        );
+        assert_eq!(
+            history.restored_coverage(newest + MAX_OBSERVATION_GAP_SECS + 1),
+            None,
+            "a second past it is an outage"
+        );
+        // A clock that came back behind the newest record is two clocks
+        // disagreeing, and past the routine SNTP correction it is not coverage.
+        assert_eq!(
+            history.restored_coverage(newest - MAX_CLOCK_BACKSTEP_SECS),
+            Some(hour_start)
+        );
+        assert_eq!(
+            history.restored_coverage(newest - MAX_CLOCK_BACKSTEP_SECS - 1),
+            None
+        );
+        // A cold boot with an empty ring has nothing to be continuous against.
+        assert_eq!(History::new().restored_coverage(newest), None);
+    }
+
+    /// The shutdown record is a timestamp and nothing else: it is written on
+    /// every graceful reboot, which during OTA development is dozens of times a
+    /// day, and a full baseline there would both cost half a kilobyte and shoulder
+    /// a real daily window out of the recent-day ring.
+    #[test]
+    fn the_shutdown_record_is_a_timestamp_and_nothing_else() {
+        let at = utc_at(2026, 3, 10, 11, 20);
+        let mut bridge = Bridge::new(utc_at(2026, 3, 10, 9, 0));
+        bridge.refresh();
+        bridge.poll_until(at);
+
+        let batch = bridge.history.on_shutdown(bridge.at(), &bridge.snapshot);
+        assert_eq!(batch.len(), 1);
+        let (ring, record) = batch.records().next().expect("one record");
+        assert_eq!(ring, Ring::Baseline);
+
+        let mut buf = [0u8; crate::record::MAX_LEN];
+        let used = record.encode(&mut buf).expect("it encodes");
+        let view = RecordView::decode(&buf[..used]).expect("and decodes");
+        let prefix = *view.prefix();
+        assert!(prefix.time_valid());
+        assert_eq!(prefix.time, (at / 60) as u32);
+        assert_eq!(prefix.total, bridge.machine.total);
+        // Not a boot record: it must not spend that record's hourly budget.
+        assert!(!prefix.flags.contains(Flags::BOOT));
+        assert!(!prefix.flags.contains(Flags::ANCHOR));
+        assert!(!view.has_absolute_counters());
+        assert!(view.care().is_none());
+
+        // Nothing was mutated, so a shutdown path that runs twice asks for the
+        // same record twice rather than corrupting anything.
+        assert_eq!(
+            batch,
+            bridge.history.on_shutdown(bridge.at(), &bridge.snapshot)
+        );
+
+        // On replay it does exactly one thing: raise the floor. In particular it
+        // does not invent a daily window at a mid-day instant.
+        let mut history = History::new();
+        history.replay_record(Ring::Baseline, RecordView::decode(&buf[..used]).unwrap());
+        assert_eq!(history.newest_record_unix_minute(), Some((at / 60) as u32));
+        assert_eq!(history.detail().recent_days().count(), 0);
+    }
+
+    /// A boot that never learned the time: the shutdown record would be datable
+    /// only by an anchor from the boot that is ending, so there is nothing worth
+    /// writing — and everything downstream carries on counting without dating,
+    /// which is the one thing that must not turn into a panic.
+    #[test]
+    fn an_unclocked_shutdown_writes_nothing() {
+        let mut bridge = Bridge::unsynced();
+        bridge.refresh();
+        bridge.machine.brew(ESPRESSO);
+        bridge.advance(300);
+        bridge.refresh();
+        assert!(bridge.shutdown().is_empty(), "no clock, no datable record");
+
+        let mut next = bridge.reboot(0);
+        next.synced = false;
+        next.advance(300);
+        next.refresh(); // the seed, which credits nothing
+        next.machine.brew(ESPRESSO);
+        next.advance(300);
+        next.refresh();
+        assert_eq!(next.history.newest_record_unix_minute(), None);
+        assert_eq!(next.summary().today, None);
+        // Counted, but in no bucket — the rule for everything before a sync.
+        assert_eq!(next.history.detail().unclocked_brews(), 1);
+    }
+
     // -----------------------------------------------------------------------
     // Small pieces
     // -----------------------------------------------------------------------
@@ -6136,9 +6504,15 @@ mod tests {
         let care = BrewEvent::synthetic(0x81, 1, at.uptime);
         assert!(bridge.history.on_brew(at, &care).is_empty());
 
-        assert!(!publish.is_empty() && !boundary.is_empty() && !brew.is_empty());
+        // The graceful-shutdown record goes through the same codec, and it is the
+        // one record built by hand rather than by `baseline_record`.
+        let shutdown = bridge.history.on_shutdown(at, &bridge.snapshot);
+
+        assert!(
+            !publish.is_empty() && !boundary.is_empty() && !brew.is_empty() && !shutdown.is_empty()
+        );
         let mut buf = [0u8; crate::record::MAX_LEN];
-        for batch in [&publish, &boundary, &brew] {
+        for batch in [&publish, &boundary, &brew, &shutdown] {
             assert_eq!(batch.len(), batch.records().count());
             for (ring, record) in batch.records() {
                 assert_eq!(ring, record.ring());
