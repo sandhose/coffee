@@ -754,6 +754,10 @@ pub struct Event {
     /// ([`crate::history::TickerEntry::strength_half_beans`]), and a per-shot
     /// breakdown nothing renders would be a byte per event on flash for a
     /// reader that does not exist.
+    ///
+    /// Never [`STRENGTH_UNKNOWN`] as a `Some`: [`Event::with_brew_detail`] is
+    /// the only thing that fills this in, and it saturates clear of the
+    /// sentinel.
     pub strength: Option<u8>,
 }
 
@@ -771,7 +775,14 @@ impl Event {
     /// Attach what a live observation measured. Either half may be absent.
     pub const fn with_brew_detail(mut self, volume_ml: Option<u16>, strength: Option<u8>) -> Self {
         self.volume_ml = volume_ml;
-        self.strength = strength;
+        // Saturated clear of [`STRENGTH_UNKNOWN`], exactly as the ticker's
+        // [`crate::history::TickerEntry::code_of`] does: a real 255 stored as
+        // 0xFF would replay as "unknown" *and* disagree with the ticker line
+        // beside it, which clamps to 254 instead.
+        self.strength = match strength {
+            Some(half_beans) if half_beans == STRENGTH_UNKNOWN => Some(STRENGTH_UNKNOWN - 1),
+            known_or_absent => known_or_absent,
+        };
         self
     }
 
@@ -1339,6 +1350,22 @@ mod tests {
             assert_eq!(view.brew_volume_ml(), volume, "volume {volume:?}");
             assert_eq!(view.brew_strength(), strength, "strength {strength:?}");
         }
+    }
+
+    /// A strength of exactly 255 is the one value that could turn a measurement
+    /// into an absence, since it is the sentinel's own bit pattern. It saturates
+    /// to 254 instead — the same clamp the ticker applies
+    /// ([`crate::history::TickerEntry::code_of`]), so the replayed line and the
+    /// live one agree — and what comes back is still a measurement.
+    #[test]
+    fn a_strength_of_255_saturates_rather_than_reading_back_as_unknown() {
+        let record = event().with_brew_detail(Some(115), Some(STRENGTH_UNKNOWN));
+        assert_eq!(record.strength, Some(STRENGTH_UNKNOWN - 1));
+
+        let mut buf = [0u8; MAX_LEN];
+        let used = record.encode(&mut buf).unwrap();
+        let view = RecordView::decode(&buf[..used]).unwrap();
+        assert_eq!(view.brew_strength(), Some(STRENGTH_UNKNOWN - 1));
     }
 
     /// A version 1 event record off a device that has been running for months:

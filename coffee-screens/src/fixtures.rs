@@ -779,11 +779,16 @@ impl BrewProduct {
     /// one shot's setting), a half-bean grind (`3.5 beans`, the half), and a
     /// drink with no beans in it at all (nothing printed, beside a volume that
     /// still is).
+    ///
+    /// A pair carries shot 1 alone: byte 4 is only believed on the doppio
+    /// ([`jura_protocol::stats::strength2_is_genuine_ef562`]), so `(Some, Some)`
+    /// on 0x12 would paint a state the tracker can no longer produce.
     #[must_use]
     pub const fn shots(self) -> (Option<u8>, Option<u8>) {
         match self {
             Self::Espresso => (Some(8), None),
-            Self::TwoEspressi | Self::Doppio => (Some(8), Some(8)),
+            Self::TwoEspressi => (Some(8), None),
+            Self::Doppio => (Some(8), Some(8)),
             Self::Coffee => (Some(7), None),
             // Hot water: the strength does not apply, which the payload says
             // with the same `0xff` a missing reading uses.
@@ -848,12 +853,14 @@ pub fn brewing(
         // rather than a cup: it is the field only a PROGRESS-driven brew has.
         // Measured means PROGRESS was watching, so the measurements are real
         // too — the same [`TARGET_ML`] the active stage was dispensing towards,
-        // ground at whatever this product's shots asked for ([`BrewProduct::shots`]).
+        // ground at whatever this product's shots asked for ([`BrewProduct::shots`]),
+        // and doubled for a pair, because the step figures are per-cup and the
+        // tracker multiplies exactly as the machine's own total counter does.
         (BrewVariant::Measured, BrewStage::Done) => Brew::Done {
             since,
             at: NOW,
             product: Some(product.code()),
-            volume_ml: Some(TARGET_ML),
+            volume_ml: Some(TARGET_ML * u16::from(jura_protocol::stats::cup_count_ef562(product.code()))),
             strength: product.shots().0,
             strength2: product.shots().1,
         },

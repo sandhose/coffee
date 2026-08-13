@@ -4285,6 +4285,11 @@ mod tests {
 
     /// A doppio at the top of the machine's scale still sums to a number, and a
     /// nonsense pair cannot make a measurement read as "unknown".
+    ///
+    /// Unreachable from a real payload since the parser stopped believing
+    /// implausible strength bytes (`jura_protocol::progress`), which is exactly
+    /// why the clamp lives here: the ticker slot and the flash record beside it
+    /// must hold the *same* number, and 0xFF in either would be an absence.
     #[test]
     fn a_saturating_strength_total_stays_a_measurement() {
         let mut bridge = Bridge::new(utc_at(2026, 2, 1, 23, 0));
@@ -4296,6 +4301,10 @@ mod tests {
         let entry = *bridge.history.detail().ticker().last().unwrap();
         assert_eq!(entry.strength(), Some(STRENGTH_UNKNOWN - 1));
         assert_eq!(entry.strength_half_beans, STRENGTH_UNKNOWN - 1);
+        // The record does not disagree with the line: a 255 saturates on both
+        // paths rather than replaying as "nothing measured this".
+        let event = bridge.events.last().expect("the brew wrote a record");
+        assert_eq!(event.strength, entry.strength());
     }
 
     /// Today's millilitres are summed out of the hour windows and the hour in

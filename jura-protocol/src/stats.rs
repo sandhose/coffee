@@ -247,6 +247,60 @@ pub const fn is_double_shot_ef562(code: u8) -> bool {
     matches!(code, 0x11 | 0x12 | 0x13 | 0x30 | 0x3F)
 }
 
+/// How many cups an EF562 product fills: 2 for the four **pair** products, 1 for
+/// everything else including the doppio.
+///
+/// The pairs are 0x11 (2 Ristretti), 0x12 (2 Espressi), 0x13 (2 Coffee) and 0x3F
+/// (2 coffee special): two cups of the recipe, side by side, one button press.
+/// The doppio (0x30) is deliberately **not** one — it is two sequential shots
+/// into a single cup, which the 2026-08-09 capture proves by resetting the
+/// dispensed byte at the shot boundary.
+///
+/// This exists because of what the PROGRESS payload does *not* say. On
+/// 2026-08-13 the co-working X300 poured a 2 Coffee (0x13) as 2 x 100 ml and the
+/// payload reported 100: bytes 5 and 6 (dispensed and target) are **per-cup**
+/// figures while both cups fill in one pass, so a consumer that reads them as
+/// the whole product halves a pair. The supporting evidence for "one pass"
+/// rather than two banked cycles: 55 s end to end (a single 115 ml Coffee takes
+/// 31-39 s in the capture, so two full cycles do not fit), no aborts, exactly one
+/// brew event, no dispensed reset at 1 Hz polling, and block 0's total counter
+/// moving +2 while the 0x13 counter moved +1 — the machine itself counts a pair
+/// as two drinks.
+///
+/// Separate from [`is_double_shot_ef562`] rather than a replacement for it: that
+/// one answers "is byte 4 a real second strength", this one answers "how many
+/// cups came out", and the doppio is the product where the two answers differ.
+///
+/// Conservative in the same way as the rest of this table: a code nothing names
+/// is one cup. Pot (0x0C) too — it fills a carafe from one recipe and no capture
+/// shows its volume reported per anything.
+pub const fn cup_count_ef562(code: u8) -> u8 {
+    match code {
+        0x11 | 0x12 | 0x13 | 0x3F => 2,
+        _ => 1,
+    }
+}
+
+/// Whether an EF562 product's PROGRESS byte 4 is a strength worth believing —
+/// true for the doppio (0x30) alone.
+///
+/// Stricter than [`is_double_shot_ef562`], and stricter on purpose. Byte 4 is
+/// *capture-proven* genuine on exactly one product: the 2026-08-09 doppio, whose
+/// byte 4 followed the strength knob across the second shot's boundary while
+/// byte 3 held its own value. Everywhere else the byte has only ever been a
+/// phantom — a plain Coffee (0x03) repeating byte 3's 0x08 for the whole brew in
+/// that capture, and the 2026-08-13 2 Coffee (0x13) reading a flat 0x00 beside a
+/// byte 3 of 0xfe.
+///
+/// So the pairs are excluded even though they genuinely brew twice: two cups from
+/// one grind setting is one strength, and nothing observed shows their byte 4
+/// carrying a second one. A pair reports shot 1 — the knob setting that ground
+/// the beans — and if evidence ever arrives that a pair's byte 4 is real, this
+/// predicate is the one line that has to change.
+pub const fn strength2_is_genuine_ef562(code: u8) -> bool {
+    code == 0x30
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,6 +609,63 @@ mod tests {
             if product_name_ef562(code).is_none() {
                 assert!(!is_double_shot_ef562(code), "{code:#04x} is not a product");
             }
+        }
+    }
+
+    /// The pairs fill two cups; the doppio's two shots fill one. This is the
+    /// split [`is_double_shot_ef562`] cannot make, and getting it wrong halves a
+    /// pair's volume (2026-08-13: 2 x 100 ml poured, 100 recorded).
+    #[test]
+    fn only_the_pairs_fill_two_cups() {
+        for code in [0x11, 0x12, 0x13, 0x3F] {
+            assert_eq!(
+                cup_count_ef562(code),
+                2,
+                "{:#04x} ({:?}) pours two cups",
+                code,
+                product_name_ef562(code)
+            );
+        }
+        // The doppio is the one two-shot product that is still one cup, and
+        // every single is one cup by definition.
+        for code in [0x01, 0x02, 0x03, 0x0C, 0x0D, 0x2D, 0x2F, 0x30] {
+            assert_eq!(
+                cup_count_ef562(code),
+                1,
+                "{:#04x} ({:?}) pours one cup",
+                code,
+                product_name_ef562(code)
+            );
+        }
+        // An unnamed code cannot prove it pours two.
+        for code in 0u8..=u8::MAX {
+            if product_name_ef562(code).is_none() {
+                assert_eq!(cup_count_ef562(code), 1, "{code:#04x} is not a product");
+            }
+        }
+    }
+
+    /// Byte 4 is believed on the doppio and nowhere else — the pairs included,
+    /// which is where this parts company with [`is_double_shot_ef562`].
+    #[test]
+    fn only_the_doppio_has_a_believable_second_strength() {
+        assert!(strength2_is_genuine_ef562(0x30));
+        for code in 0u8..=u8::MAX {
+            if code != 0x30 {
+                assert!(
+                    !strength2_is_genuine_ef562(code),
+                    "{:#04x} ({:?}) has no proven second strength",
+                    code,
+                    product_name_ef562(code)
+                );
+            }
+        }
+        // Every pair is two-shot yet has no second strength to believe: two cups
+        // from one grind setting.
+        for code in [0x11, 0x12, 0x13, 0x3F] {
+            assert!(is_double_shot_ef562(code));
+            assert!(!strength2_is_genuine_ef562(code));
+            assert_eq!(cup_count_ef562(code), 2);
         }
     }
 }

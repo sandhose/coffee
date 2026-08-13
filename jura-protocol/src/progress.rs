@@ -18,8 +18,10 @@
 //!   ([`crate::stats::product_name_ef562`]).
 //! - bytes 3, 4: strength for shot 1 / shot 2, in half-bean units (value =
 //!   beans x 2, so 0x08 = 4 beans, 0x02 = 1 bean); 0xff means not applicable
-//!   (hot water). These track the machine's rotary strength knob live,
-//!   mid-brew. **Byte 4 is not evidence of a second shot**: on a plain Coffee
+//!   (hot water), and so does anything else too large to be a strength — see
+//!   [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`], which 0xfe on a live 2 Coffee cost
+//!   us. These track the machine's rotary strength knob live, mid-brew.
+//!   **Byte 4 is not evidence of a second shot**: on a plain Coffee
 //!   (0x03) the capture has bytes 3 and 4 both reading 0x08 for the whole brew,
 //!   so a consumer that sums the two shots must gate byte 4 on
 //!   [`crate::stats::is_double_shot_ef562`] — see [`BrewProgress::strength2`].
@@ -44,6 +46,33 @@
 //! All-idle payload: bytes 1..20 all zero except byte 15 == 0x01. After a
 //! brew, bytes 1-2 keep the last phase/product (0x3e + product) until the
 //! next brew rewrites them.
+
+/// The largest value bytes 3 and 4 are believed to be able to mean as a
+/// strength, in half-bean units. Above this they are read as "not a strength"
+/// exactly like 0xff.
+///
+/// 0xff is *not* the only non-strength value these bytes carry. On 2026-08-13
+/// the co-working X300 (EF562M) brewed a 2 Coffee — product 0x13, a genuine
+/// double, so both bytes are believed — with byte 3 reading **0xfe** for the
+/// whole brew and byte 4 reading 0x00. A consumer that took both at face value
+/// summed the shots to 254 half-beans and put "127 beans" on the glass. 0xfe
+/// sits one below the documented 0xff "not applicable" sentinel and is almost
+/// certainly another marker (or a transient) that the 2026-08-09 capture never
+/// showed: across three products its bytes 3 and 4 only ever hold 0x00, 0x02,
+/// 0x04, 0x07, 0x08 and 0xff. Rather than guess what each high value means, a
+/// value that cannot be a strength is not reported as one.
+///
+/// 0x18 because the machine's own scale tops out around 12 half-beans a shot
+/// (six beans — the same ceiling
+/// `coffee_core::history::TickerEntry::code_of` leans on), so this is twice
+/// what we believe: a machine a whole notch beyond our belief still reads
+/// honestly, while a 0xfe-class marker never does.
+///
+/// 0x00 is deliberately *not* excluded: a zeroed strength byte mid-recipe means
+/// "no beans for this step", which is a fact about the brew and not a missing
+/// reading. In the capture the zeros only appear on idle and terminal payloads,
+/// which a consumer never latches a measurement from anyway.
+pub const MAX_PLAUSIBLE_STRENGTH_HALF_BEANS: u8 = 0x18;
 
 /// A conservative classification of the phase byte (decoded byte 1).
 ///
@@ -94,7 +123,9 @@ pub struct BrewProgress {
     /// Product code, the same space as [`crate::stats::product_name_ef562`].
     pub product: u8,
     /// Shot 1 strength in half-bean units (value = beans x 2), `None` for
-    /// 0xff ("not applicable", e.g. hot water).
+    /// 0xff ("not applicable", e.g. hot water) and for anything above
+    /// [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`], which cannot be a strength. Zero
+    /// is a value, not an absence.
     pub strength1: Option<u8>,
     /// Byte 4, same units — the shot-2 strength *as the payload reports it*,
     /// which on a single-shot product is a phantom rather than absent.
@@ -105,6 +136,10 @@ pub struct BrewProgress {
     /// So `Some` here means "the byte held a strength", not "this product has two
     /// shots" — ask [`crate::stats::is_double_shot_ef562`] for that before
     /// summing the two, or a 4-bean coffee reads as 8 beans.
+    ///
+    /// Also `None` for 0xff and for the implausible range, exactly as
+    /// [`Self::strength1`] — a live 0xfe here or in byte 3 is what
+    /// [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`] exists for.
     pub strength2: Option<u8>,
     /// Current step's dispensed volume, in 5 ml units.
     pub step_dispensed: u8,
@@ -133,7 +168,10 @@ impl BrewProgress {
         if decoded.len() < 17 {
             return None;
         }
-        let half_bean = |raw: u8| (raw != 0xff).then_some(raw);
+        // 0xff is the documented "not applicable", but it is not the only value
+        // these bytes hold that is not a strength — a live 0xfe is what taught
+        // us that. See [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`].
+        let half_bean = |raw: u8| (raw <= MAX_PLAUSIBLE_STRENGTH_HALF_BEANS).then_some(raw);
         Some(Self {
             raw_phase: decoded[1],
             phase: Phase::classify(decoded[1]),
@@ -314,6 +352,50 @@ mod tests {
         assert!(!p.idle);
         assert_eq!(p.phase, Phase::Other(0x70));
         assert!(!p.active());
+    }
+
+    /// The 2026-08-13 field report: a 2 Coffee (0x13, a genuine double) whose
+    /// byte 3 read 0xfe for the whole brew while byte 4 read 0x00. Believing
+    /// both put 254 half-beans — "127 beans" — on the ticker, so 0xfe must read
+    /// as "not a strength" and the zero must stay a zero.
+    #[test]
+    fn the_live_0xfe_marker_is_not_a_strength() {
+        let decoded = [
+            0x2a, 0x3c, 0x13, 0xfe, 0x00, 0x09, 0x17, 0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff,
+            0x11, 0x00, 0x28, 0x00, 0x00, 0x00,
+        ];
+        let p = BrewProgress::parse(&decoded).unwrap();
+        assert_eq!(p.product, 0x13);
+        assert_eq!(p.strength1, None);
+        // Zero is a reading ("no beans for this step"), not an absence.
+        assert_eq!(p.strength2, Some(0));
+    }
+
+    /// The bound itself, from both sides: the last plausible half-bean count is
+    /// a strength, the first implausible one is not, and every value from there
+    /// to 0xff — the markers and the documented sentinel alike — is `None`.
+    #[test]
+    fn strengths_are_believed_only_up_to_the_plausible_bound() {
+        let strength_of = |raw: u8| {
+            let mut decoded = [
+                0x2a, 0x3c, 0x03, 0x00, 0x00, 0x09, 0x17, 0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff,
+                0x11, 0x00, 0x28, 0x00, 0x00, 0x00,
+            ];
+            decoded[3] = raw;
+            decoded[4] = raw;
+            let p = BrewProgress::parse(&decoded).unwrap();
+            assert_eq!(p.strength1, p.strength2, "both bytes read the same way");
+            p.strength1
+        };
+
+        assert_eq!(MAX_PLAUSIBLE_STRENGTH_HALF_BEANS, 0x18);
+        // Every value the 2026-08-09 capture ever showed, plus the boundary.
+        for raw in [0x00, 0x02, 0x04, 0x07, 0x08, 0x17, 0x18] {
+            assert_eq!(strength_of(raw), Some(raw), "{raw:#04x} is a strength");
+        }
+        for raw in 0x19..=0xff {
+            assert_eq!(strength_of(raw), None, "{raw:#04x} is not a strength");
+        }
     }
 
     #[test]

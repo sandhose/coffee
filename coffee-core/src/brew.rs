@@ -51,7 +51,7 @@
 //!   is a dropped GATT read, not a finished coffee.
 
 use jura_protocol::progress::{BrewProgress, Phase as ProgressPhase};
-use jura_protocol::stats::is_double_shot_ef562;
+use jura_protocol::stats::{cup_count_ef562, strength2_is_genuine_ef562};
 use jura_protocol::status::{BREW_EVENT_BITS, mask_has_blocking};
 
 use crate::clock::Uptime;
@@ -192,7 +192,8 @@ pub enum Brew {
         /// Millilitres the whole product dispensed, summed across every step —
         /// so a doppio's two shots add up rather than the second replacing the
         /// first. See [`Tracker::accumulate`] for how the step boundary is
-        /// found.
+        /// found, and [`Tracker::measurements`] for why a pair product's two
+        /// cups are doubled rather than banked.
         volume_ml: Option<u16>,
         /// Shot 1 strength in half-bean units (value = beans × 2), exactly as
         /// [`BrewProgress::strength1`] delivers it. `None` for a product the
@@ -258,7 +259,11 @@ impl Brew {
 /// of the three and as `4` in another.
 ///
 /// Saturating: a machine reporting nonsense on both shots cannot wrap a doppio's
-/// total round to a ristretto's.
+/// total round to a ristretto's. It cannot reach 255 either — each shot is
+/// bounded by [`jura_protocol::progress::MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`], so
+/// the widest total is 48 and a sum can never be mistaken for the "unknown"
+/// sentinel the ticker and the record share (see
+/// `a_summed_strength_can_never_collide_with_the_unknown_sentinel`).
 pub const fn total_strength(first: Option<u8>, second: Option<u8>) -> Option<u8> {
     match (first, second) {
         (Some(first), Some(second)) => Some(first.saturating_add(second)),
@@ -541,14 +546,21 @@ impl Tracker {
     ///
     /// # The phantom second shot
     ///
-    /// `strength2` survives only for a product that has a second shot
-    /// ([`is_double_shot_ef562`]). The payload's byte 4 cannot be believed on its
-    /// own: the 2026-08-09 capture of a plain Coffee (0x03) has bytes 3 **and** 4
-    /// reading 0x08 for the whole brew, so summing them describes a 4-bean coffee
-    /// as "8 beans" — which is the number that reached the glass and the flash
+    /// `strength2` survives only for a product whose byte 4 is proven to be a
+    /// real second strength ([`strength2_is_genuine_ef562`], i.e. the doppio and
+    /// nothing else). The payload's byte 4 cannot be believed on its own: the
+    /// 2026-08-09 capture of a plain Coffee (0x03) has bytes 3 **and** 4 reading
+    /// 0x08 for the whole brew, so summing them describes a 4-bean coffee as
+    /// "8 beans" — which is the number that reached the glass and the flash
     /// records. On a doppio the same capture shows byte 4 genuinely following the
     /// knob across the shot boundary, so the fix has to be a product test rather
     /// than "ignore byte 4".
+    ///
+    /// The pairs are excluded even though they do brew twice: two cups from one
+    /// grind setting is one strength, and their byte 4 has only ever been a
+    /// phantom too — the 2026-08-13 2 Coffee (0x13) held a flat 0x00 there beside
+    /// a byte 3 of 0xfe. So a pair reports shot 1, the knob setting that ground
+    /// the beans.
     ///
     /// Discarded *here* rather than at latching time on purpose:
     /// [`Tracker::begin_measuring`] and [`Tracker::accumulate`] stay a faithful
@@ -560,15 +572,43 @@ impl Tracker {
     /// conservative-by-default: a code this crate cannot name cannot prove it has
     /// a second shot, and on the machine actually in front of us the phantom is
     /// what byte 4 usually is.
+    ///
+    /// # The pair products' second cup
+    ///
+    /// A pair ([`cup_count_ef562`]: 0x11, 0x12, 0x13, 0x3F) fills two cups from
+    /// one press, and the payload reports **per-cup** volumes while it does — so
+    /// the whole product is twice what bytes 5 and 6 add up to. On 2026-08-13 the
+    /// co-working X300 poured a 2 Coffee as 2 x 100 ml in 55 s and this function
+    /// recorded 100 ml; the duration is the tell, since a single 115 ml Coffee
+    /// takes 31-39 s in the 2026-08-09 capture and two sequential cycles cannot
+    /// fit in 55 s. Nor were there two cycles to see: one brew event, no abort,
+    /// and no dispensed reset at 1 Hz. The machine agrees with the doubling from
+    /// the other side — block 0's total moved +2 for that single 0x13 event.
+    ///
+    /// The multiplier is gated on `banked_ml == 0`, and that guard is the whole
+    /// design rather than a detail. What we actually know is "both cups filled in
+    /// one pass, unwitnessed by [`Tracker::accumulate`]"; what we do *not* know is
+    /// whether some other pair, or some other firmware, pours its two cups as two
+    /// banked cycles. In that case the bank already holds both and multiplying
+    /// would double-count — so a nonzero bank wins and no multiplier applies. The
+    /// fix therefore describes the mechanism we observed and stands down the
+    /// moment a real reset contradicts it, instead of asserting a factor of two
+    /// about a machine nobody has watched.
     fn measurements(&self, product: Option<u8>) -> (Option<u16>, Option<u8>, Option<u8>) {
         if self.source != Source::Progress {
             return (None, None, None);
         }
         let strength2 = self
             .strength2
-            .filter(|_| product.is_some_and(is_double_shot_ef562));
+            .filter(|_| product.is_some_and(strength2_is_genuine_ef562));
+        let poured = self.banked_ml.saturating_add(self.step_ml);
+        let cups = if self.banked_ml == 0 {
+            product.map_or(1, cup_count_ef562)
+        } else {
+            1
+        };
         (
-            Some(self.banked_ml.saturating_add(self.step_ml)),
+            Some(poured.saturating_mul(u16::from(cups))),
             self.strength,
             strength2,
         )
@@ -692,6 +732,8 @@ const fn secs_between(from: Uptime, to: Uptime) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::STRENGTH_UNKNOWN;
+    use jura_protocol::progress::MAX_PLAUSIBLE_STRENGTH_HALF_BEANS;
 
     /// The real coffee-pouring capture from `jura_protocol::progress`'s tests
     /// (EF562M, 2026-08-09, Coffee at 115 ml), as a base to mutate. Building
@@ -1026,6 +1068,162 @@ mod tests {
             }
         ));
         assert_eq!(done.strength_half_beans(), Some(4));
+    }
+
+    /// The 2026-08-13 field report exactly as the machine gave it: a 2 Coffee
+    /// (0x13) pouring 2 x 100 ml in one pass, byte 3 stuck at 0xfe for the whole
+    /// brew and byte 4 at a flat 0x00, dispensed climbing to 20 (100 ml) with no
+    /// reset anywhere. It produced a ticker line of "127 beans" over half the
+    /// volume that came out.
+    ///
+    /// Both halves of the answer are here. The volume is 200: per-cup figures,
+    /// two cups ([`Tracker::measurements`]). The strength is `None` — 0xfe is not
+    /// a strength ([`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`]) and byte 4 is not
+    /// believed on a pair ([`strength2_is_genuine_ef562`]), so nothing measured
+    /// the grounds and the line says so rather than guessing. Not `Some(0)`: a
+    /// zero byte 4 on a product whose byte 4 is a phantom is not a reading of
+    /// zero, and "no beans at all" is a different claim from "we do not know".
+    #[test]
+    fn the_live_2_coffee_reads_its_volume_and_admits_its_strength() {
+        let mut sim = Sim::new();
+        let cup = |phase: u8, dispensed: u8, percent: u8| {
+            let mut bytes = COFFEE_POURING;
+            bytes[1] = phase;
+            bytes[2] = 0x13;
+            bytes[3] = 0xfe;
+            bytes[4] = 0x00;
+            bytes[5] = dispensed;
+            // 100 ml a cup, the recipe volume the user had set.
+            bytes[6] = 0x14;
+            bytes[15] = 0x00;
+            bytes[16] = percent;
+            parse(&bytes)
+        };
+
+        // One pass over 55 s at the session's 1 Hz: dispensed only ever climbs,
+        // so there is no step boundary to bank and `banked_ml` stays zero.
+        sim.tick(&cup(0x39, 0x00, 0)).expect("a start");
+        for (dispensed, percent) in [(0x05u8, 20u8), (0x0a, 50), (0x0f, 70), (0x14, 90)] {
+            sim.hold(13, 0, Some(&cup(0x3c, dispensed, percent)));
+        }
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+
+        assert!(matches!(
+            done,
+            Brew::Done {
+                product: Some(0x13),
+                volume_ml: Some(200),
+                strength: None,
+                strength2: None,
+                ..
+            }
+        ));
+        assert_eq!(done.strength_half_beans(), None, "254 is what this was");
+    }
+
+    /// A pair with a believable byte 4, which is the shape that would fool a
+    /// two-shot test: 0x08 in both bytes, 100 ml a cup. The volume doubles and
+    /// the strength stays shot 1's alone — two cups from one grind setting, so
+    /// summing byte 4 in would describe eight beans of grounds where four went.
+    #[test]
+    fn a_pair_doubles_its_volume_and_reports_one_strength() {
+        let mut sim = Sim::new();
+        let cup = |phase: u8, dispensed: u8, percent: u8| {
+            let mut bytes = COFFEE_POURING;
+            bytes[1] = phase;
+            bytes[2] = 0x12;
+            bytes[5] = dispensed;
+            bytes[6] = 0x14;
+            bytes[15] = 0x00;
+            bytes[16] = percent;
+            parse(&bytes)
+        };
+        assert_eq!(cup(0x3c, 0x00, 0).strength2, Some(8), "byte 4 looks real");
+
+        sim.tick(&cup(0x39, 0x00, 0)).expect("a start");
+        sim.hold(20, 0, Some(&cup(0x3c, 0x0a, 50)));
+        sim.hold(20, 0, Some(&cup(0x3c, 0x14, 90)));
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+
+        assert!(matches!(
+            done,
+            Brew::Done {
+                product: Some(0x12),
+                volume_ml: Some(200),
+                strength: Some(8),
+                strength2: None,
+                ..
+            }
+        ));
+        assert_eq!(done.strength_half_beans(), Some(8));
+    }
+
+    /// The case nobody has watched, and the reason the multiplier is guarded on
+    /// an empty bank: a pair that pours its two cups as two *banked* cycles. Then
+    /// [`Tracker::accumulate`] has already summed them, and doubling on top would
+    /// report four cups. A nonzero bank wins, so the fix stands down the moment a
+    /// real dispensed reset contradicts the one-pass mechanism it was written for.
+    #[test]
+    fn a_pair_that_banks_a_cycle_is_not_doubled() {
+        let mut sim = Sim::new();
+        let cup = |phase: u8, dispensed: u8, percent: u8| {
+            let mut bytes = COFFEE_POURING;
+            bytes[1] = phase;
+            bytes[2] = 0x13;
+            bytes[5] = dispensed;
+            bytes[6] = 0x14;
+            bytes[15] = 0x00;
+            bytes[16] = percent;
+            parse(&bytes)
+        };
+
+        // Cup one to 100 ml, then dispensed drops back to zero — the witnessed
+        // second cycle — and cup two climbs to 100 ml again.
+        sim.tick(&cup(0x39, 0x00, 0)).expect("a start");
+        sim.hold(20, 0, Some(&cup(0x3c, 0x14, 50)));
+        sim.tick(&cup(0x39, 0x00, 50)).expect("cup two");
+        sim.hold(20, 0, Some(&cup(0x3c, 0x14, 90)));
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+
+        // 100 banked plus 100 in the last step: the two cups, counted once each.
+        assert!(matches!(done, Brew::Done { volume_ml: Some(200), .. }));
+    }
+
+    /// The last line of the same defence: whatever the shots say, the total that
+    /// reaches the ticker's `u8` slot and the flash record's strength byte can
+    /// never *be* [`STRENGTH_UNKNOWN`], the "unknown" both spell with 0xFF.
+    ///
+    /// It holds because the parser bounds each shot, so the widest total is 48 —
+    /// [`total_strength`]'s saturating add is the floor under that, not the
+    /// thing keeping it true.
+    #[test]
+    fn a_summed_strength_can_never_collide_with_the_unknown_sentinel() {
+        let max = MAX_PLAUSIBLE_STRENGTH_HALF_BEANS;
+        assert_eq!(total_strength(Some(max), Some(max)), Some(48));
+        for first in 0..=max {
+            for second in 0..=max {
+                let total = total_strength(Some(first), Some(second)).expect("both are readings");
+                assert!(
+                    total < STRENGTH_UNKNOWN,
+                    "{first} + {second} half-beans reached the sentinel"
+                );
+            }
+        }
+
+        // And no payload can hand the tracker a shot above that bound — which is
+        // what turns the arithmetic above into a fact about the real machine.
+        for raw in 0u8..=u8::MAX {
+            let mut bytes = COFFEE_POURING;
+            bytes[3] = raw;
+            bytes[4] = raw;
+            let payload = parse(&bytes);
+            for shot in [payload.strength1, payload.strength2] {
+                assert!(
+                    shot.is_none_or(|half_beans| half_beans <= max),
+                    "byte {raw:#04x} parsed as a strength above the bound"
+                );
+            }
+        }
     }
 
     /// A knob turned mid-pour moves `step_target`, and that must not read as a
