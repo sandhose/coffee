@@ -33,13 +33,23 @@
 //!
 //! # Scheduling, in UTC only
 //!
-//! The task wakes on three things: an accepted publish, an hour tick, and a
-//! clock step. The tick is always a **UTC** hour mark — local time only ever
-//! *classifies* a tick that already happened, which is what kills the DST
-//! double-fire/skip bug class (docs/archive/STATS.md, "Schedule in UTC,
-//! always"). Before the first sync the grid is uptime hours instead; the
-//! clock arriving is its own wakeup precisely so the first synced tick
+//! The task wakes on four things: a completed brew, an accepted publish, an
+//! hour tick, and a clock step. The tick is always a **UTC** hour mark — local
+//! time only ever *classifies* a tick that already happened, which is what
+//! kills the DST double-fire/skip bug class (docs/archive/STATS.md, "Schedule
+//! in UTC, always"). Before the first sync the grid is uptime hours instead;
+//! the clock arriving is its own wakeup precisely so the first synced tick
 //! re-aligns to the UTC grid immediately rather than up to an hour late.
+//!
+//! The brew wakeup is the only one of the four that is not a level being
+//! re-read: it is a [`coffee_core::event::BrewEvent`] off [`crate::brew`]'s
+//! queue, one per brew the session watched from its first grind to the terminal
+//! payload, and it is here so that a cup is credited at the second it happened
+//! rather than at whichever counter read would have noticed it minutes later.
+//! The queue drops its oldest event rather than blocking the session that fills
+//! it, so this arm is *allowed* to miss things — and misses nothing in the end,
+//! because the next publish reconciles the counters against what it was told
+//! and synthesises the difference.
 //!
 //! # Reading, once, before anything else
 //!
@@ -60,7 +70,7 @@
 //!
 //! # Writing
 //!
-//! [`History::on_publish`], [`History::on_boundary`] and
+//! [`History::on_brew`], [`History::on_publish`], [`History::on_boundary`] and
 //! [`History::on_clock_sync`] return the records that should be written, and
 //! [`write`] pushes them into [`crate::storage`]'s rings.
 //!
@@ -75,12 +85,14 @@ use coffee_core::clock::ClockAnchor;
 use coffee_core::history::{Batch, History, Now, Summary};
 use coffee_core::time::next_utc_hour_boundary;
 use critical_section::Mutex as CsMutex;
-use defmt::{debug, info};
-use embassy_futures::select::{Either3, select3};
+use defmt::{debug, info, warn};
+use embassy_futures::select::{Either4, select4};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
+use embassy_sync::pubsub::WaitResult;
 use embassy_time::{Duration, Instant, Timer};
 
+use crate::brew;
 use crate::clock::{self, now_uptime, uptime};
 use crate::metrics;
 use crate::storage::{self, Health, Rings};
@@ -204,6 +216,17 @@ pub async fn run(rings: Option<Rings>) {
         }
     };
     let mut clock_steps = clock::receiver();
+    // Brews watched happening. Unlike the publish watch above, a missing
+    // subscription is not fatal: the aggregates fall back to reconciling the
+    // machine's counters, which is a loss of resolution (a cup dated to its
+    // refresh interval rather than to its second, and no volume) and not a loss
+    // of cups. So it is said out loud and the task carries on with three arms.
+    let mut brews = brew::events();
+    if brews.is_none() {
+        defmt::error!(
+            "history: no brew-event slot left, live brews will only be reconciled from counters"
+        );
+    }
 
     {
         let mut history = DETAIL.lock().await;
@@ -240,9 +263,17 @@ pub async fn run(rings: Option<Rings>) {
                 None => core::future::pending().await,
             }
         };
+        let brewed = async {
+            match brews.as_mut() {
+                Some(subscriber) => subscriber.next_message().await,
+                // No subscriber slot left: the counters are the only witness
+                // this boot, which the error above already said.
+                None => core::future::pending().await,
+            }
+        };
 
-        match select3(published.changed(), Timer::at(deadline), step).await {
-            Either3::First(published) => {
+        match select4(published.changed(), Timer::at(deadline), step, brewed).await {
+            Either4::First(published) => {
                 let snapshot = metrics::snapshot();
                 let mut history = DETAIL.lock().await;
                 let batch = history.on_publish(now(), &snapshot, published.accepted);
@@ -255,7 +286,7 @@ pub async fn run(rings: Option<Rings>) {
                 );
                 write(rings, &batch).await;
             }
-            Either3::Second(()) => {
+            Either4::Second(()) => {
                 let snapshot = metrics::snapshot();
                 let mut history = DETAIL.lock().await;
                 let batch = history.on_boundary(now(), &snapshot);
@@ -267,9 +298,37 @@ pub async fn run(rings: Option<Rings>) {
             // are keyed on the stamps the *next* event carries, and nothing
             // already folded in moves. The **first** sync additionally owes the
             // rings the two records that only it can write.
-            Either3::Third(_) => {
+            Either4::Third(_) => {
                 debug!("history: clock stepped, re-aligning to the UTC hour grid");
                 anchor(rings, &mut anchored).await;
+                continue;
+            }
+            // A brew the session watched from its first grind to the terminal
+            // payload, credited at its own instant. `on_brew` carries the
+            // reconciliation obligation itself, so nothing here has to remember
+            // that the counters are about to report this cup too.
+            Either4::Fourth(WaitResult::Message(event)) => {
+                let mut history = DETAIL.lock().await;
+                let batch = history.on_brew(now(), &event);
+                drop(history);
+                debug!(
+                    "history: brew event (product 0x{=u8:02x}, {}), {=usize} records to write",
+                    event.code,
+                    event.source,
+                    batch.len()
+                );
+                write(rings, &batch).await;
+            }
+            // More brews arrived than the queue could hold while this task was
+            // busy. Self-healing rather than lost: the next publish's
+            // reconciliation finds every cup this arm never saw in the counter
+            // delta and synthesises it, so the cost is the resolution of those
+            // `n` — dated to a refresh interval, and without their volume.
+            Either4::Fourth(WaitResult::Lagged(missed)) => {
+                warn!(
+                    "history: dropped {=u64} brew event(s), the counters will reconcile them",
+                    missed
+                );
                 continue;
             }
         }

@@ -357,6 +357,7 @@ fn diagnostics() -> Diagnostics {
         now: clock::now_uptime(),
         brewing: crate::brew::snapshot().active(),
         last_brew_seconds: crate::brew::last_duration_secs(),
+        brew_aborts: crate::brew::aborted(),
     }
 }
 

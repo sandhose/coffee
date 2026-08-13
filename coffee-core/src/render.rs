@@ -40,6 +40,7 @@
 //! jura_cups_since_care{kind="descaling"}              gauge, cups since that counter last moved
 //! jura_brewing                                        gauge, 1 = a brew is actively dispensing
 //! jura_last_brew_duration_seconds                     gauge, only once a brew has completed
+//! jura_brew_aborted_total                             counter, brews that never completed
 //! ```
 //!
 //! # The derived history series
@@ -333,6 +334,20 @@ pub struct Diagnostics {
     /// convention as [`Diagnostics::clock_last_sync_age_seconds`]: a 0 here
     /// would read as "just finished a 0-second brew".
     pub last_brew_seconds: Option<u32>,
+    /// `jura_brew_aborted_total`: brews watched starting that then ended
+    /// without ever completing — cancelled by hand, or dropped by the machine.
+    ///
+    /// Always rendered, `jura_brewing`'s convention rather than the one above
+    /// it: zero aborts is a real observation, and it is the number that tells a
+    /// flat `jura_brews_total` that was nobody making coffee from one that was
+    /// somebody cancelling three.
+    ///
+    /// Note what it deliberately does *not* count: a brew in flight when the
+    /// BLE link dropped. That one may well have finished perfectly while nobody
+    /// was watching, and the machine's own counters will say so a refresh later
+    /// (`jura_brew_events_total{source="synthetic"}`), so counting it here would
+    /// invent a failure out of a reconnect.
+    pub brew_aborts: u32,
 }
 
 /// Formats `snapshot` into `out`. Write errors are the buffer running out of
@@ -541,6 +556,18 @@ pub fn render_into(
         );
         let _ = writeln!(out, "jura_last_brew_duration_seconds {secs}");
     }
+
+    // Always present, unlike the duration above it: a board that has watched no
+    // brew fail has observed something, and the series only means anything as a
+    // rate anyway. See [`Diagnostics::brew_aborts`] for what a lost link does
+    // here (nothing).
+    let _ = out.write_str(
+        "# HELP jura_brew_aborted_total Brews watched starting that then ended without ever \
+         completing, since boot; a brew in flight when the link dropped is not counted, since it \
+         may have finished unobserved.\n\
+         # TYPE jura_brew_aborted_total counter\n",
+    );
+    let _ = writeln!(out, "jura_brew_aborted_total {}", diagnostics.brew_aborts);
 
     // The device's own windowing of the counters. Cheap on purpose: a handful
     // of scalars out of a ~200-byte `Summary`, no heatmap (see the module
@@ -1002,6 +1029,7 @@ mod tests {
             now: Uptime::from_secs(3600),
             brewing: true,
             last_brew_seconds: Some(23),
+            brew_aborts: 2,
         }
     }
 
@@ -1141,6 +1169,9 @@ jura_brewing 1
 # HELP jura_last_brew_duration_seconds How long the most recently completed brew took.
 # TYPE jura_last_brew_duration_seconds gauge
 jura_last_brew_duration_seconds 23
+# HELP jura_brew_aborted_total Brews watched starting that then ended without ever completing, since boot; a brew in flight when the link dropped is not counted, since it may have finished unobserved.
+# TYPE jura_brew_aborted_total counter
+jura_brew_aborted_total 2
 # HELP jura_brews_today Brews so far in the current local day, as counted on the device.
 # TYPE jura_brews_today gauge
 jura_brews_today 6
@@ -1285,6 +1316,7 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
             "jura_time_synced 1\n",
             "jura_brewing 1\n",
             "jura_last_brew_duration_seconds 23\n",
+            "jura_brew_aborted_total 2\n",
             "jura_ble_rounds_total{result=\"ok\"} 0\n",
             "jura_ble_connected 0\n",
             "jura_ble_disconnects_total 0\n",
@@ -1358,17 +1390,21 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
         assert!(!body.contains("jura_clock_last_sync_age_seconds"));
     }
 
-    /// `jura_brewing` is always present, 0 included; the duration next to it
-    /// follows the clock-sync convention and is absent until a brew has
-    /// actually completed, since a 0 would read as a real (instant) brew.
+    /// `jura_brewing` is always present, 0 included, and so is the abort
+    /// counter next to it — no aborts is a real observation. The duration
+    /// between them follows the clock-sync convention instead and is absent
+    /// until a brew has actually completed, since a 0 would read as a real
+    /// (instant) brew.
     #[test]
     fn brew_series_before_any_brew_has_completed() {
         let mut diagnostics = diagnostics();
         diagnostics.brewing = false;
         diagnostics.last_brew_seconds = None;
+        diagnostics.brew_aborts = 0;
 
         let body = render(&full(), &diagnostics);
         assert!(body.contains("jura_brewing 0\n"));
+        assert!(body.contains("jura_brew_aborted_total 0\n"));
         assert!(!body.contains("jura_last_brew_duration_seconds"));
     }
 
