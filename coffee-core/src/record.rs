@@ -19,7 +19,8 @@
 //!   0x04 machine serial    u16
 //!   0x05 reset reason      u8
 //!   0x06 anchor            u32 unix_minute matching the prefix's uptime
-//!   0x07 brew detail       volume_ml u16 (0xFFFF unknown), strength u8 (0xFF)
+//!   0x07 brew detail       volume_ml u16 (0xFFFF unknown), strength u8 (0xFF),
+//!                          the latter summed across the brew's shots
 //! ```
 //!
 //! Everything is little-endian and decoded with `from_le_bytes` on slices: the
@@ -226,7 +227,8 @@ pub mod tag {
     /// `u32` — unix minute matching the prefix's uptime stamp.
     pub const ANCHOR: u8 = 0x06;
     /// `volume_ml u16, strength u8` — what a live-observed brew measured, on an
-    /// event record. Version 2; see [`super::BREW_DETAIL_LEN`].
+    /// event record (the strength summed across its shots, see
+    /// [`super::Event::strength`]). Version 2; see [`super::BREW_DETAIL_LEN`].
     pub const BREW_DETAIL: u8 = 0x07;
 }
 
@@ -743,9 +745,15 @@ pub struct Event {
     pub entry: ProductDelta,
     /// Millilitres the whole product dispensed, if it was measured.
     pub volume_ml: Option<u16>,
-    /// Strength in half-bean units (value = beans × 2), if it applied and was
-    /// measured. Only shot 1: the second shot's strength is not worth a byte on
-    /// flash, where the ticker is the only reader.
+    /// Ground coffee in half-bean units (value = beans × 2), if it applied and
+    /// was measured — **summed across the brew's shots**, so a doppio at 4 beans
+    /// a shot stores 16.
+    ///
+    /// One byte for the whole brew rather than one per shot: the total is what
+    /// the ticker and the brewing screen print
+    /// ([`crate::history::TickerEntry::strength_half_beans`]), and a per-shot
+    /// breakdown nothing renders would be a byte per event on flash for a
+    /// reader that does not exist.
     pub strength: Option<u8>,
 }
 
@@ -1035,8 +1043,9 @@ impl<'a> RecordView<'a> {
         (raw != VOLUME_UNKNOWN).then_some(raw)
     }
 
-    /// The event's brew strength in half-bean units, or `None` if the record
-    /// does not say (see [`RecordView::brew_volume_ml`]).
+    /// The event's ground coffee in half-bean units, summed across the brew's
+    /// shots ([`Event::strength`]), or `None` if the record does not say (see
+    /// [`RecordView::brew_volume_ml`]).
     pub fn brew_strength(self) -> Option<u8> {
         let raw = *self.section(tag::BREW_DETAIL)?.get(2)?;
         (raw != STRENGTH_UNKNOWN).then_some(raw)

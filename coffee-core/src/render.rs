@@ -31,6 +31,7 @@
 //! jura_clock_last_sync_age_seconds                    gauge, only once ever synced
 //! jura_brews_today                                    gauge, current local day
 //! jura_brews_this_week                                gauge, current ISO week
+//! jura_brew_volume_ml_today                           gauge, measured millilitres today
 //! jura_brew_streak_days{kind="current"|"longest"}     gauge, consecutive local days
 //! jura_history_gap_hours_today                        gauge, hours today that overlap an outage
 //! jura_history_epoch_uncertain                        gauge, 1 = recent counts are not trustworthy
@@ -593,6 +594,20 @@ pub fn render_into(
             let _ = writeln!(out, "jura_brews_this_week {week}");
         }
 
+        // Today's millilitres, absent for the same reason the two windows above
+        // are: without a clock there is no local day to total. A 0 *is* reported
+        // once there is one — it means the day's brews measured nothing, which
+        // is a fact, where the absence means the device cannot say.
+        if let Some(volume) = history.volume_today_ml {
+            let _ = out.write_str(
+                "# HELP jura_brew_volume_ml_today Millilitres dispensed by the brews measured so \
+                 far in the current local day; a lower bound, for \
+                 jura_brew_volume_ml_total's reason.\n\
+                 # TYPE jura_brew_volume_ml_today gauge\n",
+            );
+            let _ = writeln!(out, "jura_brew_volume_ml_today {volume}");
+        }
+
         let _ = out.write_str(
             "# HELP jura_brew_streak_days Consecutive local days with at least one brew: the run \
              ending today, and the longest ever seen.\n\
@@ -1082,6 +1097,8 @@ mod tests {
             brews_synthetic: 17,
             volume_ml_total: 21_450,
             live_excess: 1,
+            // Today's share of that lifetime figure, out of the hour windows.
+            volume_today_ml: Some(640),
             ..Summary::new()
         }
     }
@@ -1178,6 +1195,9 @@ jura_brews_today 6
 # HELP jura_brews_this_week Brews so far in the current ISO week (local, Monday-based).
 # TYPE jura_brews_this_week gauge
 jura_brews_this_week 31
+# HELP jura_brew_volume_ml_today Millilitres dispensed by the brews measured so far in the current local day; a lower bound, for jura_brew_volume_ml_total's reason.
+# TYPE jura_brew_volume_ml_today gauge
+jura_brew_volume_ml_today 640
 # HELP jura_brew_streak_days Consecutive local days with at least one brew: the run ending today, and the longest ever seen.
 # TYPE jura_brew_streak_days gauge
 jura_brew_streak_days{kind=\"current\"} 4
@@ -1515,9 +1535,9 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
         // nobody has a schema for; the samples themselves are ~330 B. The
         // ceiling went from 1280 to 2304 with the live/synthetic provenance
         // series, whose three HELP lines are long because what they distinguish
-        // is the whole point of them.
+        // is the whole point of them, and to 2432 with today's volume gauge.
         assert!(
-            with.len() - without.len() < 2304,
+            with.len() - without.len() < 2432,
             "the history block costs {} bytes",
             with.len() - without.len()
         );
@@ -1561,6 +1581,7 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
         let summary = Summary {
             today: None,
             this_week: None,
+            volume_today_ml: None,
             gap_hours_today: 7,
             epoch_uncertain: true,
             cups_since_care: [None; 6],
@@ -1570,6 +1591,7 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
 
         assert!(!body.contains("jura_brews_today"));
         assert!(!body.contains("jura_brews_this_week"));
+        assert!(!body.contains("jura_brew_volume_ml_today"));
         assert!(!body.contains("jura_cups_since_care"));
         // ... while the honesty gauges are always there: a 0 in either is a
         // real observation, and their whole job is to be alertable.

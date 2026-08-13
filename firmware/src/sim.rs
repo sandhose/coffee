@@ -310,6 +310,12 @@ fn is_water(code: u8) -> bool {
     matches!(code, 0x0D | 0x2D)
 }
 
+/// The two-shot products in [`jura_protocol::stats::product_name_ef562`]'s
+/// table: the pairs (0x11–0x13, 0x3F) and the doppio (0x30).
+fn is_double_shot(code: u8) -> bool {
+    matches!(code, 0x11 | 0x12 | 0x13 | 0x30 | 0x3F)
+}
+
 /// A plausible step target in 5 ml units for `code`. Not a real recipe table
 /// — just enough shape that the volume math (and a 115 ml Coffee matching the
 /// captures) has something believable to climb towards.
@@ -328,11 +334,15 @@ fn plausible_target_5ml(code: u8) -> u8 {
 /// actively dispensing.
 fn dispensing_progress(phase: u8, product: u8, water: bool, dispensed: u8, target: u8, percent: u8) -> [u8; 20] {
     let strength = if water { 0xff } else { 0x08 };
+    // The real payload carries a second strength byte only for a double-shot
+    // product; a single leaves byte 4 at 0xff (`jura_protocol::progress`).
+    // Getting this right matters since the shots are *summed* on the glass.
+    let strength2 = if is_double_shot(product) { strength } else { 0xff };
     let mut bytes = [0u8; 20];
     bytes[1] = phase;
     bytes[2] = product;
     bytes[3] = strength;
-    bytes[4] = strength;
+    bytes[4] = strength2;
     bytes[5] = dispensed;
     bytes[6] = target;
     bytes[7..15].fill(0xff); // step list, unmodelled — 0xff-padded like the real captures

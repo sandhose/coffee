@@ -47,7 +47,7 @@ use coffee_core::brew::{Brew, Phase};
 use coffee_core::clock::Uptime;
 use coffee_core::history::{TICKER_LEN, TickerEntry, WeekdayStat};
 use coffee_core::reader::{Family, Health, Id, RECENT, Scan, Seen, State};
-use coffee_core::record::CARE_CODE_BASE;
+use coffee_core::record::{CARE_CODE_BASE, STRENGTH_UNKNOWN};
 use coffee_core::snapshot::MachineId;
 use heapless::String;
 
@@ -131,6 +131,9 @@ pub fn dashboard_busy() -> View {
         today: Some(23),
         gap_hours: 2,
         observed_hours: 15,
+        // Four figures and a group separator, sharing the hour row's summary
+        // with a busiest-hour caption: the widest that row ever gets.
+        volume_today_ml: Some(1_845),
         this_week: Some(120),
         since_descale: Some(412),
         weekdays: [
@@ -196,11 +199,20 @@ const HOURS_BUSY: [Cell; 24] = {
 ///
 /// Carries one of everything the entry formatter can be handed: a plain
 /// product, a doubled product, an approximate delta, a maintenance code and a
-/// product this firmware has no name for — plus a mix of `volume_ml`, since
-/// only a live-watched brew ever carries one.
+/// product this firmware has no name for — plus a mix of `volume_ml` and of
+/// strength, since only a live-watched brew ever carries either, and a
+/// live-watched one may still have a volume and no beans in it (hot water).
 fn ticker_busy() -> [Option<TickerEntry>; TICKER_LEN] {
-    /// One entry, `secs` before [`NOW_UNIX`].
-    fn entry(secs: u64, code: u8, delta: u8, approx: bool, volume_ml: Option<u16>) -> Option<TickerEntry> {
+    /// One entry, `secs` before [`NOW_UNIX`]. `half_beans` is the protocol's own
+    /// unit (beans × 2), summed across the brew's shots.
+    fn entry(
+        secs: u64,
+        code: u8,
+        delta: u8,
+        approx: bool,
+        volume_ml: Option<u16>,
+        half_beans: u8,
+    ) -> Option<TickerEntry> {
         Some(TickerEntry {
             at_unix: Some(NOW_UNIX - secs as i64),
             uptime: ago(secs),
@@ -208,18 +220,28 @@ fn ticker_busy() -> [Option<TickerEntry>; TICKER_LEN] {
             delta,
             approx,
             volume_ml,
+            strength_half_beans: half_beans,
         })
     }
 
+    /// What an entry nothing measured carries, spelled out at the call sites
+    /// below so that "unknown" never looks like a strength of 255.
+    const UNKNOWN: u8 = STRENGTH_UNKNOWN;
+
     let mut ticker = [None; TICKER_LEN];
-    ticker[0] = entry(360, 0x02, 1, false, Some(45)); // Espresso, live-watched
-    ticker[1] = entry(1_140, 0x12, 1, false, None); // 2 Espressi, tracked off the status bits
-    ticker[2] = entry(2_220, 0x03, 2, true, None); // Coffee, x2, approximate (reconciled, never measured)
-    ticker[3] = entry(4_320, 0x01, 1, false, Some(25)); // Ristretto, live-watched
-    ticker[4] = entry(5_640, CARE_CODE_BASE + 4, 1, false, None); // coffee rinse, no volume ever
-    ticker[5] = entry(6_780, 0x02, 1, false, Some(45)); // Espresso, live-watched
-    ticker[6] = entry(9_960, 0x0D, 1, false, None); // Hotwater Portion, tracked off the status bits
-    ticker[7] = entry(12_240, 0x77, 1, false, None); // no name for this one
+    // Espresso, live-watched: a volume and 4 beans behind it.
+    ticker[0] = entry(360, 0x02, 1, false, Some(45), 8);
+    ticker[1] = entry(1_140, 0x12, 1, false, None, UNKNOWN); // 2 Espressi, tracked off the status bits
+    ticker[2] = entry(2_220, 0x03, 2, true, None, UNKNOWN); // Coffee, x2, approximate (reconciled, never measured)
+    // Ristretto at a half-bean setting: 3.5 beans, the half on the glass.
+    ticker[3] = entry(4_320, 0x01, 1, false, Some(25), 7);
+    ticker[4] = entry(5_640, CARE_CODE_BASE + 4, 1, false, None, UNKNOWN); // coffee rinse, no volume ever
+    // Espresso Doppio, live-watched: two shots at 4 beans, so 8 beans of
+    // grounds — the case the done beat and this line have to agree about.
+    ticker[5] = entry(6_780, 0x30, 1, false, Some(90), 16);
+    // Hotwater Portion, watched: millilitres, and no beans in it at all.
+    ticker[6] = entry(9_960, 0x0D, 1, false, Some(200), UNKNOWN);
+    ticker[7] = entry(12_240, 0x77, 1, false, None, UNKNOWN); // no name for this one
     ticker
 }
 
@@ -250,6 +272,7 @@ pub fn dashboard_day_one() -> View {
         approx: false,
         // Live-watched: the board saw this brew happen.
         volume_ml: Some(120),
+        strength_half_beans: 6,
     });
     ticker[1] = Some(TickerEntry {
         at_unix: Some(NOW_UNIX - 3_300),
@@ -259,6 +282,7 @@ pub fn dashboard_day_one() -> View {
         approx: false,
         // Tracked off the status bits, so nothing measured it.
         volume_ml: None,
+        strength_half_beans: STRENGTH_UNKNOWN,
     });
 
     View {
@@ -270,6 +294,11 @@ pub fn dashboard_day_one() -> View {
         today: Some(4),
         gap_hours: 13,
         observed_hours: 4,
+        // Four cups, one of them measured: thirteen unobserved hours means the
+        // rest were reconciled out of the counters, which measured nothing. The
+        // lower bound this figure always is, here at its most visible — and the
+        // small, separator-less form of it.
+        volume_today_ml: Some(120),
         this_week: Some(4),
         // Nothing has been seen to move yet.
         since_descale: None,
@@ -638,6 +667,28 @@ impl BrewProduct {
     pub const fn vessel(self) -> Vessel {
         vessel_of(Some(self.code()))
     }
+
+    /// What the machine would report for each of this product's shots, in
+    /// half-bean units (value = beans × 2), as [`Brew::Done`] carries them.
+    ///
+    /// Not one value for all six: the done beat prints the two summed, and the
+    /// cases that can go wrong there are exactly the ones this set spreads out —
+    /// a single shot (`4 beans`), two of them (`8 beans`, which must not read as
+    /// one shot's setting), a half-bean grind (`3.5 beans`, the half), and a
+    /// drink with no beans in it at all (nothing printed, beside a volume that
+    /// still is).
+    #[must_use]
+    pub const fn shots(self) -> (Option<u8>, Option<u8>) {
+        match self {
+            Self::Espresso => (Some(8), None),
+            Self::TwoEspressi | Self::Doppio => (Some(8), Some(8)),
+            Self::Coffee => (Some(7), None),
+            // Hot water: the strength does not apply, which the payload says
+            // with the same `0xff` a missing reading uses.
+            Self::GreenTea => (None, None),
+            Self::Pot => (Some(12), None),
+        }
+    }
 }
 
 /// The percentages worth a picture: both ends and three points between.
@@ -695,14 +746,14 @@ pub fn brewing(
         // rather than a cup: it is the field only a PROGRESS-driven brew has.
         // Measured means PROGRESS was watching, so the measurements are real
         // too — the same [`TARGET_ML`] the active stage was dispensing towards,
-        // at a double espresso's strength (both shots, 4 beans each).
+        // ground at whatever this product's shots asked for ([`BrewProduct::shots`]).
         (BrewVariant::Measured, BrewStage::Done) => Brew::Done {
             since,
             at: NOW,
             product: Some(product.code()),
             volume_ml: Some(TARGET_ML),
-            strength: Some(8),
-            strength2: Some(8),
+            strength: product.shots().0,
+            strength2: product.shots().1,
         },
         (BrewVariant::Blind, BrewStage::Active(phase)) => Brew::Active {
             since,
@@ -847,6 +898,46 @@ mod tests {
             0,
         );
         assert_ne!(first.content(), second.content());
+    }
+
+    /// Both of the dashboard's quantitative arrivals reach the gate the firmware
+    /// skips a repaint on: today's millilitres, and a ticker line's bean count.
+    ///
+    /// The absent arms are in here too, because they are the ones a hash can
+    /// miss: `None` (no clock) and `Some(0)` (a day nothing measured) draw the
+    /// same caption as each other, and a gate that folded neither in would leave
+    /// yesterday's figure on the glass through the midnight that cleared it.
+    #[test]
+    fn todays_volume_and_a_lines_beans_reach_the_content_hash() {
+        let measured = dashboard_busy().content();
+
+        let mut absent = dashboard_busy();
+        absent.volume_today_ml = None;
+        let mut nothing_measured = dashboard_busy();
+        nothing_measured.volume_today_ml = Some(0);
+        let mut other = dashboard_busy();
+        other.volume_today_ml = Some(1_846);
+        for (name, view) in [
+            ("no clock", absent),
+            ("nothing measured", nothing_measured),
+            ("one more millilitre", other),
+        ] {
+            assert_ne!(
+                measured,
+                view.content(),
+                "today's volume ({name}) does not reach the hash"
+            );
+        }
+
+        let mut unknown = dashboard_busy();
+        let mut stronger = dashboard_busy();
+        for (view, half_beans) in [(&mut unknown, STRENGTH_UNKNOWN), (&mut stronger, 9)] {
+            let entry = view.ticker[0].as_mut().expect("the fixture's newest line");
+            assert_eq!(entry.strength_half_beans, 8, "the line under test moved");
+            entry.strength_half_beans = half_beans;
+        }
+        assert_ne!(measured, unknown.content(), "an unknown strength must show");
+        assert_ne!(measured, stronger.content(), "half a bean must show");
     }
 
     /// Every vessel is asked for by at least one fixture, and the doppio shares

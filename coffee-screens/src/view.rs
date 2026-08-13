@@ -153,6 +153,14 @@ pub struct View {
     pub gap_hours: u8,
     /// Hours of today that somebody did.
     pub observed_hours: u8,
+    /// Millilitres measured today, or `None` without a clock to say which day
+    /// that is ([`coffee_core::history::Summary::volume_today_ml`]).
+    ///
+    /// A lower bound, like every count around it: only the brews this board
+    /// watched happening measured a volume. Drawn at the right-hand end of the
+    /// hour row's summary, beside the busiest hour, and only when it is non-zero
+    /// — see [`crate::dashboard`].
+    pub volume_today_ml: Option<u32>,
     /// Brews since Monday.
     pub this_week: Option<u16>,
     /// Cups since the last descale, when the counter has been seen to move.
@@ -194,6 +202,7 @@ impl View {
         hash.word(self.today.map_or(u64::MAX, u64::from));
         hash.byte(self.gap_hours);
         hash.byte(self.observed_hours);
+        hash.word(self.volume_today_ml.map_or(u64::MAX, u64::from));
         hash.word(self.this_week.map_or(u64::MAX, u64::from));
         hash.word(self.since_descale.map_or(u64::MAX, u64::from));
         for stat in &self.weekdays {
@@ -217,6 +226,10 @@ impl View {
                     hash.word(entry.at_unix.unwrap_or(0) as u64);
                     hash.word(entry.uptime.as_secs());
                     hash.word(entry.volume_ml.map_or(u64::MAX, u64::from));
+                    // The sentinel is a value like any other here, and hashing
+                    // the raw byte is what keeps "unknown" distinct from every
+                    // real strength without a second branch.
+                    hash.byte(entry.strength_half_beans);
                 }
                 None => hash.byte(0),
             }

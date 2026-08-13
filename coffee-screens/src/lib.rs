@@ -27,9 +27,9 @@
 //! [`dashboard`], [`status`], [`nfc`], [`provisioning`] and [`brewing`] are
 //! the five screens. Each has a `draw` that takes the matching view model and
 //! paints it; [`brewing`] additionally has `draw_window`, for the repeat
-//! frames of its animated stage. [`band`] is the inverted strip every screen
-//! wears across the top, and it is the one module here that is not itself a
-//! screen — see its own docs.
+//! frames of its animated stage. Two modules here are not screens: [`band`],
+//! the inverted strip every screen wears across the top, and `strength`, the
+//! one phrase two of the screens say about the same brew — see their own docs.
 //!
 //! Nothing in any of these modules reads a lock, awaits anything, or decides
 //! when to refresh: every one of them is handed a view model that is already
@@ -47,4 +47,5 @@ pub mod fixtures;
 pub mod nfc;
 pub mod provisioning;
 pub mod status;
+mod strength;
 pub mod view;

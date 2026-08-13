@@ -45,12 +45,12 @@ gates rendering, so a publish that changes nothing visible costs nothing.
 │               │  ▄ █ ▅ ▆ ▂ ▁ ▁   (7 marks, today underlined) │
 │   12          │  M T W T F S S                               │
 │ 9 h observed  │──────────────────────────────────────────────│
-│               │  TODAY BY HOUR                busiest 9 h · 6│
+│               │  TODAY BY HOUR   1,845ml · busiest 9 h · 6│
 │ last brew 12 m│  ▁▁▂▄█▆▂▁… (24 slim marks, gap hours hollow) │
 │ 43 this week  │  0     6     12     18                       │
 │ 128 since desc│                                              │
 ├───────────────┴──────────────────────────────────────────────┤
-│ 14:32 Espresso ×2 · ~13:10 Cappuccino · 12:01 Coffee         │ ticker
+│ 14:32 Espresso 45ml 4 beans · ~13:10 Cappuccino              │ ticker
 │ [FILL WATER]                                 lifetime 8,423  │ alerts
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -70,12 +70,20 @@ gates rendering, so a publish that changes nothing visible costs nothing.
 - **Right column**: the week by weekday (7 marks, today's column
   underlined, M T W T F S S captions, and a caption saying what the row
   averages over), then a 24-slim-mark "today by hour" row from the
-  heatmap's today row with the busiest hour called out beside it. Both
-  rows draw the same four marks and gap hours draw hollow (gap ≠ zero,
-  the docs/archive/STATS.md rule made visible).
+  heatmap's today row with today's measured millilitres and the busiest
+  hour called out beside it (the volume is here rather than under the
+  TODAY card, whose 148 px caption slot is already spent saying how much
+  of today was observed; it is absent when nothing today was measured,
+  and is a lower bound whenever it is not — only a watched brew has a
+  volume). Both rows draw the same four marks and gap hours draw hollow
+  (gap ≠ zero, the docs/archive/STATS.md rule made visible).
 - **Bottom band**: ticker line, newest first, from `Detail::ticker()` —
-  `product_name_ef562`, "×N" for catch-up deltas, "~" prefix when
-  `approx`; care events by `MAINTENANCE_KINDS` name. Below/beside it the
+  `product_name_ef562`, then what the brew measured ("45ml", then
+  "4 beans" / "3.5 beans" of grounds, shots summed) for the brews this
+  board watched happening, "×N" for catch-up deltas, "~" prefix when
+  `approx`; care events by `MAINTENANCE_KINDS` name. An entry is fitted
+  or dropped whole, so a measured entry's ~200 px means the line holds
+  two or three of them rather than four. Below/beside it the
   **alerts strip**: solid `Badge`s for active alert bits — only while
   `connected` (a stale alert about a machine we can't see is a lie), and
   only after the bit has held across two consecutive polls (the dongle's

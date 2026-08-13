@@ -228,6 +228,39 @@ impl Brew {
             Self::Done { since, at, .. } => Some(secs_between(since, at)),
         }
     }
+
+    /// The ground coffee a finished brew used, in half-bean units, summed across
+    /// its shots ([`total_strength`]). `None` for anything not yet finished.
+    pub const fn strength_half_beans(self) -> Option<u8> {
+        match self {
+            Self::Done {
+                strength,
+                strength2,
+                ..
+            } => total_strength(strength, strength2),
+            Self::Idle | Self::Active { .. } => None,
+        }
+    }
+}
+
+/// The ground coffee across a brew's shots, in half-bean units (value = beans ×
+/// 2), or `None` when neither shot reported one.
+///
+/// One number per brew rather than one per shot, and this is the only place the
+/// sum is made: it is what the flash record has room for
+/// ([`crate::record::Event::strength`]), what the ticker stores
+/// ([`crate::history::TickerEntry::strength_half_beans`]) and what the brewing
+/// screen's celebration prints, so a doppio cannot end up described as `8` in one
+/// of the three and as `4` in another.
+///
+/// Saturating: a machine reporting nonsense on both shots cannot wrap a doppio's
+/// total round to a ristretto's.
+pub const fn total_strength(first: Option<u8>, second: Option<u8>) -> Option<u8> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.saturating_add(second)),
+        (Some(only), None) | (None, Some(only)) => Some(only),
+        (None, None) => None,
+    }
 }
 
 /// Which stream started the brew currently being tracked.

@@ -83,6 +83,7 @@ use heapless::String;
 use jura_protocol::stats::product_name_ef562;
 
 use crate::band;
+use crate::strength;
 use crate::view::BrewingView;
 
 /// The pixel-art scenes the stage is drawn from.
@@ -495,8 +496,8 @@ fn draw_badge_row<D>(
 /// its own figure rather than losing the millilitres this brew had a moment
 /// earlier. Same units, same trailing `ml`, one number instead of two because
 /// there is no longer a target to measure it against.
-fn strip(brew: Brew, stage: Stage) -> String<48> {
-    let mut strip = String::<48>::new();
+fn strip(brew: Brew, stage: Stage) -> String<STRIP_LEN> {
+    let mut strip = String::<STRIP_LEN>::new();
     let _ = strip.push_str(product_name(brew));
 
     if let Stage::Measured {
@@ -514,9 +515,32 @@ fn strip(brew: Brew, stage: Stage) -> String<48> {
         {
             let _ = write!(strip, "   {volume} ml");
         }
+        // The grounds behind it, once there is a whole brew to weigh them for
+        // ([`Brew::strength_half_beans`] is `None` until then). One figure for a
+        // doppio's two shots rather than `4 + 4`, because it is the same sum the
+        // ticker will carry for this cup a minute from now
+        // ([`coffee_core::history::TickerEntry::strength_half_beans`]) — the
+        // celebration and the line it becomes must not describe the same coffee
+        // in two different units.
+        if let Some(half_beans) = brew
+            .strength_half_beans()
+            .filter(|&half_beans| half_beans > 0)
+        {
+            let _ = strip.push_str("   ");
+            strength::write_beans(&mut strip, half_beans);
+        }
     }
     strip
 }
+
+/// Bytes the data strip may compose into.
+///
+/// The longest it can be is the longest product name (`Hotwater Portion (Green
+/// tea)`, 28) plus a percentage, a volume and a bean count with its separators:
+/// `"Hotwater Portion (Green tea)   100%   200 ml   3.5 beans"` is 56 bytes of
+/// it. Was 48 before the beans, which the longest name and a volume already came
+/// within four bytes of.
+const STRIP_LEN: usize = 64;
 
 /// The footer: a rule under the stage and one line of provenance, in the place
 /// every other screen keeps one.

@@ -66,10 +66,10 @@
 //! * **A watched brew is a measurement; a counter delta is a lower bound with a
 //!   gap bit.** Both are counted, and neither is counted twice, but they are not
 //!   the same claim and nothing may present them as one: a live brew carries its
-//!   real instant and its volume, a synthetic one carries the publish instant
-//!   and no quantities at all, and [`TickerEntry::approx`] is set on every one of
-//!   the latter. Where the two disagree — a counter that never moved for a brew
-//!   this device watched — the disagreement is *counted*
+//!   real instant, its volume and the grounds it used, a synthetic one carries
+//!   the publish instant and no quantities at all, and [`TickerEntry::approx`] is
+//!   set on every one of the latter. Where the two disagree — a counter that
+//!   never moved for a brew this device watched — the disagreement is *counted*
 //!   ([`Detail::live_excess`]) and neither side is quietly adjusted to fit the
 //!   other.
 //! * **Unclocked data is counted, not dated.** Before the first SNTP sync
@@ -98,7 +98,8 @@ use crate::clock::Uptime;
 use crate::event::{BrewEvent, BrewSource};
 use crate::record::{
     Baseline, CARE_KINDS, Event, Flags, HourlyDelta, MAX_PRODUCTS, Prefix, ProductCount,
-    ProductDelta, Record, RecordView, Ring, Stamp, TOTAL_CODE, care_code, care_kind, is_care_code,
+    ProductDelta, Record, RecordView, Ring, STRENGTH_UNKNOWN, Stamp, TOTAL_CODE, care_code,
+    care_kind, is_care_code,
 };
 use crate::snapshot::{Accepted, Snapshot};
 use crate::time::{
@@ -627,6 +628,27 @@ pub struct TickerEntry {
     /// synthetic entry, a care entry, or one replayed out of a version 1 record.
     /// Never zero for a brew that happened.
     pub volume_ml: Option<u16>,
+    /// Ground coffee the brew used, in half-bean units (value = beans × 2) and
+    /// **summed across the product's shots**, or [`STRENGTH_UNKNOWN`] when
+    /// nothing measured it. Read it through [`TickerEntry::strength`], which is
+    /// the only thing that should ever see the sentinel.
+    ///
+    /// A bare `u8` with a sentinel rather than an `Option<u8>` because of where
+    /// this lives: [`TICKER_LEN`] of these sit inside [`Detail`], and the type
+    /// has exactly one spare byte left in the tail its `at_unix`/`uptime` pair
+    /// leaves. An `Option<u8>` needs two, which would round the whole entry from
+    /// 32 bytes to 40 and cost 64 bytes of a budget with less than that to
+    /// spare (see `the_aggregate_stays_inside_its_budget`). `0xFF` is also what
+    /// the machine itself sends for "not applicable" and what the flash record
+    /// stores ([`STRENGTH_UNKNOWN`]), so no path has to invent a second
+    /// spelling of "unknown".
+    ///
+    /// A *total* rather than shot 1's setting because the question a reader has
+    /// of a ticker line is how much coffee went into it: a doppio at 4 beans a
+    /// shot reads 8, which is what it ground. Whatever this holds, the flash
+    /// record beside it holds the same number ([`crate::record::Event::strength`]
+    /// is one byte), so a replayed ticker and a live one cannot disagree.
+    pub strength_half_beans: u8,
 }
 
 impl TickerEntry {
@@ -638,7 +660,35 @@ impl TickerEntry {
         delta: 0,
         approx: false,
         volume_ml: None,
+        strength_half_beans: STRENGTH_UNKNOWN,
     };
+
+    /// Ground coffee in half-bean units, or `None` when nothing measured it.
+    ///
+    /// The accessor exists so that [`TickerEntry::strength_half_beans`]'s
+    /// sentinel stops here: a renderer that reached for the field would print
+    /// `0xFF` half-beans as 127.5 beans.
+    pub const fn strength(&self) -> Option<u8> {
+        match self.strength_half_beans {
+            STRENGTH_UNKNOWN => None,
+            half_beans => Some(half_beans),
+        }
+    }
+
+    /// The sentinel form of an optional strength, saturated clear of it.
+    ///
+    /// `0xFE` rather than `0xFF` for a real 255: the sentinel is a value in the
+    /// same space, so the one thing this must never do is turn a measurement
+    /// into "unknown". Unreachable in practice — the machine's scale tops out
+    /// around 12 half-beans a shot — which is exactly why it is a clamp here
+    /// rather than a worry at every call site.
+    const fn code_of(strength: Option<u8>) -> u8 {
+        match strength {
+            Some(half_beans) if half_beans != STRENGTH_UNKNOWN => half_beans,
+            Some(_) => STRENGTH_UNKNOWN - 1,
+            None => STRENGTH_UNKNOWN,
+        }
+    }
 }
 
 /// One hour of live per-product detail.
@@ -1304,6 +1354,19 @@ pub struct Summary {
     /// Live-observed brews the machine's counters never accounted for
     /// ([`Detail::live_excess`]).
     pub live_excess: u32,
+    /// Millilitres measured on the current local day, or `None` when there is no
+    /// clock to say which day that is (the condition [`Summary::today`] is
+    /// absent for).
+    ///
+    /// Summed on demand out of [`Detail::recent_hours`] plus the hour in
+    /// progress rather than kept in a per-day array: 366 days of `u32` is 1.4
+    /// KiB the aggregate's budget does not have, and the 26-window ring covers
+    /// any local day. Two consequences, both the module's existing honesty model
+    /// rather than new ones — hours the device never observed are simply not in
+    /// the ring, and a reconciled brew measured nothing, so the figure is a
+    /// **lower bound** on what the machine poured today. `Some(0)` is therefore
+    /// "nothing measured today", which is a different claim from `None`.
+    pub volume_today_ml: Option<u32>,
 }
 
 impl Summary {
@@ -1328,6 +1391,7 @@ impl Summary {
             brews_synthetic: 0,
             volume_ml_total: 0,
             live_excess: 0,
+            volume_today_ml: None,
         }
     }
 }
@@ -1673,7 +1737,8 @@ struct Movement {
     total: u32,
     /// Millilitres, for a movement that was measured.
     volume_ml: Option<u16>,
-    /// Strength in half-bean units, likewise.
+    /// Ground coffee in half-bean units, summed across the brew's shots
+    /// ([`total_strength`]), likewise.
     strength: Option<u8>,
 }
 
@@ -1840,7 +1905,8 @@ impl History {
                     .unwrap_or(0)
                     .saturating_add(self.unreconciled.len() as u32),
                 volume_ml: event.volume_ml,
-                strength: event.strength,
+                // One figure for the whole brew: see [`crate::brew::total_strength`].
+                strength: crate::brew::total_strength(event.strength, event.strength2),
             },
         );
 
@@ -2506,6 +2572,10 @@ impl History {
                         // Absent on every version 1 record and on every event
                         // nothing measured, which is the same answer.
                         volume_ml: view.brew_volume_ml(),
+                        // The record stores the same across-shots total the live
+                        // path put in the ticker, so a replayed line reads
+                        // exactly as the line it replaces did.
+                        strength_half_beans: TickerEntry::code_of(view.brew_strength()),
                     });
                     // A care event dates the maintenance it records, and its
                     // prefix carries the absolute total at that instant — which
@@ -2611,6 +2681,7 @@ impl History {
 
         let today = local_day_number(unix);
         summary.today = self.detail.daily(today);
+        summary.volume_today_ml = Some(self.volume_on(today));
 
         // ISO weeks are Monday-based, so the window is "this many days back".
         let (year, month, day) = civil_from_days(today);
@@ -2648,6 +2719,37 @@ impl History {
         }
 
         summary
+    }
+
+    /// Millilitres measured on local day `day`, out of the hour windows that
+    /// opened in it plus the hour still in progress.
+    ///
+    /// Stateless by design — see [`Summary::volume_today_ml`] for why there is no
+    /// per-day array to read this out of. Windows are classified by the local day
+    /// their *start* falls in, matching what [`HourWindow::start_unix`] means; an
+    /// undated window (collected before the clock was set) counts towards no day
+    /// at all, exactly as its brews count towards no calendar bucket.
+    fn volume_on(&self, day: i64) -> u32 {
+        let mut total: u32 = 0;
+        for window in self.detail.recent_hours.iter() {
+            if window
+                .start_unix
+                .is_some_and(|start| local_day_number(start) == day)
+            {
+                total = total.saturating_add(window.volume_ml);
+            }
+        }
+        // The bucket is the hour no window has been cut for yet, so leaving it
+        // out would make the figure lag by up to an hour — on the one hour a
+        // reader standing at the machine cares most about.
+        if self
+            .bucket
+            .start_unix
+            .is_some_and(|start| local_day_number(start) == day)
+        {
+            total = total.saturating_add(self.bucket.volume_ml);
+        }
+        total
     }
 
     // -- internals ----------------------------------------------------------
@@ -2816,6 +2918,7 @@ impl History {
             delta,
             approx: movement.approx,
             volume_ml: movement.volume_ml,
+            strength_half_beans: TickerEntry::code_of(movement.strength),
         });
         let mut event = Event::new(
             movement.stamp,
@@ -3037,12 +3140,14 @@ impl Deferred {
             delta: u8::try_from(self.count).unwrap_or(u8::MAX),
             approx: self.approx,
             // Not carried across the wait for an anchor: [`MAX_PENDING_REPLAY`]
-            // of these are held in `.bss`, and a volume on an entry that has no
-            // time at all buys less than the bytes cost.
+            // of these are held in `.bss`, and a volume or a strength on an
+            // entry that has no time at all buys less than the bytes cost.
             volume_ml: None,
+            strength_half_beans: STRENGTH_UNKNOWN,
         }
     }
 }
+
 
 /// The record stamp for an instant known in both clocks.
 ///
@@ -3074,6 +3179,10 @@ mod tests {
     const RISTRETTO: u8 = 0x01;
     const ESPRESSO: u8 = 0x02;
     const COFFEE: u8 = 0x03;
+    /// Two shots, and therefore two strengths to sum.
+    const DOPPIO: u8 = 0x30;
+    /// No beans in it at all.
+    const HOTWATER: u8 = 0x0D;
 
     /// The machine's total at the start of every scenario.
     const START_TOTAL: u32 = 5638;
@@ -3249,14 +3358,25 @@ mod tests {
         /// Only the tracker sees it; the machine's counter does not move. The
         /// case [`Detail::live_excess`] exists for.
         fn observe_brew(&mut self, code: u8, volume_ml: Option<u16>) {
+            self.observe_shots(code, volume_ml, Some(8), None);
+        }
+
+        /// The same, with both shots' strengths — what a doppio reports.
+        fn observe_shots(
+            &mut self,
+            code: u8,
+            volume_ml: Option<u16>,
+            strength: Option<u8>,
+            strength2: Option<u8>,
+        ) {
             let at = self.at();
             let event = BrewEvent::from_done(Brew::Done {
                 since: Uptime::from_millis(at.uptime.as_millis().saturating_sub(30_000)),
                 at: at.uptime,
                 product: Some(code),
                 volume_ml,
-                strength: Some(8),
-                strength2: None,
+                strength,
+                strength2,
             })
             .expect("a completion with a product is an event");
             let batch = self.history.on_brew(at, &event);
@@ -3353,8 +3473,23 @@ mod tests {
         // the live-first split needs (live/synthetic brews, total volume,
         // `live_excess`, the reconciliation ring's overflow) — sixteen bytes for
         // twenty, because `TickerEntry`'s volume and `HourWindow`'s both fit in
-        // padding those types already had.
+        // padding those types already had. Unmoved by the ticker's strength for
+        // the same reason — see the entry's own ceiling below.
         assert_eq!(detail, 16_808, "Detail grew; is that deliberate?");
+
+        // [`TICKER_LEN`] of these are inside that `Detail`, so a byte here is
+        // eight there and the layout is load-bearing rather than incidental:
+        // `Option<i64>` (16) + `Uptime` (8) fill two words and leave an
+        // eight-byte tail, in which `Option<u16>` (4) + `code` + `delta` +
+        // `approx` + `strength_half_beans` (4) fit exactly. That last byte was
+        // the only one left, which is why the strength is a sentinel `u8`
+        // instead of an `Option<u8>` (see [`TickerEntry::strength_half_beans`]);
+        // anything wider than the tail rounds the entry to 40 bytes.
+        assert_eq!(
+            core::mem::size_of::<TickerEntry>(),
+            32,
+            "TickerEntry grew past its tail; eight of these live in Detail"
+        );
         // ~900 B above the aggregate itself is replay scaffolding — the
         // duplicate-suppression window, the boot anchors and the deferred
         // records — all of it fixed-size and all of it dead once
@@ -3377,8 +3512,12 @@ mod tests {
         // write-only fields (`yesterday`, `machine_total`, `busiest_day`,
         // `unclocked_brews`, `care_counts` — nothing outside this module's own
         // tests ever read them). Up to 128 for the four the `/metrics` block
-        // renders: live and synthetic brews, total volume, `live_excess`.
-        assert_eq!(summary, 128);
+        // renders: live and synthetic brews, total volume, `live_excess`. Then
+        // 136 for `volume_today_ml`, which is an `Option<u32>` in a struct with
+        // no four-byte hole left to hide one in — and still a third of the
+        // ceiling, which is what buys the dashboard a figure that would
+        // otherwise have cost `Detail` a 1.4 KiB per-day array.
+        assert_eq!(summary, 136);
         assert!(summary <= 200, "docs/archive/STATS.md sizes the Summary at ~200 B");
 
         // The batch is returned by value from every step, so it lands on the
@@ -3897,6 +4036,132 @@ mod tests {
             std::vec![(COFFEE, 2), (ESPRESSO, 1), (RISTRETTO, 1)],
             "the hour's breakdown is the union of both paths"
         );
+    }
+
+    /// Strength travels with the volume, as one figure per line: a doppio's two
+    /// shots are summed, an unmeasured brew has none, and nothing the ticker
+    /// hands out can be the sentinel.
+    #[test]
+    fn measured_strength_reaches_the_ticker_summed_across_shots() {
+        let midnight = utc_at(2026, 2, 1, 23, 0);
+        let mut bridge = Bridge::new(midnight);
+        bridge.refresh();
+
+        // One shot at 4 beans, then a doppio at 4 beans a shot: 8 half-beans and
+        // 16, i.e. the ground coffee rather than the setting on the dial.
+        bridge.advance(300);
+        bridge.machine.brew(ESPRESSO);
+        bridge.observe_shots(ESPRESSO, Some(45), Some(8), None);
+        bridge.advance(300);
+        bridge.machine.brew(DOPPIO);
+        bridge.observe_shots(DOPPIO, Some(90), Some(8), Some(8));
+        // Hot water: a volume, and no beans in it at all.
+        bridge.advance(300);
+        bridge.machine.brew(HOTWATER);
+        bridge.observe_shots(HOTWATER, Some(200), None, None);
+        // ... and a brew nobody watched, which measured neither.
+        bridge.machine.brew(COFFEE);
+        bridge.advance(300);
+        bridge.refresh();
+
+        let strengths: std::vec::Vec<_> = bridge
+            .history
+            .detail()
+            .ticker()
+            .map(|entry| entry.strength())
+            .collect();
+        assert_eq!(
+            strengths,
+            std::vec![Some(8), Some(16), None, None],
+            "one figure per line: shots summed, unmeasured absent"
+        );
+        assert!(
+            bridge
+                .history
+                .detail()
+                .ticker()
+                .all(|entry| entry.strength() != Some(STRENGTH_UNKNOWN)),
+            "the sentinel never escapes the accessor"
+        );
+
+        // The flash record carries the same total, so a replay of this line is
+        // this line.
+        let strengths: std::vec::Vec<_> = bridge.events.iter().map(|e| e.strength).collect();
+        assert_eq!(strengths, std::vec![Some(8), Some(16), None, None]);
+    }
+
+    /// A doppio at the top of the machine's scale still sums to a number, and a
+    /// nonsense pair cannot make a measurement read as "unknown".
+    #[test]
+    fn a_saturating_strength_total_stays_a_measurement() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 1, 23, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.machine.brew(DOPPIO);
+        bridge.observe_shots(DOPPIO, Some(90), Some(200), Some(200));
+
+        let entry = *bridge.history.detail().ticker().last().unwrap();
+        assert_eq!(entry.strength(), Some(STRENGTH_UNKNOWN - 1));
+        assert_eq!(entry.strength_half_beans, STRENGTH_UNKNOWN - 1);
+    }
+
+    /// Today's millilitres are summed out of the hour windows and the hour in
+    /// progress, never out of a stored per-day figure — so a boundary crossing
+    /// must not move the number, and yesterday's coffee must not be in it.
+    #[test]
+    fn volume_today_sums_the_local_days_windows_and_the_bucket() {
+        // 23:00 UTC is 00:00 local: the day under test starts here.
+        let midnight = utc_at(2026, 2, 1, 23, 0);
+        let mut bridge = Bridge::new(midnight);
+        bridge.refresh();
+        assert_eq!(bridge.summary().volume_today_ml, Some(0), "nothing yet");
+
+        bridge.advance(300);
+        bridge.live_brew_of(ESPRESSO, Some(45));
+        assert_eq!(
+            bridge.summary().volume_today_ml,
+            Some(45),
+            "the hour in progress counts, or the figure would lag an hour"
+        );
+
+        // Crossing into the next hour cuts a window; the day's total is the same
+        // number read a different way.
+        bridge.advance(utc_at(2026, 2, 2, 0, 0) - bridge.now);
+        bridge.refresh();
+        assert_eq!(bridge.summary().volume_today_ml, Some(45));
+
+        bridge.advance(300);
+        bridge.live_brew_of(COFFEE, Some(115));
+        // A watched brew nothing measured adds a cup and no millilitres.
+        bridge.advance(300);
+        bridge.live_brew_of(RISTRETTO, None);
+        bridge.advance(300);
+        bridge.refresh();
+        let summary = bridge.summary();
+        assert_eq!(summary.today, Some(3));
+        assert_eq!(summary.volume_today_ml, Some(160));
+
+        // Into the next local day: the windows behind it are yesterday's and
+        // drop out, while the lifetime counter does not.
+        bridge.poll_until(utc_at(2026, 2, 2, 23, 30));
+        let summary = bridge.summary();
+        assert_eq!(summary.volume_today_ml, Some(0), "a new day, nothing in it");
+        assert_eq!(summary.volume_ml_total, 160);
+    }
+
+    /// Without a clock there is no day to total, exactly as there is no `today`
+    /// to count — and the brews are still measured, in the lifetime figure.
+    #[test]
+    fn volume_today_is_absent_without_a_clock() {
+        let mut bridge = Bridge::unsynced();
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.live_brew_of(ESPRESSO, Some(45));
+
+        let summary = bridge.summary();
+        assert_eq!(summary.today, None);
+        assert_eq!(summary.volume_today_ml, None);
+        assert_eq!(summary.volume_ml_total, 45);
     }
 
     /// Before the first sync a watched brew is counted and not dated, exactly as

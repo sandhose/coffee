@@ -105,6 +105,7 @@ use jura_protocol::stats::{MAINTENANCE_KINDS, product_name_ef562};
 use jura_protocol::status::alert_ef562;
 
 use crate::band;
+use crate::strength;
 use crate::view::{Cell, View};
 
 // -- geometry ----------------------------------------------------------------
@@ -218,6 +219,19 @@ const BADGE_GAP: i32 = 6;
 /// not do.
 const ABSENT: &str = "-";
 
+/// Bytes one ticker entry may compose into, separator included.
+///
+/// Not a layout number — the line is fitted by measuring, not by counting
+/// characters — but the buffer the entry is composed in, and it has to hold the
+/// longest one the tables can produce: `" \u{b7} ~14:32 Hotwater Portion (Green
+/// tea) 200ml 3.5 beans \u{d7}2"` is 61 bytes of it, the two multi-byte
+/// characters counted as the bytes they encode to. Overflowing it is not a crash
+/// — the writes are infallible by discard — but it drops whatever was still to be
+/// written, which is always the *figures*: the entry would keep its name and
+/// quietly lose the measurement, where the fitting loop's own rule is that an
+/// entry which does not fit is dropped whole.
+const TICKER_ENTRY_LEN: usize = 80;
+
 /// Paint the whole screen into `frame`.
 ///
 /// Always paints all of it: there is no diffing inside the frame, because the
@@ -248,7 +262,7 @@ where
     } else {
         draw_week(frame, theme, l10n, week, view);
     }
-    draw_hours(frame, theme, hours, view);
+    draw_hours(frame, theme, l10n, hours, view);
     draw_divider(frame, body);
 
     draw_footer(frame, theme, l10n, footer, view);
@@ -665,7 +679,7 @@ where
     denied this lint at the library root — only individual heavy call sites \
     did."
 )]
-fn draw_hours<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &View)
+fn draw_hours<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
 where
     D: DrawTarget,
     D::Color: ToneColor,
@@ -680,15 +694,36 @@ where
     );
 
     // The row's own summary, and deliberately today's rather than the typical
-    // week's: this is the busiest hour that actually happened, above the bars
-    // it happened in, and it is true from the first coffee of the morning.
+    // week's: the millilitres this day was measured to have poured and the
+    // busiest hour that actually happened, above the bars they happened in, both
+    // true from the first coffee of the morning.
+    //
+    // This is where today's volume lives rather than under the TODAY card,
+    // which is where it belongs and has no room for it: the card's caption slot
+    // is 148 px wide and already spends most of it saying how much of today was
+    // observed. The section titled TODAY BY HOUR is the same day by another
+    // reading, its right-hand end is this screen's established place for a
+    // secondary figure about it, and the two figures share the separator the
+    // busiest-hour caption was already built out of.
+    let mut summary = String::<32>::new();
+    // Only when something measured some: a zero is honest (nothing today was
+    // watched from grind to cup) but it is not information, and beside a bar row
+    // that is *counting* brews it would read as a machine that poured nothing.
+    if let Some(volume) = view.volume_today_ml.filter(|&ml| ml > 0) {
+        l10n.write_grouped(&mut summary, i64::from(volume));
+        let _ = summary.push_str("ml");
+    }
     if let Some((hour, count)) = busiest_hour(view) {
-        let mut peak = String::<24>::new();
-        let _ = write!(peak, "busiest {hour} h \u{b7} {count}");
+        if !summary.is_empty() {
+            let _ = summary.push_str(" \u{b7} ");
+        }
+        let _ = write!(summary, "busiest {hour} h \u{b7} {count}");
+    }
+    if !summary.is_empty() {
         epd_ui::text(
             frame,
             theme.label,
-            peak.as_str(),
+            summary.as_str(),
             Point::new(layout::right(area), area.top_left.y + SECTION_LABEL_DY),
             HorizontalAlignment::Right,
             Tone::Ink,
@@ -913,7 +948,7 @@ where
     let mut line = String::<160>::new();
 
     for entry in view.ticker.iter().flatten() {
-        let mut piece = String::<48>::new();
+        let mut piece = String::<TICKER_ENTRY_LEN>::new();
         if !line.is_empty() {
             let _ = piece.push_str(" \u{b7} ");
         }
@@ -981,14 +1016,15 @@ where
     epd_ui::text_width(theme.caption, line.as_str()) + BADGE_GAP
 }
 
-/// One ticker entry: `~14:32 Espresso 45ml ×2`.
+/// One ticker entry: `~14:32 Espresso 45ml 4 beans ×2`.
 ///
 /// The tilde is the aggregate's own `approx` flag — a catch-up entry covering a
 /// wider interval than one reading — and `--:--` is an entry the clock could
 /// not date, which is the same shape the status bar's stamp degrades to. The
-/// volume only ever follows a live-watched brew ([`TickerEntry::volume_ml`]),
-/// so a synthetic or care entry never grows one.
-fn write_entry(out: &mut String<48>, l10n: &L10n, entry: &TickerEntry) {
+/// volume and the bean count only ever follow a live-watched brew
+/// ([`TickerEntry::volume_ml`], [`TickerEntry::strength`]), so a synthetic or
+/// care entry never grows either.
+fn write_entry(out: &mut String<TICKER_ENTRY_LEN>, l10n: &L10n, entry: &TickerEntry) {
     if entry.approx {
         let _ = out.push('~');
     }
@@ -1001,26 +1037,7 @@ fn write_entry(out: &mut String<48>, l10n: &L10n, entry: &TickerEntry) {
         }
     }
     let _ = out.push(' ');
-
-    if entry.code >= CARE_CODE_BASE {
-        match MAINTENANCE_KINDS.get(usize::from(entry.code - CARE_CODE_BASE)) {
-            Some(kind) => {
-                let _ = out.push_str(label::spoken(kind).as_str());
-            }
-            None => {
-                let _ = write!(out, "care {:#04x}", entry.code);
-            }
-        }
-    } else {
-        match product_name_ef562(entry.code) {
-            Some(name) => {
-                let _ = out.push_str(name);
-            }
-            None => {
-                let _ = write!(out, "product {:#04x}", entry.code);
-            }
-        }
-    }
+    write_entry_name(out, entry.code);
 
     // A live-watched brew's own measurement, never a synthetic or care
     // entry's. Appended to the name rather than measured separately: the
@@ -1032,9 +1049,49 @@ fn write_entry(out: &mut String<48>, l10n: &L10n, entry: &TickerEntry) {
         let _ = write!(out, " {volume_ml}ml");
     }
 
+    // The grounds behind that volume, summed across the brew's shots (see
+    // [`crate::strength`] for the notation and why it is a word). Part of the
+    // same atomic unit as the name and the volume, for the reason above.
+    if let Some(half_beans) = entry.strength().filter(|&half_beans| half_beans > 0) {
+        let _ = out.push(' ');
+        strength::write_beans(out, half_beans);
+    }
+
     // U+00D7, inside Latin-1 and therefore in every `_tf` cut (see [`ABSENT`]).
     if entry.delta > 1 {
         let _ = write!(out, " \u{d7}{}", entry.delta);
+    }
+}
+
+/// What to call the movement: a product, a maintenance operation, or the code
+/// itself when neither table has it.
+///
+/// Split out of [`write_entry`] rather than inlined into it because of what
+/// `MAINTENANCE_KINDS.get` costs a frame: the table is six `&str`, which is 96
+/// bytes of it on a 64-bit host, and [`write_entry`] was over this crate's
+/// `large_stack_frames` ceiling with the bean count added beside it. Its own
+/// frame, and its own `#[inline(never)]`, in the discipline the module docs
+/// describe.
+#[inline(never)]
+fn write_entry_name(out: &mut String<TICKER_ENTRY_LEN>, code: u8) {
+    if code >= CARE_CODE_BASE {
+        match MAINTENANCE_KINDS.get(usize::from(code - CARE_CODE_BASE)) {
+            Some(kind) => {
+                let _ = out.push_str(label::spoken(kind).as_str());
+            }
+            None => {
+                let _ = write!(out, "care {code:#04x}");
+            }
+        }
+    } else {
+        match product_name_ef562(code) {
+            Some(name) => {
+                let _ = out.push_str(name);
+            }
+            None => {
+                let _ = write!(out, "product {code:#04x}");
+            }
+        }
     }
 }
 

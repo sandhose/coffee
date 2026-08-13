@@ -600,6 +600,7 @@ async fn build_dashboard(band: Band, alerts: u64, machine_total: Option<u32>) ->
         today: summary.and_then(|s| s.today),
         gap_hours: summary.map_or(0, |s| s.gap_hours_today),
         observed_hours: summary.map_or(0, |s| s.observed_hours_today),
+        volume_today_ml: summary.and_then(|s| s.volume_today_ml),
         this_week: summary.and_then(|s| s.this_week),
         since_descale: summary.and_then(|s| s.cups_since_care[DESCALE]),
         weekdays: [WeekdayStat::default(); 7],
