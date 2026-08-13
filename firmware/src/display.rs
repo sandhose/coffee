@@ -769,8 +769,8 @@ pub async fn run(mut panel: Panel) {
     // ever be, and a failure to find 32 KiB two hours in would take the
     // dashboard away rather than a screen nobody was looking at.
     let mut gray = Gray4Frame::with_rotation(Rotation::Rotate90);
-    // The brewing screen's animated band, as its own small buffer: 144 / 8 =
-    // 18 bytes per native row over 480 rows, so 8 640 bytes beside the frame's
+    // The brewing screen's animated band, as its own small buffer: 176 / 8 =
+    // 22 bytes per native row over 480 rows, so 10 560 bytes beside the frame's
     // 16.8 KiB, against a 160 KiB heap (`main`'s two `heap_allocator!` calls).
     // Taken once here rather than per brew, and here rather than anywhere
     // later, for the reason the `BwFrame` above is: this is the least

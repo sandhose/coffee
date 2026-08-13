@@ -396,7 +396,7 @@ spawned task taking the constructed device + pins; main.rs only wires.
 The display (like the history it draws) is always-on — the former
 `display`/`history` feature flags were collapsed in 2026-08-09's
 subtraction round after never once being varied. The 16.8 KiB `BwFrame`,
-the 32.8 KiB `Gray4Frame` and the brewing stage's 8.4 KiB `PartialFrame`
+the 32.8 KiB `Gray4Frame` and the brewing stage's 10.3 KiB `PartialFrame`
 are heap-allocated once at task start and kept (steady-state, no
 per-render churn), against the 160 KiB heap.
 
@@ -696,15 +696,51 @@ periodic refresh that the deep-sleep hygiene advice exists to protect;
 a `Fresh` (or failed) panel's first refresh is upgraded to Full so a
 diff base always exists before the first DU.
 
+**The brewing screen is a picture with a caption, and it says nothing
+about itself.** Top to bottom: the band, 39 rows of paper, the scene's
+480x112 of art, and a two-line caption — the phase as a solid `Badge` in
+a 112px gutter, the product's name beside it in the *subtitle* face
+(`osr18`, what a `KeyValue` sets a value in: the name is the headline
+here, and it spent a while set in caption type beside its own figures as
+though it were one of them), then the figures under the name in caption
+type, then 40 rows of paper. The figures are placed fields rather than
+one string — percentage, millilitres, beans, each in a column wide
+enough for the widest thing it can say, parted by the same ` · ` the
+ticker and the band use, with the elapsed second ranged right against
+the margin. That costs a few pixels of air between short figures and
+buys the property a *watched* screen needs: nothing moves except the
+thing that changed. The percentage is the one field aligned from its
+right edge, because the caption face's digits are tabular — `40%` and
+`100%` end on the same pixel, so the dot after them never twitches. And
+the bean count's column is sized against a finished brew's single volume
+rather than a running brew's dispensed/target pair, because
+`strength_half_beans` is `None` until a brew is done and the pair is
+`None` once it is: the two are never neighbours, and a test pins that.
+
+**Two paragraphs of prose were deleted rather than rewritten.** The
+screen used to open with "The machine is busy - this screen came up on
+its own. / It leaves when the brew does; a press on BOOT sends it away
+sooner." and close with "the dashboard comes back on its own". All three
+behaviours are still there and none of them is narrated any more: this
+is the one screen a household reads hundreds of times, and an
+explanation of what the panel is doing is the part they finished reading
+after the first week. Everything the glass still says is about the
+coffee. The honesty line on **provisioning** stays exactly where it is —
+that screen is read once, by somebody who does not yet know why it is
+up.
+
 **The brewing screen animates in a window, and keeps its own hygiene
 counter.** Its repeat frames do not go through the full-screen path at
 all: the band of glass anything moves in is nailed down as consts
-(`x=0, y=96, 480x144`, `y` and `h` multiples of 8 because the landscape
+(`x=0, y=64, 480x176`, `y` and `h` multiples of 8 because the landscape
 rotation maps `y` onto the controller's byte-granular RAM axis), one
-8,640-byte `PartialFrame` is allocated over exactly those four numbers at
+10,560-byte `PartialFrame` is allocated over exactly those four numbers at
 task start beside the 16.8 KiB frame, and a tick draws the stage into it
-and pushes it with `display_partial_frame`. The full-screen composition
-and the windowed one share a single `draw_stage` — generic over the draw
+and pushes it with `display_partial_frame`. The window is exactly the
+picture plus its caption and not a row more: the paper above and below
+the composition is outside it, so generous margins cost a tick nothing.
+The full-screen composition and the windowed one share a single
+`draw_stage` — generic over the draw
 target, in epd-ui's own `D: DrawTarget, D::Color: ToneColor` idiom —
 called at the stage's rectangle in one case and at the origin in the
 other, so a windowed frame and a whole frame cannot disagree about where

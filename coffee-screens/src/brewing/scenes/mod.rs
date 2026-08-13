@@ -4,8 +4,8 @@
 //! # Why art pixels
 //!
 //! A scene gets 480x112 of 1-bit e-paper — the top of the brewing screen's
-//! stage (see [`super::STAGE_W`] and friends), the rest of which is the row of
-//! words underneath — and is watched for half a minute from across a kitchen.
+//! stage (see [`super::STAGE_W`] and friends), the rest of which is the two-line
+//! caption underneath — and is watched for half a minute from across a kitchen.
 //! What reads at that size and that depth is not a finely stroked illustration
 //! — the panel has no greys to anti-alias with and a DU refresh has no patience
 //! for hairlines — but a coarse bitmap: every *edge* a whole 4x4 block, nothing
@@ -317,8 +317,8 @@ impl Scene {
 /// A closed set of *shapes*, not a copy of the product table. Twelve product
 /// codes come off the machine and five silhouettes tell them apart at kitchen
 /// distance, which is the resolution this is worth: what a reader gets from the
-/// glass is "that is an espresso, not a pot", and the badge row underneath
-/// spells the rest out in words.
+/// glass is "that is an espresso, not a pot", and the caption underneath spells
+/// the rest out in words.
 ///
 /// The mapping is [`vessel_of`]; each scene draws all five in its own style and
 /// at its own scale, and publishes what each one holds through its
@@ -824,7 +824,8 @@ pub(crate) mod check {
     /// The rectangle a scene is actually handed, in that frame.
     ///
     /// Not the whole of [`crate::brewing`]'s stage: the band at the top of it
-    /// that the screen keeps for the picture, which is what
+    /// that the screen keeps for the picture, the rest being the caption's,
+    /// which is what
     /// [`crate::brewing::draw_stage`] passes and therefore the only rectangle
     /// a test asking "does anything escape" should be asking about.
     pub(crate) fn stage() -> Rectangle {

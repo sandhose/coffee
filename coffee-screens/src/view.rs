@@ -609,8 +609,9 @@ impl BrewingView {
     ///
     /// Everything inside the stage is here at the resolution it is drawn at:
     /// the variant, the phase word, the percentage, both millilitre counts (or
-    /// the finished volume, for [`Brew::Done`]), the product behind the strip,
-    /// the elapsed second, the beat — and the scene.
+    /// the finished volume and the bean count, for [`Brew::Done`]), the product
+    /// code the caption's name and the stage's vessel both come from, the
+    /// elapsed second, the beat — and the scene.
     ///
     /// The scene is in for completeness rather than because it moves. It cannot
     /// change inside one brew ([`BrewingView::scene`] is a function of a `since`
@@ -645,6 +646,14 @@ impl BrewingView {
                 hash.byte(2);
                 hash.word(product.map_or(u64::MAX, u64::from));
                 hash.word(volume_ml.map_or(u64::MAX, u64::from));
+                // The bean count as the caption draws it — the sum, not the two
+                // shots behind it, which is the resolution rule above applied to
+                // the one figure this screen composes rather than prints.
+                hash.word(
+                    self.brew
+                        .strength_half_beans()
+                        .map_or(u64::MAX, u64::from),
+                );
             }
         }
         hash.word(self.elapsed());
