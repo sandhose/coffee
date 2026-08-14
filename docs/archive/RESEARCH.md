@@ -142,9 +142,12 @@ agrees.
      byte 12; lifetime ⇔ ≥192 bytes and not that. Only an all-zero,
      never-used machine is ambiguous, and then both readings are zeroes.
 - **Daily counters**: the machine XML defines a separate daily-counter bank
-  (`@TR:42`, resettable) but no public source has the BLE selector for it —
-  the `00 00 10 FF FF` guess in `jura.py` is unverified. Irrelevant for us:
-  poll lifetime counters periodically and diff server-side.
+  (`@TR:42`, resettable) but no public source had the BLE selector for it —
+  the `00 00 10 FF FF` guess in `jura.py` was unverified. ✅ **Confirmed
+  2026-08-14**: the guess is right, found by sweeping the mode byte rather than
+  trusting it (see "Statistics mode byte" below). Still irrelevant to what we
+  publish — poll lifetime counters periodically and diff server-side — but it
+  is `stats::QUERY_DAILY_COUNTERS` now.
 - **Notifications**: nobody has observed notify/indicate working; the
   protocol is poll-only as far as public RE goes.
 - Unexplored: `5a401536`/`5a401537` (unknown), `5a401538` "P-Mode read".
@@ -329,14 +332,21 @@ blob**. Decode 100 bytes of padding followed by the payload and discard the
 padding (or carry the nibble counter across from `5a401536`) and the plaintext
 is `STATS_DATA[100..200]` exactly, blocks 0x21 onward.
 
-Why this matters: it is a counter read with **no write-then-poll**, and so no
-sticky-`0x0E` one-command-lag pipeline — the race that cost a week of
-`jura_brews_total` garbage. Before relying on it, one thing must be settled:
-whether the halves are an independent, always-lifetime view, or just a mirror
-of whatever the last query left in `STATS_DATA`. The discriminating test is to
-run a maintenance query and read them again; if they still show counters, they
-are their own view. That is stage `stats-views` of
-`scripts/bluefrog_probe.py`. **Open as of 2026-08-13.**
+This looked like it might be a counter read with **no write-then-poll**, and so
+no sticky-`0x0E` one-command-lag pipeline — the race that cost a week of
+`jura_brews_total` garbage.
+
+**It is not. Answered 2026-08-14: they are a mirror.** The discriminating test
+was to run a maintenance query and read them again, and they follow it — after
+`00 00 04 01 00` both halves show the six maintenance values, after mode `0x10`
+they show that bank, and across a brew with no query written they do not move
+at all. So `5a401536/37` are a second window onto the same buffer, not a
+second source: the handshake stays, and so does the shape check that guards it.
+
+Worth keeping anyway for what it costs nothing to know: the halves are a
+cheaper way to re-read the *current* buffer (100 bytes instead of 200 when only
+the low blocks matter), and their agreement with `STATS_DATA` is a free
+integrity check on a decode.
 
 Shipped as `jura_protocol::uuids::STATS_DATA_LOW` / `STATS_DATA_HIGH`, whose
 doc comments carry the decode caveat.
@@ -382,20 +392,31 @@ Note the declaration order is not numeric by uuid (`5a401528` sits between
 `P_MODE` and `BARISTA`, `PROGRESS` after both), which is worth knowing
 before assuming uuid-adjacency implies handle-adjacency on this dongle.
 
-### A key echo does not vouch for the payload
+### PROGRESS serves a second payload, and a key echo does not tell them apart
 
-The last PROGRESS read of the capture (20:00:36.067, at teardown) decodes with
-a **valid key echo in byte 0** and then garbage: phase `0xff`, product `0x50`,
+The last PROGRESS read of this capture (20:00:36.067, at teardown) decodes with
+a **valid key echo in byte 0** and then nonsense: phase `0xff`, product `0x50`,
 dispensed 535 ml against a target of 565 ml, and non-zero bytes 17-19 which are
-zero in all 332 other reads. `decode_read` accepts it and
-`BrewProgress::active()` returns **true** — the idle flag is clear and the
-target is non-zero, which is the whole compound gate. One read like that
-mid-session injects a phantom brew of a product that does not exist.
+zero in all 332 other reads. It read as corruption until the 2026-08-14 probe
+produced one too, at the start of a rinse:
 
-The cheap guard is a product-code test (`stats::product_name_ef562`) or a
-target-volume ceiling, neither of which the parser does today. One sighting in
-3028 reads, at a disconnect, so this is a robustness note rather than a decoded
-fact.
+```
+2026-08-09  2a ff 50 01 04 6b 71 00 ff 66 72 00 02 66 bf 00 00 ff 67 73
+2026-08-14  2a ff 50 01 04 66 71 00 02 66 72 00 01 66 bf 00 00 ff 67 73
+```
+
+Two machines with different article numbers, five days apart, differing in
+three bytes out of twenty. That is a **second payload layout** the
+characteristic serves, not a corrupt read — undecoded, both times seen at a
+transition.
+
+It matters because `decode_read` accepts it and `BrewProgress::active()`
+returned **true** on it: idle flag clear, target non-zero, which is the whole
+compound gate. One of these injects a phantom brew of a product that does not
+exist. `BrewProgress::parse` now refuses any payload with non-zero bytes past
+16 — a structural rule (zero in all 630 dispensing-state reads across both
+machines, non-zero in both alternate payloads) rather than a magic-value match
+on bytes nobody has decoded. See `progress::TRAILING_BYTES_MUST_BE_ZERO`.
 
 ### Artifacts
 
@@ -406,32 +427,165 @@ fact.
 - `docs/captures/bluefrog-20260809.jsonl` — the raw session log referenced
   throughout this section.
 
-## Still unmapped (as of 2026-08-13)
+## Directed probe session, second machine (2026-08-14)
+
+`scripts/bluefrog_probe.py` against the co-working X300 **after it came back
+from repair** — a different unit from every capture above. Raw log:
+`docs/captures/bluefrog-probe-20260814.jsonl` (2514 records, stage-tagged).
+
+### The machine is a different article, same firmware family
+
+`ABOUT` reads, in full, for the first time anywhere in this repo:
+
+```
+2a 05 08 03 38 3c cc 33 64 00 4d 43 13 43 01 c0 00 …
+```
+
+- key `0x2a`, **the same as the previous dongle** — so the key is not per-unit
+  after all, and code that reads it from `ABOUT` rather than assuming was
+  right for a different reason than expected.
+- article **15416** (not 15154), machine 13260, serial 100, built 2023-10-13.
+- CM version string `EF562M V01.10` (the old unit: `V01.09`). Same EF562 family
+  despite the different article, so the product codes, the 48-bit alert table
+  and the phase enum all still apply — but the article check is what says so,
+  which is why the probe script warns when it is not 15154.
+- **Byte 3 = `0x03`** and **bytes 12-13 = `13 43`**, both previously unmapped.
+  `0x4313` decodes under the *same* packed-date rule as `prod_date` to
+  **2023-08-19**, two months before the machine's own build date — plausibly
+  the dongle's build date or a commissioning date. One sample, one machine:
+  a hypothesis, not a mapping. Bytes 14-15 read `01 c0`, 16-26 are zero.
+
+### Statistics mode byte: a bitmask, and the daily bank found
+
+The known selectors are `0x01`, `0x04`, `0x08` — powers of two with `0x02`
+conspicuously missing, which reads as a bitmask over statistics banks rather
+than an enum. Sweeping the unprobed bits (with a lifetime re-read between each
+to catch a reset, none occurred):
+
+| mode | result |
+|------|--------|
+| `0x02` | no completion — ignored by the dongle |
+| **`0x10`** | **full 192-byte counter layout, every block below the lifetime bank's** (block 0: 29316 vs 29705) — the resettable `@TR:42` bank, confirming `jura.py`'s guess |
+| `0x20` | no completion — ignored |
+| `0x40` | answers with exactly two set blocks (37982, 37472); units unidentified |
+| `0x80` | no completion — ignored |
+
+`stats::QUERY_DAILY_COUNTERS` is mode `0x10`. Nothing consumes it: it is a
+different *bank*, not a different view, so a consumer has to decide what a
+reset means for its history before diffing it.
+
+Mode `0x08` (maintenance wear %) was captured for the first time in the same
+run and answers `0a ff 0a 00 00 …` — three meaningful bytes then zero padding,
+consistent with the documented "1-byte values", with `0xff` presumably the
+not-applicable slot. Three values against `MAINTENANCE_KINDS`' six means the
+mapping is not simply positional, so it still has no parser.
+
+Notify was probed against all 11 readable characteristics before any of this:
+**every one refused** the subscription. The protocol really is poll-only, which
+until now was an absence of evidence rather than evidence of absence.
+
+### Block 0 confirmed on a second machine, and promoted
+
+Article 15416 has dispensed fewer than 65536 products, so it is the unwrapped
+case the rule predicted: block 0 = 29705 = the product sum **exactly**, zero
+wraps. It holds on that machine's mode-`0x10` bank too. Two machines — one
+wrapped once, one not — is what moved `stats::total_agrees` from a check to
+log into a `validate_lifetime` rejection (`BlobError::TotalMismatch`).
+
+One casualty worth recording: protocol-bt-cpp's README example blob fails the
+check (total 334 against 213 of products). That is not a counterexample — the
+README prints the first few blocks of a machine, not all of it, so its total
+counts products the excerpt omits — but it is a good reminder that the rule
+needs a *whole* blob.
+
+### Strength bytes: pair products do not use half-beans at all
+
+The `0xfe` = "knob at maximum" hypothesis **survived its falsification test**.
+A 2 Espressi (`0x12`) and a 2 Coffee (`0x13`) brewed at the knob's bottom notch
+both read `0x80`, not `0xfe` — the two ends of the knob produce different
+bytes, which is what the test demanded.
+
+What it also showed is that the hypothesis was framed too narrowly. In the same
+session a single Coffee (`0x03`) read a plain `0x05`, and the 2026-08-09 doppio
+(`0x30`) read plain counts too. So **pair products encode bytes 3-4 differently
+from everything else**: `0x80` at the bottom, `0xfe` at the top, nothing known
+between. `0x80` is deliberately *not* decoded into a strength — two knob
+positions is not a scale, and the obvious readings disagree (`0x80` is one bit
+set and `0xfe` seven, which is not a five-notch knob; as a plain range they do
+not divide into five either). Reporting "0 beans" for a real coffee is worse
+than reporting nothing. See `progress::KNOB_MIN_MARKER_PAIR`, which also
+carries the experiment that would finish the job: brew a pair at each of the
+five notches.
+
+### Step byte 14 counts grinds, not cups
+
+`(total shots << 4) | current shot` fitted the 2026-08-09 doppio walking
+`0x21` → `0x22`. A 2 Coffee (`0x13`) — a genuine two-cup product — held `0x11`
+for its whole brew, which kills it. Byte 14 counts **grind cycles**: a doppio
+grinds twice, a pair product grinds once for both cups. Byte 11 fell over in
+the same session: `0x11` for coffee and `0x22` for hot water looked like a step
+*kind*, then a 2 Espressi read `0x22`.
+
+### Phase `0x23` is the rinse cycle
+
+Pressing the machine's rinse button produces phase `0x23` with product byte
+`0x22`, distinct from `0x70`'s prompt *asking* for a rinse. Volume and step
+bytes stay zero throughout, so it never reads as a brew. Shipped as
+`Phase::Rinsing`. Seven of ~70 phase values are now named.
+
+### Costs of the session
+
+Recorded because they are the price of this kind of probing, not a footnote.
+The `pair-min` stage asked the operator to set the strength knob to its minimum
+and brew a pair product; on this machine the rotary also adjusts **volume while
+dispensing**, and mid-pour adjustments persist as the product's new default.
+The capture shows both products' targets moving during the pour:
+
+| product | target at brew start | at brew end |
+|---------|---------------------:|------------:|
+| `0x12` 2 Espressi | 45 ml | 15 ml |
+| `0x13` 2 Coffee | 100 ml | 60 ml |
+
+The left column is the restore value. A stage that changes machine settings as
+a side effect of its instructions should say so in the instruction: "set the
+knob **before** starting and do not touch it during the pour".
+
+## Still unmapped (as of 2026-08-14)
 
 **Never observed at all.** `START_PRODUCT` (`5a401525`, the remote-brew
 command — documented from references, never sent); `5a401528` (write-only,
 never written); `BARISTA` (`5a401530`, reads 20 literal zero bytes with *no*
 key echo, unlike every other encoded characteristic, and has never been
-written); `5a401532` / `5a401535` (read/write, key echo then all zeros through
-the whole session, alerts active included); `P_MODE_READ` (`5a401538`, 40
-bytes, key echo then 39 zeros — the longest payload after the stats blob and
-entirely blank); the P-Mode command space beyond `00 7F 80` / `00 7F 81`; the
-daily counter bank (`@TR:42`, the `00 00 10 FF FF` selector still a guess);
-mode 8 maintenance wear % (a query constant in `stats.rs`, no capture, no
-parser); `ABOUT` bytes 3 and 12-26, which `MachineInfo::parse` skips and which
-no capture in this repo records; and notify/indicate, never actually attempted
-against a CCCD.
+written — it held that same value across the entire 2026-08-14 session too);
+`5a401532` / `5a401535` (read/write, key echo then all zeros through both
+sessions, alerts active included); `P_MODE_READ` (`5a401538`, 40 bytes, key
+echo then 39 zeros — the longest payload after the stats blob and entirely
+blank); the P-Mode command space beyond `00 7F 80` / `00 7F 81`; statistics
+modes `0x02` / `0x20` / `0x80` (the dongle never completes them, so they may
+be nothing at all); and what mode `0x40`'s two blocks count. Mode `0x08`'s
+response is captured now but still unparsed — three values where
+`MAINTENANCE_KINDS` has six.
 
-**Partially mapped.** The phase enum: six values of ~70 (`0x39` grind,
-`0x3c`/`0x41` pour, `0x3e` finished, `0x40` heat, `0x70` rinse prompt) — the
-rinse, descale, clean, startup and standby states are all unseen. PROGRESS step
-bytes 7-14: byte 11 reads `0x11` for coffee and doppio and `0x22` for hot
-water, so it looks like a step *kind*; byte 14 reads `0x11` for a single
-coffee, `0x21` then `0x22` across a doppio's two shots and `0x00` for hot
-water, which fits `(total shots << 4) | current shot`. Both are guesses from
-three products. PROGRESS bytes 17-19 are zero in every clean read. And the
-`0xfe` strength marker's falsification test (`progress::KNOB_MAX_MARKER`) is
-still unrun.
+**Machine settings are not readable on any characteristic we know.** Worth
+stating explicitly, because it is the gap that made the 2026-08-14 volume
+change impossible to confirm over BLE: per-product recipes, the programming
+lock and everything else in the machine's own menu are invisible to every read
+path mapped here. `BARISTA` and `P_MODE_READ` are the obvious suspects and
+both read blank.
+
+**Partially mapped.** The phase enum: seven values of ~70 (`0x39` grind,
+`0x3c`/`0x41` pour, `0x3e` finished, `0x40` heat, `0x23` rinse cycle, `0x70`
+rinse prompt) — descale, clean, startup and standby states are still unseen,
+and the 2026-08-14 power cycle did not produce them (the BLE link survives, but
+nothing new appeared). PROGRESS step bytes 7-14: both readings of bytes 11 and
+14 were falsified on 2026-08-14; byte 14 counts grind cycles, byte 11 is
+unexplained. The pair-product strength encoding has two of five knob positions
+(`progress::KNOB_MIN_MARKER_PAIR`). The second PROGRESS payload layout
+(`ff 50 01 04 …`) is refused but not decoded. `ABOUT` bytes 12-13 look like a
+second packed date from one sample; bytes 14-15 (`01 c0`) and byte 3 (`0x03`)
+are unexplained. And notify/indicate: attempted on 2026-08-14 against every
+readable characteristic, **every one refused** — the protocol really is
+poll-only.
 
 ## Architecture insight that de-risks everything
 
