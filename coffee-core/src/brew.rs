@@ -700,7 +700,14 @@ impl Tracker {
                 ProgressPhase::Heating => Phase::Heating,
                 ProgressPhase::Finished => Phase::Finishing,
                 // Pouring, and anything unnamed while genuinely dispensing.
-                ProgressPhase::Pouring | ProgressPhase::Other(_) => Phase::Pouring,
+                // `Rinsing` cannot honestly arrive here — a rinse leaves the
+                // target volume at zero, so `BrewProgress::active` never lets
+                // it reach a publish — but if the machine ever pairs that
+                // phase with a real target, "something is coming out of the
+                // spout" is the truthful reading of it.
+                ProgressPhase::Pouring | ProgressPhase::Rinsing | ProgressPhase::Other(_) => {
+                    Phase::Pouring
+                }
             },
             product: Some(payload.product),
             percent: Some(payload.percent),
