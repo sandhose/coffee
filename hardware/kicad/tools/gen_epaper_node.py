@@ -449,10 +449,9 @@ text("VFB = 0.768 V (typ).  Vout = 0.768 x (1 + R3/R4)\n"
 text("L1 = 2.2 uH, >= 1.5 A sat.  (check DS: TPS563201\n"
      "580 kHz typ; footprint is a 4x4 mm shielded class)", (60.96, 182.88))
 
-text("ERC note: rule 'isolated_pin_label' (Label connected to only one pin) is set to\n"
-     "'ignore' in epaper-node.kicad_pro. Global labels here are forward declarations\n"
-     "for blocks not drawn yet (e-paper, NFC, buttons). Re-enable it once every\n"
-     "block is on the sheet - it is the check that catches a mistyped net name.",
+text("Blocks tie together by global label; ERC rule 'isolated_pin_label' is\n"
+     "ACTIVE in epaper-node.kicad_pro - it is the check that catches a\n"
+     "mistyped net name. Do not set it back to 'ignore'.",
      (25.4, 194.31))
 
 # --- ground reference for ERC
@@ -590,131 +589,91 @@ if BLOCKS >= 3:
                        "Hirose_FH12-24S-0.5SH_1x24-1MP_P0.50mm_Horizontal",
              ref_off=(2.54, -35.56), val_off=(2.54, -33.02))
 
-    # every pin gets its own depth, strictly increasing top -> bottom, so
-    # nothing placed on adjacent pins (2.54 mm apart) ever shares a column.
-    # thin rows (labels/glabels) share a shallow column - text doesn't need
-    # room. bulky rows (a cap and/or a GND/rail symbol hanging off them)
-    # each get their own column, stepped far enough apart that adjacent
-    # pins (2.54 mm apart) never have their symbols overlap.
-    THIN = 15
-    DEPTHS = {2: THIN, 3: THIN, 9: THIN, 10: THIN, 11: THIN, 12: THIN,
-              13: THIN, 14: THIN,
-              5: 20, 6: 30, 7: 40, 8: 50,
-              15: 20, 16: 30, 17: 40, 18: 50,
-              20: 60, 21: 70, 22: 80, 23: 90, 24: 100}
+    # Connector fan: every connected pin gets a short UNIFORM stub ending
+    # in a net label (or a shared GND/3V3 drop for adjacent supply pins).
+    # The reservoir caps live in a separate "cap farm" row below, tied in
+    # by net name - no wire ever runs from the fan to a capacitor, which
+    # is what kept this block legible-proof before the tidy.
+    THIN = 15 * 1.27
+    DEEP = 20 * 1.27
 
-    def depth(pin):
-        return DEPTHS[pin] * 1.27
-
-    def col(pin):
+    def stub(pin, d):
         p = J2.p(pin)
-        return (round(p[0] - depth(pin), 4), p[1])
+        c = (round(p[0] - d, 4), p[1])
+        wire(p, c, "j2stub%d" % pin)
+        return c
 
     # --- pins the panel spec says to leave open
     for pin in (1, 4, 19):
         nc(J2.p(pin), "j2nc%d" % pin)
 
-    # --- GDR / RESE: block-local labels, the boost stage below ties into
-    #     them by name (Q1 gate/source, R7/R8)
-    for pin, net in ((2, "GDR"), (3, "RESE")):
-        p, c = J2.p(pin), col(pin)
-        wire(p, c, "j2%s" % net.lower())
-        label(net, c)
-
-    # --- VSH2: 4.7uF to GND
-    p = J2.p(5)
-    c = col(5)
-    C10 = vpart("C10", "Device", "C", "4.7uF 25V", C0805, c[0], p[1] + 3.81)
-    wire(p, C10.p(1), "j2vsh2")
-    g = (c[0], C10.p(2)[1] + 3.81)
-    wire(C10.p(2), g, "c10gnd")
-    pwr("GND", g)
-
-    # --- TSCL/TSDA (no external temp sensor), BS (4-wire SPI), VSS -> GND
-    for pin in (6, 7, 8):
-        p, c = J2.p(pin), col(pin)
-        wire(p, c, "j2gnd%d" % pin)
-        pwr("GND", c)
+    # --- net-label pins: boost-stage nets (GDR/RESE/PREVGH/PREVGL) and
+    #     the cap-farm rails (VSH2/VDDD/VSH1/VSL/VCOM)
+    for pin, net in ((2, "GDR"), (3, "RESE"), (5, "VSH2"), (18, "VDDD"),
+                     (20, "VSH1"), (21, "PREVGH"), (22, "VSL"),
+                     (23, "PREVGL"), (24, "VCOM")):
+        label(net, stub(pin, THIN))
 
     # --- BUSY/RST/DC/CS/SCK/MOSI -> global labels, tie into the MCU block
     SPI_PINS = [(9, "EPD_BUSY"), (10, "EPD_RST"), (11, "EPD_DC"),
                 (12, "EPD_CS"), (13, "SPI_SCK"), (14, "SPI_MOSI")]
     for pin, net in SPI_PINS:
-        p, c = J2.p(pin), col(pin)
-        wire(p, c, "j2gl%d" % pin)
-        glabel(net, c, 180)
+        glabel(net, stub(pin, THIN), 180)
 
-    # --- VDDIO / VCI: +3V3, each decoupled per the panel spare-parts table
-    def rail_cap(pin, ref, value, fp):
-        p, c = J2.p(pin), col(pin)
-        cap = vpart(ref, "Device", "C", value, fp, c[0], p[1] + 3.81)
-        wire(p, cap.p(1), "j2%s" % ref.lower())
-        junction(cap.p(1), "j2%sjc" % ref.lower())
-        rail = (c[0], cap.p(1)[1] - 2.54)
-        wire(cap.p(1), rail, "j2%s3v3" % ref.lower())
-        pwr("+3V3", rail)
-        g = (c[0], cap.p(2)[1] + 3.81)
-        wire(cap.p(2), g, "j2%sgnd" % ref.lower())
-        pwr("GND", g)
+    # --- TSCL/TSDA (no external temp sensor) + BS (4-wire SPI): one GND
+    c6 = stub(6, DEEP)
+    stub(7, DEEP)
+    c8 = stub(8, DEEP)
+    wire(c6, c8, "j2gnd678")
+    junction((c6[0], J2.p(7)[1]), "j2gnd7jc")
+    pwr("GND", c8)
 
-    rail_cap(15, "C11", "1uF 25V", C0603)
-    rail_cap(16, "C12", "4.7uF 25V", C0805)
+    # --- VDDIO + VCI -> +3V3 (one symbol, shared vertical)
+    c15 = stub(15, DEEP)
+    c16 = stub(16, DEEP)
+    wire(c15, c16, "j2v3316")
+    junction(c15, "j2v33jc")
+    pwr("+3V3", c15)
 
     # --- VSS -> GND
-    p, c = J2.p(17), col(17)
-    wire(p, c, "j2vss")
-    pwr("GND", c)
+    pwr("GND", stub(17, DEEP))
 
-    # --- VDDD: 1uF to GND, cap only, no rail (per panel spec)
-    p, c = J2.p(18), col(18)
-    C14 = vpart("C14", "Device", "C", "1uF 25V", C0603, c[0], p[1] + 3.81)
-    wire(p, C14.p(1), "j2vddd")
-    g = (c[0], C14.p(2)[1] + 3.81)
-    wire(C14.p(2), g, "c14gnd")
-    pwr("GND", g)
-
-    # --- VSH1: 4.7uF to GND
-    p, c = J2.p(20), col(20)
-    C15 = vpart("C15", "Device", "C", "4.7uF 25V", C0805, c[0], p[1] + 3.81)
-    wire(p, C15.p(1), "j2vsh1")
-    g = (c[0], C15.p(2)[1] + 3.81)
-    wire(C15.p(2), g, "c15gnd")
-    pwr("GND", g)
-
-    # --- VGH -> PREVGH (block-local label), 4.7uF to GND (own reservoir;
-    #     the boost stage adds a second 4.7uF on this same net at D3)
-    p, c = J2.p(21), col(21)
-    C16 = vpart("C16", "Device", "C", "4.7uF 25V", C0805, c[0], p[1] + 3.81)
-    wire(p, C16.p(1), "j2vgh")
-    label("PREVGH", C16.p(1))
-    g = (c[0], C16.p(2)[1] + 3.81)
-    wire(C16.p(2), g, "c16gnd")
-    pwr("GND", g)
-
-    # --- VSL: 4.7uF to GND
-    p, c = J2.p(22), col(22)
-    C17 = vpart("C17", "Device", "C", "4.7uF 25V", C0805, c[0], p[1] + 3.81)
-    wire(p, C17.p(1), "j2vsl")
-    g = (c[0], C17.p(2)[1] + 3.81)
-    wire(C17.p(2), g, "c17gnd")
-    pwr("GND", g)
-
-    # --- VGL -> PREVGL (block-local label), 4.7uF reservoir to GND
-    p, c = J2.p(23), col(23)
-    C18 = vpart("C18", "Device", "C", "4.7uF 25V", C0805, c[0], p[1] + 3.81)
-    wire(p, C18.p(1), "j2vgl")
-    label("PREVGL", C18.p(1))
-    g = (c[0], C18.p(2)[1] + 3.81)
-    wire(C18.p(2), g, "c18gnd")
-    pwr("GND", g)
-
-    # --- VCOM: 1uF to GND
-    p, c = J2.p(24), col(24)
-    C19 = vpart("C19", "Device", "C", "1uF 25V", C0603, c[0], p[1] + 3.81)
-    wire(p, C19.p(1), "j2vcom")
-    g = (c[0], C19.p(2)[1] + 3.81)
-    wire(C19.p(2), g, "c19gnd")
-    pwr("GND", g)
+    # ------------------------------------------------------------------
+    # Cap farm: the panel's reservoir caps in one row over a common GND
+    # rail, connected to the fan purely by net name.  (VDDIO/VCI decouple
+    # the +3V3 rail itself, so their caps sit under +3V3 symbols here.)
+    # ------------------------------------------------------------------
+    FARM_X0 = 363 * 1.27                 # 461.01
+    FARM_Y = round(J2.p(24)[1] + 24 * 1.27, 4)
+    FARM_RAIL = round(FARM_Y + 6 * 1.27, 4)
+    FARM = [("C11", "+3V3", "1uF 25V", C0603),    # VDDIO
+            ("C12", "+3V3", "4.7uF 25V", C0805),  # VCI
+            ("C14", "VDDD", "1uF 25V", C0603),
+            ("C10", "VSH2", "4.7uF 25V", C0805),
+            ("C15", "VSH1", "4.7uF 25V", C0805),
+            ("C16", "PREVGH", "4.7uF 25V", C0805),
+            ("C17", "VSL", "4.7uF 25V", C0805),
+            ("C18", "PREVGL", "4.7uF 25V", C0805),
+            ("C19", "VCOM", "1uF 25V", C0603)]
+    farm_xs = []
+    for i, (ref, net, value, fp) in enumerate(FARM):
+        x = round(FARM_X0 + i * 10 * 1.27, 4)
+        farm_xs.append(x)
+        cap = vpart(ref, "Device", "C", value, fp, x, FARM_Y)
+        top = (x, round(cap.p(1)[1] - 2 * 1.27, 4))
+        wire(cap.p(1), top, "farmtop%s" % ref)
+        if net == "+3V3":
+            pwr("+3V3", top)
+        else:
+            label(net, top, 90)
+        wire(cap.p(2), (x, FARM_RAIL), "farmdn%s" % ref)
+    rail_l = (round(FARM_X0 - 4 * 1.27, 4), FARM_RAIL)
+    bus([rail_l] + [(x, FARM_RAIL) for x in farm_xs], "farmrail")
+    for x in farm_xs[:-1]:
+        junction((x, FARM_RAIL), "farmjc%d" % int(x * 100))
+    pwr("GND", rail_l)
+    text("panel reservoir caps (spec C1-C12: X5R/X7R, >=25V)",
+         (FARM_X0 - 2.54, FARM_Y - 11.43))
 
     # ------------------------------------------------------------------
     # Boost stage: 3V3 -> L2 -> SW -> D3 -> PREVGH, Q1 chops SW to ground
@@ -729,24 +688,24 @@ if BLOCKS >= 3:
     def r4(v):
         return round(v, 4)
 
-    SW_Y = r4(J2.p(24)[1] + 30 * 1.27)      # 163.83 - well below the fan
-    X_BUS = r4(J2.p(1)[0] - 110 * 1.27)     # SW / Q1 drain-source column
-    X_L2 = r4(X_BUS - 40 * 1.27)
-    X_CSW = r4(X_BUS - 20 * 1.27)
-    X_D3 = r4(X_BUS + 20 * 1.27)
-    D_TOP_Y = r4(SW_Y - 34 * 1.27)           # D1 row
-    D_BOT_Y = r4(SW_Y - 17 * 1.27)           # D2 row
-    Q_Y = r4(SW_Y + 25 * 1.27)
-    RR_Y = r4(Q_Y + 20 * 1.27)
+    SW_Y = r4(J2.p(24)[1] + 24 * 1.27)      # same band as the cap farm,
+    X_BUS = r4(J2.p(1)[0] - 110 * 1.27)     # well to its left
+    X_L2 = r4(X_BUS - 20 * 1.27)
+    X_D3 = r4(X_BUS + 14 * 1.27)
+    D_TOP_Y = r4(SW_Y - 22 * 1.27)           # D1 row
+    D_BOT_Y = r4(SW_Y - 12 * 1.27)           # D2 row
+    Q_Y = r4(SW_Y + 14 * 1.27)
+    RR_Y = r4(Q_Y + 9 * 1.27)
 
-    text("L2: 47uH NR3015 500mA per panel spec", (X_L2 - 10 * 1.27, SW_Y - 30 * 1.27))
+    text("L2: 47uH NR3015 500mA per panel spec",
+         (X_L2 - 12 * 1.27, RR_Y + 18 * 1.27))
 
     # +3V3 -> L2 -> SW bus
     L2 = Sym("L2", "Device", "L", (X_L2, SW_Y), rot=90, value="47uH",
              footprint="Inductor_SMD:L_Taiyo-Yuden_NR-30xx",
              ref_off=(0, -5.08), val_off=(0, 5.08))
-    wire(L2.p(1), (L2.p(1)[0], L2.p(1)[1] - 10 * 1.27), "l2in")
-    pwr("+3V3", (L2.p(1)[0], L2.p(1)[1] - 10 * 1.27))
+    wire(L2.p(1), (L2.p(1)[0], L2.p(1)[1] - 6 * 1.27), "l2in")
+    pwr("+3V3", (L2.p(1)[0], L2.p(1)[1] - 6 * 1.27))
 
     # NOTE: no cap on the SW node - it must swing freely for the boost to
     # work. The panel's C1-C12 numbering simply skips C1/C8 in its own
@@ -756,7 +715,7 @@ if BLOCKS >= 3:
     # symbol origin -> place the origin 2.54 left of the bus so D lands on it
     Q1 = Sym("Q1", "Transistor_FET", "Si1308EDL", (X_BUS - 2.54, Q_Y),
              value="Si1308EDL", footprint="Package_TO_SOT_SMD:SOT-323_SC-70",
-             ref_off=(2.54, -2.54), val_off=(2.54, 2.54))
+             ref_off=(7.62, -2.54), val_off=(7.62, 2.54))
 
     D3 = Sym("D3", "Diode", "MBR0530", (X_D3, SW_Y), rot=180, value="MBR0530",
              footprint="Diode_SMD:D_SOD-123", ref_off=(-1.27, -3.81),
@@ -770,7 +729,7 @@ if BLOCKS >= 3:
     # D3 cathode -> PREVGH, with its own 4.7uF reservoir (the 2nd on this
     # net - the 1st is C16 up at pin 21)
     C21 = vpart("C21", "Device", "C", "4.7uF 25V", C0805,
-                D3.p("1")[0] + 15 * 1.27, SW_Y + 3.81)
+                D3.p("1")[0] + 8 * 1.27, SW_Y + 3.81)
     wire(D3.p("1"), C21.p(1), "d3prevgh")
     label("PREVGH", C21.p(1))
     g = (C21.p(1)[0], C21.p(2)[1] + 3.81)
@@ -783,7 +742,7 @@ if BLOCKS >= 3:
     # panel spec: R1/R2 must be 0603/0805 >=0.05W - R8 senses the full
     # switch current, do not shrink it back to 0402
     R8 = vpart("R8", "Device", "R", "2.2R 1%",
-               "Resistor_SMD:R_0805_2012Metric", X_BUS, RR_Y + 10 * 1.27)
+               "Resistor_SMD:R_0805_2012Metric", X_BUS, RR_Y + 6 * 1.27)
     wire((X_BUS, RR_Y), R8.p(1), "r8top")
     g = (X_BUS, R8.p(2)[1] + 3.81)
     wire(R8.p(2), g, "r8gnd")
@@ -791,12 +750,13 @@ if BLOCKS >= 3:
 
     # Q1 gate -> GDR, with the 1M pulldown to GND
     X_GATE = Q1.p("1")[0]
-    wire(Q1.p("1"), (X_GATE - 15 * 1.27, Q_Y), "q1gate")
-    label("GDR", (X_GATE - 15 * 1.27, Q_Y))
+    GX = r4(X_GATE - 8 * 1.27)
+    wire(Q1.p("1"), (GX, Q_Y), "q1gate")
+    label("GDR", (GX, Q_Y))
     R7 = vpart("R7", "Device", "R", "1M",
-               "Resistor_SMD:R_0805_2012Metric", X_GATE - 15 * 1.27, RR_Y)
-    wire((X_GATE - 15 * 1.27, Q_Y), R7.p(1), "r7top")
-    g = (X_GATE - 15 * 1.27, R7.p(2)[1] + 3.81)
+               "Resistor_SMD:R_0805_2012Metric", GX, RR_Y)
+    wire((GX, Q_Y), R7.p(1), "r7top")
+    g = (GX, R7.p(2)[1] + 3.81)
     wire(R7.p(2), g, "r7gnd")
     pwr("GND", g)
 
@@ -818,8 +778,9 @@ if BLOCKS >= 3:
     wire((X_BUS, D_BOT_Y), CFLY.p(1), "pumpcfly")
     wire(CFLY.p(2), (X_BUS, SW_Y), "cflybot")
 
-    # D2 cathode -> GND (rectifies the pump's low phase)
-    g = (D2.p("1")[0], D_BOT_Y + 7.62)
+    # D2 cathode -> GND (rectifies the pump's low phase); the drop sits
+    # a few grids right so the symbol clears the flying cap's value text
+    g = (round(D2.p("1")[0] + 10 * 1.27, 4), D_BOT_Y)
     wire(D2.p("1"), g, "d2gnd")
     pwr("GND", g)
 
@@ -841,17 +802,20 @@ if BLOCKS >= 4:
              value="PN532 castellated (Questwise)",
              footprint="Connector_PinHeader_2.54mm:"
                        "PinHeader_1x07_P2.54mm_Vertical",
-             ref_off=(2.54, -11.43), val_off=(2.54, -8.89))
+             ref_off=(15.24, -11.43), val_off=(15.24, -8.89))
     text("WARNING - placeholder footprint: draw real castellated land\n"
          "pattern at layout; pinout to confirm from Tindie.",
          (58.42, 318.77))
 
-    J3STUBX = 30.48
-    J3_PWR = ((1, "+3V3"), (2, "GND"))
-    for pin, kind in J3_PWR:
-        p = J3.p(pin)
-        wire(p, (J3STUBX, p[1]), "j3pwr%d" % pin)
-        pwr(kind, (J3STUBX, p[1]))
+    J3STUBX = 43.18
+    p1, p2, p7 = J3.p(1), J3.p(2), J3.p(7)
+    wire(p1, (p1[0] - 5.08, p1[1]), "j3v33a")
+    wire((p1[0] - 5.08, p1[1]), (p1[0] - 5.08, p1[1] - 7.62), "j3v33b")
+    pwr("+3V3", (p1[0] - 5.08, p1[1] - 7.62))
+    J3RAIL = 24.13
+    wire(p2, (J3RAIL, p2[1]), "j3gnda")
+    wire((J3RAIL, p2[1]), (J3RAIL, p7[1] + 5.08), "j3gndb")
+    pwr("GND", (J3RAIL, p7[1] + 5.08))
     J3_SIG = ((3, "SPI_SCK"), (4, "SPI_MISO"), (5, "SPI_MOSI"),
               (6, "NFC_CS"), (7, "NFC_IRQ"))
     for pin, net in J3_SIG:
@@ -904,24 +868,24 @@ if BLOCKS >= 4:
         pwr("GND", (cx, 353.06))
     text("Buttons: Omron B3F class, THT footprint on purpose (high-traffic\n"
          "buttons). 100nF across each for debounce (tied in by shared label).",
-         (45.72, 359.79))
+         (45.72, 367.03))
 
     # --- buzzer: BUZZER global -> 1k gate series -> Q2 (2N7002) chops
     #     +5V through the buzzer; 100k gate pulldown; 1N4148W flyback
     #     across the buzzer (cathode +5V, anode = drain node)
     BZ1 = Sym("BZ1", "Device", "Buzzer", (243.84, 360.68), value="12mm 5V",
               footprint="Buzzer_Beeper:Buzzer_12x9.5RM7.6",
-              ref_off=(2.54, -5.08), val_off=(2.54, 5.08))
+              ref_off=(6.35, -5.08), val_off=(6.35, -2.54))
     wire(BZ1.p("1"), (241.3, 350.52), "bz1v5")
     pwr("+5V", (241.3, 350.52))
     wire(BZ1.p("2"), (241.3, 365.76), "bz1drain")
 
     Q2 = Sym("Q2", "Device", "Q_NMOS", (238.76, 373.38), value="2N7002",
              footprint="Package_TO_SOT_SMD:SOT-23",
-             ref_off=(2.54, -2.54), val_off=(2.54, 2.54))
+             ref_off=(7.62, -2.54), val_off=(7.62, 2.54))
     D4 = Sym("D4", "Diode", "1N4148W", (266.7, 361.95), rot=270,
              value="1N4148W", footprint="Diode_SMD:D_SOD-123",
-             ref_off=(-1.27, -3.81), val_off=(-1.27, 3.81))
+             ref_off=(2.54, -5.08), val_off=(2.54, 5.08))
 
     junction((241.3, 365.76), "bz1drainjc")
     wire((241.3, 365.76), Q2.p("D"), "q2drain")
@@ -952,23 +916,26 @@ if BLOCKS >= 4:
     glabel("LED_STATUS", (292.1, 342.9), 0)
 
     LED1 = Sym("LED1", "Device", "LED", (292.1, 368.3), rot=90,
-               value="LED_STATUS", footprint="LED_SMD:LED_0603_1608Metric",
+               value="green", footprint="LED_SMD:LED_0603_1608Metric",
                ref_off=(2.54, -2.54), val_off=(2.54, 2.54))
     wire(R12.p(2), LED1.p("2"), "r12anode")
     wire(LED1.p("1"), (292.1, 379.73), "led1gnd")
     pwr("GND", (292.1, 379.73))
 
     # --- UART0 header (GM65/LD2410/console)
-    J4 = Sym("J4", "Connector_Generic", "Conn_01x04", (63.5, 406.4),
-             value="UART0 (GM65/LD2410/console)",
+    J4 = Sym("J4", "Connector_Generic", "Conn_01x04", (63.5, 391.16),
+             value="UART0 peripherals (GM65 scanner / LD2410)",
              footprint="Connector_PinHeader_2.54mm:"
                        "PinHeader_1x04_P2.54mm_Vertical",
-             ref_off=(2.54, -8.89), val_off=(2.54, -6.35))
-    J4STUBX = 30.48
-    for pin, kind in ((1, "+3V3"), (2, "GND")):
-        p = J4.p(pin)
-        wire(p, (J4STUBX, p[1]), "j4pwr%d" % pin)
-        pwr(kind, (J4STUBX, p[1]))
+             ref_off=(20.32, -8.89), val_off=(20.32, -6.35))
+    J4STUBX = 43.18
+    q1, q2, q4 = J4.p(1), J4.p(2), J4.p(4)
+    wire(q1, (q1[0] - 5.08, q1[1]), "j4v33a")
+    wire((q1[0] - 5.08, q1[1]), (q1[0] - 5.08, q1[1] - 7.62), "j4v33b")
+    pwr("+3V3", (q1[0] - 5.08, q1[1] - 7.62))
+    wire(q2, (J3RAIL, q2[1]), "j4gnda")
+    wire((J3RAIL, q2[1]), (J3RAIL, q4[1] + 5.08), "j4gndb")
+    pwr("GND", (J3RAIL, q4[1] + 5.08))
     for pin, net in ((3, "UART0_TX"), (4, "UART0_RX")):
         p = J4.p(pin)
         wire(p, (J4STUBX, p[1]), "j4sig%d" % pin)
