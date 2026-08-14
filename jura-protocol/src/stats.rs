@@ -11,6 +11,28 @@ pub const QUERY_LIFETIME_ALL: [u8; 5] = [0x00, 0x00, 0x01, 0xFF, 0xFF];
 pub const QUERY_MAINTENANCE_COUNTERS: [u8; 5] = [0x00, 0x00, 0x04, 0x01, 0x00];
 /// Query: maintenance wear percentages, 1-byte values.
 pub const QUERY_MAINTENANCE_PERCENT: [u8; 5] = [0x00, 0x00, 0x08, 0x01, 0x00];
+/// Query: the **resettable** per-product counter bank, same layout as
+/// [`QUERY_LIFETIME_ALL`]'s response.
+///
+/// The machine XML's second, resettable bank (`@TR:42`) was the one selector
+/// no public source had: `jura.py` guessed `0x10` and nobody had sent it. It
+/// is right — confirmed 2026-08-14 on article 15416, where mode 0x10 answers
+/// with a full 192-byte block layout whose every counter sits *below* the
+/// lifetime bank's (block 0: 29316 against 29705), which is what a bank reset
+/// at some point in the machine's life looks like. [`total_agrees`] holds on
+/// it too.
+///
+/// Found by sweeping the mode byte rather than by guessing: 0x01, 0x04 and
+/// 0x08 are powers of two, which reads as a bitmask over statistics banks, so
+/// the unprobed bits were a short list. 0x02, 0x20 and 0x80 are ignored by the
+/// dongle (no completion at all); 0x40 answers with only two set blocks
+/// (37982 and 37472 on that machine), units unidentified.
+///
+/// Nothing consumes this yet: it is a *different bank*, not a different view
+/// of the same one, so a consumer has to decide what a reset means for its
+/// history before diffing it. The counters this project publishes come from
+/// [`QUERY_LIFETIME_ALL`].
+pub const QUERY_DAILY_COUNTERS: [u8; 5] = [0x00, 0x00, 0x10, 0xFF, 0xFF];
 
 /// Counter value of an unset product slot: a 3-byte block reading `00 ff ff`.
 ///
@@ -66,6 +88,10 @@ pub enum BlobError {
     /// A well-formed response to the *other* query — almost certainly a stale
     /// read of the previous command's output.
     WrongMode { got: BlobKind, len: usize },
+    /// Shaped like a lifetime response, but block 0 does not agree with the
+    /// per-product counters it is supposed to total (see [`total_agrees`]).
+    /// A torn or mis-decoded blob, not a machine.
+    TotalMismatch { block0: u32, product_sum: u32 },
 }
 
 /// Tell which query a freshly read stats-data blob answers, from its content.
@@ -121,12 +147,25 @@ fn is_maintenance_shaped(decoded: &[u8]) -> bool {
 /// plausible.
 pub fn validate_lifetime(decoded: &[u8]) -> Result<(), BlobError> {
     match classify(decoded)? {
-        BlobKind::Lifetime => Ok(()),
-        got => Err(BlobError::WrongMode {
-            got,
-            len: decoded.len(),
-        }),
+        BlobKind::Lifetime => {}
+        got => {
+            return Err(BlobError::WrongMode {
+                got,
+                len: decoded.len(),
+            });
+        }
     }
+    // The shape check above says "these are counter blocks"; this says the
+    // blocks agree with each other. A blob that classifies as lifetime and
+    // whose total does not follow its products has been torn or mis-decoded
+    // somewhere in the middle, which no length or padding test can see.
+    if total_agrees(decoded) == Some(false) {
+        return Err(BlobError::TotalMismatch {
+            block0: counters(decoded).find(|&(code, _)| code == 0).map_or(0, |(_, v)| v),
+            product_sum: product_sum(decoded),
+        });
+    }
+    Ok(())
 }
 
 /// Iterate the decoded stats-data blob as (product_code, count).
@@ -169,11 +208,13 @@ pub fn counters(decoded: &[u8]) -> impl Iterator<Item = (u8, u32)> + '_ {
 /// per button press, so a "2 Espressi" adds 1, not 2 — in a u16 that has
 /// already wrapped once on that machine.
 ///
-/// Both readings come from one machine, which is the weakness of the evidence:
-/// a second machine of the same family is an independent test, and one that has
-/// dispensed fewer than 65536 products should read block 0 equal to the sum
-/// outright. [`total_agrees`] is that test, written so it can be run against
-/// any blob.
+/// Those three readings all come from one machine, which was the weakness of
+/// the evidence. **A second machine settled it on 2026-08-14**: article 15416,
+/// which has dispensed fewer than 65536 products and so reads block 0 equal to
+/// the sum outright — 29705 both sides, zero wraps. It holds on that machine's
+/// resettable bank ([`QUERY_DAILY_COUNTERS`]) too. Two machines, one of them
+/// unwrapped and one wrapped once, is what promoted this from a logged
+/// observation to a [`validate_lifetime`] rejection.
 pub const BLOCK_ZERO_MODULUS: u32 = 1 << 16;
 
 /// Sum of the per-product counters (every set block **except** block 0).
@@ -190,16 +231,15 @@ pub fn product_sum(decoded: &[u8]) -> u32 {
 /// Whether block 0 agrees with the per-product counters, i.e. whether
 /// `block0 == product_sum % `[`BLOCK_ZERO_MODULUS`].
 ///
-/// `None` when the blob carries no block 0 at all (too short to hold one),
-/// which is not a disagreement — there is simply nothing to compare.
+/// `None` when the blob carries no block 0 at all (too short to hold one, or
+/// block 0 itself unset), which is not a disagreement — there is simply
+/// nothing to compare.
 ///
-/// **Deliberately not folded into [`validate_lifetime`].** A blob that fails
-/// this is more likely a torn or mis-decoded read than a real machine, so it is
-/// tempting to make it a rejection — but the relation rests on two readings of
-/// a single machine, and a validator that turns out to encode one machine's
-/// accident would reject every counter read on the next one. It is a check a
-/// caller runs and *logs*; promote it to a hard validation once a second
-/// machine has agreed.
+/// [`validate_lifetime`] rejects a blob this returns `Some(false)` for. It did
+/// not until 2026-08-14: while the relation rested on one machine, a validator
+/// encoding that machine's accident would have rejected every counter read on
+/// the next one. The second machine agreeing is what earned it the promotion —
+/// see [`BLOCK_ZERO_MODULUS`] for both machines' figures.
 pub fn total_agrees(decoded: &[u8]) -> Option<bool> {
     let total = counters(decoded).find(|&(code, _)| code == 0)?.1;
     Some(total == product_sum(decoded) % BLOCK_ZERO_MODULUS)
@@ -443,7 +483,20 @@ mod tests {
             0x000009,
         ]);
 
-        assert_eq!(validate_lifetime(&blob), Ok(()));
+        // The README prints the first few blocks, not a whole machine, so its
+        // total counts products this excerpt does not contain: 334 against the
+        // 213 that are here. That is a fact about the excerpt rather than a
+        // counterexample to the block-0 rule, but `validate_lifetime` cannot
+        // know the difference and correctly turns it away. Parsing is what this
+        // test is for, so it goes through `counters` directly, which validates
+        // nothing.
+        assert_eq!(
+            validate_lifetime(&blob),
+            Err(BlobError::TotalMismatch {
+                block0: 334,
+                product_sum: 213,
+            })
+        );
         let parsed: Vec<_> = counters(&blob).collect();
         assert_eq!(
             parsed,
@@ -645,7 +698,10 @@ mod tests {
     /// response — the padded 200-byte one, on the other hand, is fine.
     #[test]
     fn rejects_truncated_lifetime_blobs_but_accepts_padded_ones() {
-        let blob = lifetime_blob(&[0x00014E]);
+        // Total *and* the one product that accounts for it: this test is about
+        // lengths, and a fixture carrying a total no product explains would now
+        // be turned away by the block-0 check before any length was examined.
+        let blob = lifetime_blob(&[0x00014E, 0x00014E]);
         assert_eq!(
             validate_lifetime(&blob[..LIFETIME_LEN - 3]),
             Err(BlobError::Unrecognized {
@@ -665,7 +721,7 @@ mod tests {
         let mut padded = blob.clone();
         padded.extend_from_slice(&[0x00; CAPTURE_LEN - LIFETIME_LEN]);
         assert_eq!(validate_lifetime(&padded), Ok(()));
-        assert_eq!(counters(&padded).collect::<Vec<_>>(), vec![(0, 334)]);
+        assert_eq!(counters(&padded).collect::<Vec<_>>(), vec![(0, 334), (1, 334)]);
     }
 
     #[test]
