@@ -818,7 +818,11 @@ if BLOCKS >= 4:
                        "PinHeader_1x07_P2.54mm_Vertical",
              ref_off=(15.24, -11.43), val_off=(15.24, -8.89))
     text("WARNING - placeholder footprint: draw real castellated land\n"
-         "pattern at layout; pinout to confirm from Tindie.",
+         "pattern at layout; pinout to confirm from Tindie.\n"
+         "ANTENNA (module's own, factory-tuned) rules for layout:\n"
+         "  - copper keep-out ALL layers under the antenna end\n"
+         "  - module at board edge, antenna away from the panel glass\n"
+         "  - keep the 47uH EPD boost inductor far from the coil",
          (58.42, 318.77))
 
     J3STUBX = 43.18

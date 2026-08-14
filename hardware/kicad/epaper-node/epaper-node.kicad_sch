@@ -6859,7 +6859,7 @@
 		)
 		(uuid "e2d1aa8f-a2f5-47fb-8a42-453c9b31c9d0")
 	)
-	(text "WARNING - placeholder footprint: draw real castellated land\npattern at layout; pinout to confirm from Tindie."
+	(text "WARNING - placeholder footprint: draw real castellated land\npattern at layout; pinout to confirm from Tindie.\nANTENNA (module's own, factory-tuned) rules for layout:\n  - copper keep-out ALL layers under the antenna end\n  - module at board edge, antenna away from the panel glass\n  - keep the 47uH EPD boost inductor far from the coil"
 		(exclude_from_sim no)
 		(at 58.42 318.77 0)
 		(effects
