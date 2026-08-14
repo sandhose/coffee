@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+"""Scripted BlueFrog probing: a directed follow-up to `bluefrog_capture.py`.
+
+Where the capture script polls passively and waits for something to happen,
+this one walks a list of *experiments* — each with a question it answers and
+a stage tag written into the log — while the same 1 Hz poll of every readable
+characteristic runs underneath. Same preconditions: run it from a Mac with
+the ESP32 unplugged, since the dongle serves one BLE central at a time.
+
+The questions this round is meant to settle, in the order the stages run:
+
+1. `ABOUT` bytes 3 and 12-26, which `MachineInfo::parse` skips and which no
+   capture in this repo has ever recorded. Free: one read at connect.
+2. Whether any characteristic supports notify. Public RE says poll-only; the
+   GATT properties agree, but nobody has tried to subscribe.
+3. Whether `5a401536`/`5a401537` are an *independent* always-lifetime view of
+   the counters or merely a mirror of whatever the last query left in
+   `STATS_DATA`. They are byte-identical halves of that blob in the
+   2026-08-09 capture, so a maintenance query is what tells the two apart —
+   and if they are independent, the counters become two plain reads with no
+   write-then-poll and no sticky-0x0E race at all.
+4. Whether those two halves track a brew *live*, with no query written.
+5. The mode-8 (maintenance wear %) response shape, which `stats.rs` has a
+   query constant for and no parser.
+6. Whether the `0xfe` strength byte really means "knob at maximum"
+   (`progress::KNOB_MAX_MARKER`) — the falsification test written down there,
+   run as stages `pair-min` and `pair-max`.
+7. What the PROGRESS step bytes 7-14 hold: byte 14 looks like
+   `(total shots << 4) | current shot` and byte 11 like a step kind. A pair
+   product settles the first; a water product the second.
+8. More of the ~70-state phase enum, of which six values are mapped. A rinse
+   and a power cycle are where the unseen states live.
+
+Usage: python3 bluefrog_probe.py [--log FILE] [--interval 1.0]
+       [--only stage,stage] [--probe-unknown-modes]
+Ctrl-C stops after sending the goodbye frame; stages can also be skipped
+individually at their prompt.
+"""
+
+import argparse
+import asyncio
+import datetime
+import json
+import sys
+
+from bleak import BleakClient
+
+from bluefrog_capture import (
+    ABOUT,
+    GOODBYE_PLAIN,
+    HEARTBEAT_EVERY,
+    HEARTBEAT_PLAIN,
+    NAMES,
+    P_MODE,
+    SERVICE,
+    STATS_CMD,
+    STATS_DATA,
+    SUFFIX,
+    alert_mask,
+    alert_names,
+    enc_dec,
+    encode_command,
+    find_dongle,
+    hexdiff,
+    ts,
+)
+
+UNK_36 = "5a401536" + SUFFIX
+UNK_37 = "5a401537" + SUFFIX
+
+# `5a401537` is the *second* half of the 200-byte statistics blob, and the
+# codec is position-dependent: its plaintext only appears if the nibble
+# counter starts where the first half left off (100 bytes = 200 nibbles).
+# Decoding it from zero is what made it look like noise in the 2026-08-09
+# capture. Everything else starts at 0.
+DECODE_OFFSET = {UNK_37: 200}
+
+QUERY_LIFETIME = bytes([0x00, 0x00, 0x01, 0xFF, 0xFF])
+QUERY_MAINTENANCE = bytes([0x00, 0x00, 0x04, 0x01, 0x00])
+QUERY_WEAR_PERCENT = bytes([0x00, 0x00, 0x08, 0x01, 0x00])
+# Unverified: `jura.py` guessed this for the machine XML's resettable daily
+# bank (@TR:42) and nobody has ever sent it. Gated behind a flag because an
+# unknown mode selector is a write, and a write we cannot predict could in
+# principle be a *reset* rather than a query — the per-product lifetime
+# counters are this project's whole dataset and they do not come back.
+QUERY_DAILY_GUESS = bytes([0x00, 0x00, 0x10, 0xFF, 0xFF])
+
+STATS_POLL_TIMEOUT = 20.0
+COMPLETION_MARKER = 0x0E
+
+BOLD, DIM, CYAN, RESET = "\x1b[1m", "\x1b[2m", "\x1b[36;1m", "\x1b[0m"
+
+
+class Probe:
+    """The shared BLE connection, the log, and the stage the log is tagged with."""
+
+    def __init__(self, client: BleakClient, key: int, log_path: str):
+        self.client = client
+        self.key = key
+        self.log = open(log_path, "a", buffering=1)
+        self.lock = asyncio.Lock()  # one GATT operation at a time
+        self.stage = "connect"
+        self.last: dict[str, bytes] = {}
+        self.last_mask: int | None = None
+        self.phases_seen: dict[int, str] = {}
+
+    def decode(self, uuid: str, raw: bytes) -> bytes:
+        offset = DECODE_OFFSET.get(uuid, 0)
+        if not offset:
+            return enc_dec(raw, self.key)
+        # Decode a padded buffer so the shuffle's counter reaches `raw` having
+        # already walked `offset` nibbles, then drop the padding.
+        pad = bytes(offset // 2)
+        return enc_dec(pad + raw, self.key)[len(pad) :]
+
+    def record(self, name: str, raw: bytes, decoded: bytes, *, note: str | None = None):
+        entry = {
+            "t": datetime.datetime.now().isoformat(),
+            "stage": self.stage,
+            "char": name,
+            "raw": raw.hex(),
+            "decoded": decoded.hex(),
+        }
+        if note:
+            entry["note"] = note
+        self.log.write(json.dumps(entry) + "\n")
+
+    def note(self, text: str, **extra):
+        """A marker record: what the operator was asked to do, and when."""
+        self.log.write(
+            json.dumps(
+                {
+                    "t": datetime.datetime.now().isoformat(),
+                    "stage": self.stage,
+                    "char": "#note",
+                    "note": text,
+                    **extra,
+                }
+            )
+            + "\n"
+        )
+        print(f"{ts()} {CYAN}{'#note':<13}{RESET} {text}")
+
+    def show(self, name: str, decoded: bytes):
+        before = self.last.get(name)
+        if decoded == before:
+            return
+        print(f"{ts()} {name:<13} {hexdiff(decoded, before)}")
+        self.last[name] = decoded
+
+        if name == "STATUS":
+            mask = alert_mask(decoded)
+            if mask != self.last_mask:
+                prev = self.last_mask or 0
+                edges = " ".join(
+                    [f"+{n}" for n in alert_names(mask & ~prev)]
+                    + [f"-{n}" for n in alert_names(prev & ~mask)]
+                )
+                print(f"{ts()} {'ALERTS':<13} {edges}")
+                self.last_mask = mask
+
+        # The phase enum is one of the things this round is hunting, so a
+        # value no capture has shown before is worth shouting about rather
+        # than leaving to be noticed in the log afterwards.
+        if name == "PROGRESS" and len(decoded) > 2:
+            phase = decoded[1]
+            if phase not in self.phases_seen:
+                self.phases_seen[phase] = self.stage
+                known = {0x39: "grinding", 0x3C: "pouring", 0x3E: "finished",
+                         0x40: "heating", 0x41: "pouring (water)", 0x70: "rinse prompt"}
+                label = known.get(phase, f"{BOLD}UNMAPPED{RESET}")
+                print(f"{ts()} {CYAN}{'PHASE':<13}{RESET} 0x{phase:02x} {label} "
+                      f"(product 0x{decoded[2]:02x}, steps {decoded[7:15].hex()})")
+
+    async def read(self, uuid: str, name: str, *, note: str | None = None) -> bytes | None:
+        async with self.lock:
+            try:
+                raw = bytes(await self.client.read_gatt_char(uuid))
+            except Exception as e:  # noqa: BLE001 — a failed read is data too
+                print(f"{ts()} {name:<13} read failed: {e}")
+                return None
+        decoded = self.decode(uuid, raw)
+        self.record(name, raw, decoded, note=note)
+        self.show(name, decoded)
+        return decoded
+
+    async def write(self, uuid: str, plain: bytes, name: str):
+        async with self.lock:
+            await self.client.write_gatt_char(uuid, encode_command(plain, self.key), response=True)
+        self.record(f"{name}<-write", plain, plain, note="plaintext of an outgoing command")
+        print(f"{ts()} {name:<13} {DIM}wrote {plain.hex()}{RESET}")
+
+    async def stats_query(self, plain: bytes) -> bytes | None:
+        """Write a statistics query and wait for the answer that belongs to it.
+
+        Uses the byte-1 mode echo found in the 2026-08-09 capture as the ready
+        check: a completion read-back is `0e <mode> ...`, so requiring the mode
+        to match is the exact test the sticky-0x0E marker cannot give on its
+        own. If that echo does not hold up here, this stage is also the thing
+        that says so.
+        """
+        mode = plain[2]
+        await self.write(STATS_CMD, plain, "STATS_CMD")
+        deadline = asyncio.get_event_loop().time() + STATS_POLL_TIMEOUT
+        polls = 0
+        while asyncio.get_event_loop().time() < deadline:
+            await asyncio.sleep(0.5)
+            polls += 1
+            decoded = await self.read(STATS_CMD, "STATS_CMD")
+            if decoded and len(decoded) >= 2 and decoded[0] == COMPLETION_MARKER:
+                if decoded[1] == mode:
+                    self.note(f"mode {mode:#04x} completed after {polls} poll(s), byte-1 echo matched")
+                    return await self.read(STATS_DATA, "STATS_DATA", note=f"answer to mode {mode:#04x}")
+                self.note(f"mode {mode:#04x}: sticky completion still echoing {decoded[1]:#04x}")
+        self.note(f"mode {mode:#04x} never completed within {STATS_POLL_TIMEOUT} s")
+        return None
+
+
+async def poller(probe: Probe, chars: list[tuple[str, str]], interval: float, stop: asyncio.Event):
+    """The 1 Hz background poll, running underneath every stage."""
+    tick = 0
+    while not stop.is_set():
+        for uuid, name in chars:
+            if stop.is_set():
+                return
+            if uuid == ABOUT:
+                continue  # static, read once at connect
+            if uuid in (STATS_DATA, UNK_36, UNK_37) and tick % 10 != 0:
+                continue  # 100/200-byte blobs, sample at 0.1 Hz
+            await probe.read(uuid, name)
+        tick += 1
+        try:
+            await asyncio.wait_for(stop.wait(), interval)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def heartbeat(probe: Probe, stop: asyncio.Event):
+    while not stop.is_set():
+        async with probe.lock:
+            try:
+                await probe.client.write_gatt_char(
+                    P_MODE, encode_command(HEARTBEAT_PLAIN, probe.key), response=True
+                )
+            except Exception as e:  # noqa: BLE001
+                print(f"{ts()} heartbeat failed: {e}")
+        try:
+            await asyncio.wait_for(stop.wait(), HEARTBEAT_EVERY)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def ask(prompt: str) -> str:
+    """Prompt without blocking the poller."""
+    return (await asyncio.to_thread(input, prompt)).strip().lower()
+
+
+# --- the stages --------------------------------------------------------------
+
+
+async def stage_notify_probe(probe: Probe, chars):
+    """Public RE says poll-only. Nobody has actually tried to subscribe."""
+    for uuid, name in chars:
+        async with probe.lock:
+            try:
+                await probe.client.start_notify(uuid, lambda _c, d: None)
+                await probe.client.stop_notify(uuid)
+                probe.note(f"{name} ACCEPTED a notify subscription", char=name)
+            except Exception as e:  # noqa: BLE001 — the expected outcome
+                probe.record(f"{name}<-notify", b"", b"", note=f"refused: {e}")
+
+
+def check_block_zero(probe: Probe, blob: bytes | None):
+    """Re-test "block 0 = sum of the product counters, truncated to 16 bits".
+
+    That reading came from one machine's two readings ten days apart, where
+    the difference was exactly 65536 on both dates. A *second* machine is an
+    independent test of it, and this one may not even have wrapped yet — under
+    65536 lifetime products, block 0 should equal the sum outright.
+    """
+    if not blob or len(blob) < 192:
+        return
+    blocks = [int.from_bytes(blob[i : i + 3], "big") for i in range(0, 192, 3)]
+    total = blocks[0]
+    products = {i: v for i, v in enumerate(blocks) if i and v not in (0xFFFF, 0xFFFFFF)}
+    summed = sum(products.values())
+    wraps, remainder = divmod(summed, 65536)
+    verdict = (
+        f"HOLDS ({wraps} wrap(s))" if remainder == total else f"FAILS (sum%65536={remainder})"
+    )
+    probe.note(
+        f"block 0 = {total}, sum of {len(products)} product counters = {summed} -> {verdict}",
+        block0=total,
+        product_sum=summed,
+        products={f"{c:#04x}": v for c, v in sorted(products.items())},
+    )
+
+
+async def stage_stats_views(probe: Probe):
+    """Are 5a401536/37 an independent lifetime view, or a mirror of STATS_DATA?
+
+    Ask for the lifetime blob, snapshot all three; then ask for maintenance
+    and snapshot again. If 36/37 still read as counters while STATS_DATA has
+    turned into the six maintenance values, they are their own view — and the
+    firmware can drop the whole write-then-poll handshake for counters.
+    """
+    check_block_zero(probe, await probe.stats_query(QUERY_LIFETIME))
+    await probe.read(UNK_36, "UNK_5a401536", note="after a lifetime query")
+    await probe.read(UNK_37, "UNK_5a401537", note="after a lifetime query")
+
+    await probe.stats_query(QUERY_MAINTENANCE)
+    await probe.read(UNK_36, "UNK_5a401536", note="after a maintenance query — mirror or not?")
+    await probe.read(UNK_37, "UNK_5a401537", note="after a maintenance query — mirror or not?")
+
+    probe.note("mode 8 (maintenance wear %) has a query constant and no parser; capturing its shape")
+    await probe.stats_query(QUERY_WEAR_PERCENT)
+
+    # Leave the machine's own buffer holding counters again, so a stage that
+    # follows does not inherit a maintenance blob.
+    await probe.stats_query(QUERY_LIFETIME)
+
+
+async def stage_daily_guess(probe: Probe):
+    probe.note("sending the UNVERIFIED daily-counter selector 00 00 10 ff ff")
+    await probe.stats_query(QUERY_DAILY_GUESS)
+    await probe.stats_query(QUERY_LIFETIME)
+
+
+async def stage_counter_liveness(probe: Probe):
+    """Do 36/37 move on their own when a brew lands, with no query written?"""
+    before = await probe.read(UNK_36, "UNK_5a401536", note="before the brew")
+    await ask("  brew ANY drink, wait for it to finish, then press Enter: ")
+    after = await probe.read(UNK_36, "UNK_5a401536", note="after the brew, no query written")
+    if before and after:
+        probe.note(
+            "36 changed across the brew with no query written"
+            if before != after
+            else "36 unchanged across the brew — it needs a query to refresh"
+        )
+
+
+STAGES = [
+    (
+        "notify",
+        "Probing every characteristic for notify support (no action needed).",
+        None,
+    ),
+    (
+        "stats-views",
+        "Statistics views: lifetime vs maintenance vs 5a401536/37 (no action needed).",
+        None,
+    ),
+    (
+        "counter-live",
+        "Do the counter halves update live, with no query written?",
+        None,
+    ),
+    (
+        "pair-min",
+        "THE FALSIFICATION TEST. Set the strength knob to its MINIMUM notch, then\n"
+        "  brew a pair product (2 Espressi, 2 Coffee or 2 Ristretti). If byte 3\n"
+        "  still reads 0xfe at minimum strength, the 'knob at maximum' reading in\n"
+        "  progress::KNOB_MAX_MARKER is dead and 0xfe means something else.\n"
+        "  Also watch step byte 14: the guess is 0x21 then 0x22 across the shots.",
+        "brew it, wait for it to finish, then press Enter",
+    ),
+    (
+        "pair-max",
+        "Same pair product again, knob at its MAXIMUM notch, for the other end of\n"
+        "  the comparison.",
+        "brew it, wait for it to finish, then press Enter",
+    ),
+    (
+        "single-walk",
+        "Strength walk: brew a single Espresso at MINIMUM, and if you have the\n"
+        "  patience another at MAXIMUM. Nobody has ever watched byte 3 walk up to\n"
+        "  0xfe as the knob turns, which is the evidence the marker hypothesis\n"
+        "  most lacks.",
+        "brew (one or both), then press Enter",
+    ),
+    (
+        "water",
+        "A water product (Hotwater Portion or the green-tea one) — the step bytes\n"
+        "  read 0x22 at byte 11 and 0x00 at byte 14 for water, which is what makes\n"
+        "  byte 14 look like a shot counter rather than a step count.",
+        "brew it, then press Enter",
+    ),
+    (
+        "rinse",
+        "Press the machine's rinse button and let the rinse run. The phase enum has\n"
+        "  ~70 states and six are mapped; the rinse sequence is where several of\n"
+        "  the unseen ones live.",
+        "run the rinse, then press Enter",
+    ),
+    (
+        "power-cycle",
+        "Switch the machine OFF, wait for it to finish its shutdown rinse, then\n"
+        "  switch it back ON and let it heat up and rinse. Startup/heating/standby\n"
+        "  phases are unmapped too. (The BLE link survives; the dongle stays\n"
+        "  powered.)",
+        "power cycle it, wait until it is ready, then press Enter",
+    ),
+]
+
+
+async def run_stages(probe: Probe, chars, only: set[str] | None, probe_modes: bool):
+    stages = list(STAGES)
+    if probe_modes:
+        stages.insert(2, ("daily-guess", "Sending the unverified daily-counter selector.", None))
+
+    for i, (name, description, action) in enumerate(stages, 1):
+        if only and name not in only:
+            continue
+        probe.stage = name
+        print(f"\n{BOLD}── stage {i}/{len(stages)}: {name} ──{RESET}\n  {description}\n")
+        probe.note(f"stage {name} begins")
+
+        if name == "notify":
+            await stage_notify_probe(probe, chars)
+        elif name == "stats-views":
+            await stage_stats_views(probe)
+        elif name == "daily-guess":
+            await stage_daily_guess(probe)
+        elif name == "counter-live":
+            await stage_counter_liveness(probe)
+
+        if action:
+            answer = await ask(f"  {action} (or 's' to skip): ")
+            if answer == "s":
+                probe.note(f"stage {name} SKIPPED by the operator")
+                continue
+        probe.note(f"stage {name} ends")
+
+    probe.stage = "done"
+
+
+async def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--interval", type=float, default=1.0)
+    ap.add_argument("--log", default=None)
+    ap.add_argument("--only", default=None, help="comma-separated stage names to run")
+    ap.add_argument(
+        "--probe-unknown-modes",
+        action="store_true",
+        help="also send the unverified daily-counter selector (see the constant's comment)",
+    )
+    args = ap.parse_args()
+    log_path = args.log or datetime.datetime.now().strftime("bluefrog-probe-%Y%m%d-%H%M%S.jsonl")
+    only = set(args.only.split(",")) if args.only else None
+
+    dev = await find_dongle()
+    async with BleakClient(dev) as client:
+        chars = []
+        for service in client.services:
+            if service.uuid.lower() != SERVICE:
+                continue
+            for c in service.characteristics:
+                u = c.uuid.lower()
+                name = NAMES.get(u, f"UNK_{u[:8]}")
+                print(f"  characteristic {u[:8]} ({name}) props={'/'.join(c.properties)} handle={c.handle}")
+                if "read" in c.properties:
+                    chars.append((u, name))
+
+        about_raw = bytes(await client.read_gatt_char(ABOUT))
+        key = about_raw[0]
+        probe = Probe(client, key, log_path)
+        print(f"logging to {log_path}")
+        # ABOUT is unencoded, and bytes 3 and 12-26 have never been written
+        # down anywhere in this repo. Log the whole thing verbatim.
+        probe.record("ABOUT", about_raw, about_raw, note="unencoded; full raw for the unmapped bytes")
+        article = int.from_bytes(about_raw[4:6], "little")
+        print(f"ABOUT: key=0x{key:02x} article={article} "
+              f"machine={int.from_bytes(about_raw[6:8], 'little')} "
+              f"serial={int.from_bytes(about_raw[8:10], 'little')} raw={about_raw.hex()}")
+        # Everything decoded so far — product codes, the 48-bit alert table, the
+        # phase enum — comes from the EF562 machine XML, which article 15154
+        # selects. A different article is a different XML and none of it
+        # transfers automatically.
+        if article != 15154:
+            print(f"{BOLD}WARNING{RESET}: article {article} is not the EF562's 15154 — the "
+                  f"product-code and alert tables in this repo may not apply to this machine.")
+
+        stop = asyncio.Event()
+        tasks = [
+            asyncio.create_task(heartbeat(probe, stop)),
+            asyncio.create_task(poller(probe, chars, args.interval, stop)),
+        ]
+        try:
+            await run_stages(probe, chars, only, args.probe_unknown_modes)
+            print(f"\n{BOLD}all stages done{RESET} — phases seen this session: "
+                  + ", ".join(f"0x{p:02x} ({s})" for p, s in sorted(probe.phases_seen.items())))
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            pass
+        finally:
+            stop.set()
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                await client.write_gatt_char(P_MODE, encode_command(GOODBYE_PLAIN, key), response=True)
+                print("goodbye sent")
+            except Exception:  # noqa: BLE001
+                pass
+            print(f"log: {log_path}")
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\nstopped", file=sys.stderr)

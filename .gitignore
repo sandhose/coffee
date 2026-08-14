@@ -24,3 +24,7 @@ target/
 
 # Ignore .DS_Store file in mac
 **/.DS_Store
+
+# The host-radio probing scripts import each other, so running one leaves
+# bytecode behind that jj's auto-snapshot would otherwise pick up.
+**/__pycache__/
