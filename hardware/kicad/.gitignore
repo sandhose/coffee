@@ -1,0 +1,13 @@
+# kicad-cli / GUI byproducts — never commit these
+*-erc.rpt
+*-erc.json
+*-drc.rpt
+*-drc.json
+*.kicad_prl
+*-backups/
+fp-info-cache
+*.lck
+_autosave-*
+*.kicad_sch-bak
+*.kicad_pcb-bak
+production/
