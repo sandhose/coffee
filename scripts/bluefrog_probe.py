@@ -30,6 +30,12 @@ The questions this round is meant to settle, in the order the stages run:
    product settles the first; a water product the second.
 8. More of the ~70-state phase enum, of which six values are mapped. A rinse
    and a power cycle are where the unseen states live.
+9. What the unprobed statistics mode bits do (`--probe-unknown-modes`). The
+   known selectors are 0x01, 0x04 and 0x08 — powers of two with 0x02 missing,
+   which reads as a bitmask over statistics banks rather than an enum, and
+   makes the daily-counter bank (`@TR:42`) something to *find* rather than
+   guess at. This one writes selectors nobody has ever sent, so it re-reads
+   the counters after each and stops at the first that moves one downwards.
 
 Usage: python3 bluefrog_probe.py [--log FILE] [--interval 1.0]
        [--only stage,stage] [--probe-unknown-modes]
@@ -78,12 +84,22 @@ DECODE_OFFSET = {UNK_37: 200}
 QUERY_LIFETIME = bytes([0x00, 0x00, 0x01, 0xFF, 0xFF])
 QUERY_MAINTENANCE = bytes([0x00, 0x00, 0x04, 0x01, 0x00])
 QUERY_WEAR_PERCENT = bytes([0x00, 0x00, 0x08, 0x01, 0x00])
-# Unverified: `jura.py` guessed this for the machine XML's resettable daily
-# bank (@TR:42) and nobody has ever sent it. Gated behind a flag because an
-# unknown mode selector is a write, and a write we cannot predict could in
-# principle be a *reset* rather than a query — the per-product lifetime
-# counters are this project's whole dataset and they do not come back.
-QUERY_DAILY_GUESS = bytes([0x00, 0x00, 0x10, 0xFF, 0xFF])
+
+# The three known mode selectors are 0x01, 0x04 and 0x08 — powers of two, with
+# 0x02 conspicuously missing. That reads as a **bitmask of which statistics
+# bank to return**, not an enum, which makes the unprobed bits the candidates
+# worth spending a write on: 0x02 (the gap in the sequence) and 0x10 / 0x20 /
+# 0x40 / 0x80 (everything above the known ones). `jura.py`'s daily-counter
+# guess is 0x10, and it fits that reading rather than being an isolated hunch.
+#
+# Bytes 3-4 stay the all-products mask, as the lifetime query uses: the
+# maintenance queries' `01 00` selects one bank, and a per-product bank
+# answered under it would come back nearly empty and look like a refusal.
+UNKNOWN_MODES = [0x02, 0x10, 0x20, 0x40, 0x80]
+
+
+def stats_query_bytes(mode: int) -> bytes:
+    return bytes([0x00, 0x00, mode, 0xFF, 0xFF])
 
 STATS_POLL_TIMEOUT = 20.0
 COMPLETION_MARKER = 0x0E
@@ -320,10 +336,71 @@ async def stage_stats_views(probe: Probe):
     await probe.stats_query(QUERY_LIFETIME)
 
 
-async def stage_daily_guess(probe: Probe):
-    probe.note("sending the UNVERIFIED daily-counter selector 00 00 10 ff ff")
-    await probe.stats_query(QUERY_DAILY_GUESS)
-    await probe.stats_query(QUERY_LIFETIME)
+def counter_map(blob: bytes | None) -> dict[int, int] | None:
+    """The lifetime blob as {block index: value}, unset slots dropped."""
+    if not blob or len(blob) < 192:
+        return None
+    blocks = {
+        i // 3: int.from_bytes(blob[i : i + 3], "big") for i in range(0, 192, 3)
+    }
+    return {k: v for k, v in blocks.items() if v not in (0xFFFF, 0xFFFFFF)}
+
+
+async def stage_unknown_modes(probe: Probe):
+    """Sweep the unprobed bits of the statistics mode byte.
+
+    Every one of these is a write with a selector no public source has ever
+    sent, so the thing to be afraid of is not a garbage answer but a mode that
+    *resets* a bank instead of reading it. The counters are this project's
+    whole dataset and the machine has no undo.
+
+    So the sweep re-reads the lifetime counters after every single unknown
+    mode and compares them against the baseline. A counter that **fell** is
+    the signature of a reset, and one is enough to abandon the rest of the
+    sweep — the point of checking between writes rather than at the end is to
+    lose one bank at most instead of five. Counters that *rise* are fine and
+    expected: someone may well pull a coffee while this runs.
+    """
+    baseline = counter_map(await probe.stats_query(QUERY_LIFETIME))
+    if baseline is None:
+        probe.note("no readable baseline — refusing to send unknown mode selectors")
+        return
+    probe.note(
+        f"baseline captured: {len(baseline)} counters, total {baseline.get(0)}",
+        baseline={f"{c:#04x}": v for c, v in sorted(baseline.items())},
+    )
+
+    for mode in UNKNOWN_MODES:
+        probe.note(f"sending UNVERIFIED mode {mode:#04x} (mask ff ff)")
+        answer = await probe.stats_query(stats_query_bytes(mode))
+        if answer is None:
+            probe.note(f"mode {mode:#04x}: no completion — the dongle ignored it")
+        else:
+            nonzero = sum(1 for b in answer if b)
+            probe.note(
+                f"mode {mode:#04x} answered: {len(answer)} bytes, {nonzero} non-zero",
+                head=answer[:24].hex(),
+            )
+            await probe.read(UNK_36, "UNK_5a401536", note=f"after mode {mode:#04x}")
+
+        after = counter_map(await probe.stats_query(QUERY_LIFETIME))
+        if after is None:
+            probe.note(f"mode {mode:#04x}: counters unreadable afterwards — STOPPING the sweep")
+            return
+        fell = {c: (v, after.get(c)) for c, v in baseline.items() if after.get(c, v) < v}
+        if fell:
+            probe.note(
+                f"{BOLD}mode {mode:#04x} MOVED COUNTERS DOWNWARDS — stopping the sweep{RESET}",
+                fell={f"{c:#04x}": {"was": w, "now": n} for c, (w, n) in fell.items()},
+            )
+            print(f"\n{BOLD}!! mode {mode:#04x} looks like a RESET, not a query.{RESET}\n"
+                  f"   Fell: " + ", ".join(f"{c:#04x} {w}->{n}" for c, (w, n) in fell.items()) +
+                  "\n   The baseline is in the log; no further unknown modes will be sent.\n")
+            return
+        probe.note(f"mode {mode:#04x}: counters intact, continuing")
+        baseline = after  # absorb any genuine brew that landed mid-sweep
+
+    probe.note("unknown-mode sweep finished with every counter intact")
 
 
 async def stage_counter_liveness(probe: Probe):
@@ -406,7 +483,16 @@ STAGES = [
 async def run_stages(probe: Probe, chars, only: set[str] | None, probe_modes: bool):
     stages = list(STAGES)
     if probe_modes:
-        stages.insert(2, ("daily-guess", "Sending the unverified daily-counter selector.", None))
+        stages.insert(
+            2,
+            (
+                "unknown-modes",
+                "Sweeping the unprobed statistics mode bits (0x02, 0x10, 0x20, 0x40, 0x80),\n"
+                "  re-reading the counters after each one and stopping at the first sign of\n"
+                "  a reset. No action needed — but leave the machine alone while it runs.",
+                None,
+            ),
+        )
 
     for i, (name, description, action) in enumerate(stages, 1):
         if only and name not in only:
@@ -419,8 +505,8 @@ async def run_stages(probe: Probe, chars, only: set[str] | None, probe_modes: bo
             await stage_notify_probe(probe, chars)
         elif name == "stats-views":
             await stage_stats_views(probe)
-        elif name == "daily-guess":
-            await stage_daily_guess(probe)
+        elif name == "unknown-modes":
+            await stage_unknown_modes(probe)
         elif name == "counter-live":
             await stage_counter_liveness(probe)
 
@@ -442,7 +528,8 @@ async def main():
     ap.add_argument(
         "--probe-unknown-modes",
         action="store_true",
-        help="also send the unverified daily-counter selector (see the constant's comment)",
+        help="sweep the unprobed statistics mode bits — writes selectors nobody has sent "
+        "before, verifying the counters between each (see UNKNOWN_MODES)",
     )
     args = ap.parse_args()
     log_path = args.log or datetime.datetime.now().strftime("bluefrog-probe-%Y%m%d-%H%M%S.jsonl")
