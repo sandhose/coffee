@@ -21,7 +21,7 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 ROOT_UUID = "c67d29df-a5c7-4d45-befa-7a7052a9da05"
 PROJECT = "epaper-node"
 
-BLOCKS = int(sys.argv[1]) if len(sys.argv) > 1 else 3
+BLOCKS = int(sys.argv[1]) if len(sys.argv) > 1 else 4
 
 # ---------------------------------------------------------------- uuid helper
 _seen = set()
@@ -828,6 +828,151 @@ if BLOCKS >= 3:
     lblpt = (D1.p("2")[0] + 10 * 1.27, D_TOP_Y)
     wire(D1.p("2"), lblpt, "d1prevgl")
     label("PREVGL", lblpt)
+
+# ============================================================================
+# BLOCK 4 — NFC + INPUT (PN532 castellated module, buttons, buzzer, LED, UART)
+# ============================================================================
+if BLOCKS >= 4:
+    text("BLOCK 4 - NFC + INPUT (PN532, buttons, buzzer, LED, UART)",
+         (25.4, 274.32), size=2.54, bold=True)
+
+    # --- PN532 castellated module (Questwise, SPI-only, 7 castellations)
+    J3 = Sym("J3", "Connector_Generic", "Conn_01x07", (63.5, 304.8),
+             value="PN532 castellated (Questwise)",
+             footprint="Connector_PinHeader_2.54mm:"
+                       "PinHeader_1x07_P2.54mm_Vertical",
+             ref_off=(2.54, -11.43), val_off=(2.54, -8.89))
+    text("WARNING - placeholder footprint: draw real castellated land\n"
+         "pattern at layout; pinout to confirm from Tindie.",
+         (58.42, 318.77))
+
+    J3STUBX = 30.48
+    J3_PWR = ((1, "+3V3"), (2, "GND"))
+    for pin, kind in J3_PWR:
+        p = J3.p(pin)
+        wire(p, (J3STUBX, p[1]), "j3pwr%d" % pin)
+        pwr(kind, (J3STUBX, p[1]))
+    J3_SIG = ((3, "SPI_SCK"), (4, "SPI_MISO"), (5, "SPI_MOSI"),
+              (6, "NFC_CS"), (7, "NFC_IRQ"))
+    for pin, net in J3_SIG:
+        p = J3.p(pin)
+        wire(p, (J3STUBX, p[1]), "j3sig%d" % pin)
+        glabel(net, (J3STUBX, p[1]), 180)
+
+    # --- PN532 +3V3 decoupling (10uF + 100nF) and NFC_IRQ pullup (10k)
+    C23 = vpart("C23", "Device", "C", "10uF", C0805, 137.16, 297.18)
+    wire(C23.p(1), (137.16, 289.56), "c23top")
+    pwr("+3V3", (137.16, 289.56))
+    wire(C23.p(2), (137.16, 304.8), "c23gnd")
+    pwr("GND", (137.16, 304.8))
+
+    C24 = vpart("C24", "Device", "C", "100nF", C0603, 149.86, 297.18)
+    wire(C24.p(1), (149.86, 289.56), "c24top")
+    pwr("+3V3", (149.86, 289.56))
+    wire(C24.p(2), (149.86, 304.8), "c24gnd")
+    pwr("GND", (149.86, 304.8))
+
+    R9 = vpart("R9", "Device", "R", "10k", R_FP, 165.1, 297.18)
+    wire(R9.p(1), (165.1, 289.56), "r9top")
+    pwr("+3V3", (165.1, 289.56))
+    wire(R9.p(2), (165.1, 304.8), "r9irq")
+    glabel("NFC_IRQ", (165.1, 304.8), 0)
+
+    text("PN532 +3V3 decoupling (10uF + 100nF) and NFC_IRQ pullup (10k).\n"
+         "Nets tie back to the module by label, not by direct wire.",
+         (137.16, 281.94))
+
+    # --- user buttons: BTN1/BTN2/BTN3 (globals already declared on the MCU
+    #     block), Omron B3F class, THT footprint on purpose (high-traffic
+    #     buttons), 100nF debounce cap across each (by shared net name)
+    BUTTONS = ((3, "BTN1", 45.72, 25), (4, "BTN2", 109.22, 26),
+               (5, "BTN3", 172.72, 27))
+    for n, net, xc, cn in BUTTONS:
+        sw = Sym("SW%d" % n, "Switch", "SW_Push", (xc, 340.36), rot=270,
+                 value=net, footprint="Button_Switch_THT:SW_PUSH_6mm",
+                 ref_off=(-2.54, 0), val_off=(-6.35, 0))
+        wire(sw.p(1), (xc, 320.04), "sw%dlbl" % n)
+        glabel(net, (xc, 320.04), 0)
+        wire(sw.p(2), (xc, 353.06), "sw%dgnd" % n)
+        pwr("GND", (xc, 353.06))
+
+        cx = xc + 12.7
+        cap = vpart("C%d" % cn, "Device", "C", "100nF", C0603, cx, 340.36)
+        wire(cap.p(1), (cx, 320.04), "c%dlbl" % n)
+        glabel(net, (cx, 320.04), 0)
+        wire(cap.p(2), (cx, 353.06), "c%dgnd" % n)
+        pwr("GND", (cx, 353.06))
+    text("Buttons: Omron B3F class, THT footprint on purpose (high-traffic\n"
+         "buttons). 100nF across each for debounce (tied in by shared label).",
+         (45.72, 359.79))
+
+    # --- buzzer: BUZZER global -> 1k gate series -> Q2 (2N7002) chops
+    #     +5V through the buzzer; 100k gate pulldown; 1N4148W flyback
+    #     across the buzzer (cathode +5V, anode = drain node)
+    BZ1 = Sym("BZ1", "Device", "Buzzer", (243.84, 360.68), value="12mm 5V",
+              footprint="Buzzer_Beeper:Buzzer_12x9.5RM7.6",
+              ref_off=(2.54, -5.08), val_off=(2.54, 5.08))
+    wire(BZ1.p("1"), (241.3, 350.52), "bz1v5")
+    pwr("+5V", (241.3, 350.52))
+    wire(BZ1.p("2"), (241.3, 365.76), "bz1drain")
+
+    Q2 = Sym("Q2", "Device", "Q_NMOS", (238.76, 373.38), value="2N7002",
+             footprint="Package_TO_SOT_SMD:SOT-23",
+             ref_off=(2.54, -2.54), val_off=(2.54, 2.54))
+    D4 = Sym("D4", "Diode", "1N4148W", (266.7, 361.95), rot=270,
+             value="1N4148W", footprint="Diode_SMD:D_SOD-123",
+             ref_off=(-1.27, -3.81), val_off=(-1.27, 3.81))
+
+    junction((241.3, 365.76), "bz1drainjc")
+    wire((241.3, 365.76), Q2.p("D"), "q2drain")
+    wire((241.3, 365.76), D4.p("2"), "d4anode")
+    wire(Q2.p("S"), (241.3, 386.08), "q2src")
+    pwr("GND", (241.3, 386.08))
+    wire(D4.p("1"), (266.7, 350.52), "d4v5")
+    pwr("+5V", (266.7, 350.52))
+
+    R10 = Sym("R10", "Device", "R", (217.17, 373.38), rot=90, value="1k",
+              footprint=R_FP, ref_off=(0, -3.81), val_off=(0, 3.81))
+    wire(R10.p("1"), (203.2, 373.38), "r10buzz")
+    glabel("BUZZER", (203.2, 373.38), 180)
+    junction(R10.p("2"), "r10gatejc")
+    wire(R10.p("2"), Q2.p("G"), "r10gate")
+
+    R11 = vpart("R11", "Device", "R", "100k", R_FP, 220.98, 387.35)
+    wire(R10.p("2"), R11.p(1), "r11top")
+    wire(R11.p(2), (220.98, 398.78), "r11gnd")
+    pwr("GND", (220.98, 398.78))
+    text("Q2 2N7002: buzzer- -> drain, source -> GND. Gate: 1k series from\n"
+         "BUZZER, 100k pulldown to GND. D4 flyback across the buzzer,\n"
+         "cathode +5V / anode drain node.", (241.3, 340.36))
+
+    # --- status LED: LED_STATUS (GPIO15, active-high) -> 1k -> LED -> GND
+    R12 = vpart("R12", "Device", "R", "1k", R_FP, 292.1, 355.6)
+    wire(R12.p(1), (292.1, 342.9), "r12led")
+    glabel("LED_STATUS", (292.1, 342.9), 0)
+
+    LED1 = Sym("LED1", "Device", "LED", (292.1, 368.3), rot=90,
+               value="LED_STATUS", footprint="LED_SMD:LED_0603_1608Metric",
+               ref_off=(2.54, -2.54), val_off=(2.54, 2.54))
+    wire(R12.p(2), LED1.p("2"), "r12anode")
+    wire(LED1.p("1"), (292.1, 379.73), "led1gnd")
+    pwr("GND", (292.1, 379.73))
+
+    # --- UART0 header (GM65/LD2410/console)
+    J4 = Sym("J4", "Connector_Generic", "Conn_01x04", (63.5, 406.4),
+             value="UART0 (GM65/LD2410/console)",
+             footprint="Connector_PinHeader_2.54mm:"
+                       "PinHeader_1x04_P2.54mm_Vertical",
+             ref_off=(2.54, -8.89), val_off=(2.54, -6.35))
+    J4STUBX = 30.48
+    for pin, kind in ((1, "+3V3"), (2, "GND")):
+        p = J4.p(pin)
+        wire(p, (J4STUBX, p[1]), "j4pwr%d" % pin)
+        pwr(kind, (J4STUBX, p[1]))
+    for pin, net in ((3, "UART0_TX"), (4, "UART0_RX")):
+        p = J4.p(pin)
+        wire(p, (J4STUBX, p[1]), "j4sig%d" % pin)
+        glabel(net, (J4STUBX, p[1]), 180)
 
 # ============================================================================
 # assemble
