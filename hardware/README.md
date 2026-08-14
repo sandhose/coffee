@@ -57,8 +57,9 @@ the notes = re-verify before spending money).
 - [combinations.md](combinations.md) — one-board-with-stuffing-options
   architecture, per-device configs, rev-1 plan, cost sketch.
 - [usb-nfc-node.md](usb-nfc-node.md) — **design study of the lean variant**:
-  USB-C power + embedded USB-Serial-JTAG, NFC, GDEY0397T81P 3.97″ 235 dpi
+  USB-C power + embedded USB-Serial-JTAG, NFC, GDEM0397T81P 3.97″ 235 dpi
   panel (same SSD1677 — new find, beats the 4.26″), pin map, BOM ≈ $39.
+  Schematic in progress: [kicad/epaper-node/](kicad/epaper-node/).
 
 ## Next steps (when design starts)
 
