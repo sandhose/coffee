@@ -21,7 +21,7 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 ROOT_UUID = "c67d29df-a5c7-4d45-befa-7a7052a9da05"
 PROJECT = "epaper-node"
 
-BLOCKS = int(sys.argv[1]) if len(sys.argv) > 1 else 2
+BLOCKS = int(sys.argv[1]) if len(sys.argv) > 1 else 3
 
 # ---------------------------------------------------------------- uuid helper
 _seen = set()
@@ -578,6 +578,255 @@ if BLOCKS >= 2:
          (241.3, 168.91))
 
 # ============================================================================
+# BLOCK 3 — EPD DRIVE (GDEM0397T81P / SSD1677 panel connector + boost stage)
+# ============================================================================
+if BLOCKS >= 3:
+    text("BLOCK 3 - EPD DRIVE (GDEM0397T81P / SSD1677)", (342.9, 54.61),
+         size=2.54, bold=True)
+
+    J2 = Sym("J2", "Connector_Generic", "Conn_01x24", (546.10, 95.25),
+             value="GDEM0397T81P",
+             footprint="Connector_FFC-FPC:"
+                       "Hirose_FH12-24S-0.5SH_1x24-1MP_P0.50mm_Horizontal",
+             ref_off=(2.54, -35.56), val_off=(2.54, -33.02))
+
+    # every pin gets its own depth, strictly increasing top -> bottom, so
+    # nothing placed on adjacent pins (2.54 mm apart) ever shares a column.
+    # thin rows (labels/glabels) share a shallow column - text doesn't need
+    # room. bulky rows (a cap and/or a GND/rail symbol hanging off them)
+    # each get their own column, stepped far enough apart that adjacent
+    # pins (2.54 mm apart) never have their symbols overlap.
+    THIN = 15
+    DEPTHS = {2: THIN, 3: THIN, 9: THIN, 10: THIN, 11: THIN, 12: THIN,
+              13: THIN, 14: THIN,
+              5: 20, 6: 30, 7: 40, 8: 50,
+              15: 20, 16: 30, 17: 40, 18: 50,
+              20: 60, 21: 70, 22: 80, 23: 90, 24: 100}
+
+    def depth(pin):
+        return DEPTHS[pin] * 1.27
+
+    def col(pin):
+        p = J2.p(pin)
+        return (round(p[0] - depth(pin), 4), p[1])
+
+    # --- pins the panel spec says to leave open
+    for pin in (1, 4, 19):
+        nc(J2.p(pin), "j2nc%d" % pin)
+
+    # --- GDR / RESE: block-local labels, the boost stage below ties into
+    #     them by name (Q1 gate/source, R7/R8)
+    for pin, net in ((2, "GDR"), (3, "RESE")):
+        p, c = J2.p(pin), col(pin)
+        wire(p, c, "j2%s" % net.lower())
+        label(net, c)
+
+    # --- VSH2: 4.7uF to GND
+    p = J2.p(5)
+    c = col(5)
+    C10 = vpart("C10", "Device", "C", "4.7uF 25V", C0805, c[0], p[1] + 3.81)
+    wire(p, C10.p(1), "j2vsh2")
+    g = (c[0], C10.p(2)[1] + 3.81)
+    wire(C10.p(2), g, "c10gnd")
+    pwr("GND", g)
+
+    # --- TSCL/TSDA (no external temp sensor), BS (4-wire SPI), VSS -> GND
+    for pin in (6, 7, 8):
+        p, c = J2.p(pin), col(pin)
+        wire(p, c, "j2gnd%d" % pin)
+        pwr("GND", c)
+
+    # --- BUSY/RST/DC/CS/SCK/MOSI -> global labels, tie into the MCU block
+    SPI_PINS = [(9, "EPD_BUSY"), (10, "EPD_RST"), (11, "EPD_DC"),
+                (12, "EPD_CS"), (13, "SPI_SCK"), (14, "SPI_MOSI")]
+    for pin, net in SPI_PINS:
+        p, c = J2.p(pin), col(pin)
+        wire(p, c, "j2gl%d" % pin)
+        glabel(net, c, 180)
+
+    # --- VDDIO / VCI: +3V3, each decoupled per the panel spare-parts table
+    def rail_cap(pin, ref, value, fp):
+        p, c = J2.p(pin), col(pin)
+        cap = vpart(ref, "Device", "C", value, fp, c[0], p[1] + 3.81)
+        wire(p, cap.p(1), "j2%s" % ref.lower())
+        junction(cap.p(1), "j2%sjc" % ref.lower())
+        rail = (c[0], cap.p(1)[1] - 2.54)
+        wire(cap.p(1), rail, "j2%s3v3" % ref.lower())
+        pwr("+3V3", rail)
+        g = (c[0], cap.p(2)[1] + 3.81)
+        wire(cap.p(2), g, "j2%sgnd" % ref.lower())
+        pwr("GND", g)
+
+    rail_cap(15, "C11", "1uF 25V", C0603)
+    rail_cap(16, "C12", "4.7uF 25V", C0805)
+
+    # --- VSS -> GND
+    p, c = J2.p(17), col(17)
+    wire(p, c, "j2vss")
+    pwr("GND", c)
+
+    # --- VDDD: 1uF to GND, cap only, no rail (per panel spec)
+    p, c = J2.p(18), col(18)
+    C14 = vpart("C14", "Device", "C", "1uF 25V", C0603, c[0], p[1] + 3.81)
+    wire(p, C14.p(1), "j2vddd")
+    g = (c[0], C14.p(2)[1] + 3.81)
+    wire(C14.p(2), g, "c14gnd")
+    pwr("GND", g)
+
+    # --- VSH1: 4.7uF to GND
+    p, c = J2.p(20), col(20)
+    C15 = vpart("C15", "Device", "C", "4.7uF 25V", C0805, c[0], p[1] + 3.81)
+    wire(p, C15.p(1), "j2vsh1")
+    g = (c[0], C15.p(2)[1] + 3.81)
+    wire(C15.p(2), g, "c15gnd")
+    pwr("GND", g)
+
+    # --- VGH -> PREVGH (block-local label), 4.7uF to GND (own reservoir;
+    #     the boost stage adds a second 4.7uF on this same net at D3)
+    p, c = J2.p(21), col(21)
+    C16 = vpart("C16", "Device", "C", "4.7uF 25V", C0805, c[0], p[1] + 3.81)
+    wire(p, C16.p(1), "j2vgh")
+    label("PREVGH", C16.p(1))
+    g = (c[0], C16.p(2)[1] + 3.81)
+    wire(C16.p(2), g, "c16gnd")
+    pwr("GND", g)
+
+    # --- VSL: 4.7uF to GND
+    p, c = J2.p(22), col(22)
+    C17 = vpart("C17", "Device", "C", "4.7uF 25V", C0805, c[0], p[1] + 3.81)
+    wire(p, C17.p(1), "j2vsl")
+    g = (c[0], C17.p(2)[1] + 3.81)
+    wire(C17.p(2), g, "c17gnd")
+    pwr("GND", g)
+
+    # --- VGL -> PREVGL (block-local label), 4.7uF reservoir to GND
+    p, c = J2.p(23), col(23)
+    C18 = vpart("C18", "Device", "C", "4.7uF 25V", C0805, c[0], p[1] + 3.81)
+    wire(p, C18.p(1), "j2vgl")
+    label("PREVGL", C18.p(1))
+    g = (c[0], C18.p(2)[1] + 3.81)
+    wire(C18.p(2), g, "c18gnd")
+    pwr("GND", g)
+
+    # --- VCOM: 1uF to GND
+    p, c = J2.p(24), col(24)
+    C19 = vpart("C19", "Device", "C", "1uF 25V", C0603, c[0], p[1] + 3.81)
+    wire(p, C19.p(1), "j2vcom")
+    g = (c[0], C19.p(2)[1] + 3.81)
+    wire(C19.p(2), g, "c19gnd")
+    pwr("GND", g)
+
+    # ------------------------------------------------------------------
+    # Boost stage: 3V3 -> L2 -> SW -> D3 -> PREVGH, Q1 chops SW to ground
+    # through RESE/GDR, and a C-flying-cap charge pump on SW hangs a
+    # PREVGL rail off the same switch node.  Diode directions per the
+    # panel's own app-circuit diagram (see report - D1 was NOT as guessed
+    # in the brief: anode is on the PUMP side, cathode on PREVGL).
+    # ------------------------------------------------------------------
+    def r4(v):
+        return round(v, 4)
+
+    SW_Y = r4(J2.p(24)[1] + 30 * 1.27)      # 163.83 - well below the fan
+    X_BUS = r4(J2.p(1)[0] - 110 * 1.27)     # SW / Q1 drain-source column
+    X_L2 = r4(X_BUS - 40 * 1.27)
+    X_CSW = r4(X_BUS - 20 * 1.27)
+    X_D3 = r4(X_BUS + 20 * 1.27)
+    D_TOP_Y = r4(SW_Y - 34 * 1.27)           # D1 row
+    D_BOT_Y = r4(SW_Y - 17 * 1.27)           # D2 row
+    Q_Y = r4(SW_Y + 25 * 1.27)
+    RR_Y = r4(Q_Y + 20 * 1.27)
+
+    text("L2: 47uH NR3015 500mA per panel spec", (X_L2 - 10 * 1.27, SW_Y - 30 * 1.27))
+
+    # +3V3 -> L2 -> SW bus
+    L2 = Sym("L2", "Device", "L", (X_L2, SW_Y), rot=90, value="47uH",
+             footprint="Inductor_SMD:L_Taiyo-Yuden_NR-30xx",
+             ref_off=(0, -5.08), val_off=(0, 5.08))
+    wire(L2.p(1), (L2.p(1)[0], L2.p(1)[1] - 10 * 1.27), "l2in")
+    pwr("+3V3", (L2.p(1)[0], L2.p(1)[1] - 10 * 1.27))
+
+    # extra SW-node cap (12th cap in the panel's own C1-C12 list, not tied
+    # to an FPC pin - sits right at the switch node like the datasheet's C4)
+    C20 = vpart("C20", "Device", "C", "4.7uF 25V", C0805, X_CSW, SW_Y + 3.81)
+    g = (X_CSW, C20.p(2)[1] + 3.81)
+    wire(C20.p(2), g, "c20gnd")
+    pwr("GND", g)
+
+    # Si1308EDL: D top / S bottom / G left, all offset +2.54 in x from the
+    # symbol origin -> place the origin 2.54 left of the bus so D lands on it
+    Q1 = Sym("Q1", "Transistor_FET", "Si1308EDL", (X_BUS - 2.54, Q_Y),
+             value="Si1308EDL", footprint="Package_TO_SOT_SMD:SOT-323_SC-70",
+             ref_off=(2.54, -2.54), val_off=(2.54, 2.54))
+
+    D3 = Sym("D3", "Diode", "MBR0530", (X_D3, SW_Y), rot=180, value="MBR0530",
+             footprint="Diode_SMD:D_SOD-123", ref_off=(-1.27, -3.81),
+             val_off=(-1.27, 3.81))
+
+    # SW bus: L2 -- C20 -- (Q1 drain tap) -- D3 anode
+    bus([L2.p(2), C20.p(1), (X_BUS, SW_Y), D3.p("2")], "swbus")
+    junction(C20.p(1), "c20jc")
+    junction((X_BUS, SW_Y), "swjc")
+    wire((X_BUS, SW_Y), Q1.p("3"), "q1drain")
+
+    # D3 cathode -> PREVGH, with its own 4.7uF reservoir (the 2nd on this
+    # net - the 1st is C16 up at pin 21)
+    C21 = vpart("C21", "Device", "C", "4.7uF 25V", C0805,
+                D3.p("1")[0] + 15 * 1.27, SW_Y + 3.81)
+    wire(D3.p("1"), C21.p(1), "d3prevgh")
+    label("PREVGH", C21.p(1))
+    g = (C21.p(1)[0], C21.p(2)[1] + 3.81)
+    wire(C21.p(2), g, "c21gnd")
+    pwr("GND", g)
+
+    # Q1 source -> RESE, with the 2.2R sense resistor to GND
+    wire(Q1.p("2"), (X_BUS, RR_Y), "q1src")
+    label("RESE", (X_BUS, RR_Y))
+    R8 = vpart("R8", "Device", "R", "2.2R 1%", R_FP, X_BUS, RR_Y + 10 * 1.27)
+    wire((X_BUS, RR_Y), R8.p(1), "r8top")
+    g = (X_BUS, R8.p(2)[1] + 3.81)
+    wire(R8.p(2), g, "r8gnd")
+    pwr("GND", g)
+
+    # Q1 gate -> GDR, with the 1M pulldown to GND
+    X_GATE = Q1.p("1")[0]
+    wire(Q1.p("1"), (X_GATE - 15 * 1.27, Q_Y), "q1gate")
+    label("GDR", (X_GATE - 15 * 1.27, Q_Y))
+    R7 = vpart("R7", "Device", "R", "1M", R_FP, X_GATE - 15 * 1.27, RR_Y)
+    wire((X_GATE - 15 * 1.27, Q_Y), R7.p(1), "r7top")
+    g = (X_GATE - 15 * 1.27, R7.p(2)[1] + 3.81)
+    wire(R7.p(2), g, "r7gnd")
+    pwr("GND", g)
+
+    D1 = Sym("D1", "Diode", "MBR0530", (X_BUS, D_TOP_Y), rot=180,
+             value="MBR0530", footprint="Diode_SMD:D_SOD-123",
+             ref_off=(-1.27, -3.81), val_off=(-1.27, 3.81))
+    D2 = Sym("D2", "Diode", "MBR0530", (X_BUS, D_BOT_Y), rot=180,
+             value="MBR0530", footprint="Diode_SMD:D_SOD-123",
+             ref_off=(-1.27, -3.81), val_off=(-1.27, 3.81))
+
+    # PUMP node: D1 anode - D2 anode, both on the anode (left) column,
+    # then a jog onto the X_BUS column to reach the flying cap and the
+    # SW-node bus below - per the panel diagram
+    wire(D1.p("2"), D2.p("2"), "pumpbus")
+
+    CFLY_Y = r4(D_BOT_Y + 8.89)
+    CFLY = vpart("C22", "Device", "C", "4.7uF 25V", C0805, X_BUS, CFLY_Y)
+    wire(D2.p("2"), (X_BUS, D_BOT_Y), "pumpjog")
+    wire((X_BUS, D_BOT_Y), CFLY.p(1), "pumpcfly")
+    wire(CFLY.p(2), (X_BUS, SW_Y), "cflybot")
+
+    # D2 cathode -> GND (rectifies the pump's low phase)
+    g = (D2.p("1")[0], D_BOT_Y + 7.62)
+    wire(D2.p("1"), g, "d2gnd")
+    pwr("GND", g)
+
+    # D1 cathode -> PREVGL (rectifies the pump's high phase into the
+    # negative gate-low rail)
+    lblpt = (D1.p("1")[0] + 10 * 1.27, D_TOP_Y)
+    wire(D1.p("1"), lblpt, "d1prevgl")
+    label("PREVGL", lblpt)
+
+# ============================================================================
 # assemble
 # ============================================================================
 libsyms = [A("lib_symbols")] + [embed(l, n) for l, n in lib_used]
@@ -587,7 +836,7 @@ out = ["(kicad_sch",
        '\t(generator "eeschema")',
        '\t(generator_version "8.0")',
        '\t(uuid "%s")' % ROOT_UUID,
-       '\t(paper "A3")',
+       '\t(paper "A2")',
        "\t(title_block",
        '\t\t(title "e-paper fleet node")',
        '\t\t(company "coffee project")',
