@@ -618,7 +618,7 @@
       "include_excluded_from_bom": true,
       "name": "Default Editing",
       "sort_asc": true,
-      "sort_field": "R\u00e9f\u00e9rence"
+      "sort_field": "Référence"
     },
     "bus_aliases": {},
     "connection_grid_size": 50.0,
@@ -658,13 +658,18 @@
       {
         "filename": "epaper-node.kicad_sch",
         "name": "epaper-node",
-        "uuid": "00000000-0000-0000-0000-000000000000"
+        "uuid": "c67d29df-a5c7-4d45-befa-7a7052a9da05"
       }
     ],
     "used_designators": "",
     "variants": []
   },
-  "sheets": [],
+  "sheets": [
+    [
+      "c67d29df-a5c7-4d45-befa-7a7052a9da05",
+      "epaper-node"
+    ]
+  ],
   "text_variables": {},
   "tuning_profiles": {
     "meta": {

@@ -26,9 +26,26 @@ wire.
 
 ## The file format
 
-The sheet is stamped `(version 20231120)` — KiCad 8. KiCad 10.0.5 reads it
-fine. Keep that stamp and keep the grammar v8-flavoured; do not paste v9/v10
-constructs in.
+The generator *emits* KiCad 8 grammar (`(version 20231120)`) and then
+**canonicalises the file to KiCad 10's on-disk format** by running
+`kicad-cli sch upgrade` on its own output (plus appending the
+`(embedded_fonts no)` token the GUI writes but `upgrade` doesn't). The
+committed file is therefore v10 (`version 20260306`), byte-identical to
+what the GUI would save — verified: a `--force` re-upgrade is a no-op, so
+opening + saving in Eeschema produces no diff. Keep the *emitted* grammar
+v8-flavoured (that's what `ksym`/`embed` produce); the upgrade step owns
+the translation. `KICAD_CLI` env var overrides the kicad-cli path.
+
+**Why the canonicalisation matters beyond diff noise:** KiCad's save path
+runs cleanups, e.g. merging collinear wires that overlap or share an
+endpoint. A GUI save once merged two overlapping wires that each ended on
+a pin of the buck's bootstrap cap into ONE wire passing over both pins
+mid-span — disconnecting the cap and shorting VBST to SW, with ERC none
+the wiser. The generator now has a **geometry lint** (`_lint_geometry`)
+that fails the build on (a) collinear wires overlapping over a nonzero
+length and (b) any wire crossing a symbol pin mid-span without a junction
+exactly on the pin. Don't weaken it; it guards against the one failure
+mode that survives both ERC and a netlist check until someone saves.
 
 Two things will silently make `kicad-cli` refuse the file with only
 `Failed to load schematic` and no line number:
@@ -169,13 +186,15 @@ so a *warning* fails the gate too.
   it (module 3V3/GND pins, regulator VIN) raises
   `power_pin_not_driven`. This board flags VBUS, +5V, +3V3 and GND.
 * Unused pins need an explicit `no_connect` marker.
-* `isolated_pin_label` ("Label connected to only one pin") is set to `ignore`
-  in `epaper-node.kicad_pro`, because the global labels for blocks that are
-  not drawn yet each touch exactly one pin. **Re-enable it once every block is
-  on the sheet** — it is the check that catches a mistyped net name. ERC
-  exclusions were tried first and are not a workable substitute:
-  `kicad-cli` reports excluded violations *in addition to* the live ones and
-  still exits non-zero.
+* `isolated_pin_label` ("Label connected to only one pin") is **active**
+  (`"warning"` in `epaper-node.kicad_pro`) now that all four blocks are on
+  the sheet — it is the check that catches a mistyped net name. Do not set
+  it back to `ignore`. (History: it was `ignore` while blocks were drawn
+  incrementally; ERC exclusions are not a workable substitute — `kicad-cli`
+  reports excluded violations *in addition to* the live ones and still
+  exits non-zero. Also: the file must carry kicad-cli's FULL normalized
+  `rule_severities` map, or the tool silently resets missing keys to their
+  defaults on load.)
 
 To see what you have actually drawn:
 

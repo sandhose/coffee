@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Draw ../epaper-node/epaper-node.kicad_sch (KiCad 8 format, version 20231120).
+"""Draw ../epaper-node/epaper-node.kicad_sch.
 
-The sheet is written from scratch on every run, so this file is the source of
-truth for everything it draws.  See README.md before editing.
+Emits KiCad 8 grammar, then canonicalises to KiCad 10's on-disk format via
+`kicad-cli sch upgrade` so a GUI save of the result is a no-op. The sheet is
+written from scratch on every run, so this file is the source of truth for
+everything it draws.  See README.md before editing.
 
     ./gen_epaper_node.py        # every block
     ./gen_epaper_node.py 1      # block 1 only (power + USB-C)
@@ -133,6 +135,9 @@ def use(lib, name):
     return "%s:%s" % (lib, name)
 
 
+_syms = []          # placed instances, for the post-build geometry check
+
+
 class Sym:
     """A placed symbol instance."""
 
@@ -174,6 +179,7 @@ class Sym:
                     [A("reference"), S(ref)],
                     [A("unit"), A("1")]]]])
         items.append(n)
+        _syms.append(self)
 
     def p(self, number):
         px, py, _ = self.pins[str(number)]
@@ -194,12 +200,16 @@ def prop(name, value, at, hide=False, rot=0, justify=None):
             [A("at"), A(fm(at[0])), A(fm(at[1])), A(fm(rot))], eff]
 
 
+_wires = []         # (p1, p2, tag) for the post-build geometry check
+
+
 def wire(p1, p2, tag=None):
     assert p1 != p2, ("zero-length wire", p1)
     assert p1[0] == p2[0] or p1[1] == p2[1], ("diagonal wire", p1, p2)
     for p in (p1, p2):
         for c in p:
             assert abs(round(c / 1.27) * 1.27 - c) < 1e-6, ("off-grid", p)
+    _wires.append((p1, p2, tag))
     items.append([A("wire"),
                   [A("pts"),
                    [A("xy"), A(fm(p1[0])), A(fm(p1[1]))],
@@ -213,7 +223,11 @@ def bus(pts, tag=None):
         wire(a, b, tag)
 
 
+_juncts = []        # junction points, for the post-build geometry check
+
+
 def junction(p, tag=None):
+    _juncts.append(p)
     items.append([A("junction"),
                   [A("at"), A(fm(p[0])), A(fm(p[1]))],
                   [A("diameter"), A("0")],
@@ -403,8 +417,8 @@ pwr("GND", (109.22, 163.83))
 # bootstrap cap VBST -> SW
 C4 = Sym("C4", "Device", "C", (127, 152.4), rot=270, value="100nF",
          footprint=C0603, ref_off=(0, -5.08), val_off=(0, 5.08))
-wire(U2.p(6), C4.p(1), "vbst")
-wire(C4.p(2), (134.62, 152.4), "vbst2")
+wire(U2.p(6), C4.p(2), "vbst")
+wire(C4.p(1), (134.62, 152.4), "vbst2")
 wire((134.62, 152.4), (134.62, 149.86), "vbst3")
 junction((134.62, 149.86), "vbst")
 
@@ -737,13 +751,13 @@ if BLOCKS >= 3:
     pwr("GND", g)
 
     # Q1 source -> RESE, with the 2.2R sense resistor to GND
-    wire(Q1.p("2"), (X_BUS, RR_Y), "q1src")
-    label("RESE", (X_BUS, RR_Y))
     # panel spec: R1/R2 must be 0603/0805 >=0.05W - R8 senses the full
     # switch current, do not shrink it back to 0402
     R8 = vpart("R8", "Device", "R", "2.2R 1%",
                "Resistor_SMD:R_0805_2012Metric", X_BUS, RR_Y + 6 * 1.27)
-    wire((X_BUS, RR_Y), R8.p(1), "r8top")
+    # one continuous wire source->R8; the RESE label binds mid-span
+    wire(Q1.p("2"), R8.p(1), "q1src")
+    label("RESE", (X_BUS, RR_Y))
     g = (X_BUS, R8.p(2)[1] + 3.81)
     wire(R8.p(2), g, "r8gnd")
     pwr("GND", g)
@@ -942,6 +956,52 @@ if BLOCKS >= 4:
         glabel(net, (J4STUBX, p[1]), 180)
 
 # ============================================================================
+# geometry lint — catches what ERC can't
+# ============================================================================
+# A KiCad GUI/upgrade save merges collinear wires that overlap or share an
+# endpoint. If a wire overlaps another THROUGH a symbol pin, that cleanup
+# silently rewires the circuit (it disconnected the buck's bootstrap cap
+# once). So: (a) no two collinear wires may overlap over a nonzero length,
+# (b) no wire may pass over a symbol pin mid-span UNLESS a junction sits
+# exactly on that pin (junction + pin-on-wire is legal KiCad and survives
+# the GUI's wire-merge cleanup; bare mid-span contact is always a bug).
+EPS = 1e-4
+
+
+def _lint_geometry():
+    segs = []
+    for p1, p2, tag in _wires:
+        (x1, y1), (x2, y2) = p1, p2
+        if x1 == x2:
+            segs.append(("v", x1, min(y1, y2), max(y1, y2), tag))
+        else:
+            segs.append(("h", y1, min(x1, x2), max(x1, x2), tag))
+    for i, a in enumerate(segs):
+        for b in segs[i + 1:]:
+            if a[0] == b[0] and abs(a[1] - b[1]) < EPS:
+                lo, hi = max(a[2], b[2]), min(a[3], b[3])
+                assert hi - lo <= EPS, (
+                    "overlapping collinear wires", a[4], b[4])
+    pins = []
+    for sym in _syms:
+        for pn in sym.pins:
+            px, py = sym.p(pn)
+            pins.append((px, py, sym.ref, pn))
+    for kind, c, lo, hi, tag in segs:
+        for px, py, ref, pn in pins:
+            along, across = (py, px) if kind == "v" else (px, py)
+            if abs(across - c) < EPS and lo + EPS < along < hi - EPS:
+                if any(abs(jx - px) < EPS and abs(jy - py) < EPS
+                       for jx, jy in _juncts):
+                    continue
+                raise AssertionError(
+                    ("wire runs through pin mid-span, no junction",
+                     tag, ref, pn))
+
+
+_lint_geometry()
+
+# ============================================================================
 # assemble
 # ============================================================================
 libsyms = [A("lib_symbols")] + [embed(l, n) for l, n in lib_used]
@@ -970,3 +1030,21 @@ out += ["\t(sheet_instances",
         ""]
 open(OUT, "w").write("\n".join(out))
 print("wrote", OUT, "blocks=", BLOCKS, "symbols=", len(lib_used))
+
+# ============================================================================
+# canonicalise: upgrade the v8 emission to KiCad 10's on-disk format, so a
+# GUI save of the result is a no-op instead of a 30k-line diff
+# ============================================================================
+import subprocess
+
+KICAD_CLI = os.environ.get(
+    "KICAD_CLI", "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli")
+subprocess.run([KICAD_CLI, "sch", "upgrade", OUT],
+               check=True, capture_output=True)
+txt = open(OUT).read()
+if "(embedded_fonts" not in txt:
+    # the GUI writes this token; `sch upgrade` doesn't - add it so the
+    # first GUI save stays a no-op
+    txt = txt[:txt.rstrip().rfind(")")] + "\t(embedded_fonts no)\n)\n"
+    open(OUT, "w").write(txt)
+print("upgraded to KiCad 10 format")
