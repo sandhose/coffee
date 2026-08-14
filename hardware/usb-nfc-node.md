@@ -184,13 +184,64 @@ same board is ≈ $26.
 - 4-layer stackup (sig/gnd/pwr/sig) per the rev-1 plan — the booster, USB
   and FPC routing all get easier, +$5.
 
-## Open items before schematic
+## Schematic status (2026-08-15)
+
+**Captured and ERC/DRC-clean**: [kicad/epaper-node/](kicad/epaper-node/) —
+all four blocks (USB-C+power, MCU core, EPD drive, NFC+input) drawn,
+gated by `kicad/check.sh`, with the `isolated_pin_label` ERC rule ACTIVE
+(catches mistyped net names). The sheet is **generated** by
+`kicad/tools/gen_epaper_node.py` — edit that script and regenerate, never
+the .kicad_sch directly. Design decisions baked in:
+
+- Charge-pump polarity (D1 anode on PREVGL) verified against the panel
+  spec PDF at 300 dpi — **ERC cannot check diode polarity**; a comment in
+  the generator warns future editors.
+- No cap on the boost SW node (it must swing); the panel's C1–C12 list
+  skips C1/C8 in its own diagram.
+- GDR/RESE resistors 0805 per panel spec (RESE senses full switch
+  current — don't shrink to 0402).
+- Buzzer on +5 V via 2N7002 + 1N4148W flyback; LED green 0603 on GPIO15
+  (active-high, strapping-safe); UART0 header = peripherals only
+  (GM65 / LD2410) — flashing/console/JTAG all live on USB-C.
+
+## BOM: verified LCSC parts (live pages, 2026-08-15)
+
+| Part | LCSC | MPN | Stock | ~@10 |
+|---|---|---|---|---|
+| ESP32-C6-MINI-1-N4 | C5736265 | Espressif | 3 070 | $3.48 |
+| USB-C 16P receptacle | C165948 | HRO TYPE-C-31-M-12 | 416 k | $0.17 |
+| Polyfuse 0805 500 mA | C66452 | TECHFUSE SMD0805-050 | 22 k | $0.03 |
+| Buck TPS563201 | C116592 | TI TPS563201DDCR | 96 k | $0.08 |
+| Buck L 2.2 µH 4×4 | C280530 | Chilisin LVS404018-2R2T-N (Isat 2.8 A) | 700 | $0.06 |
+| USB ESD USBLC6-2SC6 | C7519 | ST genuine | 24 k | $0.18 |
+| FPC 24P 0.5 mm | C202112 | Hirose FH12-24S-0.5SH(55) — **bottom contact**, flip-lock | 16 k | $0.55 |
+| Boost NMOS Si1308EDL | C469327 | Vishay SI1308EDL-T1-GE3 | 20 k | $0.27 |
+| Schottky MBR0530 | C77336 | JSCJ (onsemi C232832 OOS) | 48 k | $0.04 |
+| 2N7002 | C8545 | JSCJ | 1.3 M | $0.02 |
+| 1N4148W | C81598 | "ST(Semtech)" house brand | 115 k | $0.01 |
+
+⚠ Unresolved (LCSC search was JS-walled, search engines rate-limited):
+- **6×6 THT tactile switch** (Omron B3F-1000 class) — no C-code verified.
+  THT anyway = hand-solder, can buy anywhere; pick at layout.
+- **12 mm 5 V active buzzer THT** — same.
+- **47 µH boost inductor**: Taiyo NR3015T470M (C87171) is the panel
+  spec's own reference but its LCSC page says **300 mA rated** (spec note
+  reads "Io=500mA(max)") *and* it's OOS. Candidate: Sunlord
+  SWPA3015S470MT class — verify rating + stock; also check what the
+  DESPI-C02 adapter BOM ships, since the real inductor current is set by
+  the panel's modest 120 mA peak.
+- JLC Basic/Extended status: not visible to non-JS fetches for any part —
+  check in the JLC BOM tool when quoting.
+
+## Open items before layout (next session)
 
 1. Order a **GDEM0397T81P** sample; validate against the epd3in7 driver on
    the devkit. (Spec PDF already read: pinout/outline/booster verified.)
 2. Confirm castellated PN532 pinout includes IRQ (Tindie page / ask
-   Questwise).
-3. Pick exact LCSC parts: USB-C receptacle, 24-pin 0.5 mm FPC connector,
-   polyfuse.
+   Questwise); then draw its castellated land pattern (J3 currently has a
+   placeholder pin-header footprint).
+3. Resolve the 47 µH inductor + tactile switch + buzzer C-codes (above).
 4. Verify NFC-next-to-panel detuning empirically on the devkit (tape the
    red module behind/beside the current panel, measure read range).
+5. Set LCSC part numbers as symbol properties in the generator so
+   kicad-jlcpcb-tools picks them up.
