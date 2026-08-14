@@ -533,22 +533,50 @@ Pressing the machine's rinse button produces phase `0x23` with product byte
 bytes stay zero throughout, so it never reads as a brew. Shipped as
 `Phase::Rinsing`. Seven of ~70 phase values are now named.
 
-### Costs of the session
+### How the knob actually works (and a wrong conclusion, corrected)
 
-Recorded because they are the price of this kind of probing, not a footnote.
 The `pair-min` stage asked the operator to set the strength knob to its minimum
-and brew a pair product; on this machine the rotary also adjusts **volume while
-dispensing**, and mid-pour adjustments persist as the product's new default.
-The capture shows both products' targets moving during the pour:
+"before" brewing, which is not how this machine is used. **Strength is a
+mid-brew control**: the knob is turned during the *grind* to set that cup's
+strength, and during the *pour* it sets that cup's volume. Both are per-cup and
+both are ordinary use. The stored per-product defaults live in an advanced
+settings menu that nothing here goes near.
+
+The capture duly shows both products' target volumes moving during the pour:
 
 | product | target at brew start | at brew end |
 |---------|---------------------:|------------:|
 | `0x12` 2 Espressi | 45 ml | 15 ml |
 | `0x13` 2 Coffee | 100 ml | 60 ml |
 
-The left column is the restore value. A stage that changes machine settings as
-a side effect of its instructions should say so in the instruction: "set the
-knob **before** starting and do not touch it during the pour".
+⚠️ **This was first written up as "two products lost their saved recipes",
+which was wrong** — an inference from how some Jura models memorise a mid-pour
+adjustment, not from this machine. Those numbers are one cup each, not a
+setting. Nothing here changed a default.
+
+What the mistake did cost is real though, and is why it stays written down: the
+stage's instructions were built on a wrong model of the machine, so it gathered
+one strength reading per brew where the machine will happily show the whole
+scale inside a single grind. `bluefrog_probe.py --strength-sweep` is the
+corrected design — walk the knob across its notches while the grinder runs and
+fast-poll PROGRESS at 5 Hz to catch each position.
+
+### Still unexplained: the settings lock
+
+Separately, users reported afterwards that the machine no longer lets them
+adjust settings during a brew. Nothing in the BLE log accounts for it: every
+write the session made was a five-byte statistics query to `STATS_CMD` (plus
+heartbeats), `BARISTA` held one all-zero value across all 333 of its polls, and
+neither `LockedKeys` (bit 39) nor `program_mode` (bit 29) was ever set, through
+to the end of the session.
+
+That is not proof of innocence. The unknown-mode sweep sent five selectors
+nobody had sent before, and its safety check verified *counters* — a mode byte
+that flips a flag rather than returning a bank is exactly the side effect that
+check cannot see, and `0x02`, `0x20` and `0x80` returned no completion at all,
+which is as consistent with "not a query" as with "ignored". **Machine settings
+are not readable over any characteristic mapped here**, so BLE cannot confirm
+or deny it either way. Worth resolving before any further unknown-mode writes.
 
 ## Still unmapped (as of 2026-08-14)
 

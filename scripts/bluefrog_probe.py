@@ -271,6 +271,93 @@ async def ask(prompt: str) -> str:
     return (await asyncio.to_thread(input, prompt)).strip().lower()
 
 
+# --- the strength sweep ------------------------------------------------------
+
+# Bytes 3-4 carry a plain half-bean count on single products and a marker on
+# pair products (0x80 at the knob's bottom notch, 0xfe at its top, nothing
+# known between). What settles the scale is the values in between.
+#
+# **Strength is a mid-brew control on this machine**, not a setting chosen
+# beforehand: the knob is turned during the GRIND to set that cup's strength,
+# and during the POUR it sets that cup's volume. Both are per-cup and both are
+# ordinary use -- the stored defaults live in an advanced settings menu that
+# none of this goes near. So one brew per product is enough: the operator walks
+# the knob across its notches while the grinder runs, and the payload tracks it
+# live, which the 2026-08-09 capture already showed it does.
+SWEEP = [
+    ("pair", "a PAIR product (2 Espressi / 2 Ristretti / 2 Coffee)"),
+    ("single", "a SINGLE Espresso"),
+    ("doppio", "an Espresso Doppio"),
+]
+
+GRIND_PHASE, POUR_PHASES = 0x39, (0x3C, 0x41)
+TERMINAL_PHASE = 0x3E
+
+# The grind is short and the knob is being walked through five positions inside
+# it, so the 1 Hz background poll would catch those positions only by luck.
+# This stage reads PROGRESS itself, fast, for as long as the brew lasts.
+SWEEP_POLL_HZ = 5.0
+
+
+async def collect_strengths(probe: Probe, kind: str, timeout: float = 150.0):
+    """Fast-poll PROGRESS for a whole brew, keeping every distinct recipe seen."""
+    seen: list[tuple[int, int, int]] = []  # (phase, byte 3, byte 4)
+    deadline = asyncio.get_event_loop().time() + timeout
+    started = False
+    while asyncio.get_event_loop().time() < deadline:
+        d = await probe.read(PROGRESS, "PROGRESS")
+        if d and len(d) >= 17:
+            phase, product, b3, b4 = d[1], d[2], d[3], d[4]
+            if phase in (GRIND_PHASE, *POUR_PHASES) and product != 0:
+                started = True
+                row = (phase, b3, b4)
+                if row not in seen:
+                    seen.append(row)
+                    probe.note(
+                        f"{kind}: phase {phase:#04x} strength bytes "
+                        f"{b3:#04x}/{b4:#04x} (product {product:#04x})",
+                        kind=kind, product=product, phase=phase,
+                        strength1=b3, strength2=b4,
+                    )
+                    print(f"      {b3:#04x} / {b4:#04x}   (phase {phase:#04x})")
+            elif started and (phase == TERMINAL_PHASE or d[15] == 1):
+                break
+        await asyncio.sleep(1.0 / SWEEP_POLL_HZ)
+    return seen
+
+
+async def stage_strength_sweep(probe: Probe):
+    summary: dict[str, list[tuple[int, int, int]]] = {}
+    for kind, description in SWEEP:
+        probe.stage = f"sweep-{kind}"
+        print(f"\n  {BOLD}{kind}{RESET}")
+        print(f"    1. Start {description}.")
+        print(f"    2. {BOLD}While the grinder runs{RESET}, turn the strength knob all the way")
+        print("       from its lowest notch to its highest, pausing about a second at each.")
+        print("    3. Then leave it alone and let the brew finish: during the pour the same")
+        print("       knob sets volume, which would only add noise to this reading.")
+        answer = await ask("    press Enter the moment you start it (or 's' to skip): ")
+        if answer == "s":
+            probe.note(f"{kind} SKIPPED")
+            continue
+
+        print("    reading (each distinct value appears as it arrives):")
+        seen = await collect_strengths(probe, kind)
+        summary[kind] = seen
+        if not seen:
+            print(f"    {BOLD}nothing captured{RESET} -- was the brew started?")
+
+    probe.stage = "sweep-done"
+    print(f"\n  {BOLD}sweep complete.{RESET}\n")
+    for kind, seen in summary.items():
+        grind = sorted({(b3, b4) for ph, b3, b4 in seen if ph == GRIND_PHASE})
+        print(f"    {kind:<7} during the grind: "
+              + (", ".join(f"{a:#04x}/{b:#04x}" for a, b in grind) or "nothing"))
+    print("\n  Five distinct pair values between 0x80 and 0xfe settle the scale; the")
+    print("  single says whether plain half-beans hold across the same range, and the")
+    print("  doppio says whether being a pair or being two-shot is what switches it.")
+
+
 # --- the stages --------------------------------------------------------------
 
 
@@ -480,9 +567,23 @@ STAGES = [
 ]
 
 
-async def run_stages(probe: Probe, chars, only: set[str] | None, probe_modes: bool):
-    stages = list(STAGES)
-    if probe_modes:
+SWEEP_STAGE = (
+    "strength-sweep",
+    "Three brews, walking the strength knob across its notches during each\n"
+    "  grind, to settle how pair products encode strength. Strength is a mid-brew\n"
+    "  control here, so this is ordinary use of the machine: the knob sets this\n"
+    "  cup only, and the stored defaults live in a menu none of this touches.",
+    None,
+)
+
+
+async def run_stages(probe: Probe, chars, only: set[str] | None, probe_modes: bool,
+                     sweep_only: bool = False):
+    if sweep_only:
+        stages = [SWEEP_STAGE]
+    else:
+        stages = list(STAGES)
+    if probe_modes and not sweep_only:
         stages.insert(
             2,
             (
@@ -507,6 +608,8 @@ async def run_stages(probe: Probe, chars, only: set[str] | None, probe_modes: bo
             await stage_stats_views(probe)
         elif name == "unknown-modes":
             await stage_unknown_modes(probe)
+        elif name == "strength-sweep":
+            await stage_strength_sweep(probe)
         elif name == "counter-live":
             await stage_counter_liveness(probe)
 
@@ -525,6 +628,12 @@ async def main():
     ap.add_argument("--interval", type=float, default=1.0)
     ap.add_argument("--log", default=None)
     ap.add_argument("--only", default=None, help="comma-separated stage names to run")
+    ap.add_argument(
+        "--strength-sweep",
+        action="store_true",
+        help="run only the strength sweep: three brews with the knob walked across its "
+        "notches during each grind (see SWEEP)",
+    )
     ap.add_argument(
         "--probe-unknown-modes",
         action="store_true",
@@ -573,7 +682,7 @@ async def main():
             asyncio.create_task(poller(probe, chars, args.interval, stop)),
         ]
         try:
-            await run_stages(probe, chars, only, args.probe_unknown_modes)
+            await run_stages(probe, chars, only, args.probe_unknown_modes, args.strength_sweep)
             print(f"\n{BOLD}all stages done{RESET} — phases seen this session: "
                   + ", ".join(f"0x{p:02x} ({s})" for p, s in sorted(probe.phases_seen.items())))
         except (KeyboardInterrupt, asyncio.CancelledError):
