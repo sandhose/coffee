@@ -46,7 +46,17 @@ wrong fit for live stats.
   Waveshare demo code; refresh behavior … not perfect, could not be
   resolved" — our in-house driver is ahead of the public art here.
 
-### Recommended panel: GDEY0426T82 (4.26″, 800×480)
+### Update 2026-08-14: GDEY0397T81P beats it for the compact node
+
+A follow-up survey (see [usb-nfc-node.md](usb-nfc-node.md)) found
+**GDEY0397T81P — 3.97″, 800×480, 235 dpi, same SSD1677, 4-gray, $15.75,
+96.6 × 56.2 mm outline**: higher dpi, smaller, cheaper than the
+GDEY0426T82, only sub-4″ SSD1677 panel in the catalog. It's the new default
+for the compact/NFC node; the 4.26″ remains the pick where physical size
+matters more (signage). ⚠ that survey also saw the T82 listed as B/W-only
+(no 4-gray) on buy-lcd.com — re-check its spec PDF.
+
+### Previously recommended: GDEY0426T82 (4.26″, 800×480)
 
 - **Same SSD1677 controller** → the epd3in7 driver ports with mostly
   geometry changes; our custom waveform knowledge carries over.
