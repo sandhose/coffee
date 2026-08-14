@@ -472,29 +472,29 @@ if BLOCKS >= 2:
              footprint="RF_Module:ESP32-C6-MINI-1",
              datasheet="https://www.espressif.com/sites/default/files/"
                        "documentation/esp32-c6-mini-1_mini-1u_datasheet_en.pdf",
-             ref_off=(0, -29.21), val_off=(0, 31.75))
+             ref_off=(-16.51, -29.21), val_off=(-16.51, -26.67))
 
     # --- 3V3 supply + decoupling
     wire(U1.p(3), (254, 68.58), "u1v3")
-    wire((254, 68.58), (288.29, 68.58), "v3decrail")
-    pwr("+3V3", (288.29, 68.58))
+    wire((254, 68.58), (294.64, 68.58), "v3decrail")
+    pwr("+3V3", (294.64, 68.58))
     C7 = vpart("C7", "Device", "C", "10uF", C0805, 278.13, 76.2)
     junction((278.13, 68.58), "c7")
     wire((278.13, 68.58), C7.p(1), "c7top")
     wire(C7.p(2), (278.13, 83.82), "c7gnd")
     pwr("GND", (278.13, 83.82))
-    C8 = vpart("C8", "Device", "C", "100nF", C0603, 283.21, 76.2)
-    junction((283.21, 68.58), "c8")
-    wire((283.21, 68.58), C8.p(1), "c8top")
-    wire(C8.p(2), (283.21, 83.82), "c8gnd")
-    pwr("GND", (283.21, 83.82))
+    C8 = vpart("C8", "Device", "C", "100nF", C0603, 288.29, 76.2)
+    junction((288.29, 68.58), "c8")
+    wire((288.29, 68.58), C8.p(1), "c8top")
+    wire(C8.p(2), (288.29, 83.82), "c8gnd")
+    pwr("GND", (288.29, 83.82))
 
     # --- module ground
     wire(U1.p(1), (254, 144.78), "u1gnd")
     pwr("GND", (254, 144.78))
 
     # --- EN: 10k pull-up, 1 uF, reset button, test point
-    wire(U1.p(8), (190.5, 93.98), "enrail")
+    wire(U1.p(8), (182.88, 93.98), "enrail")
     R5 = vpart("R5", "Device", "R", "10k", R_FP, 215.9, 90.17)
     junction((215.9, 93.98), "r5")
     wire(R5.p(1), (215.9, 82.55), "r5top")
@@ -506,29 +506,29 @@ if BLOCKS >= 2:
     pwr("GND", (205.74, 109.22))
     SW1 = Sym("SW1", "Switch", "SW_Push", (195.58, 99.06), rot=270,
               value="RESET", footprint="Button_Switch_SMD:SW_SPST_B3U-1000P",
-              ref_off=(-3.81, 0), val_off=(-3.81, 3.81))
+              ref_off=(-2.54, 0), val_off=(-6.35, 0))
     junction((195.58, 93.98), "sw1")
     wire(SW1.p(2), (195.58, 109.22), "sw1gnd")
     pwr("GND", (195.58, 109.22))
     label("EN", (210.82, 93.98))
-    Sym("TP1", "Connector", "TestPoint", (190.5, 93.98), value="EN",
+    Sym("TP1", "Connector", "TestPoint", (182.88, 93.98), value="EN",
         footprint="TestPoint:TestPoint_Pad_1.5x1.5mm",
         ref_off=(2.54, -7.62), val_off=(2.54, -5.08))
 
     # --- GPIO9 / BOOT: 10k pull-up + button
-    wire(U1.p(23), (190.5, 121.92), "bootrail")
+    wire(U1.p(23), (182.88, 121.92), "bootrail")
     R6 = vpart("R6", "Device", "R", "10k", R_FP, 215.9, 118.11)
     junction((215.9, 121.92), "r6")
     wire(R6.p(1), (215.9, 110.49), "r6top")
     pwr("+3V3", (215.9, 110.49))
     SW2 = Sym("SW2", "Switch", "SW_Push", (195.58, 127), rot=270,
               value="BOOT", footprint="Button_Switch_SMD:SW_SPST_B3U-1000P",
-              ref_off=(-3.81, 0), val_off=(-3.81, 3.81))
+              ref_off=(-2.54, 0), val_off=(-6.35, 0))
     junction((195.58, 121.92), "sw2")
     wire(SW2.p(2), (195.58, 137.16), "sw2gnd")
     pwr("GND", (195.58, 137.16))
     label("BOOT", (205.74, 121.92))
-    Sym("TP2", "Connector", "TestPoint", (190.5, 121.92), value="BOOT",
+    Sym("TP2", "Connector", "TestPoint", (182.88, 121.92), value="BOOT",
         footprint="TestPoint:TestPoint_Pad_1.5x1.5mm",
         ref_off=(2.54, -7.62), val_off=(2.54, -5.08))
 
@@ -544,7 +544,7 @@ if BLOCKS >= 2:
     wire((215.9, 149.86), (215.9, 153.67), "tp4")
     pwr("GND", (215.9, 153.67))
     text("Test pads (back side, flat): EN, BOOT/IO9, +3V3, GND",
-         (190.5, 158.75))
+         (190.5, 179.07))
 
     # --- left-side GPIO labels
     LEFT = [(12, "BTN1"), (13, "BTN2"), (5, "SPI_MISO"), (6, "BTN3"),
@@ -575,7 +575,7 @@ if BLOCKS >= 2:
          "  LED_STATUS  -> GPIO15 (pin 20, strapping: LED must be\n"
          "                 active-high to GND so the pin floats at boot)\n"
          "GPIO4 / GPIO5 / GPIO8 stay NC as the strapping reserve.",
-         (232.41, 148.59))
+         (241.3, 168.91))
 
 # ============================================================================
 # assemble
