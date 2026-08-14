@@ -13414,149 +13414,6 @@
 		)
 	)
 	(symbol
-		(lib_id "Device:C")
-		(at 375.92 167.64 0)
-		(unit 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(dnp no)
-		(uuid "827a362c-970f-4250-883b-55069c12a7b7")
-		(property "Reference" "C20"
-			(at 378.46 165.735 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "4.7uF 25V"
-			(at 378.46 169.545 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Footprint" "Capacitor_SMD:C_0805_2012Metric"
-			(at 375.92 167.64 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(hide yes)
-			)
-		)
-		(property "Datasheet" ""
-			(at 375.92 167.64 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(hide yes)
-			)
-		)
-		(property "Description" ""
-			(at 375.92 167.64 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(hide yes)
-			)
-		)
-		(pin "1"
-			(uuid "8a1521cb-83a7-482e-8e73-fd543b5c1df0")
-		)
-		(pin "2"
-			(uuid "a03ce0b1-9bf7-4e8c-85b8-08121d848383")
-		)
-		(instances
-			(project "epaper-node"
-				(path "/c67d29df-a5c7-4d45-befa-7a7052a9da05"
-					(reference "C20")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(wire
-		(pts
-			(xy 375.92 171.45)
-			(xy 375.92 175.26)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "d312c725-140d-42b6-8ddc-545ea59cca5b")
-	)
-	(symbol
-		(lib_id "power:GND")
-		(at 375.92 175.26 0)
-		(unit 1)
-		(exclude_from_sim no)
-		(in_bom no)
-		(on_board no)
-		(dnp no)
-		(uuid "23990ad7-4316-4270-8394-676522d1c1b0")
-		(property "Reference" "#PWR50"
-			(at 375.92 168.91 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(hide yes)
-			)
-		)
-		(property "Value" "GND"
-			(at 375.92 179.07 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Footprint" ""
-			(at 375.92 175.26 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(hide yes)
-			)
-		)
-		(property "Datasheet" ""
-			(at 375.92 175.26 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(hide yes)
-			)
-		)
-		(property "Description" ""
-			(at 375.92 175.26 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(hide yes)
-			)
-		)
-		(pin "1"
-			(uuid "4fd9dfad-f49d-43d2-8855-55877067babe")
-		)
-		(instances
-			(project "epaper-node"
-				(path "/c67d29df-a5c7-4d45-befa-7a7052a9da05"
-					(reference "#PWR50")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
 		(lib_id "Transistor_FET:Si1308EDL")
 		(at 398.78 195.58 0)
 		(unit 1)
@@ -13696,24 +13553,13 @@
 	(wire
 		(pts
 			(xy 354.33 163.83)
-			(xy 375.92 163.83)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "1701efcb-c586-4582-8f09-7135ef945429")
-	)
-	(wire
-		(pts
-			(xy 375.92 163.83)
 			(xy 401.32 163.83)
 		)
 		(stroke
 			(width 0)
 			(type default)
 		)
-		(uuid "db2303ac-f501-4c82-8160-c720c9a4a76a")
+		(uuid "61f02f59-66f5-4062-8b1f-69bfccf79e4d")
 	)
 	(wire
 		(pts
@@ -13725,12 +13571,6 @@
 			(type default)
 		)
 		(uuid "b033232c-c0d5-4654-81b8-622d37801dc4")
-	)
-	(junction
-		(at 375.92 163.83)
-		(diameter 0)
-		(color 0 0 0 0)
-		(uuid "eb717770-6141-4e59-850d-06b5109934d4")
 	)
 	(junction
 		(at 401.32 163.83)
@@ -13856,8 +13696,8 @@
 		(in_bom no)
 		(on_board no)
 		(dnp no)
-		(uuid "13e72647-bd3f-4874-8d14-bcaf0531e06c")
-		(property "Reference" "#PWR51"
+		(uuid "23990ad7-4316-4270-8394-676522d1c1b0")
+		(property "Reference" "#PWR50"
 			(at 449.58 168.91 0)
 			(effects
 				(font
@@ -13902,12 +13742,12 @@
 			)
 		)
 		(pin "1"
-			(uuid "c7150d85-5a04-480b-895b-6acbda5946c2")
+			(uuid "4fd9dfad-f49d-43d2-8855-55877067babe")
 		)
 		(instances
 			(project "epaper-node"
 				(path "/c67d29df-a5c7-4d45-befa-7a7052a9da05"
-					(reference "#PWR51")
+					(reference "#PWR50")
 					(unit 1)
 				)
 			)
@@ -13959,7 +13799,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Resistor_SMD:R_0402_1005Metric"
+		(property "Footprint" "Resistor_SMD:R_0805_2012Metric"
 			(at 401.32 233.68 0)
 			(effects
 				(font
@@ -14031,8 +13871,8 @@
 		(in_bom no)
 		(on_board no)
 		(dnp no)
-		(uuid "c8f25305-38c2-47f4-8f14-03c4341a1f5f")
-		(property "Reference" "#PWR52"
+		(uuid "13e72647-bd3f-4874-8d14-bcaf0531e06c")
+		(property "Reference" "#PWR51"
 			(at 401.32 234.95 0)
 			(effects
 				(font
@@ -14077,12 +13917,12 @@
 			)
 		)
 		(pin "1"
-			(uuid "0e35fca0-bf3f-4b05-835a-d03e7fa29385")
+			(uuid "c7150d85-5a04-480b-895b-6acbda5946c2")
 		)
 		(instances
 			(project "epaper-node"
 				(path "/c67d29df-a5c7-4d45-befa-7a7052a9da05"
-					(reference "#PWR52")
+					(reference "#PWR51")
 					(unit 1)
 				)
 			)
@@ -14134,7 +13974,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Resistor_SMD:R_0402_1005Metric"
+		(property "Footprint" "Resistor_SMD:R_0805_2012Metric"
 			(at 374.65 220.98 0)
 			(effects
 				(font
@@ -14206,8 +14046,8 @@
 		(in_bom no)
 		(on_board no)
 		(dnp no)
-		(uuid "854f7dc5-5b3c-46b9-8c64-ba028aa04276")
-		(property "Reference" "#PWR53"
+		(uuid "c8f25305-38c2-47f4-8f14-03c4341a1f5f")
+		(property "Reference" "#PWR52"
 			(at 374.65 222.25 0)
 			(effects
 				(font
@@ -14252,12 +14092,12 @@
 			)
 		)
 		(pin "1"
-			(uuid "c4e967a9-43e4-47e1-80ce-89ec97bf72d0")
+			(uuid "0e35fca0-bf3f-4b05-835a-d03e7fa29385")
 		)
 		(instances
 			(project "epaper-node"
 				(path "/c67d29df-a5c7-4d45-befa-7a7052a9da05"
-					(reference "#PWR53")
+					(reference "#PWR52")
 					(unit 1)
 				)
 			)
@@ -14265,7 +14105,7 @@
 	)
 	(symbol
 		(lib_id "Diode:MBR0530")
-		(at 401.32 120.65 180)
+		(at 401.32 120.65 0)
 		(unit 1)
 		(exclude_from_sim no)
 		(in_bom yes)
@@ -14527,8 +14367,8 @@
 		(in_bom no)
 		(on_board no)
 		(dnp no)
-		(uuid "0554e4f3-7158-45e9-80a1-e4d39b619c72")
-		(property "Reference" "#PWR54"
+		(uuid "854f7dc5-5b3c-46b9-8c64-ba028aa04276")
+		(property "Reference" "#PWR53"
 			(at 405.13 143.51 0)
 			(effects
 				(font
@@ -14573,12 +14413,12 @@
 			)
 		)
 		(pin "1"
-			(uuid "55eb4a32-ee23-411e-8e99-079667593d2d")
+			(uuid "c4e967a9-43e4-47e1-80ce-89ec97bf72d0")
 		)
 		(instances
 			(project "epaper-node"
 				(path "/c67d29df-a5c7-4d45-befa-7a7052a9da05"
-					(reference "#PWR54")
+					(reference "#PWR53")
 					(unit 1)
 				)
 			)

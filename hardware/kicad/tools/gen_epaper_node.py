@@ -720,8 +720,11 @@ if BLOCKS >= 3:
     # Boost stage: 3V3 -> L2 -> SW -> D3 -> PREVGH, Q1 chops SW to ground
     # through RESE/GDR, and a C-flying-cap charge pump on SW hangs a
     # PREVGL rail off the same switch node.  Diode directions per the
-    # panel's own app-circuit diagram (see report - D1 was NOT as guessed
-    # in the brief: anode is on the PUMP side, cathode on PREVGL).
+    # panel's app-circuit diagram (300dpi crop, re-verified): D2 clamps
+    # the pump node to GND (anode=PUMP) while D1 pulls charge OFF the
+    # PREVGL reservoir (anode=PREVGL, cathode=PUMP) - that inversion is
+    # what makes VGL negative. ERC cannot check diode polarity; if this
+    # is ever touched, re-check against the panel spec PDF p.22.
     # ------------------------------------------------------------------
     def r4(v):
         return round(v, 4)
@@ -745,12 +748,9 @@ if BLOCKS >= 3:
     wire(L2.p(1), (L2.p(1)[0], L2.p(1)[1] - 10 * 1.27), "l2in")
     pwr("+3V3", (L2.p(1)[0], L2.p(1)[1] - 10 * 1.27))
 
-    # extra SW-node cap (12th cap in the panel's own C1-C12 list, not tied
-    # to an FPC pin - sits right at the switch node like the datasheet's C4)
-    C20 = vpart("C20", "Device", "C", "4.7uF 25V", C0805, X_CSW, SW_Y + 3.81)
-    g = (X_CSW, C20.p(2)[1] + 3.81)
-    wire(C20.p(2), g, "c20gnd")
-    pwr("GND", g)
+    # NOTE: no cap on the SW node - it must swing freely for the boost to
+    # work. The panel's C1-C12 numbering simply skips C1/C8 in its own
+    # diagram (10 caps drawn + input + flying = the full complement here).
 
     # Si1308EDL: D top / S bottom / G left, all offset +2.54 in x from the
     # symbol origin -> place the origin 2.54 left of the bus so D lands on it
@@ -762,9 +762,8 @@ if BLOCKS >= 3:
              footprint="Diode_SMD:D_SOD-123", ref_off=(-1.27, -3.81),
              val_off=(-1.27, 3.81))
 
-    # SW bus: L2 -- C20 -- (Q1 drain tap) -- D3 anode
-    bus([L2.p(2), C20.p(1), (X_BUS, SW_Y), D3.p("2")], "swbus")
-    junction(C20.p(1), "c20jc")
+    # SW bus: L2 -- (Q1 drain tap) -- D3 anode
+    bus([L2.p(2), (X_BUS, SW_Y), D3.p("2")], "swbus")
     junction((X_BUS, SW_Y), "swjc")
     wire((X_BUS, SW_Y), Q1.p("3"), "q1drain")
 
@@ -781,7 +780,10 @@ if BLOCKS >= 3:
     # Q1 source -> RESE, with the 2.2R sense resistor to GND
     wire(Q1.p("2"), (X_BUS, RR_Y), "q1src")
     label("RESE", (X_BUS, RR_Y))
-    R8 = vpart("R8", "Device", "R", "2.2R 1%", R_FP, X_BUS, RR_Y + 10 * 1.27)
+    # panel spec: R1/R2 must be 0603/0805 >=0.05W - R8 senses the full
+    # switch current, do not shrink it back to 0402
+    R8 = vpart("R8", "Device", "R", "2.2R 1%",
+               "Resistor_SMD:R_0805_2012Metric", X_BUS, RR_Y + 10 * 1.27)
     wire((X_BUS, RR_Y), R8.p(1), "r8top")
     g = (X_BUS, R8.p(2)[1] + 3.81)
     wire(R8.p(2), g, "r8gnd")
@@ -791,23 +793,24 @@ if BLOCKS >= 3:
     X_GATE = Q1.p("1")[0]
     wire(Q1.p("1"), (X_GATE - 15 * 1.27, Q_Y), "q1gate")
     label("GDR", (X_GATE - 15 * 1.27, Q_Y))
-    R7 = vpart("R7", "Device", "R", "1M", R_FP, X_GATE - 15 * 1.27, RR_Y)
+    R7 = vpart("R7", "Device", "R", "1M",
+               "Resistor_SMD:R_0805_2012Metric", X_GATE - 15 * 1.27, RR_Y)
     wire((X_GATE - 15 * 1.27, Q_Y), R7.p(1), "r7top")
     g = (X_GATE - 15 * 1.27, R7.p(2)[1] + 3.81)
     wire(R7.p(2), g, "r7gnd")
     pwr("GND", g)
 
-    D1 = Sym("D1", "Diode", "MBR0530", (X_BUS, D_TOP_Y), rot=180,
+    D1 = Sym("D1", "Diode", "MBR0530", (X_BUS, D_TOP_Y), rot=0,
              value="MBR0530", footprint="Diode_SMD:D_SOD-123",
              ref_off=(-1.27, -3.81), val_off=(-1.27, 3.81))
     D2 = Sym("D2", "Diode", "MBR0530", (X_BUS, D_BOT_Y), rot=180,
              value="MBR0530", footprint="Diode_SMD:D_SOD-123",
              ref_off=(-1.27, -3.81), val_off=(-1.27, 3.81))
 
-    # PUMP node: D1 anode - D2 anode, both on the anode (left) column,
-    # then a jog onto the X_BUS column to reach the flying cap and the
-    # SW-node bus below - per the panel diagram
-    wire(D1.p("2"), D2.p("2"), "pumpbus")
+    # PUMP node: D1 CATHODE - D2 anode on the left column (D1 rot=0 puts
+    # its cathode where D2's anode sits), then a jog onto the X_BUS column
+    # to reach the flying cap and the SW-node bus below
+    wire(D1.p("1"), D2.p("2"), "pumpbus")
 
     CFLY_Y = r4(D_BOT_Y + 8.89)
     CFLY = vpart("C22", "Device", "C", "4.7uF 25V", C0805, X_BUS, CFLY_Y)
@@ -820,10 +823,10 @@ if BLOCKS >= 3:
     wire(D2.p("1"), g, "d2gnd")
     pwr("GND", g)
 
-    # D1 cathode -> PREVGL (rectifies the pump's high phase into the
-    # negative gate-low rail)
-    lblpt = (D1.p("1")[0] + 10 * 1.27, D_TOP_Y)
-    wire(D1.p("1"), lblpt, "d1prevgl")
+    # D1 ANODE -> PREVGL: when the pump node swings to -(PREVGH-2Vf), D1
+    # conducts PREVGL->PUMP, dragging the reservoir negative (VGL=-VGH)
+    lblpt = (D1.p("2")[0] + 10 * 1.27, D_TOP_Y)
+    wire(D1.p("2"), lblpt, "d1prevgl")
     label("PREVGL", lblpt)
 
 # ============================================================================
