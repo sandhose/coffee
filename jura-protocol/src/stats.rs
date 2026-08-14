@@ -131,8 +131,9 @@ pub fn validate_lifetime(decoded: &[u8]) -> Result<(), BlobError> {
 
 /// Iterate the decoded stats-data blob as (product_code, count).
 ///
-/// Block 0 is the machine's own "total" counter; blocks 1.. are indexed by
-/// product code. Unset slots ([`UNSET`], [`UNSET_WIDE`]) are skipped.
+/// Block 0 is the machine's own "total" counter (see [`BLOCK_ZERO_MODULUS`]
+/// for what it actually counts); blocks 1.. are indexed by product code.
+/// Unset slots ([`UNSET`], [`UNSET_WIDE`]) are skipped.
 ///
 /// Only the first [`LIFETIME_LEN`] bytes are read, so the machine's trailing
 /// padding cannot become a phantom 65th block; a trailing 1-2 byte remainder
@@ -149,6 +150,59 @@ pub fn counters(decoded: &[u8]) -> impl Iterator<Item = (u8, u32)> + '_ {
         .enumerate()
         .map(|(i, c)| (i as u8, u32::from_be_bytes([0, c[0], c[1], c[2]])))
         .filter(|&(_, v)| v != UNSET && v != UNSET_WIDE)
+}
+
+/// What block 0 is counted modulo: the machine's total is a **16-bit** counter,
+/// even though the blob gives it a 3-byte slot like every other block.
+///
+/// Block 0's semantics were an open question for a fortnight — the co-working
+/// EF562M read 5501 there against a per-product sum of 71037, which looked like
+/// a different quantity entirely. It is the same quantity, wrapped:
+///
+/// | date | Σ product counters | block 0 | difference |
+/// |---|---|---|---|
+/// | 2026-07-30 | 71037 | 5501 | 65536 |
+/// | 2026-08-09 | 71217 | 5681 | 65536 |
+///
+/// Exactly 65536 on both readings, and the ten-day movement agrees too (+180
+/// products, +180 on block 0). So block 0 counts **products dispensed** — one
+/// per button press, so a "2 Espressi" adds 1, not 2 — in a u16 that has
+/// already wrapped once on that machine.
+///
+/// Both readings come from one machine, which is the weakness of the evidence:
+/// a second machine of the same family is an independent test, and one that has
+/// dispensed fewer than 65536 products should read block 0 equal to the sum
+/// outright. [`total_agrees`] is that test, written so it can be run against
+/// any blob.
+pub const BLOCK_ZERO_MODULUS: u32 = 1 << 16;
+
+/// Sum of the per-product counters (every set block **except** block 0).
+///
+/// Unset slots are skipped, exactly as [`counters`] skips them. Does no shape
+/// checking; run [`validate_lifetime`] first on anything off the wire.
+pub fn product_sum(decoded: &[u8]) -> u32 {
+    counters(decoded)
+        .filter(|&(code, _)| code != 0)
+        .map(|(_, count)| count)
+        .sum()
+}
+
+/// Whether block 0 agrees with the per-product counters, i.e. whether
+/// `block0 == product_sum % `[`BLOCK_ZERO_MODULUS`].
+///
+/// `None` when the blob carries no block 0 at all (too short to hold one),
+/// which is not a disagreement — there is simply nothing to compare.
+///
+/// **Deliberately not folded into [`validate_lifetime`].** A blob that fails
+/// this is more likely a torn or mis-decoded read than a real machine, so it is
+/// tempting to make it a rejection — but the relation rests on two readings of
+/// a single machine, and a validator that turns out to encode one machine's
+/// accident would reject every counter read on the next one. It is a check a
+/// caller runs and *logs*; promote it to a hard validation once a second
+/// machine has agreed.
+pub fn total_agrees(decoded: &[u8]) -> Option<bool> {
+    let total = counters(decoded).find(|&(code, _)| code == 0)?.1;
+    Some(total == product_sum(decoded) % BLOCK_ZERO_MODULUS)
 }
 
 /// Maintenance-operation kinds in the mode-4 (`QUERY_MAINTENANCE_COUNTERS`)
@@ -439,6 +493,46 @@ mod tests {
                 (0x3F, 240),   // 2 coffee special
             ]
         );
+    }
+
+    /// Block 0 is the product sum wrapped at 16 bits — on the very capture that
+    /// made it look like an unrelated quantity.
+    ///
+    /// This fixture is the third independent reading the relation holds on
+    /// (2026-07-30 and 2026-08-09 are tabulated on [`BLOCK_ZERO_MODULUS`], both
+    /// off by exactly one wrap as well). 5638 against a sum of 71174 is not a
+    /// different counter; it is the same counter, 65536 lighter.
+    #[test]
+    fn block_zero_is_the_product_sum_wrapped_at_16_bits() {
+        assert_eq!(product_sum(&CAPTURE_LIFETIME), 71174);
+        assert_eq!(71174 % BLOCK_ZERO_MODULUS, 5638);
+        assert_eq!(total_agrees(&CAPTURE_LIFETIME), Some(true));
+    }
+
+    /// A blob whose total does not follow its products is caught, and one with
+    /// no total at all is "nothing to compare" rather than a disagreement.
+    #[test]
+    fn total_agrees_reports_disagreement_and_absence_apart() {
+        let mut tampered = CAPTURE_LIFETIME;
+        tampered[2] = tampered[2].wrapping_add(1); // block 0, low byte
+        assert_eq!(total_agrees(&tampered), Some(false));
+
+        // Block 0 present but *unset* is skipped by `counters`, so there is no
+        // total in the blob to check against.
+        let mut untotalled = CAPTURE_LIFETIME;
+        untotalled[..3].copy_from_slice(&[0x00, 0xff, 0xff]);
+        assert_eq!(total_agrees(&untotalled), None);
+
+        assert_eq!(total_agrees(&[]), None);
+    }
+
+    /// The maintenance blob must not be dragged through the total check: its
+    /// six values are not counters, and block 0 is not a total.
+    #[test]
+    fn product_sum_skips_block_zero() {
+        // Sum excludes the total, so it is the sum of the twelve products.
+        let with_total: u32 = counters(&CAPTURE_LIFETIME).map(|(_, v)| v).sum();
+        assert_eq!(with_total - product_sum(&CAPTURE_LIFETIME), 5638);
     }
 
     /// The 8 padding bytes are not a whole block, but they must not become a

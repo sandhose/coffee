@@ -43,7 +43,36 @@ Exact match: every code the XML defines is every slot that isn't `0xFFFF` in
 the scan output. Slots reading 65535 (`0xFFFF`) are *unset*, not real counters
 (the `jura.py` filter `count < 0xFFFF00` fails to exclude them — 3-byte read
 of an unset 16-bit slot). Note "lifetime cups" block 0 read 5501, which is
-inconsistent with the per-product sums — semantics of block 0 unverified.
+inconsistent with the per-product sums — ~~semantics of block 0 unverified~~
+**resolved 2026-08-13, see below**.
+
+### Block 0 is the product sum, wrapped at 16 bits (resolved 2026-08-13)
+
+Block 0 looked like a different quantity for a fortnight: 5501 against a
+per-product sum of 71037. It is the same quantity, one wrap short — the
+machine's total is a **u16** even though the blob gives it a 3-byte slot like
+every other block:
+
+| date | Σ product counters | block 0 | difference |
+|------|-------------------:|--------:|-----------:|
+| 2026-07-30 | 71037 | 5501 | **65536** |
+| 2026-08-06 | 71174 | 5638 | **65536** |
+| 2026-08-09 | 71217 | 5681 | **65536** |
+
+Exactly one wrap on all three readings, and the movement agrees too: +180
+products between the first and last, +180 on block 0. So block 0 counts
+**products dispensed** — one per button press, so a "2 Espressi" adds 1, not
+2 — modulo 2^16.
+
+No new capture was needed for this: the three readings were already in this
+document (2026-07-30), in `stats.rs`'s `CAPTURE_LIFETIME` fixture (2026-08-06)
+and in `docs/captures/bluefrog-20260809.jsonl`. Shipped as
+`jura_protocol::stats::total_agrees` / `BLOCK_ZERO_MODULUS`, which is the
+authority if this table and that module disagree. Deliberately *not* folded
+into `validate_lifetime`: all three readings are of one machine, and a
+validator encoding one machine's accident would reject every counter read on
+the next one. It is a check to log, and to promote once a second machine
+agrees.
 
 ## Protocol essentials (verified against both reference implementations)
 
@@ -284,6 +313,34 @@ answering, at decoded byte 1: an exact, race-free ready check is possible
 after all, though the firmware still keeps the `0x0E`-plus-shape-check
 guard as its primary logic and only corrected the log's byte index.
 
+### `5a401536` / `5a401537` are the statistics blob, handshake-free (2026-08-13)
+
+Catalogued above as "unknown, read" and recorded that way in the GATT table
+below. They are not unknown: re-reading this capture on 2026-08-13 showed
+`5a401536`'s raw bytes are **byte-identical to `STATS_DATA`'s first 100** and
+`5a401537`'s to its **last 100**. Together they are the same 200-byte blob,
+served as two plain reads with no command handshake.
+
+What hid this for four days is the codec. `5a401537` decodes to noise from
+nibble zero — which is exactly what the capture script logged, and why the
+characteristic read as unintelligible — because the shuffle is
+*position-dependent* and those bytes were encoded at their offset **within the
+blob**. Decode 100 bytes of padding followed by the payload and discard the
+padding (or carry the nibble counter across from `5a401536`) and the plaintext
+is `STATS_DATA[100..200]` exactly, blocks 0x21 onward.
+
+Why this matters: it is a counter read with **no write-then-poll**, and so no
+sticky-`0x0E` one-command-lag pipeline — the race that cost a week of
+`jura_brews_total` garbage. Before relying on it, one thing must be settled:
+whether the halves are an independent, always-lifetime view, or just a mirror
+of whatever the last query left in `STATS_DATA`. The discriminating test is to
+run a maintenance query and read them again; if they still show counters, they
+are their own view. That is stage `stats-views` of
+`scripts/bluefrog_probe.py`. **Open as of 2026-08-13.**
+
+Shipped as `jura_protocol::uuids::STATS_DATA_LOW` / `STATS_DATA_HIGH`, whose
+doc comments carry the decode caveat.
+
 ### Uncatalogued write-only characteristic
 
 `5a401528` — served by the dongle (write-only), appearing in the GATT
@@ -317,19 +374,64 @@ The exact enumeration, from the live session's console (uuid suffix
 | 34     | `5a401535` | *(unknown)*    | read/write |
 | 37     | `5a401533` | `STATS_CMD`    | read/write |
 | 40     | `5a401534` | `STATS_DATA`   | read       |
-| 43     | `5a401536` | *(unknown)*    | read       |
-| 46     | `5a401537` | *(unknown)*    | read       |
+| 43     | `5a401536` | `STATS_DATA_LOW`  | read    |
+| 46     | `5a401537` | `STATS_DATA_HIGH` | read    |
 | 49     | `5a401538` | `P_MODE_READ`  | read       |
 
 Note the declaration order is not numeric by uuid (`5a401528` sits between
 `P_MODE` and `BARISTA`, `PROGRESS` after both), which is worth knowing
 before assuming uuid-adjacency implies handle-adjacency on this dongle.
 
+### A key echo does not vouch for the payload
+
+The last PROGRESS read of the capture (20:00:36.067, at teardown) decodes with
+a **valid key echo in byte 0** and then garbage: phase `0xff`, product `0x50`,
+dispensed 535 ml against a target of 565 ml, and non-zero bytes 17-19 which are
+zero in all 332 other reads. `decode_read` accepts it and
+`BrewProgress::active()` returns **true** — the idle flag is clear and the
+target is non-zero, which is the whole compound gate. One read like that
+mid-session injects a phantom brew of a product that does not exist.
+
+The cheap guard is a product-code test (`stats::product_name_ef562`) or a
+target-volume ceiling, neither of which the parser does today. One sighting in
+3028 reads, at a disconnect, so this is a robustness note rather than a decoded
+fact.
+
 ### Artifacts
 
-- `scripts/bluefrog_capture.py` — the capture script.
+- `scripts/bluefrog_capture.py` — the passive capture script.
+- `scripts/bluefrog_probe.py` — the directed follow-up: same 1 Hz poll
+  underneath, but walking a list of experiments (stage-tagged in the log) aimed
+  at the open questions listed below.
 - `docs/captures/bluefrog-20260809.jsonl` — the raw session log referenced
   throughout this section.
+
+## Still unmapped (as of 2026-08-13)
+
+**Never observed at all.** `START_PRODUCT` (`5a401525`, the remote-brew
+command — documented from references, never sent); `5a401528` (write-only,
+never written); `BARISTA` (`5a401530`, reads 20 literal zero bytes with *no*
+key echo, unlike every other encoded characteristic, and has never been
+written); `5a401532` / `5a401535` (read/write, key echo then all zeros through
+the whole session, alerts active included); `P_MODE_READ` (`5a401538`, 40
+bytes, key echo then 39 zeros — the longest payload after the stats blob and
+entirely blank); the P-Mode command space beyond `00 7F 80` / `00 7F 81`; the
+daily counter bank (`@TR:42`, the `00 00 10 FF FF` selector still a guess);
+mode 8 maintenance wear % (a query constant in `stats.rs`, no capture, no
+parser); `ABOUT` bytes 3 and 12-26, which `MachineInfo::parse` skips and which
+no capture in this repo records; and notify/indicate, never actually attempted
+against a CCCD.
+
+**Partially mapped.** The phase enum: six values of ~70 (`0x39` grind,
+`0x3c`/`0x41` pour, `0x3e` finished, `0x40` heat, `0x70` rinse prompt) — the
+rinse, descale, clean, startup and standby states are all unseen. PROGRESS step
+bytes 7-14: byte 11 reads `0x11` for coffee and doppio and `0x22` for hot
+water, so it looks like a step *kind*; byte 14 reads `0x11` for a single
+coffee, `0x21` then `0x22` across a doppio's two shots and `0x00` for hot
+water, which fits `(total shots << 4) | current shot`. Both are guesses from
+three products. PROGRESS bytes 17-19 are zero in every clean read. And the
+`0xfe` strength marker's falsification test (`progress::KNOB_MAX_MARKER`) is
+still unrun.
 
 ## Architecture insight that de-risks everything
 
