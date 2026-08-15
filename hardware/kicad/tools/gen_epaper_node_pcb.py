@@ -363,6 +363,30 @@ if STAGE >= 2:
     C26 = part("C26", (BTN_MID[1], BTN_Y + 2.25))
     C27 = part("C27", (BTN_MID[2], BTN_Y + 2.25))
 
+    # ------------------------------------------------------------ silkscreen
+    # Not every part - a legend nobody can read is worse than none. What
+    # earns silk is what a human has to identify with the board in their
+    # hand: everything hand-soldered, every connector, and the two ICs you
+    # would want to confirm before powering it up. Everything else keeps its
+    # designator on the Fab layer, where the assembler's drawing wants it.
+    # Offsets are BOARD-relative and hand-picked to land on bare laminate:
+    # silk_over_copper and silk_overlap are warnings, and check.sh fails on
+    # warnings, so a legend that drifts onto a pad breaks the build.
+    for ref, dx, dy in (
+            (SW3, 3.25, -2.8), (SW4, 3.25, -2.8), (SW5, 3.25, -2.8),
+            (LED1, 0.0, -2.2),
+            (J1, 0.0, -6.6), (J2, 0.0, -3.6), (J3, 0.0, -10.5),
+            (J4, 0.0, -2.6), (BZ1, -3.8, -7.4),
+            (U1, 0.0, -8.4), (U2, 0.0, 2.6), (U3, -6.2, 0.0),
+            (F1, 0.0, -1.7), (L1, 0.0, 3.0), (L2, 0.0, -2.6),
+            (TP1, 0.0, 1.9), (TP2, 0.0, 1.9), (TP3, 0.0, 1.9),
+            (TP4, 0.0, 1.9)):
+        ref.silk_ref(dx, dy)
+
+    # the board's own name, in the one strip a user ever looks at
+    B.text("epaper-node  rev A", (74.0, 67.4), "F.SilkS", size=1.2,
+           thickness=0.2)
+
     # ------------------------------------------------------------- keep-outs
     # NFC: nothing on any layer under the PN532's coil - the full rectangle,
     # unnotched. J3 sits west of it (see the FLOORPLAN note), so nothing has
@@ -754,6 +778,7 @@ if STAGE >= 3:
         if not kpcb.split_at_tees(B):
             break
         n += kpcb.trim_dangling(B, B.footprints)
+    n += kpcb.collapse_slivers(B)
     if UNROUTED:
         print("UNROUTED:", ", ".join(sorted(set(UNROUTED))))
     print("trimmed %d unused break-out tails" % n)

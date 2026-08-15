@@ -384,6 +384,38 @@ class Footprint:
                 [A("uuid"), S(self.board.uid("crtyd", self.ref, i))],
             ])
 
+    def silk_ref(self, dx, dy, size=0.9, thickness=0.15):
+        """Move this footprint's reference designator onto the silkscreen,
+        (dx, dy) mm from its origin **in board coordinates** — the caller
+        should not have to think in the footprint's own rotated, mirrored
+        frame. Angle is forced to 0 so every label reads horizontally
+        whatever the part's orientation; on the back the mirror flag is
+        already there from the Fab layer it came off."""
+        r = math.radians(self.rot)
+        c, s = math.cos(r), math.sin(r)
+        px, py = dx * c - dy * s, dx * s + dy * c
+        for p in kids(self.tree, "property"):
+            if val(p[1]) != "Reference":
+                continue
+            self._set_layer(p, "B.SilkS" if self.back else "F.SilkS")
+            # `(unlocked yes)` - which the stock ESP32-C6-MINI-1 footprint
+            # carries - makes KiCad read the angle relative to the footprint
+            # instead of absolutely, so the module's designator came out
+            # upside down while every other label read correctly.
+            u = kid(p, "unlocked")
+            if u is not None:
+                p.remove(u)
+            at = kid(p, "at")
+            at[1:] = [A(fmt(px)), A(fmt(py)),
+                      A(fmt(180.0 if self.back else 0.0))]
+            font = kid(kid(p, "effects"), "font")
+            kid(font, "size")[1:] = [A(fmt(size)), A(fmt(size))]
+            th = kid(font, "thickness")
+            if th is None:
+                font.append([A("thickness"), A(fmt(thickness))])
+            else:
+                th[1] = A(fmt(thickness))
+
     def retarget_zone(self, x0, y0, x1, y1):
         """Re-cut the footprint's own keep-out zone to a rectangle given in
         local (pre-mirror) coordinates."""
@@ -1235,6 +1267,33 @@ def trim_dangling(board, footprints):
             break
     remap = {}
     keep = []
+    for i, t in enumerate(board.tracks):
+        if i in dead:
+            continue
+        remap[i] = len(keep)
+        keep.append(t)
+    board.tracks = keep
+    board.segments = [(c, l, a, b, remap[i], t)
+                      for c, l, a, b, i, t in board.segments if i not in dead]
+    return len(dead)
+
+
+def collapse_slivers(board, tol=0.12):
+    """Drop sub-0.12 mm segments that double back along a segment they are
+    already lying on. They are the crumbs left where a routed track attached
+    part-way down a break-out chunk: harmless copper, but they read as a
+    zero-degree foldback in review and hide real ones."""
+    dead = set()
+    for code, layer, a, b, idx, _t in board.segments:
+        if math.dist(a, b) >= tol:
+            continue
+        cover = [(a2, b2) for c2, l2, a2, b2, i2, _u in board.segments
+                 if c2 == code and l2 == layer and i2 != idx and i2 not in dead]
+        if all(any(_on_seg(p, u, v, 0.03) for u, v in cover) for p in (a, b)):
+            dead.add(idx)
+    if not dead:
+        return 0
+    remap, keep = {}, []
     for i, t in enumerate(board.tracks):
         if i in dead:
             continue
