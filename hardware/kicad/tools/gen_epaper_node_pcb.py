@@ -59,12 +59,16 @@ J3_AT = (86.31, 16.38)         # 1x07 stand-in, pin span centred on the zone
 
 # --- EPD zone --------------------------------------------------------------
 J2_AT = (48.31, 50.15)         # rot 180 -> contacts at y = 52.0, FPC from +y
-J2_ROT = 180
-BOOST = (26.0, 46.0)           # L2, the rest of the charge pump hangs off it
+J2_ROT = 0
+BOOST = (60.5, 30.0)           # L2, the rest of the charge pump hangs off it
 
 # --- power zone ------------------------------------------------------------
 J1_AT = (48.31, 64.43)         # USB-C, mouth flush with the bottom edge
-BUCK = (58.0, 60.0)            # U2
+BUCK = (58.5, 60.5)            # U2
+ISLAND = (58.0, 58.6, 69.0, 63.0)     # In2 5 V island around the buck input
+HVSTEP = (4.0, -1.0)           # rail caps step away from J2 in a diagonal
+FAN_Y = 37.8                   # J2 0.5 -> 1.2 mm pitch fan-out row
+FAN_P = 1.2
 
 # --- button strip (front face) ---------------------------------------------
 BTN_Y = 60.15                  # SW_PUSH_6mm origin row (pad 1)
@@ -142,8 +146,8 @@ if STAGE >= 2:
     U1.trim_courtyard(*U1_BODY)
     U1.retarget_zone(*U1_ANT_KEEPOUT)
     V3X = U1.pad("3")[0]                  # 3V3 pin, the decoupling column
-    C8 = part("C8", (V3X, 22.3))          # 100n, 1.8 mm from U1 pin 3
-    C7 = part("C7", (V3X, 19.5))          # 10u bulk, straight above it
+    C8 = part("C8", (V3X, 22.4))          # 100n, 1.7 mm from U1 pin 3
+    C7 = part("C7", (6.5, 19.0))          # 10u bulk, off the fan-out
     R5 = part("R5", (18.0, 20.0))         # EN pull-up
     C9 = part("C9", (21.0, 20.0))         # EN cap
     R6 = part("R6", (18.0, 17.0))         # BOOT pull-up
@@ -159,54 +163,57 @@ if STAGE >= 2:
     J3 = part("J3", J3_AT)
     C23 = part("C23", (73.0, 15.0), 90)
     C24 = part("C24", (73.0, 19.0), 90)
-    R9 = part("R9", (73.0, 22.0), 90)     # NFC_IRQ pull-up
+    R9 = part("R9", (73.0, 23.0), 90)     # NFC_IRQ pull-up
 
     # --- EPD panel connector + SSD1677 boost stage -------------------------
     # 0.5 mm pitch: the 0.2 mm pad gap is the connector's, not ours, so the
     # HV netclass clearance cannot apply between J2's own pads
     J2 = part("J2", J2_AT, J2_ROT, pad_clearance=0.1)
-    L2 = part("L2", BOOST)
-    Q1 = part("Q1", (BOOST[0] + 5.5, BOOST[1]))
-    R8 = part("R8", (BOOST[0] + 10.0, BOOST[1] + 0.65))   # RESE sense
-    R7 = part("R7", (BOOST[0] + 10.0, BOOST[1] - 2.0))    # GDR pull-down
-    D3 = part("D3", (BOOST[0] + 4.0, BOOST[1] + 3.5))     # SW -> PREVGH
-    C22 = part("C22", (BOOST[0] - 1.0, BOOST[1] + 4.0))   # flying cap
-    D1 = part("D1", (BOOST[0] - 2.0, BOOST[1] - 3.5))
-    D2 = part("D2", (BOOST[0] + 4.0, BOOST[1] - 3.5))
-    C16 = part("C16", (BOOST[0] + 10.0, BOOST[1] - 4.5))  # PREVGH, at source
-    C10 = part("C10", (BOOST[0] + 10.0, BOOST[1] + 4.0))  # VSH2
-    C21 = part("C21", (60.5, 50.0))       # PREVGH, at the panel pin
-    C18 = part("C18", (60.5, 47.0))       # PREVGL
-    C15 = part("C15", (60.5, 44.0))       # VSH1
-    C17 = part("C17", (65.0, 50.0))       # VSL
-    C19 = part("C19", (65.0, 47.0))       # VCOM
-    C14 = part("C14", (65.0, 44.0))       # VDDD
-    C11 = part("C11", (69.0, 50.0))       # 3V3 at the panel
-    C12 = part("C12", (69.0, 47.0))
+    L2 = part("L2", BOOST)                                # 15.5 mm clear of
+    Q1 = part("Q1", (BOOST[0] + 5.0, BOOST[1]))           # the NFC zone
+    R8 = part("R8", (BOOST[0] + 9.5, BOOST[1] + 2.0))     # RESE sense
+    R7 = part("R7", (BOOST[0] + 9.5, BOOST[1] - 0.5))     # GDR pull-down
+    D3 = part("D3", (BOOST[0] + 3.5, BOOST[1] + 3.5))     # SW -> PREVGH
+    C22 = part("C22", (BOOST[0] - 5.5, BOOST[1]))         # flying cap
+    D1 = part("D1", (BOOST[0] + 0.5, BOOST[1] - 3.5))
+    D2 = part("D2", (BOOST[0] + 6.5, BOOST[1] - 3.5))
+    C16 = part("C16", (BOOST[0] + 11.5, BOOST[1] - 3.5))  # PREVGH, at source
+    C10 = part("C10", (BOOST[0] - 4.5, BOOST[1] - 3.5))   # VSH2
+    # rail caps west of J2, on a staircase: each one is fed by its own riser
+    # off the fan-out, and the staircase is what keeps the six legs from
+    # crossing each other
+    C19 = part("C19", (32.0, 36.5))       # VCOM
+    C18 = part("C18", (36.0, 34.5))       # PREVGL
+    C17 = part("C17", (32.0, 32.5))       # VSL
+    C21 = part("C21", (36.0, 30.5))       # PREVGH, at the panel pin
+    C15 = part("C15", (32.0, 28.5))       # VSH1
+    C14 = part("C14", (36.0, 26.5))       # VDDD
+    C11 = part("C11", (33.0, 51.5))       # 3V3 at the panel
+    C12 = part("C12", (33.0, 49.0))
 
     # --- power -------------------------------------------------------------
     J1 = part("J1", J1_AT)
-    F1 = part("F1", (37.5, 57.5))
-    R12 = part("R12", (43.0, 57.5))       # LED series
-    R2 = part("R2", (45.0, 57.8), 90)     # CC2
-    U3 = part("U3", (48.31, 57.0))        # USBLC6, stubs off D+/D-
-    R1 = part("R1", (51.5, 57.8), 90)     # CC1
-    C4 = part("C4", (54.2, 57.6), 180)    # VBST
-    R3 = part("R3", (54.5, 61.0), 90)
-    R4 = part("R4", (54.5, 63.5), 90)
+    F1 = part("F1", (33.5, 67.0))
+    R12 = part("R12", (30.0, 57.5))       # LED series
+    R2 = part("R2", (40.5, 57.0), 270)    # CC2
+    U3 = part("U3", (36.0, 57.0))         # USBLC6, stubs off D+/D-
+    R1 = part("R1", (54.5, 57.0), 270)    # CC1
+    C4 = part("C4", (57.0, 57.0), 180)    # VBST
     U2 = part("U2", BUCK)
-    C3 = part("C3", (BUCK[0] + 3.2, BUCK[1]), 90)      # VIN 100n
-    C1 = part("C1", (BUCK[0] + 5.6, BUCK[1]), 90)      # VIN 22u
-    C2 = part("C2", (BUCK[0] + 8.0, BUCK[1]), 90)      # VIN 10u
-    L1 = part("L1", (BUCK[0], BUCK[1] + 5.0))
-    C5 = part("C5", (BUCK[0] + 4.5, BUCK[1] + 5.0), 90)
-    C6 = part("C6", (BUCK[0] + 7.5, BUCK[1] + 5.0), 90)
+    C3 = part("C3", (BUCK[0] + 3.5, BUCK[1]), 270)     # VIN 100n
+    C1 = part("C1", (BUCK[0] + 5.9, BUCK[1]), 270)     # VIN 22u
+    C2 = part("C2", (BUCK[0] + 8.4, BUCK[1]), 270)     # VIN 10u
+    L1 = part("L1", (BUCK[0], BUCK[1] + 5.0), 180)
+    R3 = part("R3", (54.8, 64.0), 270)
+    R4 = part("R4", (54.8, 66.5), 270)
+    C5 = part("C5", (BUCK[0] + 5.0, BUCK[1] + 5.0), 270)
+    C6 = part("C6", (BUCK[0] + 7.5, BUCK[1] + 5.0), 270)
 
     # --- buzzer ------------------------------------------------------------
-    R10 = part("R10", (69.0, 58.0), 90)
-    R11 = part("R11", (69.0, 60.5), 90)
-    Q2 = part("Q2", (72.0, 59.0))
-    D4 = part("D4", (72.0, 62.5))
+    R10 = part("R10", (71.0, 58.0), 270)
+    R11 = part("R11", (71.0, 60.5), 270)
+    Q2 = part("Q2", (74.5, 59.0))
+    D4 = part("D4", (74.5, 62.5))
     BZ1 = part("BZ1", (87.5, 62.0))
 
     # --- front face --------------------------------------------------------
@@ -233,223 +240,250 @@ if STAGE >= 2:
     B.text("WiFi: ESP32-C6-MINI-1 antenna keep-out (in U1 footprint)",
            (26.0, 30.0), "Cmts.User", size=1.2)
 
+
+
+
 if STAGE >= 3:
     # ========================================================================
-    # planes.  In1 = solid GND, In2 = 3V3 pour + a 5V island over the power
-    # zone, F.Cu / B.Cu = GND pours around the routing.
+    # planes
+    #   In1  solid GND, no splits anywhere
+    #   In2  3V3 pour + a small 5 V island over the buck's input loop
+    #   F.Cu long hauls (panel side) + GND pour
+    #   B.Cu local routing (component side) + GND pour
     # ========================================================================
     ALL = [(0, 0), (BW, 0), (BW, BH), (0, BH)]
-    ISL = [(33.0, 56.0), (BW, 56.0), (BW, BH), (33.0, BH)]   # 5 V island
-    ISL_VOID = [(32.6, 55.6), (BW, 55.6), (BW, BH), (32.6, BH)]
+    ix0, iy0, ix1, iy1 = ISLAND
     B.zone("GND", ["In1.Cu"], ALL, name="GND plane")
     B.zone("GND", ["F.Cu"], ALL, name="GND pour front")
     B.zone("GND", ["B.Cu"], ALL, name="GND pour back")
-    B.zone("+3V3", ["In2.Cu"],
-           [(0, 0), (BW, 0), (BW, 55.6), (32.6, 55.6), (32.6, BH), (0, BH)],
-           name="3V3 pour")
-    B.zone("+5V", ["In2.Cu"], ISL, name="5V island", priority=1)
+    B.zone("+3V3", ["In2.Cu"], ALL, name="3V3 pour")
+    B.zone("+5V", ["In2.Cu"],
+           [(ix0, iy0), (ix1, iy0), (ix1, iy1), (ix0, iy1)],
+           name="5V island", priority=1)
+
+    def in_island(x, y):
+        return ix0 <= x <= ix1 and iy0 <= y <= iy1
+
+    def on_3v3(x, y):
+        return not (ix0 - 0.8 <= x <= ix1 + 0.8 and iy0 - 0.8 <= y <= iy1 + 0.8)
 
     # ========================================================================
     # routing
     # ========================================================================
-    def rt(net, pts, layer="B.Cu", w=TRACK["sig"]):
-        B.track(net, pts, layer, w)
+    R = kpcb.Router(B, BW, BH, grid=0.25, clearance=0.25, track=0.2)
 
-    def drop(net, at, w=TRACK["sig"], frm=None, layers=("F.Cu", "B.Cu")):
-        """via to the planes, with an optional stub from a pad"""
-        if frm is not None:
-            rt(net, [frm, at], w=w)
-        B.via(net, at, layers=layers)
+    def rt(net, pts, layer="B.Cu", w=TRACK["sig"], chunk=0.3):
+        # hand-drawn break-out copper: trimmable, the router's is not
+        B.track(net, pts, layer, w, chunk=chunk, trimmable=True)
+        R.add_track(net, pts, layer, w)
 
-    # --- GND: pads sit in the B.Cu pour; stitch it to In1 near each cluster
-    for p in [(6.0, 26.0), (6.0, 34.0), (12.0, 32.0), (18.5, 24.0),
-              (24.0, 24.0), (30.0, 24.0), (35.5, 22.5), (44.5, 22.5),
-              (20.0, 40.0), (33.0, 39.0), (40.0, 43.0), (57.0, 43.0),
-              (64.0, 41.5), (70.5, 43.0), (74.5, 25.0), (76.0, 45.0),
-              (44.0, 55.0), (52.0, 55.0), (58.0, 55.0), (36.0, 61.0),
-              (48.31, 68.0), (56.0, 57.0), (61.0, 63.0), (68.0, 65.0),
-              (76.0, 60.0), (80.0, 66.0), (12.0, 55.0), (25.0, 55.0),
-              (8.0, 47.0), (18.0, 47.0), (66.0, 30.0), (55.0, 30.0),
-              (44.0, 30.0), (33.0, 30.0), (22.0, 33.0), (63.0, 20.0),
-              (55.0, 12.0), (30.0, 10.0), (14.0, 10.0), (85.0, 55.0),
-              (91.0, 50.0), (86.0, 68.0), (66.0, 68.0), (24.0, 68.0),
-              (5.0, 60.0), (5.0, 15.0), (52.0, 6.0), (72.0, 6.0)]:
-        B.via("GND", p)
+    def pin(fp, net):
+        pads = [p for p, n in NETS[fp.ref].items() if n == net]
+        assert pads, "%s has no pad on %s" % (fp.ref, net)
+        return fp.pad(sorted(pads)[0])
 
-    # --- 3V3 / 5V: one via per pad, straight off the pad
-    def rail(net, fp, pad, dx=0.0, dy=0.0, w=TRACK["pwr"]):
-        p = fp.pad(pad)
-        v = (round(p[0] + dx, 4), round(p[1] + dy, 4))
-        rt(net, [p, v], w=w)
-        B.via(net, v)
+    # keep-outs are hard blocks for the router too
+    R.hard_rect([kpcb.FCU, kpcb.BCU], NFC[0], NFC[1], NFC[2], NFC[3], r=0.4)
+    for L in (kpcb.FCU, kpcb.BCU):
+        for iy in range(R.ny):
+            for ixx in range(R.nx):
+                x, y = ixx * R.g, iy * R.g
+                if (x <= NFC_FEED[2] - 0.4
+                        and NFC_FEED[1] + 0.4 <= y <= NFC_FEED[3] - 0.4):
+                    R.cells[L][iy * R.nx + ixx] = 0
+    R.hard_rect([kpcb.FCU, kpcb.BCU], -2.0, 22.0, 6.4, 38.0, r=0.4)  # antenna
 
-    for fp, pad, dx, dy in [
-            (C8, "2", 0.9, 0), (C7, "2", 1.3, 0), (R5, "1", -1.0, 0),
-            (C11, "1", 0, -1.6), (C12, "1", 0, -1.6),
-            (C23, "1", 0, -1.6), (C24, "1", 0, -1.4),
-            (R9, "1", 0, -1.2), (L2, "1", 1.4, 0), (TP3, "1", 0, -1.4),
-            (L1, "2", -1.6, 0), (R3, "1", 0, -1.4), (J4, "1", 0, 1.6),
-            (J3, "1", -2.0, 0), (J2, "15", 0, 1.9), (J2, "16", 0, 2.6)]:
-        rail("+3V3", fp, pad, dx, dy)
+    for fp in B.footprints:
+        R.add_footprint(fp)
 
-    for fp, pad, dx, dy in [
-            (F1, "2", 1.2, 0), (U3, "5", -1.4, 0), (U2, "3", 1.2, 0),
-            (U2, "5", -1.4, 0), (C1, "1", 0, -1.6), (C2, "1", 0, -1.6),
-            (C3, "1", 0, -1.4), (D4, "1", 1.4, 0), (BZ1, "1", 1.6, 0)]:
-        rail("+5V", fp, pad, dx, dy)
+    # ---------------------------------------------------------- break-outs
+    # fine-pitch pads: a straight stub out of every pad, so the 0.25 mm
+    # router grid has somewhere legal to start
+    # U1: a diagonal fan off each edge, 0.8 -> 1.2 mm pitch. A plain
+    # straight stub leaves the pads in a comb whose teeth the first net
+    # routed out of it seals for all the others.
+    def u1_fan(pads_, axis, base, out, spread, step=0.9):
+        # the tail ends are staggered as well as spread: if they all ended
+        # on one line, the first net routed away from the comb would wall
+        # off every other tooth.
+        used = [q for q in pads_
+                if NETS["U1"].get(q, "") not in (None, "", "GND", "+3V3")
+                and not NETS["U1"][q].startswith("unconnected")]
+        for k, pad in enumerate(used):
+            net = NETS["U1"][pad]
+            p = U1.pad(pad)
+            off = step * min(k, len(used) - 1 - k)
+            if axis == "x":                      # east edge
+                mid = (p[0] + 0.8, p[1])
+                end = (out + off, base + (p[1] - base) * spread)
+            else:                                # north / south edge
+                d = 0.8 if out > p[1] else -0.8
+                mid = (p[0], p[1] + d)
+                end = (base + (p[0] - base) * spread,
+                       out + (off if out > p[1] else -off))
+            rt(net, [p, mid, end])
 
-    # --- USB-C -> USBLC6 -> module ----------------------------------------
-    rt("VBUS", [J1.pad("A9"), (45.86, 58.6), (38.44, 58.6), F1.pad("1")],
-       w=TRACK["pwr"])
-    rt("VBUS", [J1.pad("A4"), (50.76, 59.0), (45.86, 59.0), J1.pad("A9")],
-       w=TRACK["pwr"])
-    rt("Net-(J1-CC1)", [J1.pad("A5"), (49.56, 59.3), (51.5, 58.5),
-                        R1.pad("1")])
-    rt("Net-(J1-CC2)", [J1.pad("B5"), (46.56, 59.3), (45.0, 58.5),
-                        R2.pad("1")])
-    # D+ : A6 and B6 straddle A7, so one of the pair hops to F.Cu
-    rt("Net-(J1-D+-PadA6)", [J1.pad("A6"), (48.56, 59.2), (49.9, 58.4)])
-    B.via("Net-(J1-D+-PadA6)", (49.9, 58.4))
-    rt("Net-(J1-D+-PadA6)", [J1.pad("B6"), (47.56, 59.2), (46.9, 58.4)],
-       layer="B.Cu")
-    B.via("Net-(J1-D+-PadA6)", (46.9, 58.4))
-    rt("Net-(J1-D+-PadA6)", [(46.9, 58.4), (49.9, 58.4)], layer="F.Cu")
-    rt("Net-(J1-D+-PadA6)", [(49.9, 58.4), (49.9, 57.95), U3.pad("3")])
-    rt("Net-(J1-D--PadA7)", [J1.pad("A7"), (48.06, 59.4), (48.6, 58.9),
-                             (48.6, 56.6), (49.0, 56.2), U3.pad("1")])
-    rt("Net-(J1-D--PadA7)", [J1.pad("B7"), (49.06, 59.4), (48.6, 58.9)])
-    rt("USB_DP", [U3.pad("4"), (45.0, 57.95), (44.0, 54.0), (21.0, 54.0),
-                  (18.0, 51.0), (18.0, 30.0), U1.pad("18")], w=TRACK["usb"])
-    rt("USB_DN", [U3.pad("6"), (45.4, 56.05), (44.4, 53.6), (21.4, 53.6),
-                  (18.4, 50.6), (18.4, 29.2), (17.0, 29.2), U1.pad("17")],
-       w=TRACK["usb"])
+    u1_fan(("3", "5", "6", "8"), "y", 10.9, 21.0, 1.5)        # north
+    # U1's 3V3 pin is boxed in by its own pad field; hop straight to C8,
+    # which is the pad that carries the via into the In2 pour
+    rt("+3V3", [U1.pad("3"), (U1.pad("3")[0], 23.2), pin(C8, "+3V3")],
+       chunk=None)
+    u1_fan(("25", "26", "27", "28", "29", "30", "31"), "y", 13.3, 39.0, 1.5)
+    u1_fan(("12", "13", "15", "16", "17", "18", "19", "20", "23", "24"),
+           "x", 30.0, 21.0, 1.5)                              # east
+    for pad in ("1", "2", "3", "4", "5", "6", "7"):            # J3
+        p = J3.pad(pad)
+        rt(NETS["J3"][pad], [p, (84.1, p[1])])
+    for pad in ("1", "2", "3", "4"):                           # J4
+        p = J4.pad(pad)
+        rt(NETS["J4"][pad], [p, (p[0], 41.8)])
 
-    # --- buck --------------------------------------------------------------
-    rt("Net-(U2-SW)", [U2.pad("2"), (60.6, 60.0), (60.6, 65.0), L1.pad("1")],
-       w=TRACK["pwr"])
-    rt("Net-(U2-SW)", [C4.pad("1"), (55.3, 58.0), (55.3, 62.0), (60.6, 62.0)],
-       w=TRACK["sig"])
-    rt("Net-(U2-VBST)", [U2.pad("6"), (56.4, 59.05), (56.4, 58.0),
-                         C4.pad("2")])
-    rt("Net-(U2-VFB)", [U2.pad("4"), (56.0, 60.95), (55.4, 61.0), R3.pad("2")])
-    rt("Net-(U2-VFB)", [R3.pad("2"), (54.5, 62.4), R4.pad("1")])
-    rt("+3V3", [L1.pad("2"), (55.0, 65.0), (55.0, 66.6), (60.0, 66.6),
-                (61.0, 65.9), C5.pad("2")], w=TRACK["pwr"])
-    rt("+3V3", [C5.pad("2"), (64.0, 66.6), C6.pad("2")], w=TRACK["pwr"])
-    rt("+3V3", [R3.pad("1"), (54.5, 59.6), (55.0, 59.2), (55.0, 65.0)],
-       w=TRACK["sig"])
-
-    # --- buzzer ------------------------------------------------------------
-    rt("Net-(Q2-PadG)", [R10.pad("2"), (69.0, 59.5), R11.pad("1")])
-    rt("Net-(Q2-PadG)", [R11.pad("1"), (70.0, 59.5), (70.0, 61.05),
-                         Q2.pad("1")])
-    rt("Net-(BZ1--)", [Q2.pad("3"), (70.4, 62.5), D4.pad("2")], w=TRACK["pwr"])
-    rt("Net-(BZ1--)", [D4.pad("2"), (70.4, 64.5), (79.9, 64.5), BZ1.pad("2")],
-       w=TRACK["pwr"])
-
-    # --- LED ---------------------------------------------------------------
-    rt("Net-(LED1-A)", [R12.pad("2"), (41.0, 57.5), (41.0, 55.4),
-                        (49.6, 55.4), (49.6, 58.4)])
-    B.via("Net-(LED1-A)", (49.6, 58.4))
-    rt("Net-(LED1-A)", [(49.6, 58.4), (49.6, 59.0), LED1.pad("2")],
+    # J1: stub every used contact north, then a 0.5 -> 1.0 mm fan. The fan is
+    # what lets the D+/D- pair un-interleave: A6/B6 and A7/B7 alternate on
+    # the receptacle, and at 0.5 mm pitch there is no room for the crossover.
+    J1FAN = ["A9", "B5", "B6", "A7", "A6", "B7", "A5", "A4"]
+    J1X = {}
+    for k, pad in enumerate(J1FAN):
+        net = NETS["J1"][pad]
+        x0 = J1.pad(pad)[0]
+        x1 = round(48.31 + (k - 3.5) * 1.4, 4)
+        y1 = round(56.95 - 0.5 * abs(k - 3.5), 4)
+        J1X[pad] = x1
+        rt(net, [J1.pad(pad), (x0, 59.4), (x1, y1)], w=TRACK["thin"])
+        if pad not in ("B6", "A6"):
+            rt(net, [(x1, y1), (x1, y1 - 0.5 - 0.7 * (k % 2))],
+               w=TRACK["thin"])
+    # J1's GND contacts (A1/A12/B1/B12) and the shield tabs just sit in the
+    # B.Cu pour, so they get no tail at all.
+    # D+ : A6 and B6 straddle A7, so the pair un-interleaves through F.Cu
+    for pad in ("B6", "A6"):
+        xv = J1X[pad]
+        rt("Net-(J1-D+-PadA6)", [(xv, 56.2), (xv, 55.0)], w=TRACK["thin"])
+        B.via("Net-(J1-D+-PadA6)", (xv, 55.0))
+        R.add_via("Net-(J1-D+-PadA6)", (xv, 55.0))
+    rt("Net-(J1-D+-PadA6)", [(J1X["B6"], 55.0), (J1X["A6"], 55.0)],
        layer="F.Cu")
 
-    # --- EN / BOOT ---------------------------------------------------------
-    rt("/EN", [U1.pad("8"), (12.6, 21.4), (16.4, 21.4), (17.0, 20.9),
-               R5.pad("2")])
-    rt("/EN", [R5.pad("2"), (18.6, 20.0), (19.4, 20.0), C9.pad("1")])
-    rt("/EN", [C9.pad("1"), (21.0, 21.4), (24.0, 21.4), (24.0, 20.0),
-               SW1.pad("1")])
-    rt("/EN", [SW1.pad("1"), (23.0, 20.0), (23.0, 18.2), (36.0, 18.2),
-               TP1.pad("1")])
-    rt("/BOOT", [U1.pad("23"), (17.6, 34.0), (17.6, 15.6), (18.0, 15.6),
-                 R6.pad("2")])
-    rt("/BOOT", [R6.pad("2"), (19.4, 17.0), (23.0, 17.0), (23.0, 20.0),
-                 SW2.pad("1")])
-    rt("/BOOT", [SW2.pad("1"), (33.4, 20.0), (34.0, 20.6), (34.0, 22.0),
-                 (39.0, 22.0), TP2.pad("1")])
+    # J2: 0.5 -> 1.0 mm fan, one diagonal per contact
+    def fanx(i):
+        return round(J2_AT[0] + (12.5 - i) * FAN_P, 4)
 
-    # --- buttons -----------------------------------------------------------
-    rt("BTN1", [U1.pad("12"), (16.9, 25.2), (16.9, 51.5), (11.0, 57.0),
-                (11.0, 62.4), C25.pad("1")])
-    rt("BTN1", [C25.pad("1"), (11.0, 60.15), SW3.pad("1")])
-    rt("BTN2", [U1.pad("13"), (17.3, 26.0), (17.3, 51.9), (24.0, 57.6),
-                (24.0, 62.4), C26.pad("1")])
-    rt("BTN2", [C26.pad("1"), (24.0, 60.15), SW4.pad("1")])
-    rt("BTN3", [U1.pad("6"), (11.0, 21.0), (12.0, 20.0), (12.0, 15.0),
-                (15.4, 12.0), (15.4, 52.3), (37.0, 58.0), (37.0, 62.4),
-                C27.pad("1")])
-    rt("BTN3", [C27.pad("1"), (37.0, 60.15), SW5.pad("1")])
+    # The fan is 8.6 mm deep on purpose: at 0.5 mm contact pitch the
+    # diagonals only clear 0.25 mm (the HV netclass) if they stay under
+    # ~37 degrees, and the ±16 V rails sit on adjacent contacts.
+    for i in range(1, 25):
+        net = NETS["J2"].get(str(i))
+        if net is None or net.startswith("unconnected-"):
+            continue
+        p = J2.pad(str(i))
+        pts = [p, (p[0], 47.6), (fanx(i), FAN_Y)]
+        if i % 2:                     # alternate the tail ends, so the
+            pts.append((fanx(i), FAN_Y - 1.4))   # first net out of the fan
+        rt(net, pts, w=TRACK["thin"])            # cannot wall in the rest
 
-    # --- SPI + EPD control -------------------------------------------------
-    rt("SPI_SCK", [U1.pad("15"), (19.0, 27.6), (19.0, 33.5), (74.0, 33.5),
-                   (79.0, 30.0), (84.0, 30.0), (84.0, 21.46), J3.pad("3")])
-    rt("SPI_SCK", [(30.0, 33.5), (30.0, 35.5), (44.0, 35.5), (48.56, 40.06),
-                   (48.56, 53.8), (48.56, 52.0)])
-    rt("SPI_MOSI", [U1.pad("16"), (19.4, 28.4), (19.4, 34.1), (74.4, 34.1),
-                    (79.4, 30.6), (84.6, 30.6), (84.6, 26.54), J3.pad("5")])
-    rt("SPI_MOSI", [(31.0, 34.1), (31.0, 36.1), (44.6, 36.1), (49.06, 40.56),
-                    (49.06, 53.4), (49.06, 52.0)])
-    rt("SPI_MISO", [U1.pad("5"), (10.2, 21.2), (11.4, 20.0), (11.4, 14.0),
-                    (17.0, 11.0), (73.0, 11.0), (80.0, 17.0), (85.4, 17.0),
-                    (85.4, 24.0), J3.pad("4")])
-    rt("NFC_CS", [U1.pad("28"), (12.6, 38.0), (69.0, 38.0), (74.0, 33.0),
-                  (81.0, 33.0), (83.4, 30.6), (83.4, 29.08), J3.pad("6")])
-    rt("NFC_IRQ", [U1.pad("29"), (11.8, 38.6), (68.4, 38.6), (73.0, 34.0),
-                   (73.0, 22.8), R9.pad("2")])
-    rt("NFC_IRQ", [R9.pad("2"), (74.6, 23.0), (74.6, 31.62), J3.pad("7")])
+    # ------------------------------------------------------------ the router
+    UNROUTED = []
 
-    for pad, upad, chan in [("12", "24", 0.0), ("11", "25", 0.5),
-                            ("10", "26", 1.0), ("9", "27", 1.5)]:
-        p = J2.pad(pad)
-        u = U1.pad(upad)
-        y = 54.4 + chan
-        rt("EPD_" + {"12": "CS", "11": "DC", "10": "RST",
-                     "9": "BUSY"}[pad],
-           [p, (p[0], y), (20.0 + chan, y), (16.2 + chan * 0.4, y - 4.0),
-            (16.2 + chan * 0.4, u[1]), u])
+    def link(net, w=TRACK["sig"], vc=30):
+        """join whatever copper this net already has into one island"""
+        comps = R.components(net)
+        if len(comps) < 2:
+            return True
+        if not R.connect(net, comps, w, vc):
+            UNROUTED.append(net)
+            if os.environ.get("PCBDEBUG"):
+                print("  FAIL", net, R.fail)
+                if net == os.environ.get("PCBMAP"):
+                    code = B.net(net)
+                    c0 = sorted(comps[0])[len(comps[0]) // 2]
+                    print("        x from %.2f to %.2f" %
+                          ((c0[1] - 10) * R.g, (c0[1] + 10) * R.g))
+                    for iy in range(c0[2] - 4, c0[2] + 12):
+                        row = ""
+                        for ix in range(c0[1] - 10, c0[1] + 26):
+                            v = R.cells[c0[0]][iy * R.nx + ix]
+                            row += ("." if v == 0 else
+                                    ("#" if v == -1 else
+                                     ("O" if v == code else "x")))
+                        print("   %6.2f %s" % (iy * R.g, row))
+                for c in comps[:0]:
+                    xs = [q[1] * R.g for q in c]
+                    ys = [q[2] * R.g for q in c]
+                    ls = {q[0] for q in c}
+                    print("   %s comp n=%d L=%s x[%.1f,%.1f] y[%.1f,%.1f]"
+                          % (net, len(c), ls, min(xs), max(xs), min(ys),
+                             max(ys)))
+            return False
+        return True
 
-    # --- UART --------------------------------------------------------------
-    rt("UART0_TX", [U1.pad("31"), (10.2, 38.0), (9.08, 40.0), J4.pad("3")])
-    rt("UART0_RX", [U1.pad("30"), (11.0, 39.0), (11.62, 41.0), J4.pad("4")])
+    # rails into the planes first: In2 carries 3V3 everywhere and 5 V over
+    # the buck's input loop, so most power "routing" is one via per pad
+    for fp in B.footprints:
+        for p in fp.padinfo:
+            if p["net"] == "+3V3":
+                if R.to_plane("+3V3", R.pad_cells(fp, "+3V3", p["num"]),
+                              on_3v3, width=TRACK["pwr"]) is None:
+                    UNROUTED.append("+3V3@%s.%s" % (fp.ref, p["num"]))
+            elif p["net"] == "+5V" and in_island(*p["at"]):
+                if R.to_plane("+5V", R.pad_cells(fp, "+5V", p["num"]),
+                              in_island, width=TRACK["pwr"]) is None:
+                    UNROUTED.append("+5V@%s.%s" % (fp.ref, p["num"]))
 
-    # --- SSD1677 boost stage ----------------------------------------------
-    rt("/GDR", [J2.pad("2"), (43.06, 53.4), (38.6, 49.0), (33.4, 46.65),
-                Q1.pad("1")], w=TRACK["hv"])
-    rt("/GDR", [Q1.pad("1"), (34.0, 45.35), (34.0, 44.0), R7.pad("1")],
-       w=TRACK["hv"])
-    rt("/RESE", [J2.pad("3"), (43.56, 54.0), (39.2, 49.6), (34.6, 47.4),
-                 (34.6, 46.65), R8.pad("1")], w=TRACK["hv"])
-    rt("/RESE", [Q1.pad("2"), (33.6, 46.65), R8.pad("1")], w=TRACK["hv"])
-    rt("Net-(D3-A)", [L2.pad("2"), (29.2, 46.0), Q1.pad("3")], w=TRACK["hv"])
-    rt("Net-(D3-A)", [Q1.pad("3"), (30.0, 46.0), (28.0, 48.0),
-                      (28.35, 49.5)], w=TRACK["hv"])
-    rt("Net-(D3-A)", [(28.35, 49.5), (26.4, 50.0)], w=TRACK["hv"])
-    rt("Net-(D1-K)", [C22.pad("1"), (26.6, 47.6), (26.6, 44.0), (25.65, 43.0),
-                      D1.pad("1")], w=TRACK["hv"])
-    rt("Net-(D1-K)", [D1.pad("1"), (27.0, 42.5), D2.pad("2")], w=TRACK["hv"])
-    rt("/PREVGL", [D1.pad("2"), (21.0, 42.5), (21.0, 55.0), (53.56, 55.0),
-                   (53.56, 52.0)], w=TRACK["hv"])
-    rt("/PREVGL", [(53.56, 55.0), (59.0, 55.0), (59.0, 47.0), C18.pad("1")],
-       w=TRACK["hv"])
-    rt("/PREVGH", [D3.pad("1"), (33.2, 49.5), (33.2, 53.2), (52.56, 53.2),
-                   (52.56, 52.0)], w=TRACK["hv"])
-    rt("/PREVGH", [C16.pad("1"), (37.9, 41.5), (39.0, 42.6), (39.0, 53.2)],
-       w=TRACK["hv"])
-    rt("/PREVGH", [(52.56, 53.2), (58.0, 53.2), (58.0, 50.0), C21.pad("1")],
-       w=TRACK["hv"])
-    rt("/VSH2", [J2.pad("5"), (44.56, 54.6), (38.0, 54.6), (38.0, 51.6),
-                 (36.95, 50.0)], w=TRACK["hv"])
-    rt("/VSH1", [J2.pad("20"), (52.06, 55.6), (59.4, 55.6), (59.4, 44.0),
-                 C15.pad("1")], w=TRACK["hv"])
-    rt("/VSL", [J2.pad("22"), (53.06, 56.2), (60.0, 56.2), (63.0, 53.0),
-                (63.0, 50.0), C17.pad("1")], w=TRACK["hv"])
-    rt("/VCOM", [J2.pad("24"), (54.06, 56.8), (62.0, 56.8), (65.6, 53.2),
-                 (65.6, 47.0), C19.pad("1")], w=TRACK["hv"])
-    rt("/VDDD", [J2.pad("18"), (51.06, 54.9), (57.0, 54.9), (57.0, 43.0),
-                 (63.6, 43.0), (63.6, 44.0), C14.pad("1")], w=TRACK["hv"])
+    # the USB-C neighbourhood first: it is the tightest place on the board,
+    # so anything routed through it earlier would seal it
+    link("VBUS", w=TRACK["pwr"])
+    link("Net-(J1-CC1)")
+    link("Net-(J1-CC2)")
+    link("Net-(J1-D+-PadA6)")
+    link("Net-(J1-D--PadA7)")
+    link("USB_DP", vc=400)
+    link("USB_DN", vc=400)
 
+    # the buck loop, tight, then what is left of the 5 V chain
+    for net in ("Net-(U2-SW)", "Net-(U2-VBST)", "Net-(U2-VFB)"):
+        link(net, w=TRACK["pwr"] if net == "Net-(U2-SW)" else TRACK["sig"])
+    link("+5V", w=TRACK["pwr"])
+    link("Net-(BZ1--)", w=TRACK["pwr"])
 
+    # SSD1677 charge pump: these leave the J2 fan, so they go before any
+    # long haul that would otherwise seal the fan's escape
+    for net in ("Net-(D3-A)", "Net-(D1-K)", "/GDR", "/RESE", "/VSH2",
+                "/VDDD", "/VSH1", "/PREVGH", "/VSL", "/PREVGL", "/VCOM"):
+        link(net, w=TRACK["hv"])
+
+    # alternate through the J2 fan-out: the tails with the long spurs come
+    # out first, then the short ones use the room they left
+    for net in ("SPI_MISO", "BTN1", "BTN2", "BTN3", "SPI_SCK", "EPD_CS",
+                "EPD_RST", "EPD_DC", "EPD_BUSY", "NFC_CS", "SPI_MOSI",
+                "NFC_IRQ", "UART0_TX", "UART0_RX", "/EN", "/BOOT",
+                "BUZZER", "LED_STATUS"):
+        link(net)
+
+    for net in ("Net-(Q2-PadG)", "Net-(LED1-A)"):
+        link(net)
+
+    # GND: every pad sits in the B.Cu / F.Cu pour; stitch the pours to In1
+    for gx in range(4, 96, 4):
+        for gy in range(4, 68, 4):
+            if in_island(gx, gy):
+                continue
+            R.stitch("GND", float(gx), float(gy), window=2.2)
+
+    # one retry pass: a net that failed early can succeed once its
+    # neighbours have taken their own way out
+    retry = [n for n in UNROUTED if "@" not in n]
+    UNROUTED[:] = [n for n in UNROUTED if "@" in n]
+    for net in retry:
+        link(net)
+
+    n = kpcb.trim_dangling(B, B.footprints)
+    for _ in range(3):
+        if not kpcb.split_at_tees(B):
+            break
+        n += kpcb.trim_dangling(B, B.footprints)
+    if UNROUTED:
+        print("UNROUTED:", ", ".join(sorted(set(UNROUTED))))
+    print("trimmed %d unused break-out tails" % n)
 # ============================================================================
 # emit + canonicalise
 # ============================================================================

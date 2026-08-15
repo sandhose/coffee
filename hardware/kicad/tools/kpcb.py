@@ -291,6 +291,19 @@ class Footprint:
             else:
                 self._hide(p, True)
 
+        # `pcb upgrade` adds these two with random uuids if they are
+        # missing, which would make every regeneration a fresh diff
+        have = {val(q[1]) for q in kids(t, "property")}
+        for name in ("Datasheet", "Description"):
+            if name in have:
+                continue
+            t.append([A("property"), S(name), S(""),
+                      [A("at"), A("0"), A("0"), A("0")],
+                      [A("layer"), S("B.Fab" if self.back else "F.Fab")],
+                      [A("hide"), A("yes")],
+                      [A("effects"),
+                       [A("font"), [A("size"), A("1.27"), A("1.27")]]]])
+
         # uuids for everything that carries one
         n = 0
         for c in t[5:]:
@@ -307,10 +320,19 @@ class Footprint:
             n += 1
 
         # nets + absolute pad positions
+        self.padinfo = []
         for p in kids(t, "pad"):
             pn = val(p[1])
             pat = kid(p, "at")
             self._pads[pn] = self.loc(num(pat[1]), num(pat[2]))
+            sz = kid(p, "size")
+            lays = [val(c) for c in kid(p, "layers")[1:]]
+            self.padinfo.append(dict(
+                num=pn, at=self._pads[pn],
+                w=num(sz[1]), h=num(sz[2]),
+                ang=(num(pat[3]) if len(pat) > 3 else 0.0),
+                layers=lays, kind=val(p[2]),
+                net=nets.get(pn)))
             net = nets.get(pn)
             if net is not None and val(p[2]) != "np_thru_hole":
                 code = self.board.net(net)
@@ -385,6 +407,8 @@ class Board:
         self.footprints = []
         self.graphics = []
         self.tracks = []
+        self.segments = []
+        self.vias = []
         self.zones = []
         self._n = 0
 
@@ -408,12 +432,25 @@ class Board:
         self._n += 1
         return self._n
 
-    def track(self, net, pts, layer="B.Cu", width=0.2):
+    def track(self, net, pts, layer="B.Cu", width=0.2, chunk=None,
+              trimmable=False):
+        """chunk: split into pieces this long, so trim_dangling can erode
+        an unused break-out tail instead of dropping the whole stub."""
         code = self.net(net)
         pts = [(round(p[0], 4), round(p[1], 4)) for p in pts]
+        if chunk:
+            out = [pts[0]]
+            for a, b in zip(pts, pts[1:]):
+                n = max(1, int(math.dist(a, b) / chunk + 0.999))
+                for k in range(1, n + 1):
+                    out.append((round(a[0] + (b[0] - a[0]) * k / n, 4),
+                                round(a[1] + (b[1] - a[1]) * k / n, 4)))
+            pts = out
         for a, b in zip(pts, pts[1:]):
             if a == b:
                 continue
+            self.segments.append((code, layer, a, b, len(self.tracks),
+                                  trimmable))
             self.tracks.append([
                 A("segment"),
                 [A("start"), A(fmt(a[0])), A(fmt(a[1]))],
@@ -426,6 +463,7 @@ class Board:
 
     def via(self, net, at, size=0.6, drill=0.3, layers=("F.Cu", "B.Cu")):
         code = self.net(net)
+        self.vias.append((code, (round(at[0], 4), round(at[1], 4))))
         self.tracks.append([
             A("via"),
             [A("at"), A(fmt(at[0])), A(fmt(at[1]))],
@@ -585,3 +623,632 @@ def rounded_rect(w, h, r, seg=None):
         n = math.hypot(vx, vy)
         arcs.append(((sx, sy), (cx + vx / n * r, cy + vy / n * r), (ex, ey)))
     return lines, arcs
+
+
+# ============================================================================
+# a small maze router
+# ============================================================================
+# Hand-picking waypoints for forty nets does not converge: every fix moves a
+# track into something else. This routes on a 0.25 mm grid over F.Cu/B.Cu
+# (In1/In2 are solid planes), with a per-cell owner: a cell is passable for
+# net N if it is free or already owned by N. Obstacles are rasterised
+# inflated by clearance + half a track, so any path the search returns is
+# DRC-clean by construction.
+import heapq
+
+FCU, BCU = 0, 1
+
+
+class Router:
+    def __init__(self, board, w, h, grid=0.25, clearance=0.25, track=0.2,
+                 via_size=0.6, via_drill=0.3, edge=0.3):
+        self.b = board
+        self.g = grid
+        self.w, self.h = w, h
+        self.nx = int(w / grid) + 3
+        self.ny = int(h / grid) + 3
+        self.clr = clearance
+        self.track = track
+        self.via_size = via_size
+        self.via_drill = via_drill
+        self.pad_r = clearance + track / 2.0          # obstacle inflation
+        self.via_r = clearance + via_size / 2.0
+        self.cells = [[0] * (self.nx * self.ny) for _ in range(2)]
+        # a cell holding real copper is never downgraded by a later item's
+        # clearance halo — otherwise a pad core gets clobbered by its
+        # neighbour's inflation and the net falls into unreachable islands
+        self.iscore = [bytearray(self.nx * self.ny) for _ in range(2)]
+        self.blocked_via = [0] * (self.nx * self.ny)
+        self.terminals = {}
+        self.core = {}
+        self.via_cells = {}
+        # board edge
+        for iy in range(self.ny):
+            for ix in range(self.nx):
+                x, y = ix * grid, iy * grid
+                if (x < edge + track / 2 or y < edge + track / 2
+                        or x > w - edge - track / 2 or y > h - edge - track / 2):
+                    self.cells[0][iy * self.nx + ix] = -1
+                    self.cells[1][iy * self.nx + ix] = -1
+
+    # -- rasterising -------------------------------------------------------
+    def _mark(self, layer, ix, iy, net):
+        if not (0 <= ix < self.nx and 0 <= iy < self.ny):
+            return
+        i = iy * self.nx + ix
+        if self.iscore[layer][i]:
+            return
+        cur = self.cells[layer][i]
+        if cur == 0:
+            self.cells[layer][i] = net
+        elif cur != net:
+            self.cells[layer][i] = -1
+
+    def _force(self, layer, ix, iy, net):
+        if 0 <= ix < self.nx and 0 <= iy < self.ny:
+            self.cells[layer][iy * self.nx + ix] = net
+            if net > 0:
+                self.iscore[layer][iy * self.nx + ix] = 1
+                self.core.setdefault(net, set()).add((layer, ix, iy))
+
+    def _core_cells(self, x0, y0, x1, y1):
+        """cells whose centre falls inside the rectangle — used for pad
+        cores, where the generous _rect_cells rounding would let a 0.5 mm
+        pitch neighbour overwrite the cell and open a via site on top of a
+        pad."""
+        ix0 = int(math.ceil(x0 / self.g))
+        ix1 = int(math.floor(x1 / self.g))
+        iy0 = int(math.ceil(y0 / self.g))
+        iy1 = int(math.floor(y1 / self.g))
+        for iy in range(max(0, iy0), min(self.ny - 1, iy1) + 1):
+            for ix in range(max(0, ix0), min(self.nx - 1, ix1) + 1):
+                yield ix, iy
+
+    def _disc_cells(self, x, y, r):
+        """cells whose CENTRE is within r of (x, y) — the marking used for
+        real copper. Rounding outwards here lets a 0.5 mm pitch neighbour
+        claim a cell it does not actually cover, which opens a via site on
+        top of the pad next door."""
+        n = int(r / self.g) + 1
+        cx, cy = x / self.g, y / self.g
+        for iy in range(int(cy) - n, int(cy) + n + 2):
+            for ix in range(int(cx) - n, int(cx) + n + 2):
+                if not (0 <= ix < self.nx and 0 <= iy < self.ny):
+                    continue
+                if (ix * self.g - x) ** 2 + (iy * self.g - y) ** 2 <= r * r:
+                    yield ix, iy
+
+    def _rect_cells(self, x0, y0, x1, y1, r):
+        ix0 = max(0, int((x0 - r) / self.g))
+        ix1 = min(self.nx - 1, int((x1 + r) / self.g) + 1)
+        iy0 = max(0, int((y0 - r) / self.g))
+        iy1 = min(self.ny - 1, int((y1 + r) / self.g) + 1)
+        for iy in range(iy0, iy1 + 1):
+            for ix in range(ix0, ix1 + 1):
+                yield ix, iy
+
+    def block_rect(self, layers, x0, y0, x1, y1, net=-1, r=None):
+        r = self.pad_r if r is None else r
+        for L in layers:
+            for ix, iy in self._rect_cells(x0, y0, x1, y1, r):
+                self._mark(L, ix, iy, net)
+
+    def hard_rect(self, layers, x0, y0, x1, y1, r=0.0):
+        for L in layers:
+            for ix, iy in self._rect_cells(x0, y0, x1, y1, r):
+                self._force(L, ix, iy, -1)
+
+    def add_footprint(self, fp, planes=True):
+        for p in fp.padinfo:
+            x, y = p["at"]
+            aw, ah = p["w"], p["h"]
+            if abs(p["ang"] % 180 - 90) < 1:
+                aw, ah = ah, aw
+            layers = []
+            if any(l in ("*.Cu", "F.Cu") for l in p["layers"]):
+                layers.append(FCU)
+            if any(l in ("*.Cu", "B.Cu") for l in p["layers"]):
+                layers.append(BCU)
+            net = self.b.nets.get(p["net"], -1) if p["net"] else -1
+            if p["kind"] == "np_thru_hole":
+                net = -1
+            self.block_rect(layers, x - aw / 2, y - ah / 2, x + aw / 2,
+                            y + ah / 2, net)
+            # keep the pad core reachable for its own net
+            if net > 0:
+                for L in layers:
+                    for ix, iy in self._core_cells(x - aw / 2, y - ah / 2,
+                                                   x + aw / 2, y + ah / 2):
+                        self._force(L, ix, iy, net)
+                        self.terminals[(L, ix, iy)] = (round(x, 4), round(y, 4))
+            # never drop a via on top of a through hole
+            if p["kind"] != "smd":
+                for ix, iy in self._rect_cells(x - aw / 2, y - ah / 2,
+                                               x + aw / 2, y + ah / 2,
+                                               self.via_r):
+                    self.blocked_via[iy * self.nx + ix] = 1
+                if net > 0:
+                    # a plated hole is its own layer transition, so the two
+                    # sides must land in one component
+                    for ix, iy in self._core_cells(x - aw / 2, y - ah / 2,
+                                                   x + aw / 2, y + ah / 2):
+                        self.via_cells.setdefault(net, set()).add((ix, iy))
+
+    def add_track(self, net, pts, layer, w=None):
+        w = self.track if w is None else w
+        code = self.b.net(net) if isinstance(net, str) else net
+        L = FCU if layer == "F.Cu" else BCU
+        for a, bb in zip(pts, pts[1:]):
+            steps = max(2, int(math.dist(a, bb) / (self.g / 2)) + 1)
+            for k in range(steps + 1):
+                t = k / steps
+                x = a[0] + (bb[0] - a[0]) * t
+                y = a[1] + (bb[1] - a[1]) * t
+                for ix, iy in self._rect_cells(x, y, x, y, w / 2 + self.pad_r):
+                    self._mark(L, ix, iy, code)
+                for ix, iy in self._disc_cells(x, y, max(w / 2, 0.18)):
+                    self._force(L, ix, iy, code)
+                    # remember a point that is genuinely ON this copper, so
+                    # a later path ending in this cell lands on the track
+                    # instead of up to half a cell beside it
+                    self.terminals[(L, ix, iy)] = (round(x, 4), round(y, 4))
+
+    def add_via(self, net, at):
+        code = self.b.net(net) if isinstance(net, str) else net
+        self.via_cells.setdefault(code, set()).add(
+            (int(round(at[0] / self.g)), int(round(at[1] / self.g))))
+        for L in (FCU, BCU):
+            for ix, iy in self._rect_cells(at[0], at[1], at[0], at[1],
+                                           self.via_size / 2 + self.pad_r):
+                self._mark(L, ix, iy, code)
+            for ix, iy in self._disc_cells(at[0], at[1], self.via_size / 2):
+                self._force(L, ix, iy, code)
+                self.terminals[(L, ix, iy)] = (round(at[0], 4),
+                                               round(at[1], 4))
+        for ix, iy in self._rect_cells(at[0], at[1], at[0], at[1],
+                                       self.via_r + self.via_size / 2):
+            self.blocked_via[iy * self.nx + ix] = 1
+
+    # -- search ------------------------------------------------------------
+    def cells_of(self, net, layer=None):
+        """only real copper of `net` — the inflation halo around it is
+        marked with the net too, but a path may not start there or the
+        track it emits will float 0.3 mm off its own stub."""
+        code = self.b.net(net)
+        out = self.core.get(code, set())
+        if layer is not None:
+            out = {c for c in out if c[0] == layer}
+        return set(out)
+
+    def components(self, net):
+        """the net's existing copper, split into the islands that still have
+        to be joined. Pads, break-out stubs and fan-out tails all land here
+        automatically, so a caller never has to enumerate terminals."""
+        code = self.b.net(net)
+        cells = self.core.get(code, set())
+        vias = self.via_cells.get(code, set())
+        seen = set()
+        comps = []
+        for c in cells:
+            if c in seen:
+                continue
+            stack = [c]
+            seen.add(c)
+            comp = set()
+            while stack:
+                cur = stack.pop()
+                comp.add(cur)
+                L, ix, iy = cur
+                for dx, dy, _w in self.NB:
+                    n = (L, ix + dx, iy + dy)
+                    if n in cells and n not in seen:
+                        seen.add(n)
+                        stack.append(n)
+                if (ix, iy) in vias:
+                    n = (1 - L, ix, iy)
+                    if n in cells and n not in seen:
+                        seen.add(n)
+                        stack.append(n)
+            comps.append(comp)
+        comps.sort(key=len, reverse=True)
+        return comps
+
+    def _via_ok(self, ix, iy, code):
+        if self.blocked_via[iy * self.nx + ix]:
+            return False
+        for L in (FCU, BCU):
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    jx, jy = ix + dx, iy + dy
+                    if not (0 <= jx < self.nx and 0 <= jy < self.ny):
+                        return False
+                    v = self.cells[L][jy * self.nx + jx]
+                    if v != 0 and v != code:
+                        return False
+        return True
+
+    NB = [(1, 0, 10), (-1, 0, 10), (0, 1, 10), (0, -1, 10),
+          (1, 1, 14), (1, -1, 14), (-1, 1, 14), (-1, -1, 14)]
+
+    def search(self, net, starts, goals, via_cost=60, wide=False):
+        code = self.b.net(net)
+        nx, ny = self.nx, self.ny
+        dist = {}
+        prev = {}
+        pq = []
+        for s in starts:
+            dist[s] = 0
+            heapq.heappush(pq, (0, s))
+        test = goals if callable(goals) else (lambda c, g=set(goals): c in g)
+        found = None
+        while pq:
+            d, cur = heapq.heappop(pq)
+            if d > dist.get(cur, 1 << 30):
+                continue
+            if test(cur):
+                found = cur
+                break
+            L, ix, iy = cur
+            for dx, dy, w in self.NB:
+                jx, jy = ix + dx, iy + dy
+                if not (0 <= jx < nx and 0 <= jy < ny):
+                    continue
+                v = self.cells[L][jy * nx + jx]
+                if v != 0 and v != code:
+                    continue
+                if wide:
+                    bad = False
+                    for ex, ey in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        u = self.cells[L][(jy + ey) * nx + jx + ex]
+                        if u != 0 and u != code:
+                            bad = True
+                            break
+                    if bad:
+                        continue
+                if dx and dy:
+                    a = self.cells[L][iy * nx + jx]
+                    b2 = self.cells[L][jy * nx + ix]
+                    if (a != 0 and a != code) or (b2 != 0 and b2 != code):
+                        continue
+                nxt = (L, jx, jy)
+                nd = d + w
+                if nd < dist.get(nxt, 1 << 30):
+                    dist[nxt] = nd
+                    prev[nxt] = cur
+                    heapq.heappush(pq, (nd, nxt))
+            if self._via_ok(ix, iy, code):
+                nxt = (1 - L, ix, iy)
+                nd = d + via_cost
+                if nd < dist.get(nxt, 1 << 30):
+                    dist[nxt] = nd
+                    prev[nxt] = cur
+                    heapq.heappush(pq, (nd, nxt))
+        if found is None:
+            self.explored = len(dist)
+            return None
+        path = [found]
+        while path[-1] in prev:
+            path.append(prev[path[-1]])
+        return path[::-1]
+
+    # -- committing --------------------------------------------------------
+    def commit(self, net, path, width=None):
+        width = self.track if width is None else width
+        runs = []
+        cur = [path[0]]
+        for a, b in zip(path, path[1:]):
+            if a[0] != b[0]:
+                runs.append(("seg", cur))
+                runs.append(("via", a))
+                cur = [b]
+            else:
+                cur.append(b)
+        runs.append(("seg", cur))
+        segs = [i for i, r in enumerate(runs) if r[0] == "seg"]
+        for kind, item in runs:
+            if kind == "via":
+                at = (round(item[1] * self.g, 4), round(item[2] * self.g, 4))
+                self.b.via(net, at, size=self.via_size, drill=self.via_drill)
+                self.add_via(net, at)
+            else:
+                idx = runs.index((kind, item))
+                head = self.terminals.get(item[0]) if idx == segs[0] else None
+                tail = self.terminals.get(item[-1]) if idx == segs[-1] else None
+                pts = self._simplify(item, head, tail)
+                span = sum(math.dist(u, v) for u, v in zip(pts, pts[1:]))
+                if len(pts) > 1 and span > 0.12:
+                    layer = "F.Cu" if item[0][0] == FCU else "B.Cu"
+                    self.b.track(net, pts, layer, width)
+                    self.add_track(net, pts, layer, width)
+
+    def _simplify(self, cells, head_pt=None, tail_pt=None):
+        pts = [(round(c[1] * self.g, 4), round(c[2] * self.g, 4))
+               for c in cells]
+        if head_pt is not None:
+            if math.dist(head_pt, pts[0]) < 0.25 and len(pts) > 1:
+                pts[0] = head_pt
+            else:
+                pts = [head_pt] + pts
+        if tail_pt is not None:
+            if math.dist(tail_pt, pts[-1]) < 0.25 and len(pts) > 1:
+                pts[-1] = tail_pt
+            else:
+                pts = pts + [tail_pt]
+        out = [pts[0]]
+        for i in range(1, len(pts) - 1):
+            ax, ay = out[-1]
+            bx, by = pts[i]
+            cx, cy = pts[i + 1]
+            if (bx - ax) * (cy - by) != (by - ay) * (cx - bx):
+                out.append(pts[i])
+        out.append(pts[-1])
+        return out
+
+    # -- high level --------------------------------------------------------
+    def to_plane(self, net, start_cells, ok, width=None, via_cost=60):
+        """route from a pad to the nearest legal via site into the planes"""
+        code = self.b.net(net)
+
+        starts = set(start_cells)
+
+        def goal(c):
+            if c in starts:
+                return False          # the via has to leave the pad
+            L, ix, iy = c
+            x, y = ix * self.g, iy * self.g
+            return ok(x, y) and self._via_ok(ix, iy, code)
+
+        path = self.search(net, start_cells, goal, via_cost,
+                           wide=(width or self.track) > 0.25)
+        if path is None and (width or self.track) > 0.25:
+            # a plane stub is allowed to neck down where the pad field is
+            # too tight for a 0.4 mm track
+            width = self.track
+            path = self.search(net, start_cells, goal, via_cost)
+        if path is None:
+            return None
+        self.commit(net, path, width)
+        L, ix, iy = path[-1]
+        at = (round(ix * self.g, 4), round(iy * self.g, 4))
+        code = self.b.net(net)
+        if not any(c == code and math.dist(at, v) < 0.05
+                   for c, v in self.b.vias):
+            self.b.via(net, at, size=self.via_size, drill=self.via_drill)
+            self.add_via(net, at)
+        return at
+
+    def stitch(self, net, x, y, window=4.0):
+        """a plane-stitching via as near (x, y) as legality allows"""
+        code = self.b.net(net)
+        g = self.g
+        best = None
+        n = int(window / g)
+        cx, cy = int(round(x / g)), int(round(y / g))
+        for dy in range(-n, n + 1):
+            for dx in range(-n, n + 1):
+                ix, iy = cx + dx, cy + dy
+                if not (1 <= ix < self.nx - 1 and 1 <= iy < self.ny - 1):
+                    continue
+                if not self._via_ok(ix, iy, code):
+                    continue
+                d = dx * dx + dy * dy
+                if best is None or d < best[0]:
+                    best = (d, ix, iy)
+        if best is None:
+            return None
+        at = (round(best[1] * g, 4), round(best[2] * g, 4))
+        self.b.via(net, at, size=self.via_size, drill=self.via_drill)
+        self.add_via(net, at)
+        return at
+
+    def connect(self, net, groups, width=None, via_cost=60):
+        """groups: list of cell-sets (or point/layer tuples). Connects them
+        one at a time, each new path becoming part of the source set."""
+        # join the nearest island each time: connecting a far pair first
+        # routes a track straight through the space a near pair needed
+        def mid(cs):
+            return (sum(c[1] for c in cs) / len(cs),
+                    sum(c[2] for c in cs) / len(cs))
+
+        rest = [set(g) for g in groups[1:]]
+        src = set(groups[0])
+        while rest:
+            m = mid(src)
+            rest.sort(key=lambda g: (mid(g)[0] - m[0]) ** 2
+                      + (mid(g)[1] - m[1]) ** 2)
+            g = rest.pop(0)
+            if src & g:
+                src |= g
+                continue
+            path = self.search(net, src, g, via_cost,
+                               wide=(width or self.track) > 0.25)
+            if path is None:
+                sx = [c[1] * self.g for c in src]
+                sy = [c[2] * self.g for c in src]
+                gx = [c[1] * self.g for c in g]
+                gy = [c[2] * self.g for c in g]
+                self.fail = ("explored=%d " % self.explored +
+                             "src x[%.1f,%.1f] y[%.1f,%.1f] L=%s -> goal "
+                             "x[%.1f,%.1f] y[%.1f,%.1f] L=%s"
+                             % (min(sx), max(sx), min(sy), max(sy),
+                                sorted({c[0] for c in src}),
+                                min(gx), max(gx), min(gy), max(gy),
+                                sorted({c[0] for c in g})))
+                return False
+            self.commit(net, path, width)
+            # only what is now electrically joined becomes a source: taking
+            # every cell of the net would let a still-separate island count
+            # as connected and silently skip its route
+            src |= set(path) | g
+        return True
+
+    def pad_cells(self, fp, net, num=None):
+        code = self.b.net(net)
+        out = set()
+        for p in fp.padinfo:
+            if p["net"] != net or (num is not None and p["num"] != num):
+                continue
+            x, y = p["at"]
+            aw, ah = p["w"], p["h"]
+            if abs(p["ang"] % 180 - 90) < 1:
+                aw, ah = ah, aw
+            layers = []
+            if any(l in ("*.Cu", "F.Cu") for l in p["layers"]):
+                layers.append(FCU)
+            if any(l in ("*.Cu", "B.Cu") for l in p["layers"]):
+                layers.append(BCU)
+            for L in layers:
+                for ix, iy in self._core_cells(x - aw / 2, y - ah / 2,
+                                               x + aw / 2, y + ah / 2):
+                    if self.cells[L][iy * self.nx + ix] == code:
+                        out.add((L, ix, iy))
+                        self.terminals[(L, ix, iy)] = (round(x, 4),
+                                                       round(y, 4))
+        return out
+
+    def plane_cells(self, net, ok):
+        """every cell where a via into the planes is legal for `net`"""
+        code = self.b.net(net)
+        out = set()
+        for iy in range(1, self.ny - 1):
+            for ix in range(1, self.nx - 1):
+                x, y = ix * self.g, iy * self.g
+                if not ok(x, y):
+                    continue
+                if self._via_ok(ix, iy, code):
+                    out.add((FCU, ix, iy))
+                    out.add((BCU, ix, iy))
+        return out
+
+
+def _on_seg(p, a, b, tol=0.02):
+    ax, ay, bx, by = a[0], a[1], b[0], b[1]
+    dx, dy = bx - ax, by - ay
+    n2 = dx * dx + dy * dy
+    if n2 < 1e-9:
+        return math.dist(p, a) <= tol
+    t = ((p[0] - ax) * dx + (p[1] - ay) * dy) / n2
+    t = max(0.0, min(1.0, t))
+    return math.dist(p, (ax + t * dx, ay + t * dy)) <= tol
+
+
+def trim_dangling(board, footprints):
+    """Drop track segments that end in mid-air.
+
+    The break-out fans are drawn longer than any one net needs so the router
+    has somewhere legal to start; whatever tail it did not use would
+    otherwise be left as a `track_dangling` warning, and check.sh treats
+    warnings as failures.
+    """
+    pads = {}
+    for fp in footprints:
+        for p in fp.padinfo:
+            if not p["net"]:
+                continue
+            code = board.nets.get(p["net"])
+            aw, ah = p["w"], p["h"]
+            if abs(p["ang"] % 180 - 90) < 1:
+                aw, ah = ah, aw
+            pads.setdefault(code, []).append(
+                (p["at"][0] - aw / 2, p["at"][1] - ah / 2,
+                 p["at"][0] + aw / 2, p["at"][1] + ah / 2))
+    def anchored(p, code, layer, idx, live):
+        if any(x0 - 0.02 <= p[0] <= x1 + 0.02 and y0 - 0.02 <= p[1] <= y1 + 0.02
+               for x0, y0, x1, y1 in pads.get(code, [])):
+            return True
+        if any(c == code and math.dist(p, v) < 0.3 for c, v in board.vias):
+            return True
+        for c2, l2, a2, b2, i2, _t in live:
+            if i2 != idx and c2 == code and l2 == layer and _on_seg(p, a2, b2):
+                return True
+        return False
+
+    dead = set()
+    while True:
+        live = [s for s in board.segments if s[4] not in dead]
+        changed = False
+        for k, (code, layer, a, b, idx, trimmable) in enumerate(live):
+            if not trimmable:
+                continue
+            fa = not anchored(a, code, layer, idx, live)
+            fb = not anchored(b, code, layer, idx, live)
+            if not (fa or fb):
+                continue
+            # a routed track may attach part-way along a break-out chunk;
+            # keep only as much of the chunk as that attachment needs
+            att = [q for c2, l2, a2, b2, i2, t2 in live if
+                   c2 == code and l2 == layer and not t2
+                   for q in (a2, b2) if _on_seg(q, a, b, 0.16)]
+            if not att:
+                dead.add(idx)
+                changed = True
+                break
+            keep = [a, b]
+            if fa:
+                keep[0] = min(att, key=lambda q: math.dist(q, b))
+            if fb:
+                keep[1] = min(att, key=lambda q: math.dist(q, a))
+            if math.dist(keep[0], keep[1]) < 0.03:
+                dead.add(idx)
+            else:
+                node = board.tracks[idx]
+                for tag, pt in (("start", keep[0]), ("end", keep[1])):
+                    n = kid(node, tag)
+                    n[1] = A(fmt(pt[0]))
+                    n[2] = A(fmt(pt[1]))
+                board.segments[board.segments.index(
+                    (code, layer, a, b, idx, trimmable))] = (
+                        code, layer, (round(keep[0][0], 4), round(keep[0][1], 4)),
+                        (round(keep[1][0], 4), round(keep[1][1], 4)), idx,
+                        False)
+            changed = True
+            break
+        if not changed:
+            break
+    remap = {}
+    keep = []
+    for i, t in enumerate(board.tracks):
+        if i in dead:
+            continue
+        remap[i] = len(keep)
+        keep.append(t)
+    board.tracks = keep
+    board.segments = [(c, l, a, b, remap[i], t)
+                      for c, l, a, b, i, t in board.segments if i not in dead]
+    return len(dead)
+
+
+def split_at_tees(board):
+    """Split a track wherever another track of the same net ends on its
+    middle. The connection is real either way, but an explicit vertex is
+    what stops KiCad calling the branch a dangling end."""
+    added = 0
+    changed = True
+    while changed:
+        changed = False
+        for code, layer, a, b, idx, trim in list(board.segments):
+            ends = [p for c2, l2, a2, b2, i2, _t in board.segments
+                    if c2 == code and l2 == layer and i2 != idx
+                    for p in (a2, b2)]
+            for p in ends:
+                if math.dist(p, a) < 0.01 or math.dist(p, b) < 0.01:
+                    continue
+                if not _on_seg(p, a, b, 0.01):
+                    continue
+                if min(math.dist(p, a), math.dist(p, b)) < 0.15:
+                    continue          # do not carve off a sliver
+                node = board.tracks[idx]
+                kid(node, "end")[1] = A(fmt(p[0]))
+                kid(node, "end")[2] = A(fmt(p[1]))
+                board.segments[board.segments.index(
+                    (code, layer, a, b, idx, trim))] = (code, layer, a, p,
+                                                        idx, trim)
+                w = num(kid(node, "width")[1])
+                board.track(next(k for k, v in board.nets.items()
+                                 if v == code), [p, b], layer, w)
+                added += 1
+                changed = True
+                break
+            if changed:
+                break
+    return added
