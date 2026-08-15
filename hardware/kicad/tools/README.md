@@ -205,3 +205,83 @@ sips -s format png --out /tmp/s.png /tmp/s.pdf     # macOS, no extra tools
 
 Render after every block. ERC proves the netlist; only the render shows you
 the reference designator sitting on top of a note.
+
+# Drawing the board by hand (no GUI either)
+
+`epaper-node.kicad_pcb` is written by `gen_epaper_node_pcb.py`, the same way
+the sheet is written by `gen_epaper_node.py`. Layout contract:
+`../LAYOUT-HANDOVER.md`.
+
+```sh
+./gen_epaper_node_pcb.py       # outline + parts + planes + routing
+./gen_epaper_node_pcb.py 1     # outline / mechanical only
+./gen_epaper_node_pcb.py 2     # + footprints and keep-outs, no copper
+../check.sh                    # ERC + DRC gate; must exit 0
+PCBDEBUG=1 ./gen_epaper_node_pcb.py     # why a net failed to route
+PCBMAP=SPI_SCK PCBDEBUG=1 ./…           # ...and an ASCII map around it
+```
+
+* `kpcb.py` — s-expr machinery for boards: placing a footprint (including
+  the flip to the back), absolute pad positions, nets, zones, keep-outs,
+  plus a small maze router.
+* The netlist is read live from the schematic (`kicad-cli sch export netlist
+  --format kicadxml`); there is no headless update-from-schematic, so every
+  footprint is placed by this script and its pads mapped by hand.
+* Emission is KiCad 8 grammar canonicalised with `kicad-cli pcb upgrade`,
+  exactly as the schematic does. A `--force` re-upgrade is a no-op and a
+  second run of the generator is byte-identical, so the committed file is
+  what the GUI would save.
+* Zone fills are baked in by running `kicad-cli pcb drc --refill-zones
+  --save-board` on the output — `check.sh` does not refill, so without that
+  step every plane-connected pad reads as unconnected.
+
+## Footprint placement: four facts that cost an evening each
+
+1. **A footprint's children are stored in the footprint's own frame and
+   KiCad rotates them itself.** Write board coordinates into a pad and
+   KiCad will rotate them a second time.
+2. **…but a pad's `(at x y angle)` angle is absolute.** KiCad does *not*
+   add the footprint orientation to it, so the writer has to: a rotated
+   footprint whose pads keep angle 0 renders with unrotated pads.
+3. **A zone inside a footprint is the exception: its outline is in absolute
+   board coordinates.** Get that wrong and the ESP32 module's antenna
+   keep-out lands in a board corner and flags whatever footprint is there.
+4. **The flip to the back is a y-mirror plus 180°, not an x-mirror.** Both
+   give identical copper, but the 3D renderer flips *models* top-bottom
+   without reading them back from the file, so an x-mirror leaves every
+   back-side model floating beside its own pads (a 1×7 header ends up 15 mm
+   off). Layers have to be swapped F↔B by hand, and any layer the board
+   does not have must be dropped — the stock ESP32 keep-out names
+   In1.Cu..In30.Cu, and naming a disabled layer is a DRC error.
+
+## The router
+
+Hand-picking waypoints for forty nets does not converge — every fix pushes a
+track into something else. `kpcb.Router` is a 0.25 mm-grid maze router over
+F.Cu/B.Cu (In1/In2 are solid planes), with a per-cell owner: a cell is
+passable for net N if it is free or already owned by N, and obstacles are
+rasterised inflated by clearance + half a track. Any path it returns is
+DRC-clean by construction. What it needed to actually work:
+
+* **Break-out fans.** Pads at 0.5 mm pitch (J1, J2) or 0.8 mm (U1) leave no
+  legal grid cell to start from: the neighbours' clearance halos meet in the
+  middle. Each of those parts gets a hand-drawn fan that spreads its pins to
+  1.0–1.4 mm before the router takes over.
+* **Staggered fan ends.** If every tooth of a comb ends on one line, the
+  first net routed out of it walls in all the others. The tails end on a
+  stagger, and the unused length is trimmed afterwards
+  (`trim_dangling`) — `track_dangling` is a warning, and `check.sh` fails on
+  warnings.
+* **Real copper vs. halo.** A cell inside the halo is marked with the net
+  too; starting a path there emits a track floating 0.3 mm beside its own
+  stub. `cells_of()` returns only cells that carry copper, and `terminals`
+  remembers a point that is genuinely *on* it so the path can be snapped.
+* **Order.** Nets that leave a fan go before any long haul that would seal
+  the fan's escape, and `connect()` joins the nearest island first —
+  connecting a far pair first routes a track through the space a near pair
+  needed.
+* **The 0.5 mm-pitch clearance argument.** J2's own contacts are 0.2 mm
+  apart, which no netclass can honour; its pads carry a local 0.1 mm
+  clearance override. The fan-out below them is 8.6 mm deep for the same
+  reason: at that depth the diagonals stay under ~37°, which is what keeps
+  0.25 mm (the HV netclass) between two adjacent ±16 V contacts.

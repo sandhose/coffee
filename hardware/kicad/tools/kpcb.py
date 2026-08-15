@@ -600,15 +600,6 @@ class Board:
 
 
 # ------------------------------------------------------------------ routing
-def manh(a, b, first="h", off=None):
-    """L-shaped route between two points."""
-    if abs(a[0] - b[0]) < 1e-6 or abs(a[1] - b[1]) < 1e-6:
-        return [a, b]
-    if first == "h":
-        return [a, (b[0], a[1]), b]
-    return [a, (a[0], b[1]), b]
-
-
 def rounded_rect(w, h, r, seg=None):
     """Board outline as (lines, arcs) with rounded corners."""
     lines = [((r, 0), (w - r, 0)), ((w, r), (w, h - r)),

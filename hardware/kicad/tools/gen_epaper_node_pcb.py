@@ -15,6 +15,11 @@ footprint instance is placed here by hand and its pads mapped to net names.
     ./gen_epaper_node_pcb.py 2      # + footprints and keep-outs (no copper)
     ../check.sh                     # ERC + DRC gate; must exit 0
 
+Routing is done by kpcb.Router, a 0.25 mm-grid maze router; the only copper
+drawn by hand is the break-out fans that give it somewhere legal to start.
+Set PCBDEBUG=1 to see which hop of which net failed, PCBMAP=<net> to get an
+occupancy map around it.
+
 Layout contract: ../LAYOUT-HANDOVER.md. Everything positional lives in the
 FLOORPLAN section below — moving a block should be a constant change.
 """
@@ -26,7 +31,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kpcb
-from kpcb import Board, manh, rounded_rect
+from kpcb import Board, rounded_rect
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCH = os.path.join(HERE, os.pardir, "epaper-node", "epaper-node.kicad_sch")
@@ -58,17 +63,19 @@ NFC_FEED = (76.0, 14.5, 88.5, 33.5)   # notch: J3's pads + its feed corridor
 J3_AT = (86.31, 16.38)         # 1x07 stand-in, pin span centred on the zone
 
 # --- EPD zone --------------------------------------------------------------
-J2_AT = (48.31, 50.15)         # rot 180 -> contacts at y = 52.0, FPC from +y
+# rot 0 -> the 24 contacts face -y, into the open middle of the board. The
+# handover had the connector the other way round; see the report - with the
+# contacts facing the button strip there are 3 mm to fan 21 signals out in.
+J2_AT = (48.31, 50.15)         # contacts land on y = 48.3
 J2_ROT = 0
+FAN_Y = 37.8                   # J2 0.5 -> 1.2 mm pitch fan-out row
+FAN_P = 1.2
 BOOST = (60.5, 30.0)           # L2, the rest of the charge pump hangs off it
 
 # --- power zone ------------------------------------------------------------
 J1_AT = (48.31, 64.43)         # USB-C, mouth flush with the bottom edge
 BUCK = (58.5, 60.5)            # U2
 ISLAND = (58.0, 58.6, 69.0, 63.0)     # In2 5 V island around the buck input
-HVSTEP = (4.0, -1.0)           # rail caps step away from J2 in a diagonal
-FAN_Y = 37.8                   # J2 0.5 -> 1.2 mm pitch fan-out row
-FAN_P = 1.2
 
 # --- button strip (front face) ---------------------------------------------
 BTN_Y = 60.15                  # SW_PUSH_6mm origin row (pad 1)
@@ -392,27 +399,22 @@ if STAGE >= 3:
         if not R.connect(net, comps, w, vc):
             UNROUTED.append(net)
             if os.environ.get("PCBDEBUG"):
+                # PCBDEBUG=1 says which hop failed; PCBMAP=<net> prints the
+                # occupancy grid around it (. free, # blocked, O this net,
+                # x someone else) — that is how you tell "the source is
+                # walled in" from "the far end is".
                 print("  FAIL", net, R.fail)
                 if net == os.environ.get("PCBMAP"):
                     code = B.net(net)
                     c0 = sorted(comps[0])[len(comps[0]) // 2]
-                    print("        x from %.2f to %.2f" %
-                          ((c0[1] - 10) * R.g, (c0[1] + 10) * R.g))
-                    for iy in range(c0[2] - 4, c0[2] + 12):
-                        row = ""
-                        for ix in range(c0[1] - 10, c0[1] + 26):
-                            v = R.cells[c0[0]][iy * R.nx + ix]
-                            row += ("." if v == 0 else
-                                    ("#" if v == -1 else
-                                     ("O" if v == code else "x")))
+                    print("        x from %.2f" % ((c0[1] - 10) * R.g))
+                    for iy in range(c0[2] - 6, c0[2] + 14):
+                        row = "".join(
+                            "." if v == 0 else "#" if v == -1
+                            else "O" if v == code else "x"
+                            for v in (R.cells[c0[0]][iy * R.nx + ix]
+                                      for ix in range(c0[1] - 10, c0[1] + 26)))
                         print("   %6.2f %s" % (iy * R.g, row))
-                for c in comps[:0]:
-                    xs = [q[1] * R.g for q in c]
-                    ys = [q[2] * R.g for q in c]
-                    ls = {q[0] for q in c}
-                    print("   %s comp n=%d L=%s x[%.1f,%.1f] y[%.1f,%.1f]"
-                          % (net, len(c), ls, min(xs), max(xs), min(ys),
-                             max(ys)))
             return False
         return True
 
