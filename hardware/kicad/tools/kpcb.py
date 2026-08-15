@@ -522,11 +522,19 @@ class Board:
         node.append([A("hatch"), A("edge"), A("0.5")])
         if priority:
             node.append([A("priority"), A(str(priority))])
+        # "solid"  -> (connect_pads yes)            every pad flooded
+        # "relief" -> (connect_pads)                every pad on spokes
+        # "pth"    -> (connect_pads thru_hole_only) SMD flooded, PTH on spokes
+        # "none"   -> (connect_pads no)
         cp = [A("connect_pads")]
         if connect == "solid":
             cp.append(A("yes"))
         elif connect == "none":
             cp.append(A("no"))
+        elif connect == "pth":
+            cp.append(A("thru_hole_only"))
+        elif connect != "relief":
+            raise ValueError("connect=%r" % connect)
         cp.append([A("clearance"), A(fmt(clearance))])
         node.append(cp)
         node.append([A("min_thickness"), A(fmt(min_thickness))])
@@ -631,6 +639,15 @@ FCU, BCU = 0, 1
 
 
 class Router:
+    # No via may land in - or touch - an SMD pad. JLC's standard 4-layer
+    # process does not plug or cap vias, so a via inside a pad wicks the
+    # paste down the barrel: starved joints on the fine-pitch parts and
+    # tombstoned 0402s. KiCad has no via-in-pad DRC, so the ban lives here:
+    # every SMD pad blocks via sites out to via_size/2 + PAD_VIA_GAP, which
+    # leaves the via's own pad at least PAD_VIA_GAP clear of the pad edge and
+    # forces the router to draw a stub out of the pad first.
+    PAD_VIA_GAP = 0.25
+
     def __init__(self, board, w, h, grid=0.25, clearance=0.25, track=0.2,
                  via_size=0.6, via_drill=0.3, edge=0.3):
         self.b = board
@@ -752,12 +769,14 @@ class Router:
                                                    x + aw / 2, y + ah / 2):
                         self._force(L, ix, iy, net)
                         self.terminals[(L, ix, iy)] = (round(x, 4), round(y, 4))
-            # never drop a via on top of a through hole
+            # never drop a via on top of a through hole - nor on (or against)
+            # an SMD pad: see PAD_VIA_GAP
+            r = (self.via_size / 2 + self.PAD_VIA_GAP if p["kind"] == "smd"
+                 else self.via_r)
+            for ix, iy in self._rect_cells(x - aw / 2, y - ah / 2,
+                                           x + aw / 2, y + ah / 2, r):
+                self.blocked_via[iy * self.nx + ix] = 1
             if p["kind"] != "smd":
-                for ix, iy in self._rect_cells(x - aw / 2, y - ah / 2,
-                                               x + aw / 2, y + ah / 2,
-                                               self.via_r):
-                    self.blocked_via[iy * self.nx + ix] = 1
                 if net > 0:
                     # a plated hole is its own layer transition, so the two
                     # sides must land in one component
@@ -976,7 +995,8 @@ class Router:
         return out
 
     # -- high level --------------------------------------------------------
-    def to_plane(self, net, start_cells, ok, width=None, via_cost=60):
+    def to_plane(self, net, start_cells, ok, width=None, via_cost=60,
+                 floor=0.25):
         """route from a pad to the nearest legal via site into the planes"""
         code = self.b.net(net)
 
@@ -992,9 +1012,10 @@ class Router:
         path = self.search(net, start_cells, goal, via_cost,
                            wide=(width or self.track) > 0.25)
         if path is None and (width or self.track) > 0.25:
-            # a plane stub is allowed to neck down where the pad field is
-            # too tight for a 0.4 mm track
-            width = self.track
+            # a plane stub may neck down where the pad field is too tight for
+            # a 0.4 mm track - but only to `floor`, never to signal width: a
+            # 0.15 mm tail is not a rail however short it is
+            width = floor
             path = self.search(net, start_cells, goal, via_cost)
         if path is None:
             return None
@@ -1154,6 +1175,15 @@ def trim_dangling(board, footprints):
                 return True
         return False
 
+    def inside_one_pad(a, b, code):
+        """Both ends inside one pad: the chunk is redundant with the pad's own
+        copper. It matters because erosion stops at a pad — so an unused fan
+        tail on a 1.45 mm-tall pad leaves its first two or three chunks behind
+        as a stranded island, and DRC reports the net unconnected."""
+        return any(all(x0 - 0.02 <= p[0] <= x1 + 0.02
+                       and y0 - 0.02 <= p[1] <= y1 + 0.02 for p in (a, b))
+                   for x0, y0, x1, y1 in pads.get(code, []))
+
     dead = set()
     while True:
         live = [s for s in board.segments if s[4] not in dead]
@@ -1161,6 +1191,13 @@ def trim_dangling(board, footprints):
         for k, (code, layer, a, b, idx, trimmable) in enumerate(live):
             if not trimmable:
                 continue
+            if inside_one_pad(a, b, code) and not any(
+                    c2 == code and l2 == layer and not t2
+                    and (_on_seg(a, a2, b2, 0.16) or _on_seg(b, a2, b2, 0.16))
+                    for c2, l2, a2, b2, i2, t2 in live):
+                dead.add(idx)
+                changed = True
+                break
             fa = not anchored(a, code, layer, idx, live)
             fb = not anchored(b, code, layer, idx, live)
             if not (fa or fb):
