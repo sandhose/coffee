@@ -234,6 +234,61 @@ PCBMAP=SPI_SCK PCBDEBUG=1 ./…           # ...and an ASCII map around it
 * Zone fills are baked in by running `kicad-cli pcb drc --refill-zones
   --save-board` on the output — `check.sh` does not refill, so without that
   step every plane-connected pad reads as unconnected.
+* **If pcbnew has the project open it rewrites `epaper-node.kicad_pro`
+  whenever the generator touches the board**, and the rewrite drops the
+  netclasses and the constraints. DRC then runs on defaults and invents
+  ~200 violations (min track 0.2 mm, edge clearance 0.5 mm) — and the
+  refill step bakes the wrong clearances into the zones, so the board is
+  wrong too, not just the report. `kicad-cli` itself never writes the file;
+  it is only ever the GUI. Symptom: `jj status` shows `.kicad_pro` modified
+  when you did not edit it. Cure: `jj restore` it, and `chmod 444` it for
+  the duration of the session so the GUI cannot win the race.
+
+## The panel tail comes out of the wrong edge (open, blocking)
+
+Measured off the GDEM0397T81P spec **p.6**, "Mechanical Drawing of EPD
+Module", rev A0 2024-09-29. That page is a 984 × 696 raster at 150 dpi, so
+rendering the PDF above ~150 dpi buys nothing; extract the image
+(`pdfimages -f 6 -l 6 -png`) and measure pixels. Scale is 2.774 px/mm — the
+outline rectangle is 156 × 269 px for 56.24 × 96.62 mm — which makes every
+number below good to about ±0.2 mm. The three views cross-check: the back
+view's 2.40 / 3.96 / 17.40 and the front view's 7.10 / 12.30 / 33.66 /
+43.83 all land on the same outline.
+
+* **The front view is portrait, 56.24 wide × 96.62 tall, and the FPC leaves
+  the 56.24-wide SHORT edge.** The board mounts the glass landscape (96.62
+  along x), so the tail exits a *side* edge, x = 0 or x = BW, at mid
+  height — not the bottom edge at `PANEL_H`. LAYOUT-HANDOVER.md's "tail
+  exiting the panel BOTTOM edge" is true only in the panel's own portrait
+  frame.
+* Free length, glass edge → tip **33.66 ±0.30**. Contact leg **12.30**
+  wide — exactly the FH12-24S FPC width (24 × 0.5 + 0.3) — with the last
+  **1.70 + 1.00 = 2.70 mm** exposed, exactly the FH12 insertion depth. The
+  leg is flush with one long panel edge (**43.83 ±0.30** from the other).
+* The tail is a staircase, not a strip: ~22 mm-wide head 0 → 7.2 mm out, a
+  stiffened 12.6-wide neck 10.30 → **17.40** mm out (the **7.10** dim), a
+  34.6-wide flare to 25.6, then the 12.30 leg to 33.66. So the connector
+  end sits ~22 mm sideways from where the tail leaves the glass.
+* Side view: **STIFFENER PI 0.30 ±0.05** on the front face at the tip,
+  "CONNECT SIDE" on the back face — the contacts face the panel's back,
+  i.e. face our board, which is what a bottom-contact FH12 on the back
+  wants after a wrap. Flex body **0.10 ±0.03**.
+* Back view: double-sided tape T=0.05, 20.90 wide, **2.40 → 6.36 mm** out,
+  with the bend-positioning line on its edge. The panel is designed to
+  hairpin flat onto its own back — which is exactly where this board is.
+
+Why none of the obvious fixes is a generator change: a **fold slot** needs
+board material inboard of the glass edge and there is none (glass width ==
+board width, 96.62). A **wrap** is fine on length — a 180° turn around the
+1.6 mm edge costs only π × 0.85 = 2.7 mm, leaving ~31 mm on the back face —
+but it has to be a side edge, and the 22 mm head plus its neck then lie on
+the back face over y ≈ 16.5 … 38.9 and up to 16 mm inboard: rotate the
+panel CCW and that is on top of the NFC coil, CW and it is on top of the
+ESP32's PCB antenna. **Moving J2 cannot help**; the collision is the flex
+path, not the connector. So this is a floorplan/outline call for a human —
+widen the board east by ~11 mm and slot the extension, or get the NFC zone
+off the right-hand edge. Until then J2 stays where it is and the note lives
+in the generator's FLOORPLAN section.
 
 ## Footprint placement: four facts that cost an evening each
 

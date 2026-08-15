@@ -73,6 +73,48 @@ J3_FAN_X = 73.0                # stub end: pads -> west, out of the zone
 # rot 0 -> the 24 contacts face -y, into the open middle of the board. The
 # handover had the connector the other way round; see the report - with the
 # contacts facing the button strip there are 3 mm to fan 21 signals out in.
+#
+# UNRESOLVED - the panel tail does not come out where this board assumes.
+# Measured off the GDEM0397T81P spec p.6 mechanical drawing (rev A0
+# 2024-09-29; the drawing is a 984x696 150 dpi raster, scale 2.774 px/mm
+# from the 56.24 x 96.62 outline, so every number below is +-0.2 mm):
+#
+#   * the front view is PORTRAIT, 56.24 wide x 96.62 tall, and the FPC
+#     leaves the 56.24-wide SHORT edge. This board mounts the glass
+#     landscape (96.62 along x), so the tail exits a SIDE edge - x = 0 or
+#     x = BW - at mid height, NOT the bottom edge y = PANEL_H.
+#   * free length, glass edge -> tip: 33.66 +-0.30
+#   * contact leg: 12.30 wide (= FH12-24S FPC width 24*0.5+0.3), the last
+#     1.70 + 1.00 = 2.70 mm of it exposed (= the FH12 insertion depth), and
+#     it is FLUSH with one long edge of the panel: 43.83 +-0.30 from the
+#     other edge (43.83 + 12.30 = 56.13 ~ 56.24).
+#   * so the leg is offset ~22 mm sideways from where the tail leaves the
+#     glass: head ~22 wide, 0 -> 7.2 mm out; stiffened neck 12.6 wide,
+#     10.30 -> 17.40 mm out (the 7.10 dim); a 34.6-wide flare 17.40 ->
+#     25.6; then the 12.30 leg to 33.66.
+#   * side view: STIFFENER PI 0.30 +-0.05 on the FRONT face at the tip,
+#     "CONNECT SIDE" on the BACK face -> contacts face the panel's back,
+#     i.e. face the board. Flex is 0.10 +-0.03 thick.
+#   * back view: double-sided tape T=0.05, 20.90 wide, 2.40 -> 6.36 mm out,
+#     with the bend-positioning line at its edge: the panel wants a hairpin
+#     fold flat onto its own back, which is exactly where this board is.
+#
+# Consequences (numbers, not taste):
+#   (a) fold slot: impossible. Glass width == board width, so the tail
+#       leaves AT the board edge; there is no board material inboard of it
+#       to cut a slot through.
+#   (b) wrap: works on length. Around a 1.6 mm edge the 180 deg arc costs
+#       pi*0.85 = 2.7 mm, leaving ~31 mm on the back face - J2's mouth can
+#       be up to ~28 mm in from the edge. But it must be a SIDE edge, and
+#       the ~22 mm head+neck lands mid-height there: y 16.5..38.9 on the
+#       back face, up to 16 mm inboard. Rotate the panel CCW and that is
+#       on top of the NFC coil (x 76..BW, y 8..40); rotate it CW and it is
+#       on top of the ESP32's PCB antenna. Both are hard keep-outs.
+#   (c) moving J2 alone cannot help: the collision is the flex path, not
+#       the connector.
+# So: this needs a floorplan/outline decision a human has to take (widen
+# the board east by ~11 mm and put the slot in the extension, or move the
+# NFC zone out of the right-hand edge). J2 is left where it is until then.
 J2_AT = (48.31, 50.15)         # contacts land on y = 48.3
 J2_ROT = 0
 FAN_Y = 37.8                   # J2 0.5 -> 1.2 mm pitch fan-out row
