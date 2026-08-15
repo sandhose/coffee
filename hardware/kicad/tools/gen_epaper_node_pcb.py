@@ -58,9 +58,16 @@ U1_BODY = (-6.85, -11.25, 6.85, 5.85)      # local, module body + 0.25
 U1_ANT_KEEPOUT = (-8.0, -13.5, 8.0, -5.6)  # local, antenna end -> past edge
 
 # --- NFC zone --------------------------------------------------------------
+# The keep-out is the SOLID rectangle, all layers: the PN532's coil sits over
+# the whole of it and nothing - track, via, pad or pour - may live inside.
+# J3 (the 1x07 stand-in for the module's castellated row) therefore sits just
+# WEST of the boundary, pads in a column on x = J3_AT[0], so all seven nets
+# leave westward and never enter the zone. Pad copper is 1.7 mm wide, so
+# 74.5 keeps it 0.65 mm clear of x = 76 (and clear of the router's own
+# 0.4 mm-inflated hard block).
 NFC = (76.0, 8.0, BW, 40.0)    # x0 y0 x1 y1 - coil sits over this
-NFC_FEED = (76.0, 14.5, 88.5, 33.5)   # notch: J3's pads + its feed corridor
-J3_AT = (86.31, 16.38)         # 1x07 stand-in, pin span centred on the zone
+J3_AT = (74.5, 16.38)          # 1x07 stand-in, pin span centred on the zone
+J3_FAN_X = 73.0                # stub end: pads -> west, out of the zone
 
 # --- EPD zone --------------------------------------------------------------
 # rot 0 -> the 24 contacts face -y, into the open middle of the board. The
@@ -168,9 +175,9 @@ if STAGE >= 2:
 
     # --- NFC ---------------------------------------------------------------
     J3 = part("J3", J3_AT)
-    C23 = part("C23", (73.0, 15.0), 90)
-    C24 = part("C24", (73.0, 19.0), 90)
-    R9 = part("R9", (73.0, 23.0), 90)     # NFC_IRQ pull-up
+    C23 = part("C23", (71.0, 15.0), 90)
+    C24 = part("C24", (71.0, 19.0), 90)
+    R9 = part("R9", (73.0, 34.8), 90)     # NFC_IRQ pull-up, at J3 pin 7
 
     # --- EPD panel connector + SSD1677 boost stage -------------------------
     # 0.5 mm pitch: the 0.2 mm pad gap is the connector's, not ours, so the
@@ -184,7 +191,7 @@ if STAGE >= 2:
     C22 = part("C22", (BOOST[0] - 5.5, BOOST[1]))         # flying cap
     D1 = part("D1", (BOOST[0] + 0.5, BOOST[1] - 3.5))
     D2 = part("D2", (BOOST[0] + 6.5, BOOST[1] - 3.5))
-    C16 = part("C16", (BOOST[0] + 11.5, BOOST[1] - 3.5))  # PREVGH, at source
+    C16 = part("C16", (BOOST[0] + 7.0, BOOST[1] + 6.5))    # PREVGH, at D3
     C10 = part("C10", (BOOST[0] - 4.5, BOOST[1] - 3.5))   # VSH2
     # rail caps west of J2, on a staircase: each one is fed by its own riser
     # off the fan-out, and the staircase is what keeps the six legs from
@@ -233,14 +240,12 @@ if STAGE >= 2:
     C27 = part("C27", (BTN_X[2] + 3.25, 62.4))
 
     # ------------------------------------------------------------- keep-outs
-    # NFC: nothing on any layer under the PN532's coil. The stand-in header
-    # has to be reachable, so a corridor is notched out of the rectangle -
-    # see the note in the report; the handover asks for both and they fight.
+    # NFC: nothing on any layer under the PN532's coil - the full rectangle,
+    # unnotched. J3 sits west of it (see the FLOORPLAN note), so nothing has
+    # to reach in.
     x0, y0, x1, y1 = NFC
-    fx0, fy0, fx1, fy1 = NFC_FEED
     B.keepout(kpcb.CU_LAYERS,
-              [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, fy1),
-               (fx1, fy1), (fx1, fy0), (x0, fy0)],
+              [(x0, y0), (x1, y0), (x1, y1), (x0, y1)],
               "NFC coil keep-out (all layers)")
     B.text("NFC zone - PN532 coil, no copper any layer", (86.0, 10.0),
            "Cmts.User", size=1.2)
@@ -291,13 +296,6 @@ if STAGE >= 3:
 
     # keep-outs are hard blocks for the router too
     R.hard_rect([kpcb.FCU, kpcb.BCU], NFC[0], NFC[1], NFC[2], NFC[3], r=0.4)
-    for L in (kpcb.FCU, kpcb.BCU):
-        for iy in range(R.ny):
-            for ixx in range(R.nx):
-                x, y = ixx * R.g, iy * R.g
-                if (x <= NFC_FEED[2] - 0.4
-                        and NFC_FEED[1] + 0.4 <= y <= NFC_FEED[3] - 0.4):
-                    R.cells[L][iy * R.nx + ixx] = 0
     R.hard_rect([kpcb.FCU, kpcb.BCU], -2.0, 22.0, 6.4, 38.0, r=0.4)  # antenna
 
     for fp in B.footprints:
@@ -340,7 +338,7 @@ if STAGE >= 3:
            "x", 30.0, 21.0, 1.5)                              # east
     for pad in ("1", "2", "3", "4", "5", "6", "7"):            # J3
         p = J3.pad(pad)
-        rt(NETS["J3"][pad], [p, (84.1, p[1])])
+        rt(NETS["J3"][pad], [p, (J3_FAN_X, p[1])])
     for pad in ("1", "2", "3", "4"):                           # J4
         p = J4.pad(pad)
         rt(NETS["J4"][pad], [p, (p[0], 41.8)])
@@ -456,9 +454,9 @@ if STAGE >= 3:
     # alternate through the J2 fan-out: the tails with the long spurs come
     # out first, then the short ones use the room they left
     for net in ("SPI_MISO", "BTN1", "BTN2", "BTN3", "SPI_SCK", "EPD_CS",
-                "EPD_RST", "EPD_DC", "EPD_BUSY", "NFC_CS", "SPI_MOSI",
-                "NFC_IRQ", "UART0_TX", "UART0_RX", "/EN", "/BOOT",
-                "BUZZER", "LED_STATUS"):
+                "EPD_RST", "EPD_DC", "EPD_BUSY", "LED_STATUS", "NFC_CS",
+                "SPI_MOSI", "NFC_IRQ", "UART0_TX", "UART0_RX", "/EN",
+                "/BOOT", "BUZZER"):
         link(net)
 
     for net in ("Net-(Q2-PadG)", "Net-(LED1-A)"):
