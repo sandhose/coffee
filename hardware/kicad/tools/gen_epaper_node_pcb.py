@@ -136,6 +136,15 @@ BOOST = (55.0, 28.0)           # L2, the rest of the charge pump hangs off it
 # case is created by the second stage.
 RAIL_Y = 33.8                  # reservoir-cap row, pad 1 facing the fan
 RAIL_P = 2.4
+# C17/C18 are the two GND pads on the board the 4 mm stitch grid cannot
+# serve: five B.Cu panel-signal lanes run east-west 1.0 mm apart directly
+# north of them, and by the time the stitching pass runs there is no legal
+# via site within 6 mm - a return current that has to travel 6 mm across the
+# pour before it reaches In1. A via beside the pad is worth more than a
+# straight lane, so these two are placed BEFORE routing and the lanes go
+# round them. 0.55 mm off the pad edge: never IN an SMD pad (see the router's
+# PAD_VIA_GAP note), and same-net, so no clearance rule applies.
+RAIL_GND_VIA_Y = 31.8
 RAIL_X = {24: 32.11, 23: 34.51, 22: 36.91, 21: 39.31, 20: 41.71, 18: 44.11}
 
 # The six panel SIGNALS have the same problem from the other end: they all
@@ -163,6 +172,38 @@ C10_AT = (57.31, 35.0)         # VSH2 sits on its own tail, east of the fan
 # going over the top on F.Cu (as the first draft did) puts the switch node on
 # the panel side.
 J1_AT = (48.31, 64.43)         # USB-C, mouth flush with the bottom edge
+# --- the USB differential pair, drawn by hand ------------------------------
+# The maze router has no length tuning, so it cannot honour the contract's
+# "same length +-1 mm": left to itself it produced DP 46.12 / DN 41.52 mm,
+# 4.59 mm apart. The corridor below is therefore drawn pad-to-pad, before any
+# other net is routed (so the router treats it as an obstacle and keeps out),
+# and it comes out matched to a rounding error BY CONSTRUCTION rather than by
+# tuning:
+#
+#   * both ends leave/enter travelling EAST with the pair stacked in y, and
+#     the pair keeps a constant USB_S centre spacing the whole way, so the
+#     two tracks are exact offsets of one centre line;
+#   * every corner is a right angle, and at a right-angle corner the outer
+#     track gains exactly 2*USB_S. The corridor turns south, east, south,
+#     east - two corners with DN outside, two with DP outside - so the four
+#     cancel in pairs;
+#   * U1's pads are USB_S apart, so no taper is needed at that end; U3's are
+#     1.9 mm apart, so the last hop is a SYMMETRIC 45 deg flare about the
+#     pair's centre line, which adds the same length to both.
+#
+# The route: east out of U1's comb, south down the open lane west of the
+# reservoir-cap row, east under C11/C12, then south into the slot between R2
+# and U3. R2 moved 1.2 mm west to make that slot wide enough for the pair AND
+# for U3 pin 5's +5V via, which has nowhere else to go: pins 4/5/6 are 0.35 mm
+# apart, so pin 5's only escape is west, and every via site east of x = 38 is
+# inside a pad's via keep-out.
+USB_S = 0.8                    # pair centre-to-centre spacing
+USB_LANE1 = 25.2               # DP (west track) x, leaving U1 southward
+USB_BAND = 54.1                # DN (north track) y, the east-west leg
+USB_LANE2 = 36.0               # DP (west track) x, dropping into U3
+USB_FLARE = 0.55               # symmetric spread onto U3's 1.9 mm pitch
+R2_AT = (34.8, 57.0)           # CC2 - west of the USB slot, see above
+U3_5V_VIA = (37.75, 57.0)      # U3 pin 5's only way into the In2 5 V island
 BUCK = (58.5, 60.5)            # U2
 C3_AT = (61.5, 60.5)           # VIN 100n, upright, straddling the SW run
 L1_AT = (64.7, 60.5)           # inductor in line with pin 2, due east
@@ -333,7 +374,7 @@ if STAGE >= 2:
     # of J1's break-out fan - hence 40.5, which puts its D+/D- pads ~7 mm of
     # track from the contacts and keeps USB_DP/DN heading west towards U1
     # instead of doubling back across the fan.
-    R2 = part("R2", (36.0, 57.0), 270)    # CC2, clear of U3 pin 5
+    R2 = part("R2", R2_AT, 270)           # CC2, clear of U3 pin 5
     U3 = part("U3", (40.5, 57.0))         # USBLC6, stubs off D+/D-
     R1 = part("R1", (58.5, 55.8))         # CC1, east of VBUS' slot
     C4 = part("C4", C4_AT)                # VBST, pad 2 (VBST) at U2 pin 6
@@ -377,7 +418,7 @@ if STAGE >= 2:
             (LED1, 0.0, -2.2),
             (J1, 0.0, -6.6), (J2, 0.0, -3.6), (J3, 0.0, -10.5),
             (J4, 0.0, -2.6), (BZ1, -3.8, -7.4),
-            (U1, 0.0, -8.4), (U2, 0.0, 2.6), (U3, -6.2, 0.0),
+            (U1, 0.0, -8.4), (U2, 0.0, 2.6), (U3, -3.5, 2.3),
             (F1, 0.0, -1.7), (L1, 0.0, 3.0), (L2, 0.0, -2.6),
             (TP1, 0.0, 1.9), (TP2, 0.0, 1.9), (TP3, 0.0, 1.9),
             (TP4, 0.0, 1.9)):
@@ -483,7 +524,7 @@ if STAGE >= 3:
     # U1: a diagonal fan off each edge, 0.8 -> 1.2 mm pitch. A plain
     # straight stub leaves the pads in a comb whose teeth the first net
     # routed out of it seals for all the others.
-    def u1_fan(pads_, axis, base, out, spread, step=0.9):
+    def u1_fan(pads_, axis, base, out, spread, step=0.9, skip=()):
         # the tail ends are staggered as well as spread: if they all ended
         # on one line, the first net routed away from the comb would wall
         # off every other tooth.
@@ -491,6 +532,11 @@ if STAGE >= 3:
                 if NETS["U1"].get(q, "") not in (None, "", "GND", "+3V3")
                 and not NETS["U1"][q].startswith("unconnected")]
         for k, pad in enumerate(used):
+            # a skipped pad still counts for k: the stagger is what keeps the
+            # comb's teeth from sealing each other, and re-indexing it would
+            # move every other tooth on the edge.
+            if pad in skip:
+                continue
             net = NETS["U1"][pad]
             p = U1.pad(pad)
             off = step * min(k, len(used) - 1 - k)
@@ -511,7 +557,9 @@ if STAGE >= 3:
        chunk=None)
     u1_fan(("25", "26", "27", "28", "29", "30", "31"), "y", 13.3, 39.0, 1.5)
     u1_fan(("12", "13", "15", "16", "17", "18", "19", "20", "23", "24"),
-           "x", 30.0, 21.0, 1.5)                              # east
+           "x", 30.0, 21.0, 1.5, skip=("17", "18"))           # east
+    # 17/18 are USB_DN/USB_DP: they leave in the hand-drawn coupled corridor
+    # below instead of on a fan tooth, so the router never sees them.
     for k, pad in enumerate(("1", "2", "3", "4", "5", "6", "7")):  # J3
         p = J3.pad(pad)                          # staggered, same as U1's
         rt(NETS["J3"][pad], [p, (J3_FAN_X - 0.9 * min(k, 6 - k), p[1])])
@@ -548,6 +596,44 @@ if STAGE >= 3:
     rt("Net-(J1-D+-PadA6)", [(J1X["B6"], 55.0), (J1X["A6"], 55.0)],
        layer="F.Cu")
 
+    # ------------------------------------------- the USB pair, drawn by hand
+    # Why by hand, and why it comes out matched: see the USB_* block in
+    # FLOORPLAN. Nothing here is tuned - the four right-angle corners cancel
+    # in pairs and the flare is symmetric, so the two nets are the same
+    # length exactly. All B.Cu, no via, straight over the solid In1 plane.
+    def usb_pair():
+        s = USB_S
+        dn_y, dp_y = USB_BAND, USB_BAND + s          # east-west leg: DN north
+        dp_x1, dn_x1 = USB_LANE1, USB_LANE1 + s      # leg out of U1: DP west
+        dp_x2, dn_x2 = USB_LANE2, USB_LANE2 + s      # leg into U3:   DP west
+        p4, p6 = U3.pad("4"), U3.pad("6")            # DP south, DN north
+        yc = (p4[1] + p6[1]) / 2.0                   # U3's pin-5 axis
+        assert abs((p4[1] - yc) - (s / 2 + USB_FLARE)) < 1e-9, "flare != 45 deg"
+        pair = {
+            "USB_DP": [U1.pad("18"), (17.4, 30.0), (dp_x1, 30.0),
+                       (dp_x1, dp_y), (dp_x2, dp_y), (dp_x2, yc + s / 2),
+                       (dp_x2 + USB_FLARE, p4[1]), p4],
+            "USB_DN": [U1.pad("17"), (17.4, 29.2), (dn_x1, 29.2),
+                       (dn_x1, dn_y), (dn_x2, dn_y), (dn_x2, yc - s / 2),
+                       (dn_x2 + USB_FLARE, p6[1]), p6],
+        }
+        for net, pts in pair.items():
+            hand(net, pts, w=TRACK["usb"])
+        return {n: sum(math.dist(a, b) for a, b in zip(p, p[1:]))
+                for n, p in pair.items()}
+
+    USB_LEN = usb_pair()
+
+    # U3 pin 5 (+5V) has exactly one escape and it is west: pins 4/5/6 are
+    # 0.35 mm apart, so nothing leaves north or south, and every via site east
+    # of x = 38 falls inside a pad's via keep-out. West, the pair leaves it a
+    # 1.9 mm slot - roomy for a 0.6 mm via at the board's 0.15 mm clearance,
+    # but the router rasterises with 0.25 mm plus outward grid rounding and
+    # reads the slot as sealed. So the stub and its via are placed by hand.
+    hand("+5V", [U3.pad("5"), U3_5V_VIA], w=TRACK["pwr"])
+    B.via("+5V", U3_5V_VIA)
+    R.add_via("+5V", U3_5V_VIA)
+
     # J2: 0.5 -> 1.0 mm fan, one diagonal per contact
     def fanx(i):
         return round(J2_AT[0] + (12.5 - i) * FAN_P, 4)
@@ -573,6 +659,13 @@ if STAGE >= 3:
     for i, cap in RAILCAP.items():
         hand(NETS["J2"][str(i)], [(fanx(i), FAN_Y), cap.pad("1")],
              w=TRACK["hv"])
+    # the two reservoir caps the stitch grid cannot reach afterwards - see
+    # RAIL_GND_VIA_Y. Placed here, before a single signal is routed.
+    for _cap in (C17, C18):
+        _at = (_cap.pad("2")[0], RAIL_GND_VIA_Y)
+        B.via("GND", _at)
+        R.add_via("GND", _at)
+
     # ...and the signals, straight up through the gate into open board
     for i, (gx, gy) in SIG.items():   # trimmable: the router may well pick
         rt(NETS["J2"][str(i)], [(fanx(i), FAN_Y), (gx, gy)])   # a net up
@@ -678,10 +771,12 @@ if STAGE >= 3:
     # a pad that reaches a plane is joined to every other pad on that plane;
     # the router only sees B.Cu/F.Cu, so remember them or link() will route
     # copper between two pads that are already one net through In2.
-    PLANED = {}
+    PLANED = {"+5V": {U3_5V_VIA}}          # U3 pin 5, stitched by hand above
 
     for fp in B.footprints:
         for p in fp.padinfo:
+            if (fp.ref, p["num"]) == ("U3", "5"):
+                continue                   # already in the island, by hand
             if p["net"] == "+3V3":
                 at = R.to_plane("+3V3", R.pad_cells(fp, "+3V3", p["num"]),
                                 on_3v3, width=TRACK["pwr"])
@@ -704,8 +799,16 @@ if STAGE >= 3:
     link("Net-(J1-CC2)")
     link("Net-(J1-D+-PadA6)")
     link("Net-(J1-D--PadA7)")
-    link("USB_DP", vc=400)
-    link("USB_DN", vc=400)
+    # USB_DP/USB_DN are finished copper already (usb_pair above); the router
+    # is never asked for them. Assert it rather than trust it: one component
+    # per net means the hand-drawn corridor really does reach both pads.
+    for _n in ("USB_DP", "USB_DN"):
+        assert len(R.components(_n)) == 1, "%s is in %d pieces" % (
+            _n, len(R.components(_n)))
+    print("USB pair: DP %.4f mm, DN %.4f mm, delta %.4f mm"
+          % (USB_LEN["USB_DP"], USB_LEN["USB_DN"],
+             abs(USB_LEN["USB_DP"] - USB_LEN["USB_DN"])))
+    assert abs(USB_LEN["USB_DP"] - USB_LEN["USB_DN"]) < 0.05
 
     # the buck loop, tight, then what is left of the 5 V chain
     for net in ("Net-(U2-SW)", "Net-(U2-VBST)", "Net-(U2-VFB)"):

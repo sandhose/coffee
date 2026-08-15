@@ -370,6 +370,37 @@ DRC-clean by construction. What it needed to actually work:
   net that used to escape through an in-pad via now has to be given a real
   way out or it comes back as UNROUTED.
 
+### What the router cannot do: length matching
+
+`Router` optimises one net at a time and has no notion of a partner, so a
+differential pair comes out of it as two unrelated mazes — USB_DP/USB_DN
+were 46.1 and 41.5 mm, 4.6 mm apart, against a contract of ±1 mm. There is
+no knob for this; the pair is therefore **drawn** (`usb_pair()` in the
+generator) before any net is routed, which also makes the corridor an
+obstacle so the maze keeps out of it.
+
+Draw it so it is matched *by construction* rather than tuned, and a later
+edit cannot silently break it:
+
+* both ends leave and enter travelling the same way (east here) with the
+  tracks stacked across the direction of travel, and the spacing is constant
+  the whole way, so the two tracks are exact offsets of one centre line;
+* every corner is a right angle. At a right-angle corner the outer track
+  gains exactly **2 × spacing**, so a corridor with as many left turns as
+  right ones cancels to zero — the staircase south/east/south/east used here
+  has two corners with DN outside and two with DP outside;
+* where the pad pitch at one end differs from the pair spacing (U3's pins are
+  1.9 mm apart, the pair is 0.8), spread it with a **symmetric** flare about
+  the centre line, which adds the same length to both.
+
+The generator asserts the two lengths agree and that each net is a single
+copper island, so a mistyped waypoint fails the build instead of shipping.
+Watch what the corridor seals in on its way past, though: U3's +5 V pin sits
+between two pins 0.35 mm away, its only escape is the same slot the pair
+uses, and every via site east of it is inside a pad's via keep-out — that
+stub and its via are hand-placed too, and R2 moved 1.2 mm to make the slot
+wide enough for both.
+
 ## Getting forty nets out of four pin fields
 
 The router is greedy and never rips up, so almost every routing failure is
