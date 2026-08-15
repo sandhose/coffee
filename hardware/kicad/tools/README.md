@@ -231,6 +231,17 @@ PCBMAP=SPI_SCK PCBDEBUG=1 ./…           # ...and an ASCII map around it
   exactly as the schematic does. A `--force` re-upgrade is a no-op and a
   second run of the generator is byte-identical, so the committed file is
   what the GUI would save.
+* Zones connect to **through-hole pads on thermal spokes** and to SMD pads
+  solid (`connect="pth"`). A hand-soldered leg bonded solid to In1 plus both
+  outer pours cannot be brought to reflow with an iron. `min_resolved_spokes
+  = 2` is what stops KiCad quietly giving a pad one spoke or none — note
+  that when it cannot find two it drops the connection entirely and the pad
+  turns up as `unconnected_items`, not as a thermal warning.
+* **A GND pad is only as good as its nearest via.** B.Cu's neighbouring
+  plane is In2 (3V3), so the return has to cross the pour to a via before it
+  reaches In1 at all. Every GND pad gets a stitch via beside it (not in it)
+  before the 4 mm grid fills the rest. Do this AFTER routing: 90 vias placed
+  first take the corridors the signals needed.
 * Zone fills are baked in by running `kicad-cli pcb drc --refill-zones
   --save-board` on the output — `check.sh` does not refill, so without that
   step every plane-connected pad reads as unconnected.
@@ -243,6 +254,15 @@ PCBMAP=SPI_SCK PCBDEBUG=1 ./…           # ...and an ASCII map around it
   it is only ever the GUI. Symptom: `jj status` shows `.kicad_pro` modified
   when you did not edit it. Cure: `jj restore` it, and `chmod 444` it for
   the duration of the session so the GUI cannot win the race.
+
+Silkscreen: `Footprint.silk_ref(dx, dy)` moves a reference designator onto
+the silk at a BOARD-relative offset (the caller should not have to think in
+the footprint's rotated, mirrored frame). Two traps: `check.sh` fails on
+warnings and both `silk_over_copper` and `silk_overlap` are warnings, so
+every offset has to be picked to land on bare laminate; and a stock
+footprint may carry `(unlocked yes)` on the field, which makes KiCad read
+the angle relative to the footprint — the ESP32 module's designator came out
+upside down until that token was dropped.
 
 ## The panel tail comes out of the wrong edge (open, blocking)
 
@@ -340,3 +360,39 @@ DRC-clean by construction. What it needed to actually work:
   clearance override. The fan-out below them is 8.6 mm deep for the same
   reason: at that depth the diagonals stay under ~37°, which is what keeps
   0.25 mm (the HV netclass) between two adjacent ±16 V contacts.
+* **No via may touch an SMD pad** (`Router.PAD_VIA_GAP`). JLC's standard
+  4-layer process plugs nothing, so a via inside a pad drains the paste down
+  the barrel. Every SMD pad blocks via sites out to `via/2 + 0.25`, which
+  forces the router to draw a stub out of the pad and put the via beside it.
+  KiCad has no via-in-pad DRC, so nothing else would catch it. Two knock-on
+  effects worth knowing: a pad in a dense field may end up with **no** legal
+  via site at all (U2 pin 1 has none — see the buck's hand copper), and a
+  net that used to escape through an in-pad via now has to be given a real
+  way out or it comes back as UNROUTED.
+
+## Getting forty nets out of four pin fields
+
+The router is greedy and never rips up, so almost every routing failure is
+really an *ordering* or a *break-out* problem, and the failure always looks
+the same: `PCBDEBUG=1` prints a hop whose `explored=` is either tiny (the
+source is walled in) or nearly the whole board (the goal is). Both mean a
+pad or tail is in a closed pocket. What actually fixes them:
+
+* **Empty the deepest tail first.** Nets leaving one of U1's combs seal each
+  other, so the ones with furthest to travel (BUZZER, LED_STATUS, NFC_*) go
+  before the ones with a short hop into J2's own fan.
+* **East to west, or west to east, but never interleaved.** Six tails all
+  heading north-west out of J2 are fine if the eastmost leaves first, and
+  deadlock if you alternate: an eastern net crosses over every tail west of
+  it, so it has to be out of the way before they move.
+* **Stagger every comb, in x AND in depth.** Ends on one line = the first
+  net out walls in the rest. J2's six panel signals get a hand-drawn second
+  lane apiece, each ending at a different y, which carries them clear of the
+  congested band before the router is asked for anything; the two that also
+  branch east to J3 are carried furthest of all.
+* **Watch what a part sits across.** The test pads at y=20 stood in the only
+  corridor between the panel connector and the charge pump — moving them to
+  the north edge (a probe pad can afford a long stub) freed four nets at
+  once. A break-out stub written in absolute coordinates does the same
+  thing the moment you move the part it belongs to: J4's 10 mm-long stubs
+  crossed the whole region south of U1 after the header moved.
