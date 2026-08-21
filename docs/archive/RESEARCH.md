@@ -603,9 +603,12 @@ both read blank.
 
 **Partially mapped.** The phase enum: seven values of ~70 (`0x39` grind,
 `0x3c`/`0x41` pour, `0x3e` finished, `0x40` heat, `0x23` rinse cycle, `0x70`
-rinse prompt) — descale, clean, startup and standby states are still unseen,
-and the 2026-08-14 power cycle did not produce them (the BLE link survives, but
-nothing new appeared). PROGRESS step bytes 7-14: both readings of bytes 11 and
+rinse prompt), plus the programme frame recorded on 2026-09-21 below (`0x54`
+waiting, `0x04`/`0x01`/`0x02` running, `0x56` then `0x65` finishing, and the
+`0x70`/`0x71`/`0x74`/`0x75` tail of the 2026-08-21 log), none of which is
+resolved to a step — startup and standby states are still unseen, and the
+2026-08-14 power cycle did not produce them (the BLE link survives, but nothing
+new appeared). PROGRESS step bytes 7-14: both readings of bytes 11 and
 14 were falsified on 2026-08-14; byte 14 counts grind cycles, byte 11 is
 unexplained. The pair-product strength encoding has two of five knob positions
 (`progress::KNOB_MIN_MARKER_PAIR`). The second PROGRESS payload layout
@@ -614,6 +617,170 @@ second packed date from one sample; bytes 14-15 (`01 c0`) and byte 3 (`0x03`)
 are unexplained. And notify/indicate: attempted on 2026-08-14 against every
 readable characteristic, **every one refused** — the protocol really is
 poll-only.
+
+## Descale programme, captured end to end (2026-09-21)
+
+`scripts/bluefrog_clean.py` against the co-working X300 while it ran its
+descaling programme. Raw log:
+`docs/captures/bluefrog-clean-20260921-113145.jsonl` (6116 records, 11:32:17
+to 11:58:36 CEST, stage-tagged `before` / `cleaning` / `after`). Two earlier
+attempts sit beside it and are cited below:
+`docs/captures/bluefrog-clean-20260821-111629.jsonl` (baseline only — every
+bank timed out, so the run was abandoned) and
+`docs/captures/bluefrog-clean-20260821-114047.jsonl` (a programme joined with
+`--skip-before`, phases only, no snapshot at either end; which programme it
+was is not recorded).
+
+**The start was missed.** The machine was already inside the programme at the
+first PROGRESS poll, which read phase `0x54`. What entering a programme looks
+like over BLE is still unobserved, and so is the tablet/acid prompt.
+
+### Mode 4 index 2 is descaling, and mode 8 indexes the same way
+
+The two banks that answered at both ends:
+
+| index | `MAINTENANCE_KINDS` name | before | after |
+|---|---|---|---|
+| 0 | cleaning | 115 | 115 |
+| 1 | filter_change | 1 | 1 |
+| 2 | descaling | **107** | **108** |
+| 3 | cappuccino_rinse | 0 | 0 |
+| 4 | coffee_rinse | **3849** | **3850** |
+| 5 | cappuccino_clean | 0 | 0 |
+
+Index 2 moved, so the wire order borrowed from protocol-bt-cpp is **confirmed
+at index 2**. Index 4 moved with it, which the programme accounts for: it ends
+in a rinse (phase `0x23` at 11:55:16) and `coffee_rinse` is the counter a rinse
+belongs to. Indices 1, 3 and 5 are still taken on trust; index 0 is argued
+below.
+
+Mode 8 read `00 ff 64` before and `00 ff 00` after, zero-padded to the same
+200-byte buffer as every other response. Byte 2 going 100 → 0 across the
+descale puts mode 8 on the **same index as mode 4**, one byte each, and gives
+it its meaning: **percent of the service interval used up**, `0xff` for a kind
+the machine keeps no interval for — byte 1 is filter change and no filter is
+fitted. It was never three values against six kinds; it is six values, three of
+which this machine leaves at zero.
+
+### The counter banks go quiet inside a programme
+
+Of the five banks the script snapshots, only `0x04` and `0x08` answered in the
+`before` snapshot, both on the first poll; `0x01`, `0x10` and `0x40` each ran
+the full 20 s of polling with no completion. After the programme finished all
+five answered — `0x01`, `0x10` and `0x40` after 14-15 polls rather than one.
+The 2026-08-21 baseline attempt, taken against an equally busy machine, got
+nothing at all: **all five** timed out, which is why that run was given up.
+
+It is not the handshake failing. The `STATS_CMD` read-back tells the two apart:
+a completed query reads back `0e <mode> …`, and every one of these timeouts sat
+at **`0f <mode> …`** for the full 20 s — byte 0 one greater than the completion
+marker, byte 1 the correct mode echo, and `STATS_DATA` never moving off the
+previous answer. `0x0F` is therefore the query being *taken up and refused*,
+which is what a machine busy in a programme says. `scripts/bluefrog_probe.py`
+names it `BUSY_MARKER` and logs it rather than believing the stale buffer —
+without that, a poller reads the previous session's numbers back as fresh.
+
+So: during a programme, poll modes 4 and 8 and expect the counter banks to
+refuse.
+
+The `after` snapshot's counter maps, for the record:
+
+- mode `0x01` (lifetime): `{0: 30908, 1: 103, 2: 2240, 3: 17129, 12: 8,
+  13: 313, 17: 159, 18: 3140, 19: 5161, 45: 11, 47: 2395, 48: 89, 63: 160}`
+- mode `0x10` (daily): `{0: 30519, 1: 100, 2: 2201, 3: 16931, 12: 7, 13: 312,
+  17: 158, 18: 3097, 19: 5085, 45: 11, 47: 2383, 48: 75, 63: 159}`
+- mode `0x40`: `{0: 39528, 1: 39018}`
+
+### The programme's phase sequence
+
+PROGRESS byte 1 through the run, with byte 2 — the product code — reading
+`0x25` from before the capture started until the very last transition. `0x25`
+is outside the brewing code space, so the programme announces itself there:
+
+| time (CEST) | byte 1 | reading |
+|---|---|---|
+| — 11:49:16 | `0x54` | waiting; covers the missed start and the soak |
+| 11:49:16 | `0x04` | |
+| 11:51:48 | `0x01` | |
+| 11:52:21 | `0x02` | |
+| 11:53:00 | `0x54` | waiting again, ~2 min (emptying the tray, fresh water) |
+| 11:55:16 | `0x23` | the rinse |
+| 11:55:37 | `0x04` | |
+| 11:55:53 | `0x56` | |
+| 11:55:54 | `0x65` | over: byte 2 ticks `0x25` → `0x26`, byte 15 goes to `0x01` |
+
+`0x54` is one value for every wait, so BLE cannot say how long the soak was or
+when the programme started — only that the machine is between steps. `0x04`,
+`0x01` and `0x02` run in that order between the waits; which pump or valve each
+one is cannot be read off the log. `0x23` is the same phase the rinse button
+produces, but here it carries product byte `0x25` rather than `0x22`: the phase
+names the action, byte 2 names what asked for it.
+
+The 2026-08-21 log walks the same skeleton — `0x54`, `0x04`, `0x01`, `0x02`,
+`0x22`, `0x54`, `0x23`, `0x04`, `0x01`, `0x56`, then `0x65` with byte 2 ticking
+`0x25` → `0x26` — and then a tail the descale did not have: `0x70`, `0x71`,
+`0x03`/`0x01` alternating, `0x22`, `0x74`, `0x75`, all with byte 2 at `0x24`,
+which is the rinse prompt and the rinse the machine asks for once a programme
+is done. The skeleton belonging to both runs suggests these phases are the
+programme *frame* rather than anything descale-specific.
+
+### Alerts during a programme
+
+STATUS read all zeros throughout except byte 19, which was `0x04` on the first
+poll and `0x06` from 11:32:22 to the end — alert indices 149 and 150, far past
+the 48 bits the EF562 table names, so unnamed here. The two edges inside the
+table both come *after* the programme:
+
+- `fill_water` (bit 1) rose at 11:55:56, two seconds after the end phase;
+- it cleared at 11:56:43, in the same read that raised `coffee_ready` (bit 13).
+
+What did *not* appear matters more. `program_mode` (bit 29) was never set —
+this script was written partly to catch it, and a programme does not raise it.
+Neither did `decalc_alert` (bit 33), although the machine had been demanding
+this descale since 2026-09-18 (below): inside a programme the bitfield reports
+the programme's own prompts and drops the standing service alerts.
+
+`5a401532`, `5a401535` and `P_MODE_READ` read all-zero for the whole session,
+`BARISTA` held its usual constant, and `5a401536` / `5a401537` mirrored the
+statistics pages exactly as on 2026-08-14.
+
+### Cross-check against the ESP32's own scrapes
+
+`prometheus.100do.se` (job `jura`) has the same machine from the other side.
+The ESP32 was unplugged for the capture — one central at a time — but the
+scrapes either side of the gap agree with the BLE snapshots:
+
+- `jura_machine_total_counter` read 30908 before the gap, which is block 0 of
+  the `after` snapshot: a descale does not touch the lifetime total.
+- `jura_care_total` came back at 12:05 with `descaling` 108 and `coffee_rinse`
+  3850, so the firmware's care tracking picked up both increments unaided.
+- `jura_alert{alert="decalc_alert"}` was 1 from 2026-09-18 17:50 and 0 by
+  12:05 — the machine had asked for this descale, matching the 100 % wear byte.
+- `jura_alert{alert="program_mode"}` was 0 across the whole ten days, so the
+  bit is not merely being missed by a slow poll.
+
+### Index 0 `cleaning`: corroborated, still not captured
+
+No before/after pair covers a clean — the 2026-08-21 attempts produced neither
+— so index 0 still rests on the borrowed wire order. Two things in the ESP32's
+history argue for it:
+
+- `jura_care_total{kind="cleaning"}` increments once a week and only on a
+  Monday: 112 → 113 on 09-07, → 114 on 09-14 at 11:20, → 115 on 09-21 at 11:15.
+  The machine is cleaned on a weekly routine here, so 110 → 115 over the month
+  since 2026-08-21 is five Mondays, not an implausible count.
+- Each increment lands on the falling edge of `cleaning_alert` (bit 34), in the
+  same scrape: 11:20 on 09-14, 11:15 on 09-21.
+
+The same Mondays carry a `descaling` increment roughly 45 minutes later, which
+is the pair this capture caught: the clean at ~11:15, then the descale running
+from before 11:32 to 11:55. That the descale moved index 2 and left index 0
+alone is the useful half — the two programmes have separate counters, so index
+2 is descaling specifically and not a generic "a care programme ran".
+
+Pinning index 0 needs a clean captured with both snapshots
+(`bluefrog_clean.py --kind cleaning`), which means starting the script before
+11:15 on a Monday.
 
 ## Architecture insight that de-risks everything
 

@@ -102,7 +102,12 @@ def stats_query_bytes(mode: int) -> bytes:
     return bytes([0x00, 0x00, mode, 0xFF, 0xFF])
 
 STATS_POLL_TIMEOUT = 20.0
+# Consecutive GATT failures that count as the link being gone even when bleak
+# still calls the client connected (macOS answers "Service Discovery has not
+# been performed yet" in that state, observed 2026-08-21).
+FAIL_STREAK_LOST = 5
 COMPLETION_MARKER = 0x0E
+BUSY_MARKER = 0x0F
 
 BOLD, DIM, CYAN, RESET = "\x1b[1m", "\x1b[2m", "\x1b[36;1m", "\x1b[0m"
 
@@ -119,6 +124,12 @@ class Probe:
         self.last: dict[str, bytes] = {}
         self.last_mask: int | None = None
         self.phases_seen: dict[int, str] = {}
+        # A dropped link fails every read with the same message forever. The
+        # poller cannot usefully carry on through that, so one failure that
+        # looks like a disconnect ends the session and lets the caller
+        # reconnect -- a 15-20 minute programme outlives more than one link.
+        self.lost = asyncio.Event()
+        self.fail_streak = 0
 
     def decode(self, uuid: str, raw: bytes) -> bytes:
         offset = DECODE_OFFSET.get(uuid, 0)
@@ -188,13 +199,27 @@ class Probe:
                 print(f"{ts()} {CYAN}{'PHASE':<13}{RESET} 0x{phase:02x} {label} "
                       f"(product 0x{decoded[2]:02x}, steps {decoded[7:15].hex()})")
 
+    def failed(self, name: str, e: Exception):
+        """A GATT operation failed: transient, or the whole link going away."""
+        self.fail_streak += 1
+        if self.lost.is_set():
+            return
+        gone = not self.client.is_connected or self.fail_streak >= FAIL_STREAK_LOST
+        if gone:
+            print(f"{ts()} {BOLD}link lost{RESET} on {name}: {e}")
+            self.note(f"link lost on {name} after {self.fail_streak} failure(s): {e}")
+            self.lost.set()
+        elif self.fail_streak <= 3:
+            print(f"{ts()} {name:<13} read failed: {e}")
+
     async def read(self, uuid: str, name: str, *, note: str | None = None) -> bytes | None:
         async with self.lock:
             try:
                 raw = bytes(await self.client.read_gatt_char(uuid))
             except Exception as e:  # noqa: BLE001 — a failed read is data too
-                print(f"{ts()} {name:<13} read failed: {e}")
+                self.failed(name, e)
                 return None
+        self.fail_streak = 0
         decoded = self.decode(uuid, raw)
         self.record(name, raw, decoded, note=note)
         self.show(name, decoded)
@@ -228,6 +253,16 @@ class Probe:
                     self.note(f"mode {mode:#04x} completed after {polls} poll(s), byte-1 echo matched")
                     return await self.read(STATS_DATA, "STATS_DATA", note=f"answer to mode {mode:#04x}")
                 self.note(f"mode {mode:#04x}: sticky completion still echoing {decoded[1]:#04x}")
+            elif decoded and len(decoded) >= 2 and decoded[0] == BUSY_MARKER and decoded[1] == mode:
+                # 2026-08-21: mid-cleaning, every bank read back `0f <mode> ...`
+                # -- byte 0 one greater than the completion marker, byte 1 the
+                # right mode echo -- and `STATS_DATA` never moved off the
+                # previous session's answer. So this is the query being taken
+                # up and refused, not completed: worth naming in the log, not
+                # worth believing the buffer over.
+                if polls == 1:
+                    self.note(f"mode {mode:#04x}: read-back {BUSY_MARKER:#04x} (query taken up, "
+                              "answer withheld -- machine busy in a programme?)")
         self.note(f"mode {mode:#04x} never completed within {STATS_POLL_TIMEOUT} s")
         return None
 
@@ -235,9 +270,9 @@ class Probe:
 async def poller(probe: Probe, chars: list[tuple[str, str]], interval: float, stop: asyncio.Event):
     """The 1 Hz background poll, running underneath every stage."""
     tick = 0
-    while not stop.is_set():
+    while not (stop.is_set() or probe.lost.is_set()):
         for uuid, name in chars:
-            if stop.is_set():
+            if stop.is_set() or probe.lost.is_set():
                 return
             if uuid == ABOUT:
                 continue  # static, read once at connect
@@ -252,14 +287,14 @@ async def poller(probe: Probe, chars: list[tuple[str, str]], interval: float, st
 
 
 async def heartbeat(probe: Probe, stop: asyncio.Event):
-    while not stop.is_set():
+    while not (stop.is_set() or probe.lost.is_set()):
         async with probe.lock:
             try:
                 await probe.client.write_gatt_char(
                     P_MODE, encode_command(HEARTBEAT_PLAIN, probe.key), response=True
                 )
             except Exception as e:  # noqa: BLE001
-                print(f"{ts()} heartbeat failed: {e}")
+                probe.failed("heartbeat", e)
         try:
             await asyncio.wait_for(stop.wait(), HEARTBEAT_EVERY)
         except asyncio.TimeoutError:

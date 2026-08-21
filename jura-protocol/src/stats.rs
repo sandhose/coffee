@@ -10,6 +10,15 @@ pub const QUERY_LIFETIME_ALL: [u8; 5] = [0x00, 0x00, 0x01, 0xFF, 0xFF];
 /// Query: maintenance counters (cleanings, filter changes, …), 2-byte values.
 pub const QUERY_MAINTENANCE_COUNTERS: [u8; 5] = [0x00, 0x00, 0x04, 0x01, 0x00];
 /// Query: maintenance wear percentages, 1-byte values.
+///
+/// The response is one byte per [`MAINTENANCE_KINDS`] entry, same index as
+/// [`QUERY_MAINTENANCE_COUNTERS`]'s 2-byte values, giving the percent of that
+/// service interval already used up; the rest of the 200-byte buffer is zero
+/// padding. `0xff` marks a kind the machine keeps no interval for — on the
+/// EF562M that is index 1, filter change, with no filter fitted.
+///
+/// Verified 2026-09-21 across a descale: the blob read `00 ff 64` before and
+/// `00 ff 00` after, so the byte resets when the service it tracks is done.
 pub const QUERY_MAINTENANCE_PERCENT: [u8; 5] = [0x00, 0x00, 0x08, 0x01, 0x00];
 /// Query: the **resettable** per-product counter bank, same layout as
 /// [`QUERY_LIFETIME_ALL`]'s response.
@@ -247,6 +256,14 @@ pub fn total_agrees(decoded: &[u8]) -> Option<bool> {
 
 /// Maintenance-operation kinds in the mode-4 (`QUERY_MAINTENANCE_COUNTERS`)
 /// response, in wire order (from protocol-bt-cpp's `StatParseMode` handling).
+///
+/// Two indices are observed rather than borrowed, both from the descale
+/// captured on 2026-09-21 (`docs/captures/bluefrog-clean-20260921-113145.jsonl`,
+/// a before/after snapshot either side of the programme): index 2 went
+/// 107 → 108, and index 4 went 3849 → 3850 from the rinse the programme ends
+/// with. Indices 0, 1, 3 and 5 did not move and are still protocol-bt-cpp's
+/// word — index 0 has the ESP32's own history behind it (its counter
+/// increments on the falling edge of `cleaning_alert`) but no capture.
 pub const MAINTENANCE_KINDS: [&str; 6] = [
     "cleaning",
     "filter_change",
