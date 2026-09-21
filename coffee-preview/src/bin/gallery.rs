@@ -28,6 +28,9 @@
 //!   receives per tick.
 //! - `brewing-<scene>-<variant>.gif`, the same brew at roughly the rate it
 //!   happens. One per scene, because a real brew only ever plays one of them.
+//! - `care-<fixture>-strip.png` and `care-<fixture>.gif`, one whole cycle of
+//!   the maintenance screen's animation — the strip through the same partial
+//!   window the brewing strips use, the GIF as full frames.
 //! - `golden/brewing-clawd-blind-b0.png`, the candidate for the committed
 //!   golden.
 //!
@@ -41,10 +44,10 @@ use std::path::{Path, PathBuf};
 
 use coffee_preview::{
     self as preview, GOLDEN, LINEAR, NATIVE_SCALE, PANEL, Palette, SCALE, brew_timeline,
-    brewing_matrix, bw_frame, bw_to_image, draw_screen, gray4_frame, gray4_to_image, l10n, screens,
-    stage_window, window_to_image,
+    brewing_matrix, bw_frame, bw_to_image, care_timeline, draw_screen, gray4_frame,
+    gray4_to_image, l10n, screens, stage_window, window_to_image,
 };
-use coffee_screens::brewing;
+use coffee_screens::{brewing, care, fixtures};
 use coffee_screens::fixtures::{BrewVariant, Scene};
 // `RgbColor`'s channel accessors, for the contact sheet's separator colour.
 use embedded_graphics::prelude::RgbColor;
@@ -165,6 +168,43 @@ fn main() {
             &out,
             &format!("brewing-{}-vessels.png", scene.name()),
             &sheet(&stages, VESSEL_COLUMNS, STRIP_GAP, PANEL),
+        ));
+    }
+
+    // -- the maintenance screen's cycle --------------------------------------
+    //
+    // One whole cycle rather than a sample of it: the picture's three frames
+    // and the beacon's two states only come back round together after twice the
+    // picture's cycle, and "does this read as a site at work" is a question
+    // about the run rather than about any frame of it.
+    for (name, view) in [
+        ("care-descaling", fixtures::care_descaling_solution()),
+        ("care-cleaning-rinse", fixtures::care_cleaning_rinse()),
+    ] {
+        let timeline = care_timeline(view);
+
+        let frames: Vec<RgbImage> = timeline
+            .iter()
+            .map(|view| {
+                let mut frame = bw_frame();
+                care::draw(&mut frame, &l10n, view);
+                bw_to_image(&frame, PANEL, NATIVE_SCALE)
+            })
+            .collect();
+        written.push(save_gif(&out, &format!("{name}.gif"), &frames));
+
+        let windows: Vec<RgbImage> = timeline
+            .iter()
+            .map(|view| {
+                let mut window = stage_window();
+                care::draw_window(&mut window, view);
+                window_to_image(&window, PANEL, NATIVE_SCALE)
+            })
+            .collect();
+        written.push(save(
+            &out,
+            &format!("{name}-strip.png"),
+            &strip(&windows, STRIP_GAP, PANEL),
         ));
     }
 

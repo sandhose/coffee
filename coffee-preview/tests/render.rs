@@ -18,12 +18,13 @@
 //! `cargo test -p coffee-screens -p coffee-preview` runs it either way.
 
 use coffee_preview::{
-    GOLDEN, LINEAR, NATIVE_SCALE, PANEL, brewing_matrix, bw_frame, bw_ink, bw_to_image,
-    doppio_timeline, draw_screen, golden_image, gray4_frame, gray4_ink, l10n, screens,
-    stage_window,
+    GOLDEN, LINEAR, NATIVE_SCALE, PANEL, ScreenView, brewing_matrix, bw_frame, bw_ink, bw_to_image,
+    care_timeline, doppio_timeline, draw_screen, golden_image, gray4_frame, gray4_ink, l10n,
+    screens, stage_window,
 };
 use coffee_screens::brewing::{self, STAGE_H, STAGE_W, STAGE_X, STAGE_Y};
-use coffee_screens::fixtures::Scene;
+use coffee_screens::care;
+use coffee_screens::fixtures::{self, Scene};
 use coffee_screens::view::BrewingView;
 use embedded_graphics::pixelcolor::BinaryColor;
 use embedded_graphics::prelude::*;
@@ -43,6 +44,21 @@ const MIN_INK: f64 = 0.005;
 /// budget, it is a floor-through detector: a fill that escaped its rectangle,
 /// an inverted region, or a `clear` to the wrong tone all land far above it.
 const MAX_INK: f64 = 0.60;
+
+/// The same two bounds for a screen that is drawn the other way up.
+///
+/// [`coffee_screens::care`] inks the glass below the band on purpose, so the
+/// detector above would fire on every frame of it. The band is read off the
+/// geometry rather than off a measurement: the ground is 250 of the panel's 280
+/// rows, so the ink floor is what is left once every mark, every hazard stripe
+/// and the label are paper — and the ceiling is the ground plus the band with
+/// nothing paper on either. A care screen that came in outside *these* has the
+/// same three faults the bounds above catch, one of them being that it forgot
+/// to draw its ground.
+const MIN_INK_INVERTED: f64 = 0.50;
+
+/// See [`MIN_INK_INVERTED`].
+const MAX_INK_INVERTED: f64 = 0.95;
 
 // -- the mapping itself ------------------------------------------------------
 
@@ -104,11 +120,27 @@ fn every_static_screen_draws_at_both_depths() {
     for screen in screens() {
         let mut bw = bw_frame();
         draw_screen(&mut bw, &l10n, &screen.view);
-        assert_ink(screen.name, "bw", bw_ink(&bw));
+        assert_screen_ink(&screen.view, screen.name, "bw", bw_ink(&bw));
 
         let mut gray4 = gray4_frame();
         draw_screen(&mut gray4, &l10n, &screen.view);
-        assert_ink(screen.name, "gray4", gray4_ink(&gray4));
+        assert_screen_ink(&screen.view, screen.name, "gray4", gray4_ink(&gray4));
+    }
+}
+
+/// One screen's coverage, against whichever band it is drawn to.
+fn assert_screen_ink(view: &ScreenView, name: &str, depth: &str, ink: f64) {
+    if view.inverted() {
+        assert!(
+            (MIN_INK_INVERTED..=MAX_INK_INVERTED).contains(&ink),
+            "{name} ({depth}) covers {:.2}% of the glass, outside {:.2}%..={:.2}% \
+             — an inverted screen that is this light lost its ground",
+            ink * 100.0,
+            MIN_INK_INVERTED * 100.0,
+            MAX_INK_INVERTED * 100.0,
+        );
+    } else {
+        assert_ink(name, depth, ink);
     }
 }
 
@@ -200,6 +232,106 @@ fn brewing_stage_agrees_between_full_frame_and_window() {
              window at {mismatches} pixels, first at {first:?}"
         );
     }
+}
+
+/// The care screen's window agrees between the full frame and the partial one,
+/// for every tick of its cycle.
+///
+/// The same invariant as the brewing screen's above, asserted separately
+/// because the two screens share the window's *geometry* and nothing else: they
+/// clear it to different tones, split it differently and animate different
+/// marks in it, so a drift in one would not be caught by the other.
+#[test]
+fn care_window_agrees_between_full_frame_and_window() {
+    let l10n = l10n();
+
+    for base in [
+        fixtures::care_descaling_solution(),
+        fixtures::care_descaling_waiting(),
+        fixtures::care_cleaning_rinse(),
+        fixtures::care_unknown_started(),
+        fixtures::care_done(),
+    ] {
+        for view in care_timeline(base) {
+            let mut full = bw_frame();
+            care::draw(&mut full, &l10n, &view);
+
+            let mut window = stage_window();
+            care::draw_window(&mut window, &view);
+
+            let mut mismatches = 0usize;
+            let mut first = None;
+            let mut paper = 0usize;
+            for y in 0..i32::from(STAGE_H) {
+                for x in 0..i32::from(STAGE_W) {
+                    let on_screen =
+                        full.pixel(Point::new(x + i32::from(STAGE_X), y + i32::from(STAGE_Y)));
+                    let in_window = window.pixel(Point::new(x, y));
+                    if on_screen != in_window {
+                        mismatches += 1;
+                        first.get_or_insert((x, y));
+                    }
+                    // The marks on this screen are the *paper*, so that is what
+                    // has to be there for the agreement to assert anything.
+                    if in_window == Some(BinaryColor::Off) {
+                        paper += 1;
+                    }
+                }
+            }
+
+            assert!(
+                paper > 0,
+                "{:?} at beat {}: the window has no marks in it",
+                view.kind,
+                view.beat
+            );
+            assert_eq!(
+                mismatches, 0,
+                "{:?} at beat {}: the window differs from the full frame at \
+                 {mismatches} pixels, first at {first:?}",
+                view.kind, view.beat
+            );
+        }
+    }
+}
+
+/// The care screen's window moves exactly when its view says it should.
+///
+/// Two ticks draw the same window if and only if they agree on the picture's
+/// frame and on the beacon's blink — which is the claim
+/// [`coffee_screens::view::CareView::content`] is making when it hashes those
+/// two and not the raw tick. An animation that had stopped moving fails the
+/// forward half of this; a hash that promised a redraw the window does not
+/// deliver fails the other.
+#[test]
+fn the_care_window_moves_exactly_when_its_view_does() {
+    let views = care_timeline(fixtures::care_descaling_solution());
+    let windows: Vec<Vec<bool>> = views
+        .iter()
+        .map(|view| {
+            let mut window = stage_window();
+            care::draw_window(&mut window, view);
+            (0..i32::from(STAGE_H))
+                .flat_map(|y| (0..i32::from(STAGE_W)).map(move |x| Point::new(x, y)))
+                .map(|point| window.pixel(point) == Some(BinaryColor::On))
+                .collect()
+        })
+        .collect();
+
+    let mut moved = 0usize;
+    for (index, (here, window)) in views.iter().zip(&windows).enumerate() {
+        for (other, (there, another)) in views.iter().zip(&windows).enumerate().skip(index + 1) {
+            let same_view = (here.frame(), here.blink()) == (there.frame(), there.blink());
+            assert!(
+                (window == another) == same_view,
+                "ticks {index} and {other} draw {} windows but {} views",
+                if window == another { "equal" } else { "different" },
+                if same_view { "equal" } else { "different" },
+            );
+            moved += usize::from(!same_view);
+        }
+    }
+    assert!(moved > 0, "nothing in the cycle moves at all");
 }
 
 // -- the doppio ---------------------------------------------------------------

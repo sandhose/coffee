@@ -469,27 +469,70 @@ pub(crate) struct Canvas {
     origin: Point,
     /// The side of one art pixel, in target pixels. Zero when the area is too
     /// small to hold the grid at all, which draws nothing.
-    scale: i32,
+    ///
+    /// Narrow types here and below so that the whole struct is three words.
+    /// Every scene passes one of these into a dozen `#[inline(never)]`
+    /// functions, and this crate denies `clippy::large_stack_frames` at
+    /// 1024 bytes: four more bytes in this struct is four more in each of those
+    /// frames, and two of the scenes sit within sixteen of the ceiling.
+    scale: i16,
+    /// Art-pixel columns this canvas clips at.
+    columns: u8,
+    /// Art-pixel rows this canvas clips at.
+    rows: u8,
 }
 
 impl Canvas {
-    /// The largest whole-pixel grid that fits in `area`, centred in it.
+    /// The largest whole-pixel [`ART_W`] x [`ART_H`] grid that fits in `area`,
+    /// centred in it.
     ///
     /// Whole, because a half-pixel art grid is exactly the hairline the coarse
     /// grid exists to avoid; centred, because a scene that fits with room to
     /// spare should sit in the middle of the room rather than in a corner of
     /// it. On the stage this comes out at [`SCALE`] with nothing left over.
     pub(crate) fn fit(area: Rectangle) -> Self {
+        Self::fit_grid(area, ART_W, ART_H)
+    }
+
+    /// The same, for an art grid of some other shape.
+    ///
+    /// The brewing stage is not the only rectangle on this panel worth drawing
+    /// art pixels into — [`crate::care`]'s scene gets the left of its own
+    /// window — and a grid's aspect ratio decides the scale, so a canvas over a
+    /// different rectangle has to be told the grid it is holding.
+    ///
+    /// A grid wider or taller than 255 art pixels draws nothing: the fields are
+    /// narrow (see [`Canvas::scale`]) and a silent clip would be worse than an
+    /// empty one.
+    pub(crate) fn fit_grid(area: Rectangle, columns: i32, rows: i32) -> Self {
+        let (Ok(columns), Ok(rows)) = (u8::try_from(columns), u8::try_from(rows)) else {
+            return Self {
+                origin: area.top_left,
+                scale: 0,
+                columns: 0,
+                rows: 0,
+            };
+        };
         let width = i32::try_from(area.size.width).unwrap_or(0);
         let height = i32::try_from(area.size.height).unwrap_or(0);
-        let scale = (width / ART_W).min(height / ART_H).max(0);
+        let scale = (width / i32::from(columns))
+            .min(height / i32::from(rows))
+            .max(0);
+        let scale = i16::try_from(scale).unwrap_or(i16::MAX);
         Self {
             origin: Point::new(
-                area.top_left.x + (width - ART_W * scale) / 2,
-                area.top_left.y + (height - ART_H * scale) / 2,
+                area.top_left.x + (width - i32::from(columns) * i32::from(scale)) / 2,
+                area.top_left.y + (height - i32::from(rows) * i32::from(scale)) / 2,
             ),
             scale,
+            columns,
+            rows,
         }
+    }
+
+    /// The side of one art pixel, in target pixels.
+    const fn side(self) -> i32 {
+        self.scale as i32
     }
 
     /// The target-space rectangle the art grid occupies.
@@ -497,15 +540,15 @@ impl Canvas {
         Rectangle::new(
             self.origin,
             Size::new(
-                u32::try_from(ART_W * self.scale).unwrap_or(0),
-                u32::try_from(ART_H * self.scale).unwrap_or(0),
+                u32::try_from(i32::from(self.columns) * self.side()).unwrap_or(0),
+                u32::try_from(i32::from(self.rows) * self.side()).unwrap_or(0),
             ),
         )
     }
 
     /// Where art pixel `(x, y)` sits in the target's own coordinates.
     pub(crate) fn at(self, x: i32, y: i32) -> Point {
-        self.origin + Point::new(x * self.scale, y * self.scale)
+        self.origin + Point::new(x * self.side(), y * self.side())
     }
 
     /// Paint `grid` with its top-left art pixel at `(x, y)`, clipped to the
@@ -550,7 +593,7 @@ impl Canvas {
         D: DrawTarget,
         D::Color: ToneColor,
     {
-        cells(target, grid, self.at(x, y), self.scale, Some(self.bounds()));
+        cells(target, grid, self.at(x, y), self.side(), Some(self.bounds()));
     }
 
     /// Wash `w` by `h` art pixels from `(x, y)` at half density, clipped to
@@ -569,8 +612,8 @@ impl Canvas {
     {
         let x0 = x.max(0);
         let y0 = y.max(0);
-        let x1 = (x + w).min(ART_W);
-        let y1 = (y + h).min(ART_H);
+        let x1 = (x + w).min(i32::from(self.columns));
+        let y1 = (y + h).min(i32::from(self.rows));
         if x1 <= x0 || y1 <= y0 || self.scale <= 0 {
             return;
         }
@@ -579,8 +622,8 @@ impl Canvas {
             Rectangle::new(
                 self.at(x0, y0),
                 Size::new(
-                    u32::try_from((x1 - x0) * self.scale).unwrap_or(0),
-                    u32::try_from((y1 - y0) * self.scale).unwrap_or(0),
+                    u32::try_from((x1 - x0) * self.side()).unwrap_or(0),
+                    u32::try_from((y1 - y0) * self.side()).unwrap_or(0),
                 ),
             ),
             Wash::Half,
@@ -599,21 +642,42 @@ impl Canvas {
         D: DrawTarget,
         D::Color: ToneColor,
     {
+        self.fill_tone(target, x, y, w, h, Tone::Ink);
+    }
+
+    /// [`Canvas::fill`] in a tone the caller picks.
+    ///
+    /// A scene drawn on an inked ground ([`crate::care`]'s) makes its marks in
+    /// [`Tone::Paper`], so the one tone [`Canvas::fill`] can paint is the one
+    /// tone it cannot see.
+    #[inline(never)]
+    pub(crate) fn fill_tone<D>(
+        self,
+        target: &mut D,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        tone: Tone,
+    ) where
+        D: DrawTarget,
+        D::Color: ToneColor,
+    {
         let x0 = x.max(0);
         let y0 = y.max(0);
-        let x1 = (x + w).min(ART_W);
-        let y1 = (y + h).min(ART_H);
+        let x1 = (x + w).min(i32::from(self.columns));
+        let y1 = (y + h).min(i32::from(self.rows));
         if x1 <= x0 || y1 <= y0 {
             return;
         }
         let _ = Rectangle::new(
             self.at(x0, y0),
             Size::new(
-                u32::try_from((x1 - x0) * self.scale).unwrap_or(0),
-                u32::try_from((y1 - y0) * self.scale).unwrap_or(0),
+                u32::try_from((x1 - x0) * self.side()).unwrap_or(0),
+                u32::try_from((y1 - y0) * self.side()).unwrap_or(0),
             ),
         )
-        .into_styled(PrimitiveStyle::with_fill(Tone::Ink.color()))
+        .into_styled(PrimitiveStyle::with_fill(tone.color()))
         .draw(target);
     }
 }

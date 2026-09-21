@@ -134,10 +134,12 @@ use crate::view::BrewingView;
 /// dither away, and [`Scene`] — which one a brew gets, and how a percentage
 /// becomes the units each scene fills itself in.
 ///
-/// Private, like [`crate::band`], with one name re-exported: [`Scene`] is what
-/// a caller outside this crate names a scene with (a fixture asking for one, a
-/// gallery filing a picture under it), and a sprite grid is not.
-mod scenes;
+/// Crate-private, like [`crate::band`], with one name re-exported: [`Scene`] is
+/// what a caller outside this crate names a scene with (a fixture asking for
+/// one, a gallery filing a picture under it), and a sprite grid is not. Inside
+/// the crate [`crate::care`] reaches in for [`scenes::Canvas`], which is the
+/// blitter every art-pixel picture on this panel is drawn through.
+pub(crate) mod scenes;
 
 pub use scenes::{Scene, Vessel, vessel_of};
 

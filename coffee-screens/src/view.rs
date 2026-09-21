@@ -677,6 +677,210 @@ impl BrewingView {
     }
 }
 
+/// Ticks a frame of the care screen's scene is held for.
+///
+/// Three, against the panel's one-second tick, so the crane's load and the
+/// crew's shovel move about as often as a person glancing at the screen would
+/// notice them move. The brewing screen cycles four times as fast because it
+/// is watched for thirty seconds; a care programme runs for twenty minutes and
+/// a scene that fidgeted for all of them would be twenty minutes of DU
+/// residue.
+pub(crate) const CARE_TICKS_PER_FRAME: u32 = 3;
+
+/// Frames in one cycle of the care screen's scene.
+pub(crate) const CARE_FRAMES: u32 = 3;
+
+/// Which care programme the machine is running.
+///
+/// [`CareKind::Unknown`] is not a defensive default: the machine announces
+/// that *a* programme is running before it announces which, and a screen that
+/// guessed would name the wrong one for the first few seconds of every clean.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CareKind {
+    /// The descaling programme.
+    Descaling,
+    /// The cleaning programme.
+    Cleaning,
+    /// A care programme the machine has not named.
+    Unknown,
+}
+
+impl CareKind {
+    /// What the screen calls this programme, in its own headline.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Descaling => "DESCALING",
+            Self::Cleaning => "CLEANING",
+            Self::Unknown => "CARE PROGRAMME",
+        }
+    }
+
+    /// What this programme calls `step`.
+    ///
+    /// The four steps are the same four whichever programme is running — put
+    /// the agent in, empty the tray and refill, rinse, done — and only the
+    /// first two are worth naming differently, because only they name a thing
+    /// the operator has to go and fetch.
+    #[must_use]
+    pub const fn step_label(self, step: CareStep) -> &'static str {
+        match (self, step) {
+            (Self::Descaling, CareStep::Solution) => "Descaling solution",
+            (Self::Cleaning, CareStep::Solution) => "Cleaning tablet",
+            (Self::Unknown, CareStep::Solution) => "Programme",
+            (Self::Descaling, CareStep::TrayAndWater) => "Empty tray, fresh water",
+            (Self::Cleaning, CareStep::TrayAndWater) => "Empty tray",
+            (Self::Unknown, CareStep::TrayAndWater) => "Tray and water",
+            (_, CareStep::Rinse) => "Rinse",
+            (_, CareStep::Done) => "Done",
+        }
+    }
+
+    /// Where this kind sits in the hash, and nowhere else.
+    const fn code(self) -> u8 {
+        match self {
+            Self::Descaling => 0,
+            Self::Cleaning => 1,
+            Self::Unknown => 2,
+        }
+    }
+}
+
+/// How far through a care programme the machine has got.
+///
+/// Four steps rather than a percentage, because four is what the machine
+/// actually says: the status bits change when the operator is wanted and when
+/// the rinse starts, and everything between those points is a stretch of time
+/// with no reading in it at all.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CareStep {
+    /// The agent is going in and the programme is soaking.
+    Solution,
+    /// The machine is waiting for the drip tray and the water tank.
+    TrayAndWater,
+    /// The rinse cycle.
+    Rinse,
+    /// Finished.
+    Done,
+}
+
+impl CareStep {
+    /// Every step, in the order they happen.
+    pub const ALL: [Self; 4] = [Self::Solution, Self::TrayAndWater, Self::Rinse, Self::Done];
+
+    /// Where this step sits in [`CareStep::ALL`].
+    ///
+    /// What the checklist compares a row against to decide whether that row is
+    /// behind, on, or ahead of where the machine is.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Solution => 0,
+            Self::TrayAndWater => 1,
+            Self::Rinse => 2,
+            Self::Done => 3,
+        }
+    }
+
+    /// A short name, for a fixture's filename or a test's failure message.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Solution => "solution",
+            Self::TrayAndWater => "tray-and-water",
+            Self::Rinse => "rinse",
+            Self::Done => "done",
+        }
+    }
+}
+
+/// Everything the care screen shows, as one flat `Copy` snapshot.
+///
+/// The one view on this panel whose fields are mostly *durations*, and the
+/// resolution they are drawn at is minutes — see [`CareView::content`].
+#[derive(Clone, Copy)]
+pub struct CareView {
+    /// The band across the top.
+    pub band: Band,
+    /// Which programme is running.
+    pub kind: CareKind,
+    /// How far through it the machine is.
+    pub step: CareStep,
+    /// Seconds since the programme was first seen.
+    pub elapsed_secs: u32,
+    /// Roughly how much longer it has to run, or `None` when nobody knows —
+    /// which includes every moment the machine is waiting on the operator,
+    /// because that is a wait no clock can put a number to.
+    pub eta_secs: Option<u32>,
+    /// Ticks since the screen was entered, which is what drives the scene.
+    ///
+    /// Counted by the caller rather than derived from
+    /// [`CareView::elapsed_secs`], because a care programme outlives a reboot
+    /// and a scene that jumped to wherever the wall clock had got to would
+    /// start mid-stride.
+    pub beat: u32,
+}
+
+impl CareView {
+    /// How long the programme has been running, in whole minutes.
+    #[must_use]
+    pub fn elapsed_mins(&self) -> u32 {
+        self.elapsed_secs / 60
+    }
+
+    /// Roughly how much longer, in whole minutes, or `None`.
+    ///
+    /// Rounded to the nearest minute and floored at one: a remaining time that
+    /// rounded down to `about 0 min left` would be a screen counting to zero
+    /// while the machine carried on, and this figure is a guess wearing the
+    /// word "about" either way.
+    #[must_use]
+    pub fn eta_mins(&self) -> Option<u32> {
+        self.eta_secs.map(|secs| ((secs + 30) / 60).max(1))
+    }
+
+    /// Which frame of the scene's cycle is on the glass.
+    #[must_use]
+    pub fn frame(&self) -> u32 {
+        (self.beat / CARE_TICKS_PER_FRAME) % CARE_FRAMES
+    }
+
+    /// Whether the two things that blink on this screen — the crane's beacon
+    /// and the checklist's current marker — are lit this tick.
+    #[must_use]
+    pub fn blink(&self) -> bool {
+        self.beat.is_multiple_of(2)
+    }
+
+    /// The values on the glass, folded into one number (FNV-1a).
+    ///
+    /// The [`Band`] stays out, for the reason
+    /// [`BrewingView::content`] leaves it out: a repeat frame of this screen
+    /// refreshes only [`crate::care::draw_window`]'s stage, which does not
+    /// contain the band, so a gate that fired on a band change would promise a
+    /// redraw the window cannot deliver.
+    ///
+    /// Everything inside the stage is here **at the resolution it is drawn
+    /// at**: the programme and the step as themselves, both durations in whole
+    /// minutes because whole minutes is all the glass ever says, and the two
+    /// animation counters folded to the frame and the blink they actually
+    /// select rather than as the raw tick. A screen that hashed
+    /// [`CareView::beat`] would ask for a refresh nine times per cycle of a
+    /// scene that has three pictures.
+    #[inline(never)]
+    #[must_use]
+    pub fn content(&self) -> u64 {
+        let mut hash = Fnv::new();
+        hash.byte(self.kind.code());
+        hash.byte(self.step.index() as u8);
+        hash.word(u64::from(self.elapsed_mins()));
+        hash.word(self.eta_mins().map_or(u64::MAX, u64::from));
+        hash.word(u64::from(self.frame()));
+        hash.byte(u8::from(self.blink()));
+        hash.0
+    }
+}
+
 /// An age in whole minutes, or a sentinel for "never".
 ///
 /// The resolution every age on the status screen is drawn at, so it is also
@@ -727,3 +931,11 @@ pub const SETUP_TITLE: &str = "SETUP";
 
 /// The same, for the screen a brew puts up.
 pub const BREWING_TITLE: &str = "BREWING";
+
+/// The same, for the screen a care programme puts up.
+///
+/// One word, and the shortest of the five: the band's left cluster shares its
+/// line with a centred date, and anything longer than this runs into it. What
+/// the programme is, the headline under the band says in full
+/// ([`CareKind::title`]); the band is read as "which screen is this".
+pub const CARE_TITLE: &str = "CARE";

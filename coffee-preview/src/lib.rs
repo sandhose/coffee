@@ -35,8 +35,8 @@
 use coffee_l10n::L10n;
 use coffee_screens::fixtures::{self, BrewStage, BrewVariant, Scene};
 use coffee_screens::provisioning::{BUFFER_LEN, Codes};
-use coffee_screens::view::{BrewingView, NfcView, ProvisioningView, StatusView, View};
-use coffee_screens::{brewing, dashboard, nfc, provisioning, status};
+use coffee_screens::view::{BrewingView, CareView, NfcView, ProvisioningView, StatusView, View};
+use coffee_screens::{brewing, care, dashboard, nfc, provisioning, status};
 use embedded_graphics::pixelcolor::{BinaryColor, Gray2, Rgb888};
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
@@ -302,6 +302,22 @@ pub enum ScreenView {
     Nfc(NfcView),
     /// [`provisioning::draw`].
     Provisioning(ProvisioningView),
+    /// [`care::draw`].
+    Care(CareView),
+}
+
+impl ScreenView {
+    /// Whether this screen is drawn paper on ink rather than ink on paper.
+    ///
+    /// [`care`] fills the glass below the band with ink so that a machine in
+    /// the middle of a descale is unmistakable across a room, which puts its
+    /// coverage at the far end of the scale from every other screen's. The
+    /// render suite reads its sanity band off this rather than loosening one
+    /// band until it covers both.
+    #[must_use]
+    pub const fn inverted(&self) -> bool {
+        matches!(self, Self::Care(_))
+    }
 }
 
 /// A named static screen.
@@ -357,6 +373,26 @@ pub fn screens() -> Vec<Screen> {
             name: "provisioning-unreachable",
             view: ScreenView::Provisioning(fixtures::provisioning_unreachable()),
         },
+        Screen {
+            name: "care-descaling-solution",
+            view: ScreenView::Care(fixtures::care_descaling_solution()),
+        },
+        Screen {
+            name: "care-descaling-waiting",
+            view: ScreenView::Care(fixtures::care_descaling_waiting()),
+        },
+        Screen {
+            name: "care-cleaning-rinse",
+            view: ScreenView::Care(fixtures::care_cleaning_rinse()),
+        },
+        Screen {
+            name: "care-unknown-started",
+            view: ScreenView::Care(fixtures::care_unknown_started()),
+        },
+        Screen {
+            name: "care-done",
+            view: ScreenView::Care(fixtures::care_done()),
+        },
     ]
 }
 
@@ -394,7 +430,21 @@ where
 
             provisioning::draw(target, l10n, view, codes.as_ref());
         }
+        ScreenView::Care(view) => care::draw(target, l10n, view),
     }
+}
+
+/// A care programme's first few ticks, for the animated preview.
+///
+/// Eighteen of them, which is the whole of the screen's cycle: the picture runs
+/// through three frames three ticks apart and the beacon blinks on every tick,
+/// so the composition only repeats after twice the picture's cycle. The
+/// elapsed minute is held fixed across the run, because what this is a picture
+/// of is the animation and a figure that ticked over halfway through would be
+/// the one thing in it a reader looked at.
+#[must_use]
+pub fn care_timeline(view: CareView) -> Vec<CareView> {
+    (0..18).map(|beat| CareView { beat, ..view }).collect()
 }
 
 /// Every brewing fixture worth a picture: scene x variant x stage x percentage

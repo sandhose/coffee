@@ -12,7 +12,8 @@
 //! # The view-model contract
 //!
 //! [`view::View`], [`view::StatusView`], [`view::NfcView`],
-//! [`view::ProvisioningView`] and [`view::BrewingView`] all keep the same
+//! [`view::ProvisioningView`], [`view::BrewingView`] and [`view::CareView`] all
+//! keep the same
 //! promise: every field on the struct is on the glass, and nothing on the
 //! glass comes from anywhere else. That equivalence is what makes each one's
 //! `content()` trustworthy: a folded FNV-1a hash over exactly those fields,
@@ -24,10 +25,11 @@
 //!
 //! # One module per screen
 //!
-//! [`dashboard`], [`status`], [`nfc`], [`provisioning`] and [`brewing`] are
-//! the five screens. Each has a `draw` that takes the matching view model and
-//! paints it; [`brewing`] additionally has `draw_window`, for the repeat
-//! frames of its animated stage. Two modules here are not screens: [`band`],
+//! [`dashboard`], [`status`], [`nfc`], [`provisioning`], [`brewing`] and
+//! [`care`] are the six screens. Each has a `draw` that takes the matching view
+//! model and paints it; [`brewing`] and [`care`] additionally have
+//! `draw_window`, for the repeat frames of the animated window they share.
+//! Two modules here are not screens: [`band`],
 //! the inverted strip every screen wears across the top, and `strength`, the
 //! one phrase two of the screens say about the same brew — see their own docs.
 //!
@@ -41,6 +43,7 @@
 
 mod band;
 pub mod brewing;
+pub mod care;
 pub mod dashboard;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;

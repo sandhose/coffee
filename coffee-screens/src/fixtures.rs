@@ -52,8 +52,8 @@ use coffee_core::snapshot::MachineId;
 use heapless::String;
 
 use crate::view::{
-    BREWING_TITLE, Band, BrewingView, Cell, NFC_TITLE, NfcView, ProvisioningView, SETUP_TITLE,
-    STATUS_TITLE, SetupReason, Status, StatusView, View,
+    BREWING_TITLE, Band, BrewingView, CARE_TITLE, CareKind, CareStep, CareView, Cell, NFC_TITLE,
+    NfcView, ProvisioningView, SETUP_TITLE, STATUS_TITLE, SetupReason, Status, StatusView, View,
 };
 
 /// Which pixel-art scene a brewing fixture is drawn with.
@@ -912,6 +912,68 @@ const fn starting_on(scene: Scene, elapsed: u64) -> Uptime {
     let base = NOW.as_millis() - elapsed * 1000;
     let back = (base % Scene::COUNT + Scene::COUNT - scene.index()) % Scene::COUNT;
     Uptime::from_millis(base - back)
+}
+
+// -- the care screen ---------------------------------------------------------
+
+/// The maintenance screen, for one point of the kind x step x clock space.
+///
+/// `beat` is a tick count rather than a frame index, because that is what the
+/// screen is handed: [`CareView::frame`](crate::view::CareView::frame) and
+/// [`CareView::blink`](crate::view::CareView::blink) divide it down, and a
+/// harness sweeping the animation should be sweeping the thing the firmware
+/// actually increments.
+pub fn care(
+    kind: CareKind,
+    step: CareStep,
+    elapsed_secs: u32,
+    eta_secs: Option<u32>,
+    beat: u32,
+) -> CareView {
+    CareView {
+        band: band(Some(CARE_TITLE)),
+        kind,
+        step,
+        elapsed_secs,
+        eta_secs,
+        beat,
+    }
+}
+
+/// A descale a quarter of an hour in, with a guess at the rest of it.
+///
+/// The ordinary case, and the one to look at when a figure moves: both the
+/// elapsed time and the ETA have something to say, which is the only state of
+/// this screen where the two lines are read against each other.
+pub fn care_descaling_solution() -> CareView {
+    care(CareKind::Descaling, CareStep::Solution, 14 * 60, Some(26 * 60), 0)
+}
+
+/// The same descale, stopped dead waiting for somebody to empty the tray.
+///
+/// No ETA, because there is nothing to estimate: the machine will wait as long
+/// as it is left waiting. What the caption says instead is the whole reason
+/// this state has a fixture.
+pub fn care_descaling_waiting() -> CareView {
+    care(CareKind::Descaling, CareStep::TrayAndWater, 21 * 60, None, 4)
+}
+
+/// A clean on its last leg: three steps behind it and the rinse running.
+pub fn care_cleaning_rinse() -> CareView {
+    care(CareKind::Cleaning, CareStep::Rinse, 9 * 60, Some(90), 2)
+}
+
+/// A programme the machine has not named yet, in its first seconds.
+///
+/// Two things this is the picture of: the longest headline the screen ever
+/// sets, and the one moment the big figure is words rather than a number.
+pub fn care_unknown_started() -> CareView {
+    care(CareKind::Unknown, CareStep::Solution, 0, None, 1)
+}
+
+/// A descale that has finished, with the checklist all ticked.
+pub fn care_done() -> CareView {
+    care(CareKind::Descaling, CareStep::Done, 27 * 60, None, 6)
 }
 
 #[cfg(test)]
