@@ -124,6 +124,9 @@ class Probe:
         self.last: dict[str, bytes] = {}
         self.last_mask: int | None = None
         self.phases_seen: dict[int, str] = {}
+        # Appended to the live alert and phase lines by a caller that has a
+        # clock of its own, such as a programme's elapsed time.
+        self.stamp = lambda: ""
         # A dropped link fails every read with the same message forever. The
         # poller cannot usefully carry on through that, so one failure that
         # looks like a disconnect ends the session and lets the caller
@@ -183,7 +186,7 @@ class Probe:
                     [f"+{n}" for n in alert_names(mask & ~prev)]
                     + [f"-{n}" for n in alert_names(prev & ~mask)]
                 )
-                print(f"{ts()} {'ALERTS':<13} {edges}")
+                print(f"{ts()} {'ALERTS':<13} {edges}{self.stamp()}")
                 self.last_mask = mask
 
         # The phase enum is one of the things this round is hunting, so a
@@ -197,7 +200,8 @@ class Probe:
                          0x40: "heating", 0x41: "pouring (water)", 0x70: "rinse prompt"}
                 label = known.get(phase, f"{BOLD}UNMAPPED{RESET}")
                 print(f"{ts()} {CYAN}{'PHASE':<13}{RESET} 0x{phase:02x} {label} "
-                      f"(product 0x{decoded[2]:02x}, steps {decoded[7:15].hex()})")
+                      f"(product 0x{decoded[2]:02x}, steps {decoded[7:15].hex()})"
+                      f"{self.stamp()}")
 
     def failed(self, name: str, e: Exception):
         """A GATT operation failed: transient, or the whole link going away."""
