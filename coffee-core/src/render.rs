@@ -42,6 +42,7 @@
 //! jura_brewing                                        gauge, 1 = a brew is actively dispensing
 //! jura_last_brew_duration_seconds                     gauge, only once a brew has completed
 //! jura_brew_aborted_total                             counter, brews that never completed
+//! jura_care_programme{kind=..,step=..}                gauge, only while one is running
 //! jura_mqtt_published_total                           counter, brew messages a broker took
 //! jura_mqtt_dropped_total                             counter, brews that will never publish
 //! jura_mqtt_connects_total                            counter, broker sessions established
@@ -109,6 +110,7 @@ use core::fmt::Write as _;
 use heapless::String;
 use jura_protocol as jura;
 
+use crate::care::{Kind, Step};
 use crate::clock::Uptime;
 use crate::history::Summary;
 use crate::record::Ring;
@@ -352,6 +354,14 @@ pub struct Diagnostics {
     /// (`jura_brew_events_total{source="synthetic"}`), so counting it here would
     /// invent a failure out of a reconnect.
     pub brew_aborts: u32,
+    /// `jura_care_programme`: the care programme the machine is running right
+    /// now and which step it is in, or `None` when it is running none.
+    ///
+    /// Labelled and therefore *absent* rather than zero while nothing runs,
+    /// which is `jura_state`'s convention rather than `jura_brewing`'s: the
+    /// labels only exist for a programme that exists, and a `kind="unknown"`
+    /// row on an idle machine would be a reading of nothing.
+    pub care: Option<(Kind, Step)>,
     /// The MQTT publisher's counters, or `None` on a board with no broker
     /// configured.
     ///
@@ -592,6 +602,22 @@ pub fn render_into(
              # TYPE jura_last_brew_duration_seconds gauge\n",
         );
         let _ = writeln!(out, "jura_last_brew_duration_seconds {secs}");
+    }
+
+    // Absent while nothing runs — see [`Diagnostics::care`] for why this one
+    // does not follow `jura_brewing`'s always-present rule.
+    if let Some((kind, step)) = diagnostics.care {
+        let _ = out.write_str(
+            "# HELP jura_care_programme The care programme the machine is running right now \
+             (descale or clean) and the step it is in; always 1.\n\
+             # TYPE jura_care_programme gauge\n",
+        );
+        let _ = writeln!(
+            out,
+            "jura_care_programme{{kind=\"{}\",step=\"{}\"}} 1",
+            kind.label(),
+            step.label()
+        );
     }
 
     // Always present, unlike the duration above it: a board that has watched no
@@ -1107,6 +1133,7 @@ mod tests {
             brewing: true,
             last_brew_seconds: Some(23),
             brew_aborts: 2,
+            care: None,
             // A board that has published every brew it saw, lost one to a long
             // outage, and reconnected once.
             mqtt: Some(Mqtt {
@@ -1535,6 +1562,24 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
         assert!(body.contains("jura_brewing 0\n"));
         assert!(body.contains("jura_brew_aborted_total 0\n"));
         assert!(!body.contains("jura_last_brew_duration_seconds"));
+    }
+
+    /// `jura_care_programme` names the programme and the step while one runs,
+    /// and is absent entirely while none does — the machine is idle far more
+    /// often than it is descaling, and a labelled row for "no programme" would
+    /// need labels for something that is not happening.
+    #[test]
+    fn the_care_programme_gauge_is_labelled_and_absent_when_idle() {
+        let body = render(&full(), &diagnostics());
+        assert!(!body.contains("jura_care_programme"));
+
+        let mut diagnostics = diagnostics();
+        diagnostics.care = Some((Kind::Descaling, Step::TrayAndWater));
+        let body = render(&full(), &diagnostics);
+        assert!(body.contains("# TYPE jura_care_programme gauge\n"));
+        assert!(body.contains(
+            "jura_care_programme{kind=\"descaling\",step=\"empty the tray, refill the tank\"} 1\n"
+        ));
     }
 
     /// The freshness gauge floors, never rounds up, and never goes backwards

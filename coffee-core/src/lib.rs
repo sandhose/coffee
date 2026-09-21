@@ -22,6 +22,7 @@
 #![warn(missing_docs)]
 
 pub mod brew;
+pub mod care;
 pub mod clock;
 pub mod event;
 pub mod history;

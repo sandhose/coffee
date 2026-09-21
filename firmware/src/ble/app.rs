@@ -370,6 +370,7 @@ async fn attempt(
     );
     metrics::set_connected(false);
     crate::brew::reset();
+    crate::care::reset();
     // Back to `Scanning` immediately rather than waiting out
     // `RETRY_INTERVAL` showing a stale `Connected`; the top of the
     // next iteration will set it again regardless.

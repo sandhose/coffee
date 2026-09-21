@@ -358,6 +358,10 @@ fn diagnostics() -> Diagnostics {
         brewing: crate::brew::snapshot().active(),
         last_brew_seconds: crate::brew::last_duration_secs(),
         brew_aborts: crate::brew::aborted(),
+        care: match crate::care::snapshot() {
+            coffee_core::care::Programme::Running { kind, step, .. } => Some((kind, step)),
+            _ => None,
+        },
         mqtt: crate::mqtt::counters(),
     }
 }

@@ -774,6 +774,7 @@ where
         // alone (`progress` stays `None` for that sample).
         let progress = self.read_progress().await?;
         crate::brew::observe(mask, progress.as_ref());
+        crate::care::observe(mask, progress.as_ref());
 
         // Adaptive cadence (see `BREW_STATUS_INTERVAL`), decided by the
         // *payload* rather than by the tracker's published state, and that is
@@ -827,11 +828,18 @@ where
                 rising & jura::status::CARE_EVENT_BITS,
                 EVENT_REFRESH_DELAY.as_secs()
             );
-            let at = Instant::now() + EVENT_REFRESH_DELAY;
-            if self.sched.next_care.is_none_or(|current| at < current) {
-                self.sched.care_trigger = Trigger::Event;
-            }
-            pull_in(&mut self.sched.next_care, at);
+            self.refresh_care_soon();
+        }
+        // A programme the tracker watched end is an earlier cue than any of
+        // those bits: the service alerts go quiet *inside* a programme and only
+        // move once it is over, and on 2026-08-21 `cleaning_alert` rose three
+        // seconds after the end phase.
+        if crate::care::take_finished() {
+            info!(
+                "[care] programme finished, maintenance refresh in {=u64} s",
+                EVENT_REFRESH_DELAY.as_secs()
+            );
+            self.refresh_care_soon();
         }
 
         // Same trust gate as the metrics: the stale opening snapshot must not
@@ -841,6 +849,16 @@ where
         self.blocking_alert = jura::status::mask_has_blocking(mask);
         self.publish_status();
         Ok(())
+    }
+
+    /// Brings the maintenance refresh forward to [`EVENT_REFRESH_DELAY`] from
+    /// now, and blames the event trigger for it. Coalescing is [`pull_in`]'s.
+    fn refresh_care_soon(&mut self) {
+        let at = Instant::now() + EVENT_REFRESH_DELAY;
+        if self.sched.next_care.is_none_or(|current| at < current) {
+            self.sched.care_trigger = Trigger::Event;
+        }
+        pull_in(&mut self.sched.next_care, at);
     }
 
     /// Reads and decodes PROGRESS, when this dongle serves it (5a's

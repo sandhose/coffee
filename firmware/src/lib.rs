@@ -18,6 +18,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod ble;
 pub mod brew;
 pub mod button;
+pub mod care;
 pub mod clock;
 pub mod config;
 pub mod demo;
