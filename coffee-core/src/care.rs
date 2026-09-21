@@ -225,6 +225,19 @@ impl Programme {
             Self::Done { .. } => Some(Step::Done),
         }
     }
+
+    /// When the programme was first seen, running or just finished.
+    ///
+    /// [`crate::brew::Brew::started`]'s twin, and what a renderer that lets
+    /// somebody dismiss a programme compares against: the next programme has a
+    /// different start instant, so a dismissal is exactly as long-lived as the
+    /// programme that earned it.
+    pub const fn started(self) -> Option<Uptime> {
+        match self {
+            Self::Idle => None,
+            Self::Running { since, .. } | Self::Done { since, .. } => Some(since),
+        }
+    }
 }
 
 /// How long the programme has been running, in whole seconds — frozen at its

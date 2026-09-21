@@ -47,26 +47,36 @@
 //! (see the scan arm in [`run`]), and those arm a redraw without touching which
 //! screen is up.
 //!
-//! # The two screens that take the glass without being asked
+//! # The three screens that take the glass without being asked
 //!
-//! [`Screen::Provisioning`] is one and [`Screen::Brewing`] is the other, and
-//! they are the reason the cycle is not the whole story. Both appear because
-//! the *board* decided something was worth looking at, and both are outside
-//! [`Screen::next`] — nothing in the cycle leads to either.
+//! [`Screen::Provisioning`], [`Screen::Care`] and [`Screen::Brewing`], and they
+//! are the reason the cycle is not the whole story. All three appear because
+//! the *board* decided something was worth looking at, and all three are
+//! outside [`Screen::next`] — nothing in the cycle leads to any of them.
 //!
 //! They differ in how they end. Provisioning never does: a board asking to be
 //! given a network keeps asking, so [`home`] moves with it. A brew ends by
 //! itself, so the brewing screen carries its own two deadlines
 //! ([`BREW_DONE_BEAT`] once the coffee is in the cup, [`BREW_SCREEN_MAX`] as
 //! the backstop for a brew that never admits to finishing) and hands the glass
-//! back to [`home`] on its own. Provisioning outranks it: a board that cannot
-//! join a network has a problem somebody must fix, and a coffee being poured
-//! does not.
+//! back to [`home`] on its own. A care programme ends by itself too, and the
+//! linger that shows the finished one is the tracker's rather than the panel's:
+//! [`coffee_core::care::Programme::Done`] stays published for
+//! [`DONE_LINGER_SECS`](coffee_core::care::DONE_LINGER_SECS), so this screen
+//! draws the end of the programme and leaves on the idle that follows it, with
+//! [`CARE_SCREEN_MAX`] behind that as the backstop.
 //!
-//! A brew the reader navigates away from — a BOOT press, a card at the reader —
-//! is *dismissed*: that brew never takes the glass again, and only the next one
-//! may. Otherwise pressing BOOT during a pour would be a button that undoes
-//! itself a second later.
+//! Provisioning outranks both, for the reason it outranks anything: a board
+//! that cannot join a network has a problem somebody must fix, and a machine
+//! busy with itself does not. Care over brewing is a tie-break and decides
+//! nothing — the machine cannot pour a coffee and descale itself at the same
+//! time, and the wire says so.
+//!
+//! A brew or a programme the reader navigates away from — a BOOT press, and for
+//! a brew a card at the reader as well — is *dismissed*: that brew, or that
+//! programme, never takes the glass again, and only the next one may. Otherwise
+//! pressing BOOT during a pour would be a button that undoes itself a second
+//! later.
 //!
 //! A switch is the one thing that always reaches the glass: [`Stamp`] carries
 //! the screen, so identical content on a different screen is still a change,
@@ -80,19 +90,21 @@
 //!
 //! # When the glass is refreshed
 //!
-//! Eight inputs, one deadline. The task selects on the publish watch, the
-//! reader watch, the setup watch, the brew watch, the status watch, the clock
-//! watch, the button queue and a timer — the first five share an arm, for the
-//! reason [`run`] gives there — and every path ends in *arming* a redraw rather
-//! than performing one:
+//! Nine inputs, one deadline. The task selects on the publish watch, the
+//! reader watch, the setup watch, the brew watch, the care watch, the status
+//! watch, the clock watch, the button queue and a timer — the first six share
+//! an arm, for the reason [`run`] gives there — and every path ends in *arming*
+//! a redraw rather than performing one:
 //!
 //! - a publish arms one [`PUBLISH_DEBOUNCE`] out — [`GRAY_PUBLISH_DEBOUNCE`]
 //!   instead while a 4-gray screen is up, because every redraw there is a
 //!   ~2.5 s flash rather than a quiet DU one — and further publishes inside
 //!   that window do not re-arm it — a morning rush is one update, one flash;
 //! - a brew arms one immediately and, while [`Screen::Brewing`] is up, keeps
-//!   arming one every [`BREW_TICK`] — the only animated screen on this panel,
-//!   and the only place the schedule is a frame rate rather than a debounce;
+//!   arming one every [`BREW_TICK`]; a care programme does the same, at the
+//!   slower [`CARE_TICK`] and while [`Screen::Care`] is up — the two animated
+//!   screens on this panel, and the only place the schedule is a frame rate
+//!   rather than a debounce;
 //! - a change in [`crate::nfc`]'s published state arms one [`SCAN_DEBOUNCE`]
 //!   out, which covers a card, a reader that failed to start and a reader that
 //!   stopped answering alike;
@@ -130,11 +142,11 @@
 //! DISPLAY.md calls the furniture are actual greys instead of paper. (Trays used
 //! to be on that list; the footer's Faint one is gone — see `dashboard`'s
 //! "Where the greys go", which now ends at hairlines, shadows and lips, none of
-//! them with type sitting on top.) The three
-//! that have somebody standing in front of them — a card, a setup hotspot, a
-//! pour — stay in [`Mode::Bw`], because 4-gray has exactly one waveform and it
-//! is the flashing ~2.5 s one: no DU, no partial window, and those two are
-//! what those screens are made of.
+//! them with type sitting on top.) The four that have somebody standing in
+//! front of them — a card, a setup hotspot, a pour, a machine that has taken
+//! itself out of service — stay in [`Mode::Bw`], because 4-gray has exactly one
+//! waveform and it is the flashing ~2.5 s one: no DU, no partial window, and
+//! those two are what those screens are made of.
 //!
 //! The price of a switch is a full re-init (hardware reset plus the register
 //! sequence, one to two seconds), which also wipes the controller's diff base
@@ -153,12 +165,12 @@
 //! render simply resets the counters below and the black-and-white screen that
 //! comes after it starts from a clean slate it was going to get anyway.
 //!
-//! [`Screen::Brewing`]'s repeat frames are the one exception, and they are a
-//! different *shape* of refresh rather than a different waveform: a tick that
-//! stays on the screen redraws [`brewing::stage`] alone, through
-//! [`show_window`], and does not count towards [`FULL_EVERY`] at all. Its own
-//! bound is [`WINDOWS_PER_FULL`], which explains why the two are separate
-//! counters.
+//! The two animated screens' repeat frames are the one exception, and they are
+//! a different *shape* of refresh rather than a different waveform: a tick that
+//! stays on the screen redraws the stage alone — [`brewing::stage`], which
+//! [`care`] reuses constant for constant — through [`show_window`], and does
+//! not count towards [`FULL_EVERY`] at all. Their own bound is
+//! [`WINDOWS_PER_FULL`], which explains why the two are separate counters.
 //!
 //! # Why the panel stays awake between renders
 //!
@@ -185,6 +197,7 @@
 //! render rather than ending the task.
 
 use coffee_core::brew::Brew;
+use coffee_core::care::Programme;
 use coffee_core::clock::Uptime;
 use coffee_core::history::{TICKER_LEN, WeekdayStat};
 use coffee_core::snapshot::MachineId;
@@ -192,15 +205,15 @@ use coffee_core::time::{self, SECS_PER_HOUR};
 use coffee_l10n::L10n;
 use defmt::{Debug2Format, debug, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
-use embassy_futures::select::{Either4, Either5, select4, select5};
+use embassy_futures::select::{Either4, Either6, select4, select6};
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::watch::{self, Watch};
 use embassy_time::{Delay, Duration, Instant, Timer};
 use coffee_screens::view::{
-    BREWING_TITLE, Band, BrewingView, Cell, NFC_TITLE, NfcView, ProvisioningView, SETUP_TITLE,
-    STATUS_TITLE, SetupReason, Status, StatusView, View,
+    BREWING_TITLE, Band, BrewingView, CARE_TITLE, CareKind, CareStep, CareView, Cell, NFC_TITLE,
+    NfcView, ProvisioningView, SETUP_TITLE, STATUS_TITLE, SetupReason, Status, StatusView, View,
 };
-use coffee_screens::{brewing, dashboard, nfc, provisioning, status};
+use coffee_screens::{brewing, care, dashboard, nfc, provisioning, status};
 use epd3in7::{BwFrame, Epd3in7, Gray4Frame, Mode, PartialFrame, RefreshMode, Rotation};
 use esp_hal::Async;
 use esp_hal::gpio::{Input, Output};
@@ -401,6 +414,33 @@ const BREW_SCREEN_MAX: Duration = Duration::from_secs(240);
 /// away anyway (the DU refresh alone costs ~0.5 s).
 const BREW_TICK: Duration = Duration::from_secs(1);
 
+/// Longest [`Screen::Care`] may hold the glass, whatever the tracker says.
+///
+/// Eighty minutes, against a tracker that already abandons a programme that
+/// never ends after [`coffee_core::care::MAX_PROGRAMME_SECS`] (seventy-five),
+/// and a descale that takes forty. Like [`BREW_SCREEN_MAX`] it is therefore not
+/// the normal way this screen ends: it is the backstop for a link that drops
+/// mid-programme, so that no further sample — not even the idle one — ever
+/// arrives to say the descale is over.
+const CARE_SCREEN_MAX: Duration = Duration::from_secs(80 * 60);
+
+/// The care screen's frame period.
+///
+/// Three seconds, where the brewing screen's is one, because the two screens
+/// are watched for different lengths of time and say things that move at
+/// different speeds. A descale takes about forty minutes and both figures on
+/// this screen are drawn in whole minutes, so a 1 Hz tick would buy nothing but
+/// partial refreshes — some two and a half thousand of them per programme.
+///
+/// What is left to animate is the scene and the checklist's marker, and
+/// [`CareView`] paces both off this tick: it holds a picture for three of them
+/// and blinks the marker on alternate ones. At three seconds that is a frame
+/// every nine — about as often as somebody walking past would notice one move —
+/// and a blink slow enough to read as a blink rather than as a flicker. The
+/// effective period is nearer 3.5 s, the DU refresh's half second on top; see
+/// [`show_window`].
+const CARE_TICK: Duration = Duration::from_secs(3);
+
 /// Fast refreshes between two flashing full ones (driver's hygiene note).
 const FULL_EVERY: u32 = 5;
 
@@ -409,9 +449,9 @@ const FULL_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// Windowed animation ticks between two full-screen refreshes.
 ///
-/// The brewing screen's own hygiene bound, and deliberately *not* [`FULL_EVERY`]
-/// — a windowed tick does not touch that counter at all. The two are answers to
-/// different questions:
+/// The animated screens' own hygiene bound, and deliberately *not*
+/// [`FULL_EVERY`] — a windowed tick does not touch that counter at all. The two
+/// are answers to different questions:
 ///
 /// - [`FULL_EVERY`] bounds ghosting on screens that hold the glass for hours. A
 ///   dashboard is entered once and then refreshed by a schedule with no end, so
@@ -431,6 +471,13 @@ const FULL_AFTER: Duration = Duration::from_secs(60 * 60);
 /// [`MAX_BREW_SECS`](coffee_core::brew::MAX_BREW_SECS) and [`BREW_SCREEN_MAX`]
 /// exist for, and those brews get a mid-pour flash rather than four minutes of
 /// accumulating partials.
+///
+/// [`Screen::Care`] is the case the second bullet does not describe: it holds
+/// the glass for as long as the descale does, so forty windows is not a
+/// backstop there but the schedule itself — a flash every forty [`CARE_TICK`]s,
+/// i.e. about every two minutes of a forty-minute descale. The bound is the
+/// same one; what is different is that this screen reaches it, twenty times
+/// over, where a brew never does.
 const WINDOWS_PER_FULL: u32 = 40;
 
 /// Alert bits worth a badge, as a mask over [`alert_ef562`]'s table.
@@ -466,8 +513,8 @@ fn badge_worthy(mask: u64) -> u64 {
 /// [`screens`], a read-only announcement for [`crate::nfc`]'s poll pacing —
 /// which observes and never decides. Another screen is one arm here, one arm
 /// in [`run`]'s render match, and one composition module beside [`dashboard`],
-/// [`status`], [`nfc`] and [`brewing`]; every match is exhaustive, so the
-/// compiler names each place that still has to grow.
+/// [`status`], [`nfc`], [`brewing`] and [`care`]; every match is exhaustive, so
+/// the compiler names each place that still has to grow.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Screen {
     /// The brew statistics — DISPLAY.md's screen, drawn by [`dashboard`].
@@ -484,6 +531,11 @@ pub(crate) enum Screen {
     /// cycle either, and for the same reason — the board selects it, nobody
     /// presses their way to it.
     Brewing,
+    /// A descale or a clean as it happens, drawn by [`care`]. Selected by the
+    /// board on the same terms a brew is, and it outranks one: the machine
+    /// makes nothing for the forty minutes this is up, which is the fact
+    /// somebody walking in with a mug needs.
+    Care,
 }
 
 impl Screen {
@@ -505,12 +557,13 @@ impl Screen {
     /// direction: a press there means "not this, thank you", so it goes
     /// straight to the dashboard rather than one step further into the cycle.
     /// Nothing brings it back — the press also dismisses that brew (see
-    /// [`run`]).
+    /// [`run`]). [`Screen::Care`] leaves the same way and dismisses the
+    /// programme the same way.
     const fn next(self) -> Self {
         match self {
             Self::Dashboard | Self::Provisioning => Self::Status,
             Self::Status => Self::Nfc,
-            Self::Nfc | Self::Brewing => Self::Dashboard,
+            Self::Nfc | Self::Brewing | Self::Care => Self::Dashboard,
         }
     }
 
@@ -523,6 +576,7 @@ impl Screen {
             Self::Nfc => "nfc",
             Self::Provisioning => "provisioning",
             Self::Brewing => "brewing",
+            Self::Care => "care",
         }
     }
 }
@@ -556,12 +610,12 @@ const fn home(provisioning: Option<net::Provisioning>) -> Screen {
 /// hours, where two and a half seconds once every few minutes buys real greys
 /// under the furniture. The screens that do not are the ones where a person is
 /// watching the panel — a card just presented, a hotspot to join, coffee coming
-/// out of a spout at 1 Hz — and every one of those is built out of exactly the
-/// two things 4-gray cannot do.
+/// out of a spout at 1 Hz, a machine working its way through a descale — and
+/// every one of those is built out of exactly the two things 4-gray cannot do.
 const fn mode_of(screen: Screen) -> Mode {
     match screen {
         Screen::Dashboard | Screen::Status => Mode::Gray4,
-        Screen::Nfc | Screen::Provisioning | Screen::Brewing => Mode::Bw,
+        Screen::Nfc | Screen::Provisioning | Screen::Brewing | Screen::Care => Mode::Bw,
     }
 }
 
@@ -903,6 +957,10 @@ pub async fn run(mut panel: Panel) {
     // that woke this task is the value the next render draws, and there is no
     // second read that could disagree with it.
     let mut brews = crate::brew::receiver();
+    // The care watch, on exactly the terms the brew one above is held: it is
+    // both the wake and the content, because `crate::care` publishes a
+    // `Programme` small enough to keep.
+    let mut cares = crate::care::receiver();
     let presses = crate::button::presses();
     if published.is_none() {
         // The screen still works — it just loses the publish debounce and
@@ -936,6 +994,11 @@ pub async fn run(mut panel: Panel) {
         // dashboard still counts the coffee afterwards, through the ordinary
         // publish path — this only loses the thirty seconds it was poured in.
         warn!("display: no brew receiver left, the brewing screen will never be shown");
+    }
+    if cares.is_none() {
+        // And the same again for the care screen. The programme still runs and
+        // the machine still counts it; what is lost is the sign saying so.
+        warn!("display: no care receiver left, the care screen will never be shown");
     }
 
     // The one thing this task tells the rest of the firmware: which screen is
@@ -980,6 +1043,20 @@ pub async fn run(mut panel: Panel) {
     // earned it: the next brew has a different start instant and takes the
     // glass normally.
     let mut dismissed: Option<Uptime> = None;
+
+    // The care programme being drawn, kept for the reason `brew` is: the watch's
+    // published value is the view, and `Programme::Done` has to stay on the
+    // glass for as long as the tracker goes on publishing it.
+    let mut programme = crate::care::snapshot();
+    // When the care screen was entered. One piece of state where the brewing
+    // screen has two, because it does both jobs: it is the origin `care_beat`
+    // counts the animation's ticks from, and it is what `CARE_SCREEN_MAX` is
+    // measured against. A programme needs no equivalent of `BREW_DONE_BEAT` —
+    // the linger that shows the finished one is the tracker's.
+    let mut care_since: Option<Instant> = None;
+    // The `since` of a programme the reader has pressed away, on the same terms
+    // as `dismissed` above and for the same reason.
+    let mut care_dismissed: Option<Uptime> = None;
     // What the reader looked like the last time this task considered it.
     // Compared rather than remembered as a flag, so a card that lands while a
     // refresh is on the wire is still noticed on the next pass round the loop.
@@ -1061,6 +1138,14 @@ pub async fn run(mut panel: Panel) {
                 None => core::future::pending().await,
             }
         };
+        // The care watch, and the brew arm's twin: what it carries is the whole
+        // of the care screen's view model.
+        let cared = async {
+            match cares.as_mut() {
+                Some(receiver) => receiver.changed().await,
+                None => core::future::pending().await,
+            }
+        };
         // The status watch: the level the LED renders, and the reason this arm
         // exists at all. `changed()` here and `try_get` at draw time are the two
         // halves of one receiver — see `system` above.
@@ -1070,19 +1155,21 @@ pub async fn run(mut panel: Panel) {
                 None => core::future::pending().await,
             }
         };
-        // Five watches on one arm, and not because anything stops at five —
-        // `embassy_futures` has `select6` too. The grouping is a statement of
-        // meaning: every one of these says "something upstream moved, arm a
-        // redraw", and they differ only in how far out and in whether the screen
-        // should come to meet it. The other three arms of the outer select — the
-        // clock, the button and the deadline — are a different sentence.
+        // Six watches on one arm, which is where `embassy_futures` does stop —
+        // a seventh would have to nest a `select` inside this one. The grouping
+        // is a statement of meaning: every one of these says "something upstream
+        // moved, arm a redraw", and they differ only in how far out and in
+        // whether the screen should come to meet it. The other three arms of the
+        // outer select — the clock, the button and the deadline — are a
+        // different sentence.
         let upstream = async {
-            match select5(publish, scan, setup, brewed, state).await {
-                Either5::First(()) => Woke::Publish,
-                Either5::Second(()) => Woke::Scan,
-                Either5::Third(reason) => Woke::Provisioning(reason),
-                Either5::Fourth(update) => Woke::Brew(update),
-                Either5::Fifth(state) => Woke::Status(state),
+            match select6(publish, scan, setup, brewed, cared, state).await {
+                Either6::First(()) => Woke::Publish,
+                Either6::Second(()) => Woke::Scan,
+                Either6::Third(reason) => Woke::Provisioning(reason),
+                Either6::Fourth(update) => Woke::Brew(update),
+                Either6::Fifth(update) => Woke::Care(update),
+                Either6::Sixth(state) => Woke::Status(state),
             }
         };
 
@@ -1182,11 +1269,14 @@ pub async fn run(mut panel: Panel) {
                 let now = Instant::now();
                 brew = update;
                 match update {
-                    // A brew nobody is showing yet. Provisioning outranks it,
-                    // and so does a reader who has already said no to this
-                    // particular brew.
+                    // A brew nobody is showing yet. Provisioning outranks it, a
+                    // care programme outranks it, and so does a reader who has
+                    // already said no to this particular brew.
                     Brew::Active { since, .. } if screen != Screen::Brewing => {
-                        if provisioning.is_none() && dismissed != Some(since) {
+                        if provisioning.is_none()
+                            && !programme.running()
+                            && dismissed != Some(since)
+                        {
                             screen = Screen::Brewing;
                             // Not an auto-return: this screen ends on its own
                             // deadline, which the entry sets here as a backstop
@@ -1219,6 +1309,62 @@ pub async fn run(mut panel: Panel) {
                         debug!("display: brew ended, back to {}", screen.name());
                     }
                     Brew::Done { .. } | Brew::Idle => {}
+                }
+                continue;
+            }
+            // The care tracker moved, and the arm is the brew one's twin: the
+            // new value is stored first because the render reads it, and every
+            // path arms for *now*, because a step changing is the machine asking
+            // the operator for something.
+            Either4::First(Woke::Care(update)) => {
+                let now = Instant::now();
+                programme = update;
+                match update {
+                    // A programme nobody is showing yet. Provisioning outranks
+                    // it, and so does a reader who has already pressed this
+                    // particular programme away.
+                    Programme::Running { since, .. } if screen != Screen::Care => {
+                        if provisioning.is_none() && care_dismissed != Some(since) {
+                            // A pour and a programme cannot overlap on the wire,
+                            // so this is a tie-break rather than a contest — but
+                            // if one is somehow on the glass its deadline has to
+                            // go with it, or it would take the care screen away
+                            // in the middle of a descale.
+                            if screen == Screen::Brewing {
+                                dismissed = brew.started();
+                                brew_leave = None;
+                            }
+                            screen = Screen::Care;
+                            // Not an auto-return: this screen leaves when the
+                            // tracker says the programme is over, and
+                            // `CARE_SCREEN_MAX` past this instant if it never
+                            // does.
+                            return_at = None;
+                            care_since = Some(now);
+                            arm(&mut armed, now);
+                            announce.send(screen);
+                            info!("display: care programme started, screen -> {}", screen.name());
+                        }
+                    }
+                    // Already up: a step moved, and the frame saying so should
+                    // not wait for the animation's next tick.
+                    Programme::Running { .. } => arm(&mut armed, now),
+                    // Over. The screen says so for as long as the tracker keeps
+                    // publishing it — `DONE_LINGER_SECS`, a minute — which is
+                    // what puts the finished checklist in front of whoever has
+                    // to come back and put the tray in.
+                    Programme::Done { .. } if screen == Screen::Care => arm(&mut armed, now),
+                    // The linger expired, or the tracker gave up on a programme
+                    // that never ended. Either way there is nothing left to
+                    // draw.
+                    Programme::Idle if screen == Screen::Care => {
+                        screen = home(provisioning);
+                        care_since = None;
+                        arm(&mut armed, now);
+                        announce.send(screen);
+                        debug!("display: care programme over, back to {}", screen.name());
+                    }
+                    Programme::Done { .. } | Programme::Idle => {}
                 }
                 continue;
             }
@@ -1283,6 +1429,14 @@ pub async fn run(mut panel: Panel) {
                 if screen == Screen::Brewing {
                     dismissed = brew.started();
                     brew_leave = None;
+                }
+                // And the same for a programme, which needs it more: the care
+                // watch publishes on every step, so a press that only moved the
+                // screen on would be undone by the next one — minutes later, on
+                // a screen nobody was expecting back.
+                if screen == Screen::Care {
+                    care_dismissed = programme.started();
+                    care_since = None;
                 }
                 screen = screen.next();
                 while presses.try_receive().is_ok() {
@@ -1363,6 +1517,20 @@ pub async fn run(mut panel: Panel) {
             continue;
         }
 
+        // The care screen's ceiling, and the only deadline it has: the ordinary
+        // way out is the tracker's own idle, so this fires for a programme that
+        // stopped being published at all — a link that dropped mid-descale.
+        // Re-armed and looped like the two deadlines above it.
+        if screen == Screen::Care && care_since.is_some_and(|at| now >= at + CARE_SCREEN_MAX) {
+            care_since = None;
+            screen = home(provisioning);
+            return_at = None;
+            arm(&mut armed, now);
+            announce.send(screen);
+            debug!("display: care programme unheard from, back to {}", screen.name());
+            continue;
+        }
+
         if now < due {
             continue;
         }
@@ -1383,10 +1551,12 @@ pub async fn run(mut panel: Panel) {
         // the gate with a `continue`, and a `BREW_TICK` armed on the far side
         // of that gate would never be reached — the animation would stop dead
         // at the first unchanged frame and stay stopped until `REDRAW_FLOOR`
-        // twenty minutes later. Arming first costs one wake per second on a
-        // screen that is up for well under a minute.
-        if screen == Screen::Brewing {
-            arm(&mut armed, now + BREW_TICK);
+        // twenty minutes later. Arming first costs one wake per tick, on the
+        // two screens that animate and on nothing else.
+        match screen {
+            Screen::Brewing => arm(&mut armed, now + BREW_TICK),
+            Screen::Care => arm(&mut armed, now + CARE_TICK),
+            _ => {}
         }
         // Set before the stamp gate below, not after it: a redraw that turns
         // out to change nothing has still *been considered*, and re-arming the
@@ -1568,6 +1738,59 @@ pub async fn run(mut panel: Panel) {
                 brewing::draw(&mut frame, &l10n, &view);
                 stamp
             }
+            // The brewing arm's twin, window and all: `care` reuses that
+            // screen's stage rectangle constant for constant, which is what
+            // lets both screens animate through the one `PartialFrame` this
+            // task allocates. Everything said above about the two ways onto the
+            // glass holds here unchanged — `CareView::content` leaves the band
+            // out of the gate for the same reason `BrewingView::content` does.
+            Screen::Care => {
+                // Both are `Some` for anything but `Programme::Idle`, and the
+                // arm above gives the glass back on that; the fall-back is here
+                // to keep the match total rather than because it can be
+                // reached.
+                let (Some(kind), Some(step)) = (programme.kind(), programme.step()) else {
+                    screen = home(provisioning);
+                    announce.send(screen);
+                    continue;
+                };
+                let elapsed = coffee_core::care::elapsed_secs(&programme, clock::uptime(now));
+                let view = CareView {
+                    band: Band::of(
+                        Some(CARE_TITLE),
+                        connected,
+                        machine_age,
+                        band_now_unix,
+                        band_bars,
+                        band_sim,
+                    ),
+                    kind: care_kind(kind),
+                    step: care_step(step),
+                    elapsed_secs: elapsed,
+                    eta_secs: coffee_core::care::eta_secs(kind, step, elapsed),
+                    beat: care_beat(care_since, now),
+                };
+                let stamp = Stamp::new(Screen::Care, view.content(), now);
+                if painted == Some(stamp) {
+                    continue;
+                }
+                if painted.is_some_and(|painted| painted.screen == Screen::Care)
+                    && panel_state == PanelState::Ready(Mode::Bw)
+                    && windows_since_full < WINDOWS_PER_FULL
+                {
+                    care::draw_window(&mut stage, &view);
+                    if show_window(&mut panel, &mut panel_state, &stage)
+                        .await
+                        .is_some()
+                    {
+                        windows_since_full += 1;
+                        painted = Some(stamp);
+                        continue;
+                    }
+                }
+                care::draw(&mut frame, &l10n, &view);
+                stamp
+            }
         };
 
         // Which buffer the arm above drew into, and so which mode the panel has
@@ -1667,13 +1890,13 @@ impl Attention {
     }
 }
 
-/// Which of the five watches sharing [`run`]'s first `select5` arm fired.
+/// Which of the six watches sharing [`run`]'s first `select6` arm fired.
 ///
 /// Named variants rather than a bare `Either` at the match site: `First` and
 /// `Second` nested two deep read as an index into nothing, and these want
 /// visibly different handling — two arm a debounce, one may change which
-/// screen is up, one takes the glass outright and one both changes the screen
-/// and carries the value that screen draws.
+/// screen is up, one takes the glass outright and two both change the screen
+/// and carry the value that screen draws.
 enum Woke {
     /// A counter publication was accepted ([`metrics::published`]).
     Publish,
@@ -1686,6 +1909,10 @@ enum Woke {
     /// carrying it. The only one of these whose payload reaches the glass
     /// unchanged.
     Brew(Brew),
+    /// The care tracker published a new state ([`crate::care::receiver`]),
+    /// carrying it. [`Woke::Brew`]'s twin in every respect, including that the
+    /// payload is the view model.
+    Care(Programme),
     /// [`crate::status`] published a system status ([`crate::status::receiver`]),
     /// carrying it — a blocking alert flipping, a link coming or going, a
     /// refresh going stale. The payload is carried for one reason only: this
@@ -1733,6 +1960,43 @@ const fn redraw_debounce(screen: Screen, bw: Duration) -> Duration {
     match mode_of(screen) {
         Mode::Gray4 => GRAY_PUBLISH_DEBOUNCE,
         Mode::Bw => bw,
+    }
+}
+
+/// How many [`CARE_TICK`]s the care screen has been up for.
+///
+/// Counted off the instant the screen was entered rather than off the renders
+/// since, so the scene keeps the pace the clock sets whatever the stamp gate
+/// does with any one frame — and off the screen rather than off the programme,
+/// which is what [`CareView::beat`] asks for: a descale the board joined twenty
+/// minutes in starts its animation at the beginning rather than mid-stride.
+fn care_beat(entered: Option<Instant>, now: Instant) -> u32 {
+    let ticks = entered.map_or(0, |at| {
+        now.saturating_duration_since(at).as_secs() / CARE_TICK.as_secs()
+    });
+    ticks as u32
+}
+
+/// The tracker's programme, in the screen's own vocabulary.
+///
+/// Two enums rather than one across the seam, so that renaming a step on the
+/// glass is not a change to the state machine that reads the wire — and this
+/// function plus [`care_step`] are the whole of where they meet.
+const fn care_kind(kind: coffee_core::care::Kind) -> CareKind {
+    match kind {
+        coffee_core::care::Kind::Descaling => CareKind::Descaling,
+        coffee_core::care::Kind::Cleaning => CareKind::Cleaning,
+        coffee_core::care::Kind::Unknown => CareKind::Unknown,
+    }
+}
+
+/// The tracker's step, in the screen's own vocabulary. See [`care_kind`].
+const fn care_step(step: coffee_core::care::Step) -> CareStep {
+    match step {
+        coffee_core::care::Step::Solution => CareStep::Solution,
+        coffee_core::care::Step::TrayAndWater => CareStep::TrayAndWater,
+        coffee_core::care::Step::Rinse => CareStep::Rinse,
+        coffee_core::care::Step::Done => CareStep::Done,
     }
 }
 

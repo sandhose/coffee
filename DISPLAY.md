@@ -208,7 +208,7 @@ it, and none of them changes the layout:
 
 ## Screens
 
-Four, three of them cycled by the devkit's BOOT button (GPIO9,
+Six, three of them cycled by the devkit's BOOT button (GPIO9,
 active-low, `Pull::Up` — WIRING.md), in the order dashboard → status →
 NFC → dashboard:
 
@@ -295,6 +295,50 @@ NFC → dashboard:
   pixels is a scanner reading noise. The payloads cannot change while
   the firmware runs, so after the entry refresh this screen redraws only
   on the 20-minute floor.
+
+- **Brewing** — a brew as it happens, animated in a partial window.
+  **Not a member of the cycle** either: the brew tracker selects it and
+  it hands the glass back once the coffee is in the cup. The
+  composition, the window and the two deadlines that end it are in "As
+  built" below.
+
+- **Care** — a descale or a clean as it happens, and the one screen
+  written for somebody who has not looked at the panel yet. The whole of
+  the glass under the band is inked, with two bands of hazard stripes
+  and a `NOT AVAILABLE` sign set into the upper one, because for the
+  next forty minutes the machine will not make anything. Inside that:
+  the programme's name as a headline, a scene on the left, how long it
+  has been running as the big figure, roughly how much longer under it
+  (in whole minutes and hedged — `about 12 min left`, `waiting for you`
+  while the machine wants the tray and the tank, `time unknown` before
+  it has said which programme this is), and the four steps as a
+  checklist with the current one marked.
+
+  **Selected by the board, not by a press**, like the two bullets above
+  it, and it outranks a brew — the two cannot overlap on the wire, so
+  that order is a tie-break rather than a contest, and provisioning
+  outranks both. It is taken on the tracker's
+  first `Programme::Running` and given back on its `Idle`, which is a
+  minute after the end: `coffee_core::care::DONE_LINGER_SECS` keeps the
+  finished programme published for that long, so the `Done` checklist is
+  what is on the glass for the minute somebody may be walking back to
+  it. A BOOT press dismisses that programme exactly as it dismisses a
+  brew — only the *next* one may take the glass — and
+  `CARE_SCREEN_MAX` (80 min) is the backstop for a link that drops
+  mid-descale and stops publishing anything at all.
+
+  **The tick is 3 s**, where the brewing screen's is 1 s. Both figures
+  are drawn in whole minutes, so nothing here moves faster than a
+  minute; what is left to animate is the scene (three ticks a frame,
+  i.e. a picture every ~9 s) and the checklist marker's blink (alternate
+  ticks). At 1 Hz a descale would be ~2,400 windowed refreshes for the
+  same amount of visible change. The window is the brewing stage's
+  rectangle, constant for constant (`coffee-screens/src/care.rs`
+  re-exports `STAGE_*` from `brewing` rather than copying them), because
+  the display task allocates one `PartialFrame` and cannot afford a
+  second — so `WINDOWS_PER_FULL = 40` applies unchanged, which on this
+  screen is a flash about every two minutes rather than a backstop it
+  never reaches.
 
 Mechanics, all of them in `firmware/src/display.rs`:
 

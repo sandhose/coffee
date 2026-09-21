@@ -26,7 +26,8 @@ Ten workspace members:
   strings (`cargo test -p coffee-l10n`). The civil-calendar and CET/CEST math
   stays in `coffee-core` — ICU4X ships no timezone transition rules.
 - **`coffee-screens/`** — pure-`core` `#![no_std]` crate: the panel's screens
-  themselves (`dashboard`, `status`, `nfc`, `provisioning`, `brewing`) and
+  themselves (`dashboard`, `status`, `nfc`, `provisioning`, `brewing`,
+  `care`) and
   their view models (`view.rs`), moved out of `firmware/src/display/` once
   every module there stopped touching anything only the firmware knows. Every
   `draw` is generic over `D: DrawTarget, D::Color: ToneColor`, which is what
