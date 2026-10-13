@@ -2,7 +2,7 @@
 description  = "A small immediate-mode e-paper widget kit (cards, gauges, charts, schedule views), in tones rather than colours"
 edition      = "2024"
 name         = "epd-ui"
-rust-version = "1.88"
+rust-version = "1.100"
 version      = "0.1.0"
 
 [dependencies]

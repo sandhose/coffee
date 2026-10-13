@@ -1,7 +1,7 @@
 [package]
 edition      = "2024"
 name         = "jura-protocol"
-rust-version = "1.88"
+rust-version = "1.100"
 version      = "0.1.0"
 description  = "Jura BlueFrog BLE protocol: obfuscation codec, advertisement and statistics parsing"
 

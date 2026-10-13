@@ -2,7 +2,7 @@
 edition      = "2024"
 name         = "coffee-preview"
 publish      = false
-rust-version = "1.88"
+rust-version = "1.100"
 version      = "0.1.0"
 description  = "Host-side preview harness: every screen of `coffee-screens` rendered to a PNG, at both of the panel's depths"
 

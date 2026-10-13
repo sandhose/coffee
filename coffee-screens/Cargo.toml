@@ -1,7 +1,7 @@
 [package]
 edition      = "2024"
 name         = "coffee-screens"
-rust-version = "1.88"
+rust-version = "1.100"
 version      = "0.1.0"
 description  = "The e-paper panel's screens: the layout each one draws, and the view models that are the whole of what reaches the glass"
 

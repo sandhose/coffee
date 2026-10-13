@@ -1,7 +1,7 @@
 [package]
 edition      = "2024"
 name         = "coffee-core"
-rust-version = "1.88"
+rust-version = "1.100"
 version      = "0.1.0"
 description  = "Host-testable core of the coffee bridge: the counter snapshot, its Prometheus rendering, civil-time math and the on-flash record codec"
 

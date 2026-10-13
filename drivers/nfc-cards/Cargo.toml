@@ -2,7 +2,7 @@
 description  = "Reader-agnostic NFC card-protocol layer: card fingerprinting, NDEF, NTAG/Ultralight, MIFARE Classic and FeliCa/Type B decoding"
 edition      = "2024"
 name         = "nfc-cards"
-rust-version = "1.88"
+rust-version = "1.100"
 version      = "0.1.0"
 
 [features]
