@@ -10,17 +10,20 @@ their own:
 1. **It pins `MAINTENANCE_KINDS`.** The mode-4 response is six 2-byte values
    whose order came from protocol-bt-cpp rather than from observation. A
    programme should increment exactly one of them; whichever moves *is* the
-   kind that ran. The 2026-09-21 descale pinned index 2 (and index 4, from the
-   rinse the programme ends with); indices 0, 1, 3 and 5 are still borrowed.
+   kind that ran. The descales pinned index 2 (and index 4, from the rinse the
+   programme ends with); the clean that followed the 2026-10-13 descale pinned
+   index 0. Indices 1, 3 and 5 are still borrowed.
 2. **It says when the counters move.** Modes 4 and 8 answer from inside a
    programme, so they are re-read every `--mid-interval` seconds: the round at
    which the counter ticks and the wear byte resets places those events inside
    the programme rather than merely after it.
 3. **It is where the unseen phases live.** Seven of ~70 `PROGRESS_STATE_INTAKE`
-   values were named from brewing and rinsing; the programme frame (`0x54`
-   waiting, `0x04`/`0x01`/`0x02` running, `0x56` then `0x65` finishing, product
-   byte `0x25`) is recorded now but no phase in it is resolved to a step. The
-   operator's annotations are what tie a state to a prompt on the display.
+   values were named from brewing and rinsing; the programme frame (product
+   byte `0x25`: `0x53` asking for the agent, `0x54` waiting, `0x04`/`0x01`/
+   `0x02` running, `0x56` then `0x65` finishing) and the clean that can follow
+   it (product `0x24`, `0x70` then `0x74` for most of ten minutes, ending on
+   the idle flag) are recorded, but few phases are tied to a prompt. The
+   operator's annotations are what do that.
 4. **It is the best chance for the blank characteristics to say something.**
    `5a401532`, `5a401535` and `P_MODE_READ` have read all-zero through every
    session, programmes included, and a programme does **not** raise the
@@ -44,10 +47,10 @@ How a session goes:
    `display: empty tray`, `did: poured solution`, `display: press rinse`.
 4. Type `done` when the machine's display says the programme is over. Nothing
    else ends it, and the finish hint the script prints is only a hint.
-5. It snapshots again, reports what moved, and asks for the next programme. The
-   co-working routine is a clean at ~11:15 every Monday and a descale straight
-   after, so both fit in one session: the first programme's "after" is the
-   second one's "before".
+5. It snapshots again, reports what moved, and asks for the next programme.
+   When a clean is due at the end of a descale the machine runs it straight
+   away, under product `0x24`; type `done` only once that is over too, and the
+   report shows both counters moving.
 
 Usage: python3 bluefrog_clean.py [--kind cleaning] [--log FILE] [--interval 1.0]
        [--mid-interval 60] [--skip-before]
@@ -89,10 +92,9 @@ from bluefrog_probe import (
 )
 
 # Wire order from protocol-bt-cpp's StatParseMode handling, mirrored from
-# `jura_protocol::stats::MAINTENANCE_KINDS`. Index 2 is verified (a descale on
-# 2026-09-21 moved it) and index 4 with it (the rinse that programme ends on);
-# the other four are still the borrowed order, which is what this script is
-# for.
+# `jura_protocol::stats::MAINTENANCE_KINDS`. Indices 0 (cleaning), 2
+# (descaling) and 4 (the rinse a programme ends on) are verified; 1, 3 and 5
+# are still the borrowed order.
 MAINTENANCE_KINDS = [
     "cleaning",
     "filter_change",
@@ -130,8 +132,8 @@ RETRY_BACKOFF = 5.0
 # PROGRESS bytes 1-2 hold the last brew's phase and product for as long as the
 # machine sits idle, so neither a non-zero state nor a change of state is a
 # programme beginning. What is: the product byte the programme announces itself
-# with (`0x25` on both recorded runs, `0x24` on the rinse the 2026-08-21 one
-# asked for, `0x26` the tick at the end), or the state leaving the value it
+# with (`0x25` on every recorded run, `0x24` on the clean that can follow one,
+# `0x26` the tick at the end), or the state leaving the value it
 # held through the baseline while byte 15 says the machine is active. A
 # finished programme leaves `0x26` sitting in byte 2, so the product byte
 # counts only once the frame has moved off the one held at the start or the
@@ -343,7 +345,7 @@ class CareProbe(Probe):
         print(f"{ts()} {CYAN}{'STATE':<13}{RESET} [{prog.elapsed()}] {state:#04x} "
               f"(product {decoded[2]:#04x}, idle {decoded[IDLE_FLAG]:#04x})")
         if state == END_STATE:
-            self.finish_hint(prog, f"state {END_STATE:#04x}")
+            self.finish_hint(prog, f"state {END_STATE:#04x}; a clean may follow under product 0x24")
 
     def finish_hint(self, prog: Programme, why: str):
         if prog.hinted:

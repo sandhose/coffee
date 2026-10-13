@@ -19,6 +19,9 @@ pub const QUERY_MAINTENANCE_COUNTERS: [u8; 5] = [0x00, 0x00, 0x04, 0x01, 0x00];
 ///
 /// Verified 2026-09-21 across a descale: the blob read `00 ff 64` before and
 /// `00 ff 00` after, so the byte resets when the service it tracks is done.
+/// On 2026-10-13 it read `64 ff 64`, byte 2 reset in the descale's rinse and
+/// byte 0 in the clean after it; byte 4 read `0d` and `0f` for one minute each
+/// and 0 otherwise.
 pub const QUERY_MAINTENANCE_PERCENT: [u8; 5] = [0x00, 0x00, 0x08, 0x01, 0x00];
 /// Query: the **resettable** per-product counter bank, same layout as
 /// [`QUERY_LIFETIME_ALL`]'s response.
@@ -257,13 +260,15 @@ pub fn total_agrees(decoded: &[u8]) -> Option<bool> {
 /// Maintenance-operation kinds in the mode-4 (`QUERY_MAINTENANCE_COUNTERS`)
 /// response, in wire order (from protocol-bt-cpp's `StatParseMode` handling).
 ///
-/// Two indices are observed rather than borrowed, both from the descale
-/// captured on 2026-09-21 (`docs/captures/bluefrog-clean-20260921-113145.jsonl`,
-/// a before/after snapshot either side of the programme): index 2 went
-/// 107 → 108, and index 4 went 3849 → 3850 from the rinse the programme ends
-/// with. Indices 0, 1, 3 and 5 did not move and are still protocol-bt-cpp's
-/// word — index 0 has the ESP32's own history behind it (its counter
-/// increments on the falling edge of `cleaning_alert`) but no capture.
+/// Three indices are observed rather than borrowed. The descale captured on
+/// 2026-09-21 (`docs/captures/bluefrog-clean-20260921-113145.jsonl`, a
+/// before/after snapshot either side of the programme) moved index 2
+/// 107 → 108, and index 4 3849 → 3850 from the rinse the programme ends with.
+/// The 2026-10-13 capture (`docs/captures/bluefrog-care-20261013-110201.jsonl`,
+/// read every minute) repeats both inside the descale's rinse and moves index 0
+/// 117 → 118 inside the clean that followed it, the minute its wear byte in
+/// [`QUERY_MAINTENANCE_PERCENT`] went 100 → 0. Indices 1, 3 and 5 have not
+/// moved and are still protocol-bt-cpp's word.
 pub const MAINTENANCE_KINDS: [&str; 6] = [
     "cleaning",
     "filter_change",
