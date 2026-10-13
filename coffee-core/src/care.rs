@@ -14,19 +14,28 @@
 //!
 //! # What the machine actually says
 //!
-//! Two captures, both of the co-working X300 (EF562M), are the whole evidence
-//! base, and both are in `docs/captures`:
+//! Three captures, all of the co-working X300 (EF562M), are the whole evidence
+//! base, and all are in `docs/captures`:
 //!
-//! * `bluefrog-clean-20260921-113145.jsonl`, a **descale**, joined mid-soak.
-//!   Phases `0x54` (until 11:49:16) -> `0x04` -> `0x01` -> `0x02` -> `0x54`
-//!   (11:53:00) -> `0x23` (11:55:16) -> `0x04` -> `0x56` -> `0x65` (11:55:54).
-//! * `bluefrog-clean-20260821-114047.jsonl`, a **clean**, from 11:41:01 to
-//!   `0x65` at 11:49:44 — the same skeleton with `0x22` inserted between `0x02`
-//!   and the second `0x54`, and followed by a rinse-prompt tail under product
-//!   `0x24`.
+//! * `bluefrog-care-20261013-110201.jsonl`, a **descale** from its first
+//!   phase, with the maintenance counters read every minute. Phases `0x51`
+//!   `0x04` `0x01` `0x53` `0x22` while the operator loads it, the soak at
+//!   `0x54` (11:07:01 to 11:40:12), `0x04` `0x01` `0x02` `0x22`, the operator
+//!   wait at `0x54`, the rinse from `0x23`, and `0x65` at 11:44:36. The
+//!   descaling counter ticks during the rinse. The machine then raises
+//!   `cleaning_alert` and runs a **clean** under [`FOLLOW_ON_PRODUCT`] until
+//!   11:55:26, during which the cleaning counter ticks.
+//! * `bluefrog-clean-20260921-113145.jsonl`, a descale joined mid-soak: the
+//!   same frame from the soak on, and no clean after it (the cleaning wear
+//!   byte read 0).
+//! * `bluefrog-clean-20260821-114047.jsonl`, a 9-minute programme with the
+//!   same skeleton, followed by `cleaning_alert` and the opening of a
+//!   [`FOLLOW_ON_PRODUCT`] clean. No counter was read that day, so what the
+//!   first programme was is not known.
 //!
-//! Throughout, byte 2 reads [`PROGRAMME_PRODUCT`], the volume and step bytes
-//! stay zero and the idle flag stays clear. See
+//! Throughout a programme, byte 2 reads [`PROGRAMME_PRODUCT`], the volume and
+//! step bytes stay zero and the idle flag stays clear; the follow-on clean
+//! reads [`FOLLOW_ON_PRODUCT`] and ends by raising the idle flag. See
 //! [`jura_protocol::progress::care`] for the frames and the timestamps.
 //!
 //! # Why the alert bits cannot name the programme
@@ -35,14 +44,17 @@
 //! partly to catch it and it never came. `decalc_alert` (33) had been standing
 //! for three days before that descale and was *not* set while the programme
 //! ran: inside a programme the bitfield reports the programme's own prompts and
-//! drops the standing service alerts. `cleaning_alert` (34) rose three seconds
-//! *after* the 2026-08-21 clean's end phase, not before it.
+//! drops the standing service alerts. `cleaning_alert` (34) rose seconds *after*
+//! the end phase on 2026-08-21 and 2026-10-13, announcing the clean that
+//! followed. On 2026-10-13 both service bits read set from the descale's first
+//! seconds until a reconnect at 11:15, so a programme started with both due
+//! gets no hint at all.
 //!
 //! So the bits are a hint about what the machine was recently asking for, never
 //! a statement about what it is doing, and [`Kind`] is decided by structure
 //! wherever structure can decide it — see [`Tracker::observe`].
 
-use jura_protocol::progress::{BrewProgress, PROGRAMME_PRODUCT, care};
+use jura_protocol::progress::{BrewProgress, FOLLOW_ON_PRODUCT, PROGRAMME_PRODUCT, care};
 
 use crate::brew::START_CONFIRM_POLLS;
 use crate::clock::Uptime;
@@ -73,9 +85,9 @@ pub const DONE_LINGER_SECS: u64 = 60;
 
 /// Backstop for a [`Programme::Running`] that never ends.
 ///
-/// The X6 manual gives a descale 40 minutes and the 2026-08-21 clean took 9, so
-/// 75 minutes is nearly double the longest programme anybody has watched. It
-/// only ever fires when the payload has wedged with the link still alive.
+/// The 2026-10-13 descale took 39 minutes from its first phase, so 75 minutes
+/// is nearly double the longest programme anybody has watched. It only ever
+/// fires when the payload has wedged with the link still alive.
 pub const MAX_PROGRAMME_SECS: u64 = 75 * 60;
 
 /// Consecutive non-programme payloads that end a [`Programme::Running`].
@@ -86,28 +98,26 @@ pub const MAX_PROGRAMME_SECS: u64 = 75 * 60;
 /// latency on an end nobody is watching for costs nothing.
 pub const IDLE_CONFIRM_POLLS: u8 = 3;
 
-/// How long a descale takes end to end, per the X6 manual. The 2026-09-21
-/// capture cannot corroborate it — it joined the soak already running, so BLE
-/// never saw the start — which is why the manual is cited rather than a
-/// measurement.
+/// How long a descale takes end to end: 11:05:30 to the `0x65` at 11:44:36 on
+/// 2026-10-13, which the X6 manual's 40 minutes rounds.
 pub const DESCALE_TOTAL_SECS: u32 = 40 * 60;
 
-/// How long a clean takes end to end: 11:41:01 to the `0x65` at 11:49:44 on
-/// 2026-08-21, rounded to the minute.
-pub const CLEAN_TOTAL_SECS: u32 = 9 * 60;
+/// How long a clean takes end to end: the 2026-10-13 one ran under
+/// [`FOLLOW_ON_PRODUCT`] from 11:45:00 to the idle flag at 11:55:26, rounded up
+/// to the minute.
+pub const CLEAN_TOTAL_SECS: u32 = 11 * 60;
 
 /// How long the closing rinse takes, once the operator has answered the
-/// machine's prompt: 11:55:16 to 11:55:54 on the descale, 11:49:05 to 11:49:44
-/// on the clean — 38 and 39 seconds. Rounded up to a minute, because a figure
-/// that runs out before the machine does reads as a stall.
+/// machine's prompt: 38 s on 2026-09-21, 39 s on 2026-08-21 and 49 s on
+/// 2026-10-13. Rounded up to a minute, because a figure that runs out before the
+/// machine does reads as a stall.
 pub const RINSE_SECS: u32 = 60;
 
 /// How long [`Step::Solution`] has to last before it can only be a descale.
 ///
-/// The 2026-08-21 clean reached its second [`care::WAIT_PHASE`] 5 min 50 s in,
-/// and the whole programme was over in 8 min 43 s. Twelve minutes is therefore
-/// twice the clean's own figure with room to spare, and the 2026-09-21 descale
-/// was still in its first block 20 minutes after the capture joined it.
+/// The 2026-08-21 programme reached its second [`care::WAIT_PHASE`] 5 min 50 s
+/// in, and the 2026-10-13 descale soaked for 33 minutes. Twelve minutes is twice
+/// the short programme's figure with room to spare.
 pub const DESCALE_SOLUTION_SECS: u64 = 12 * 60;
 
 /// Which care programme is running.
@@ -116,11 +126,12 @@ pub const DESCALE_SOLUTION_SECS: u64 = 12 * 60;
 pub enum Kind {
     /// Descaling: the ~40 minute one, with the acid tablet and the long soak.
     Descaling,
-    /// Cleaning: the ~9 minute one, with the cleaning tablet.
+    /// Cleaning: the ~11 minute one under [`FOLLOW_ON_PRODUCT`], which the
+    /// machine asks for at the end of another programme when a clean is due.
     Cleaning,
-    /// A programme is running and nothing has yet said which. Both programmes
-    /// open with the same phases under the same product byte, so this is the
-    /// honest reading of the first minutes of either.
+    /// A [`PROGRAMME_PRODUCT`] programme is running and nothing has yet said
+    /// which. Every one opens with the same phases, so this is the honest
+    /// reading of its first minutes.
     Unknown,
 }
 
@@ -147,14 +158,14 @@ impl Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Step {
-    /// The first block: the soak and the working phases that follow it
-    /// (`0x54`, then `0x04`/`0x01`/`0x02`, plus the clean's `0x22`). The
-    /// machine is busy; nothing is asked of anybody.
+    /// The first block: loading, the soak and the working phases that follow
+    /// it, up to [`care::WORKING_PHASE`]. The whole of a follow-on clean is
+    /// this step too.
     Solution,
-    /// The second [`care::WAIT_PHASE`]: the machine has stopped and is waiting
-    /// for the operator to empty the tray and refill the tank. It stays here
-    /// indefinitely — 2 min 16 s on 2026-09-21, 2 min 14 s on 2026-08-21, but
-    /// only because somebody was in the room.
+    /// The [`care::WAIT_PHASE`] after [`care::WORKING_PHASE`]: the machine has
+    /// stopped and is waiting for the operator to empty the tray and refill the
+    /// tank. It stays here indefinitely — 2 min 16 s on 2026-09-21, 2 min 14 s
+    /// on 2026-08-21, but only because somebody was in the room.
     TrayAndWater,
     /// The closing rinse (`0x23` and the phases after it). Under a minute.
     Rinse,
@@ -299,9 +310,12 @@ pub struct Tracker {
     /// instant is the first of them.
     pending_since: Option<Uptime>,
     pending_polls: u8,
-    /// Whether a working phase has been seen in [`Step::Solution`]. Without it
-    /// the opening [`care::WAIT_PHASE`] would read as the operator wait that
-    /// the *second* one is.
+    /// Byte 2 of the running programme's frame: [`PROGRAMME_PRODUCT`] or
+    /// [`FOLLOW_ON_PRODUCT`].
+    product: u8,
+    /// Whether [`care::WORKING_PHASE`] has been seen in [`Step::Solution`].
+    /// Without it the soak's [`care::WAIT_PHASE`] would read as the operator
+    /// wait that the later one is.
     worked: bool,
     /// Consecutive non-programme payloads seen while running; see
     /// [`IDLE_CONFIRM_POLLS`].
@@ -327,6 +341,7 @@ impl Tracker {
             cleaning_seen: None,
             pending_since: None,
             pending_polls: 0,
+            product: 0,
             worked: false,
             idle_polls: 0,
             stalled: false,
@@ -358,24 +373,25 @@ impl Tracker {
     /// nothing — one `None` is a dropped GATT read, not the end of a forty
     /// minute programme.
     ///
-    /// Entry needs [`START_CONFIRM_POLLS`] consecutive payloads carrying
-    /// [`PROGRAMME_PRODUCT`] specifically, and not the other two codes
-    /// [`BrewProgress::programme`] accepts: `0x24` is also the everyday rinse
-    /// prompt, which a machine can sit on for hours without anybody having
-    /// started anything, and `0x26` is a programme *ending*.
+    /// Entry needs [`START_CONFIRM_POLLS`] consecutive payloads of one
+    /// programme frame (see `opens`): [`PROGRAMME_PRODUCT`], or
+    /// [`FOLLOW_ON_PRODUCT`] past its rinse prompt. `0x26` never opens one: it
+    /// is a programme *ending*.
     ///
     /// [`Kind`] is decided by whatever can decide it, and never walks back to
     /// [`Kind::Unknown`]:
     ///
+    /// * A [`FOLLOW_ON_PRODUCT`] frame is [`Kind::Cleaning`]: the cleaning
+    ///   counter is the one that ticks inside it.
     /// * At entry, from the alert bits — but only when exactly one of the two
     ///   was seen set within [`ALERT_HINT_SECS`]. Both, or neither, is no hint.
-    /// * [`care::SCRUB_PHASE`] inside [`Step::Solution`] means
-    ///   [`Kind::Cleaning`], and overrides the hint: it is the one phase the
-    ///   2026-09-21 descale's working block does not contain.
     /// * A [`Step::Solution`] past [`DESCALE_SOLUTION_SECS`] means
     ///   [`Kind::Descaling`], applied only to a kind still
-    ///   [`Kind::Unknown`] — a programme that has already identified itself as a
-    ///   clean and then overruns is a machine behaving oddly, not a descale.
+    ///   [`Kind::Unknown`] — a programme the alerts named a clean that then
+    ///   overruns is a machine behaving oddly, not a descale.
+    ///
+    /// No phase names the kind: `0x22` turns up in both the descale's working
+    /// block and the 2026-08-21 programme's.
     pub fn observe(
         &mut self,
         mask: u64,
@@ -421,7 +437,7 @@ impl Tracker {
     /// Whether a payload could open a programme, and the bookkeeping that holds
     /// the candidate for [`START_CONFIRM_POLLS`] samples.
     fn consider(&mut self, payload: &BrewProgress, now: Uptime) {
-        if !(payload.programme() && payload.product == PROGRAMME_PRODUCT) {
+        if !opens(payload) {
             self.pending_since = None;
             self.pending_polls = 0;
             self.stalled = false;
@@ -440,10 +456,16 @@ impl Tracker {
         self.pending_since = None;
         self.pending_polls = 0;
         self.idle_polls = 0;
-        self.worked = payload.raw_phase != care::WAIT_PHASE;
+        self.product = payload.product;
+        self.worked = false;
+        let kind = if payload.product == FOLLOW_ON_PRODUCT {
+            Kind::Cleaning
+        } else {
+            self.hint(now)
+        };
         self.state = Programme::Running {
             since,
-            kind: self.hint(now),
+            kind,
             step: Step::Solution,
         };
     }
@@ -483,9 +505,10 @@ impl Tracker {
             over(self);
             return;
         }
-        if !(payload.programme() && payload.product == PROGRAMME_PRODUCT) {
-            // A brew, an idle payload, or the `0x24` tail: the programme is no
-            // longer the machine's business. Held for IDLE_CONFIRM_POLLS.
+        if !(payload.programme() && payload.product == self.product && !payload.idle) {
+            // A brew, an idle payload, or the follow-on clean's prompt: this
+            // programme is no longer the machine's business. Held for
+            // IDLE_CONFIRM_POLLS.
             self.idle_polls = self.idle_polls.saturating_add(1);
             if self.idle_polls >= IDLE_CONFIRM_POLLS {
                 over(self);
@@ -498,15 +521,10 @@ impl Tracker {
         let mut step = step;
         match step {
             Step::Solution => {
-                if payload.raw_phase == care::SCRUB_PHASE {
-                    kind = Kind::Cleaning;
-                }
-                if payload.raw_phase == care::WAIT_PHASE {
-                    if self.worked {
-                        step = Step::TrayAndWater;
-                    }
-                } else {
+                if payload.raw_phase == care::WORKING_PHASE {
                     self.worked = true;
+                } else if payload.raw_phase == care::WAIT_PHASE && self.worked {
+                    step = Step::TrayAndWater;
                 }
                 if kind == Kind::Unknown
                     && now.saturating_secs_since(since) >= DESCALE_SOLUTION_SECS
@@ -528,6 +546,22 @@ impl Tracker {
         }
 
         self.state = Programme::Running { since, kind, step };
+    }
+}
+
+/// Whether `payload` can open a programme.
+///
+/// [`FOLLOW_ON_PRODUCT`] only once it is past [`care::FOLLOW_ON_PROMPT_PHASES`]:
+/// the same byte carries the everyday rinse prompt, which a machine can sit on
+/// for hours without anybody having started anything.
+fn opens(payload: &BrewProgress) -> bool {
+    if !payload.programme() || payload.idle {
+        return false;
+    }
+    match payload.product {
+        PROGRAMME_PRODUCT => true,
+        FOLLOW_ON_PRODUCT => !care::FOLLOW_ON_PROMPT_PHASES.contains(&payload.raw_phase),
+        _ => false,
     }
 }
 
@@ -673,11 +707,10 @@ mod tests {
         assert_eq!(replay.state(fixtures::DESCALE_END_SECS), Programme::Idle);
     }
 
-    /// The 2026-08-21 clean, end to end — including the `0x24` tail, which is
-    /// the rinse the machine asks for afterwards and must never read as a
-    /// second programme.
+    /// The 2026-08-21 capture: a short programme nothing names, then the
+    /// opening of the follow-on clean, which the capture stops inside.
     #[test]
-    fn the_2026_08_21_clean_replays() {
+    fn the_2026_08_21_programme_and_clean_replay() {
         let replay = Replay::run(
             fixtures::CLEAN_PROGRESS,
             fixtures::CLEAN_STATUS,
@@ -696,16 +729,6 @@ mod tests {
             }
         );
 
-        // 11:46:48, phase 0x22 — the one the descale's working block does not
-        // have — names the programme, well inside the 12-minute rule.
-        assert_eq!(
-            replay
-                .first(|s| s.kind() == Some(Kind::Cleaning))
-                .expect("the 0x22 phase"),
-            352
-        );
-        assert!(352 < DESCALE_SOLUTION_SECS as u32);
-
         // 11:46:51 the second 0x54, 11:49:05 the rinse, 11:49:44 the end.
         assert_eq!(
             replay.first(|s| s.step() == Some(Step::TrayAndWater)),
@@ -717,7 +740,7 @@ mod tests {
             Programme::Done {
                 since: Uptime::from_secs(5),
                 at: Uptime::from_secs(528),
-                kind: Kind::Cleaning,
+                kind: Kind::Unknown,
             }
         );
         assert_eq!(
@@ -725,16 +748,108 @@ mod tests {
             523
         );
 
-        // The tail runs from 11:49:47 to the end of the capture under product
-        // 0x24. Nothing in it re-enters Running, and the linger still lapses on
-        // time.
-        assert_eq!(replay.state(588), Programme::Idle);
-        for secs in 529..=fixtures::CLEAN_END_SECS {
-            assert!(
-                !replay.state(secs).running(),
-                "the tail restarted the programme at {secs} s"
-            );
-        }
+        // 0x70 and 0x71 are the rinse prompt; the clean opens on 0x03 at
+        // 11:49:50 and is still running when the capture ends.
+        assert!(matches!(replay.state(534), Programme::Done { .. }));
+        assert_eq!(
+            replay.state(535),
+            Programme::Running {
+                since: Uptime::from_secs(534),
+                kind: Kind::Cleaning,
+                step: Step::Solution,
+            }
+        );
+        assert!(replay.state(fixtures::CLEAN_END_SECS).running());
+    }
+
+    /// The 2026-10-13 descale from its first phase, then the clean the machine
+    /// ran straight after it.
+    #[test]
+    fn the_2026_10_13_descale_and_clean_replay() {
+        let replay = Replay::run(
+            fixtures::DESCALE_AND_CLEAN_PROGRESS,
+            fixtures::DESCALE_AND_CLEAN_STATUS,
+            fixtures::DESCALE_AND_CLEAN_END_SECS,
+        );
+
+        // 0x51 at 11:05:30. Both service bits were set, which is no hint.
+        assert_eq!(replay.state(15), Programme::Idle);
+        assert_eq!(
+            replay.state(16),
+            Programme::Running {
+                since: Uptime::from_secs(15),
+                kind: Kind::Unknown,
+                step: Step::Solution,
+            }
+        );
+
+        // The loading block's 0x22 names nothing and its 0x04/0x01 do not make
+        // the soak an operator wait: Solution holds until 0x02 has been seen.
+        assert!(
+            replay.seen[16..2174]
+                .iter()
+                .all(|s| { s.step() == Some(Step::Solution) && s.kind() != Some(Kind::Cleaning) })
+        );
+        assert_eq!(
+            replay.first(|s| s.kind() == Some(Kind::Descaling)),
+            Some(15 + DESCALE_SOLUTION_SECS as u32)
+        );
+
+        // 11:41:29 the operator wait, 11:43:47 the rinse, 11:44:36 the end.
+        assert_eq!(
+            replay.first(|s| s.step() == Some(Step::TrayAndWater)),
+            Some(2174)
+        );
+        assert_eq!(replay.first(|s| s.step() == Some(Step::Rinse)), Some(2312));
+        assert_eq!(
+            replay.state(2361),
+            Programme::Done {
+                since: Uptime::from_secs(15),
+                at: Uptime::from_secs(2361),
+                kind: Kind::Descaling,
+            }
+        );
+        assert!(elapsed_secs(&replay.state(2361), Uptime::from_secs(0)) <= DESCALE_TOTAL_SECS);
+
+        // 0x70 at 11:44:58 is only the prompt; 0x03 two seconds later opens the
+        // clean, which runs as one step until the idle flag at 11:55:26.
+        assert!(matches!(replay.state(2384), Programme::Done { .. }));
+        assert_eq!(
+            replay.state(2386),
+            Programme::Running {
+                since: Uptime::from_secs(2385),
+                kind: Kind::Cleaning,
+                step: Step::Solution,
+            }
+        );
+        assert!(replay.seen[2386..3011].iter().all(|s| {
+            *s == Programme::Running {
+                since: Uptime::from_secs(2385),
+                kind: Kind::Cleaning,
+                step: Step::Solution,
+            }
+        }));
+        let done = 3011 + u32::from(IDLE_CONFIRM_POLLS) - 1;
+        assert_eq!(
+            replay.state(done),
+            Programme::Done {
+                since: Uptime::from_secs(2385),
+                at: Uptime::from_secs(u64::from(done)),
+                kind: Kind::Cleaning,
+            }
+        );
+        assert!(done - 2385 <= CLEAN_TOTAL_SECS);
+
+        // The ended clean's payload stays put until the next brew and must not
+        // reopen anything.
+        assert_eq!(
+            replay.state(done + DONE_LINGER_SECS as u32),
+            Programme::Idle
+        );
+        assert_eq!(
+            replay.state(fixtures::DESCALE_AND_CLEAN_END_SECS),
+            Programme::Idle
+        );
     }
 
     /// The idle payload the tracker has never actually been handed mid-programme:
@@ -814,26 +929,45 @@ mod tests {
         assert_eq!(sim.tracker.programme().kind(), Some(Kind::Unknown));
     }
 
-    /// The `0x22` phase beats a hint that says otherwise: it is direct evidence
-    /// from the machine, where the bit is only what it was recently asking for.
-    /// The 12-minute rule does not fire the other way — a kind already decided
-    /// is never revised by a clock.
+    /// A kind the alerts named is not revised by the 12-minute rule, and no
+    /// phase revises it either.
     #[test]
-    fn the_clean_phase_overrides_the_hint_and_the_clock_does_not() {
+    fn the_clock_does_not_overrule_a_hint() {
         let mut sim = Sim::new();
-        sim.hold(60, DECALC_BIT, None);
+        sim.hold(60, CLEANING_BIT, None);
         sim.hold(2, 0, Some(&soak()));
-        assert_eq!(sim.tracker.programme().kind(), Some(Kind::Descaling));
+        assert_eq!(sim.tracker.programme().kind(), Some(Kind::Cleaning));
 
-        let scrub = phase(care::SCRUB_PHASE);
-        assert_eq!(
-            sim.tick(0, Some(&scrub)).kind(),
-            Some(Kind::Cleaning),
-            "the phase the descale's working block does not have"
-        );
-
+        sim.tick(0, Some(&phase(0x22)));
         sim.hold(DESCALE_SOLUTION_SECS, 0, Some(&phase(0x04)));
         assert_eq!(sim.tracker.programme().kind(), Some(Kind::Cleaning));
+    }
+
+    /// A follow-on clean is a clean whatever the alerts last said, and its end
+    /// is the idle flag rather than an end phase.
+    #[test]
+    fn a_follow_on_clean_opens_past_the_prompt_and_ends_on_the_idle_flag() {
+        let mut sim = Sim::new();
+        sim.hold(60, DECALC_BIT, None);
+        sim.hold(30, 0, Some(&follow_on(0x70, false)));
+        assert_eq!(sim.tracker.programme(), Programme::Idle);
+
+        sim.hold(2, 0, Some(&follow_on(0x74, false)));
+        assert_eq!(sim.tracker.programme().kind(), Some(Kind::Cleaning));
+        assert_eq!(sim.tracker.programme().step(), Some(Step::Solution));
+
+        let ended = follow_on(0x76, true);
+        sim.hold(u64::from(IDLE_CONFIRM_POLLS) - 1, 0, Some(&ended));
+        assert!(sim.tracker.programme().running());
+        assert!(matches!(
+            sim.tick(0, Some(&ended)),
+            Programme::Done {
+                kind: Kind::Cleaning,
+                ..
+            }
+        ));
+        sim.hold(DONE_LINGER_SECS + 60, 0, Some(&ended));
+        assert_eq!(sim.tracker.programme(), Programme::Idle);
     }
 
     /// A wedged payload with the link still alive: the backstop closes the
@@ -963,6 +1097,16 @@ mod tests {
 
     fn soak() -> BrewProgress {
         phase(care::WAIT_PHASE)
+    }
+
+    /// A follow-on clean payload with the given phase byte and idle flag.
+    fn follow_on(raw: u8, idle: bool) -> BrewProgress {
+        let mut bytes = [0u8; 20];
+        bytes[0] = 0x2a;
+        bytes[1] = raw;
+        bytes[2] = FOLLOW_ON_PRODUCT;
+        bytes[15] = u8::from(idle);
+        parse(&bytes)
     }
 
     /// A tracker plus a 1 Hz clock, matching the session's idle poll cadence.

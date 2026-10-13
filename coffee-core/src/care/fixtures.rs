@@ -1,19 +1,20 @@
-//! Change points of the two care-programme captures, as Rust.
+//! Change points of the three care-programme captures, as Rust.
 //!
 //! Extracted from `docs/captures/bluefrog-clean-20260921-113145.jsonl` (a
-//! descale, 6116 records) and
-//! `docs/captures/bluefrog-clean-20260821-114047.jsonl` (a clean) by taking
-//! each characteristic's `decoded` field only where it *moved*: nine PROGRESS
-//! change points for the descale and twenty-one for the clean, four and three
-//! STATUS ones. The machine holds a phase until it moves, so a replay that
-//! takes the most recent sample at or before each second reads exactly what the
-//! firmware's own poll would have.
+//! descale, 6116 records),
+//! `docs/captures/bluefrog-clean-20260821-114047.jsonl` (a short programme and
+//! the opening of a clean) and
+//! `docs/captures/bluefrog-care-20261013-110201.jsonl` (a descale and a clean)
+//! by taking each characteristic's `decoded` field only where it *moved*. The
+//! machine holds a phase until it moves, so a replay that takes the most recent
+//! sample at or before each second reads exactly what the firmware's own poll
+//! would have.
 //!
 //! The payloads are hex exactly as the capture files spell them, so a row can
 //! be grepped for in the original.
 
-/// Seconds since the capture's first record, and the decoded 20-byte payload
-/// as hex (key echo included).
+/// Seconds since the table's first row, and the decoded 20-byte payload as hex
+/// (key echo included).
 pub(super) type Sample = (u32, &'static str);
 
 /// The 2026-09-21 descale's PROGRESS change points.
@@ -43,8 +44,8 @@ pub(super) const DESCALE_STATUS: &[Sample] = &[
 /// The last record of the capture, in the same units.
 pub(super) const DESCALE_END_SECS: u32 = 1579;
 
-/// The 2026-08-21 clean's PROGRESS change points, the `0x24` rinse tail
-/// included.
+/// The 2026-08-21 capture's PROGRESS change points: a short programme of
+/// unknown kind, then the opening of a follow-on clean.
 pub(super) const CLEAN_PROGRESS: &[Sample] = &[
     (0, "2a00000000000000000000000000000100000000"), // 11:40:56
     (5, "2a54250000000000000000000000000000000000"), // 11:41:01
@@ -79,3 +80,65 @@ pub(super) const CLEAN_STATUS: &[Sample] = &[
 
 /// The last record of the capture, in the same units.
 pub(super) const CLEAN_END_SECS: u32 = 638;
+
+/// The 2026-10-13 descale and the clean that followed it, as PROGRESS change
+/// points from `docs/captures/bluefrog-care-20261013-110201.jsonl`, in seconds
+/// since 11:05:15.
+///
+/// The capture's link dropped at 11:15:05 and 11:24:03, and each time the
+/// first reads after reconnecting served the idle payload for four to six
+/// seconds before the soak came back. Those rows are left out: the firmware
+/// resets the tracker on a lost link anyway, and this replay models one that
+/// stayed up.
+pub(super) const DESCALE_AND_CLEAN_PROGRESS: &[Sample] = &[
+    (0, "2a00000000000000000000000000000100000000"), // 11:05:15
+    (14, "2a00000000000000000000000000000000000000"), // 11:05:29
+    (15, "2a51250000000000000000000000000000000000"), // 11:05:30
+    (20, "2a04250000000000000000000000000000000000"), // 11:05:35
+    (21, "2a01250000000000000000000000000000000000"), // 11:05:36
+    (86, "2a53250000000000000000000000000000000000"), // 11:06:41
+    (95, "2a22250000000000000000000000000000000000"), // 11:06:50
+    (106, "2a54250000000000000000000000000000000000"), // 11:07:01
+    (2097, "2a04250000000000000000000000000000000000"), // 11:40:12
+    (2113, "2a01250000000000000000000000000000000000"), // 11:40:28
+    (2143, "2a02250000000000000000000000000000000000"), // 11:40:58
+    (2172, "2a22250000000000000000000000000000000000"), // 11:41:27
+    (2174, "2a54250000000000000000000000000000000000"), // 11:41:29
+    (2312, "2a23250000000000000000000000000000000000"), // 11:43:47
+    (2333, "2a04250000000000000000000000000000000000"), // 11:44:08
+    (2355, "2a01250000000000000000000000000000000000"), // 11:44:30
+    (2359, "2a56250000000000000000000000000000000000"), // 11:44:34
+    (2361, "2a65260000000000000000000000000100000000"), // 11:44:36
+    (2381, "2a00000000000000000000000000000000000000"), // 11:44:56
+    (2383, "2a70240000000000000000000000000000000000"), // 11:44:58
+    (2385, "2a03240000000000000000000000000000000000"), // 11:45:00
+    (2387, "2a01240000000000000000000000000000000000"), // 11:45:02
+    (2390, "2a74240000000000000000000000000000000000"), // 11:45:05
+    (2430, "2a75240000000000000000000000000000000000"), // 11:45:45
+    (2447, "2a74240000000000000000000000000000000000"), // 11:46:02
+    (2952, "2a03240000000000000000000000000000000000"), // 11:54:27
+    (2967, "2a01240000000000000000000000000000000000"), // 11:54:42
+    (3006, "2a76240000000000000000000000000000000000"), // 11:55:21
+    (3011, "2a76240000000000000000000000000100000000"), // 11:55:26
+];
+
+/// The same capture's STATUS change points. `decalc_alert` (33) and
+/// `cleaning_alert` (34) both read set from 11:05:21 and clear on the first
+/// read after the 11:15 reconnect, kept here without the reconnect's own
+/// transient row; `cleaning_alert` rises again a second after the descale's
+/// end phase and clears when the clean ends.
+pub(super) const DESCALE_AND_CLEAN_STATUS: &[Sample] = &[
+    (0, "2a00000000000000000000000000000000000004"), // 11:05:15
+    (6, "2a40000000600000000000000000000000000004"), // 11:05:21
+    (8, "2a40000000600000000000000000000000000006"), // 11:05:23
+    (601, "2a00000000000000000000000000000000000006"), // 11:15:16
+    (2362, "2a00040000200000000000000000000000000006"), // 11:44:37
+    (2383, "2a00000000200000000000000000000000000006"), // 11:44:58
+    (3011, "2a00080000000000000000000000000000000006"), // 11:55:26
+    (3020, "2a00040000000000000000000000000000000006"), // 11:55:35
+    (3043, "2a40000000000000000000000000000000000006"), // 11:55:58
+    (3106, "2a00040000000000000000000000000000000006"), // 11:57:01
+];
+
+/// Where the replay stops: 11:57:30.
+pub(super) const DESCALE_AND_CLEAN_END_SECS: u32 = 3135;

@@ -175,67 +175,92 @@ pub const TRAILING_BYTES_MUST_BE_ZERO: () = ();
 /// [`KNOB_MAX_HALF_BEANS`] is the right one or merely the right end.
 pub const KNOB_MIN_MARKER_PAIR: u8 = 0x80;
 
-/// Product byte of a care programme in progress (descale or clean).
+/// Product byte of a care programme in progress.
 ///
 /// Outside the brewing code space — no capture of any product has ever shown
 /// it — so byte 2 alone says a programme is running. It reads `0x25` from the
-/// first poll of `docs/captures/bluefrog-clean-20260921-113145.jsonl` (a
-/// descale, joined mid-soak) and from 11:41:01 of
-/// `docs/captures/bluefrog-clean-20260821-114047.jsonl` (a clean) until each
-/// programme's last transition.
+/// first phase to the last of the 2026-10-13 descale
+/// (`docs/captures/bluefrog-care-20261013-110201.jsonl`), and through the
+/// 2026-09-21 descale and the 2026-08-21 programme.
 pub const PROGRAMME_PRODUCT: u8 = 0x25;
 
 /// Product byte of the payload that ends a care programme: byte 2 ticks
 /// [`PROGRAMME_PRODUCT`] -> `0x26` in the same read that puts phase `0x65` in
-/// byte 1 and the idle flag back in byte 15. Both captures end this way.
+/// byte 1 and the idle flag back in byte 15. Every capture ends this way.
 pub const PROGRAMME_OVER_PRODUCT: u8 = 0x26;
 
-/// Product byte of the rinse the machine asks for once a programme is done,
-/// and of the everyday rinse prompt.
+/// Product byte of the clean the machine runs straight after a programme when
+/// one is due, and of the everyday rinse prompt.
 ///
-/// The 2026-08-21 clean is followed by a tail of `0x70`, `0x71`, `0x03`/`0x01`,
-/// `0x22`, `0x74`, `0x75`, all carrying this byte; the 2026-09-21 descale has
-/// no tail at all. The same byte 2 accompanies phase `0x70`'s standing "please
-/// rinse" blink on a machine that has run no programme (see
-/// `rinse_prompt_blink_is_never_active`), so it identifies a programme only for
-/// a consumer already watching one.
-pub const PROGRAMME_TAIL_PRODUCT: u8 = 0x24;
+/// On 2026-10-13 the descale's end raised `cleaning_alert`, and 22 s later this
+/// byte arrived with the rinse prompt (`0x70`) and then ten minutes of working
+/// phases ([`care::FOLLOW_ON_CLEAN_PHASES`]). The cleaning counter ticked and
+/// the cleaning wear byte reset inside them, and the idle flag ended them. The
+/// 2026-08-21 programme is followed by the same opening; the 2026-09-21
+/// descale, with no clean due, by nothing.
+///
+/// Phase `0x70` under this byte is also the standing "please rinse" blink on a
+/// machine that has run no programme (see
+/// `rinse_prompt_blink_is_never_active`), so only the phases past it say a
+/// clean is running.
+pub const FOLLOW_ON_PRODUCT: u8 = 0x24;
 
-/// The care programmes' phase frames, as two captures recorded them.
+/// The care programmes' phase frames, as the captures recorded them.
 ///
 /// Reference data rather than a parser: nothing here is matched against a live
 /// payload, because a programme is recognised by its *product* byte
-/// ([`PROGRAMME_PRODUCT`]) and its steps by the shape of the sequence, not by a
-/// table lookup. The tables are what that shape was read off, and what a future
-/// capture is checked against.
+/// ([`PROGRAMME_PRODUCT`], [`FOLLOW_ON_PRODUCT`]) and its steps by the shape of
+/// the sequence, not by a table lookup. The tables are what that shape was read
+/// off, and what a future capture is checked against.
 pub mod care {
     /// The descale's phases in order, from
-    /// `docs/captures/bluefrog-clean-20260921-113145.jsonl` (CEST): `0x54`
-    /// before 11:32 (the capture joined the soak already running), `0x04`
-    /// 11:49:16, `0x01` 11:51:48, `0x02` 11:52:21, `0x54` 11:53:00, `0x23`
-    /// 11:55:16, `0x04` 11:55:37, `0x56` 11:55:53, `0x65` 11:55:54.
-    pub const DESCALE_PHASES: [u8; 9] = [0x54, 0x04, 0x01, 0x02, 0x54, 0x23, 0x04, 0x56, 0x65];
+    /// `docs/captures/bluefrog-care-20261013-110201.jsonl` (CEST): `0x51`
+    /// 11:05:30, `0x04` 11:05:35, `0x01` 11:05:36, `0x53` 11:06:41 (the
+    /// display asks for the descaling agent), `0x22` 11:06:50, `0x54` 11:07:01
+    /// (the soak, after the operator pressed "next"), `0x04` 11:40:12, `0x01`
+    /// 11:40:28, `0x02` 11:40:58, `0x22` 11:41:27, `0x54` 11:41:29, `0x23`
+    /// 11:43:47, `0x04` 11:44:08, `0x01` 11:44:30, `0x56` 11:44:34, `0x65`
+    /// 11:44:36.
+    ///
+    /// The 2026-09-21 descale, joined mid-soak, matches from the soak on except
+    /// that its 1 Hz poll missed the second `0x22` and the closing `0x01`.
+    pub const DESCALE_PHASES: [u8; 16] = [
+        0x51, 0x04, 0x01, 0x53, 0x22, 0x54, 0x04, 0x01, 0x02, 0x22, 0x54, 0x23, 0x04, 0x01, 0x56,
+        0x65,
+    ];
 
-    /// The clean's phases in order, from
+    /// The 2026-08-21 programme's phases in order, from
     /// `docs/captures/bluefrog-clean-20260821-114047.jsonl` (CEST): `0x54`
     /// 11:41:01, `0x04` 11:45:13, `0x01` 11:45:59, `0x02` 11:46:33, `0x22`
     /// 11:46:48, `0x54` 11:46:51, `0x23` 11:49:05, `0x04` 11:49:26, `0x01`
     /// 11:49:39, `0x56` 11:49:42, `0x65` 11:49:44.
     ///
-    /// The same skeleton as [`DESCALE_PHASES`] with one extra phase, [`SCRUB_PHASE`].
-    pub const CLEAN_PHASES: [u8; 11] = [
+    /// [`DESCALE_PHASES`] from the soak on, with a 4-minute soak. It was taken
+    /// for a clean, but no counter was read that day and a clean followed it
+    /// ([`super::FOLLOW_ON_PRODUCT`]), so which programme it was is open.
+    pub const SHORT_PROGRAMME_PHASES: [u8; 11] = [
         0x54, 0x04, 0x01, 0x02, 0x22, 0x54, 0x23, 0x04, 0x01, 0x56, 0x65,
     ];
 
-    /// The rinse the machine asks for after a clean, all of it carrying
-    /// [`super::PROGRAMME_TAIL_PRODUCT`]: 11:49:47 to 11:50:41 on 2026-08-21,
-    /// with `0x03`/`0x01` alternating twice in the middle. The descale has no
-    /// equivalent.
-    pub const CLEAN_TAIL_PHASES: [u8; 7] = [0x70, 0x71, 0x03, 0x01, 0x22, 0x74, 0x75];
+    /// The follow-on clean's phases, all under [`super::FOLLOW_ON_PRODUCT`],
+    /// from the 2026-10-13 capture: `0x70` 11:44:58, `0x03` 11:45:00, `0x01`
+    /// 11:45:02, `0x74` 11:45:05, `0x75` 11:45:45, `0x74` 11:46:02, `0x03`
+    /// 11:54:27, `0x01` 11:54:42, `0x76` 11:55:21, then `0x76` with the idle
+    /// flag from 11:55:26 until the next brew.
+    ///
+    /// The 2026-08-21 capture stops 54 s into the same opening: `0x70`, `0x71`,
+    /// `0x03`/`0x01` twice, `0x22`, `0x74`, `0x75`.
+    pub const FOLLOW_ON_CLEAN_PHASES: [u8; 9] =
+        [0x70, 0x03, 0x01, 0x74, 0x75, 0x74, 0x03, 0x01, 0x76];
 
-    /// The one phase both programmes use for every wait, so BLE cannot say how
-    /// long a soak was — only that the machine is between steps. It opens both
-    /// captures and returns once the working phases have run, where the machine
+    /// The phases under [`super::FOLLOW_ON_PRODUCT`] that are only the machine
+    /// asking for a rinse: `0x70` is also the everyday prompt, and `0x71`
+    /// followed it on 2026-08-21.
+    pub const FOLLOW_ON_PROMPT_PHASES: [u8; 2] = [0x70, 0x71];
+
+    /// The one phase a programme uses for every wait, so BLE cannot say how
+    /// long a soak was — only that the machine is between steps. It holds the
+    /// soak and returns once the working phases have run, where the machine
     /// waits for a human to empty the tray and refill the tank.
     pub const WAIT_PHASE: u8 = 0x54;
 
@@ -244,10 +269,11 @@ pub mod care {
     /// the phase names the action, byte 2 names what asked for it.
     pub const RINSE_PHASE: u8 = 0x23;
 
-    /// The phase that separates the two programmes. It sits between `0x02` and
-    /// the second [`WAIT_PHASE`] in the 2026-08-21 clean and appears nowhere in
-    /// the 2026-09-21 descale's working block.
-    pub const SCRUB_PHASE: u8 = 0x22;
+    /// The one phase only the working block between the soak and the operator
+    /// wait has: every capture shows it there and nowhere else, so the
+    /// [`WAIT_PHASE`] after it is the operator wait rather than the soak. `0x04`
+    /// and `0x01` do not do this job, being in the descale's loading block too.
+    pub const WORKING_PHASE: u8 = 0x02;
 
     /// The phase of the payload that ends a programme, arriving with
     /// [`super::PROGRAMME_OVER_PRODUCT`] and the idle flag.
@@ -435,19 +461,19 @@ impl BrewProgress {
     ///
     /// Byte 2 carries the whole answer: [`PROGRAMME_PRODUCT`] while a programme
     /// runs, [`PROGRAMME_OVER_PRODUCT`] on the payload that ends it, and
-    /// [`PROGRAMME_TAIL_PRODUCT`] on the rinse it asks for afterwards. The
+    /// [`FOLLOW_ON_PRODUCT`] on the clean that may follow it. The
     /// zero target is required too, for the same reason [`Self::active`] needs
     /// it: a programme's volume and step bytes stay zero throughout, so a
     /// non-zero one would be some other use of these codes.
     ///
-    /// [`PROGRAMME_TAIL_PRODUCT`] is also the everyday rinse prompt's product,
-    /// so this alone does not say a programme *started* — see
+    /// [`FOLLOW_ON_PRODUCT`] is also the everyday rinse prompt's product, so
+    /// this alone does not say a programme *started* — see
     /// `coffee_core::care::Tracker`, which requires [`PROGRAMME_PRODUCT`] to
     /// enter one.
     pub fn programme(&self) -> bool {
         matches!(
             self.product,
-            PROGRAMME_TAIL_PRODUCT | PROGRAMME_PRODUCT | PROGRAMME_OVER_PRODUCT
+            FOLLOW_ON_PRODUCT | PROGRAMME_PRODUCT | PROGRAMME_OVER_PRODUCT
         ) && self.step_target == 0
     }
 
@@ -751,29 +777,34 @@ mod tests {
         assert!(!over.finished());
     }
 
-    /// The clean's `0x22` phase — the one the descale's working block does not
-    /// have — and the `0x24` tail that follows a clean.
+    /// The working block's `0x02`, which the loading block lacks, and the
+    /// follow-on clean's payloads from the 2026-10-13 capture: programme
+    /// payloads, never brews, and the last one carries the idle flag.
     #[test]
-    fn a_cleans_own_phase_and_its_tail_are_programme_payloads() {
-        let scrub = BrewProgress::parse(&[
-            0x2a, 0x22, 0x25, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        ])
-        .unwrap();
-        assert!(scrub.programme());
-        assert!(!scrub.programme_over());
-        assert_eq!(scrub.raw_phase, care::SCRUB_PHASE);
-        assert!(!care::DESCALE_PHASES.contains(&care::SCRUB_PHASE));
-        assert!(care::CLEAN_PHASES.contains(&care::SCRUB_PHASE));
+    fn the_working_phase_and_the_follow_on_clean_are_programme_payloads() {
+        let loading = &care::DESCALE_PHASES[..6];
+        assert!(!loading.contains(&care::WORKING_PHASE));
+        assert!(care::DESCALE_PHASES.contains(&care::WORKING_PHASE));
+        assert!(care::SHORT_PROGRAMME_PHASES.contains(&care::WORKING_PHASE));
 
-        let tail = BrewProgress::parse(&[
-            0x2a, 0x70, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        let working = BrewProgress::parse(&[
+            0x2a, 0x74, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         ])
         .unwrap();
-        assert!(tail.programme());
-        assert!(!tail.programme_over());
-        assert!(!tail.active());
+        assert!(working.programme());
+        assert!(!working.programme_over());
+        assert!(!working.active());
+        assert!(!working.idle);
+
+        let ended = BrewProgress::parse(&[
+            0x2a, 0x76, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        ])
+        .unwrap();
+        assert!(ended.idle);
+        assert!(!ended.programme_over());
+        assert!(!ended.finished());
     }
 
     /// The ordinary brews are not programmes, byte 2 being the whole test: a
