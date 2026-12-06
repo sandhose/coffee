@@ -170,6 +170,12 @@ async fn main(spawner: Spawner) -> ! {
     // `firmware::clock`).
     firmware::clock::init(esp_hal::rtc_cntl::Rtc::new(peripherals.RTC_TIMER));
 
+    // The BLE controller comes up before the Wi-Fi controller, the order
+    // esp-radio's coex examples use. On this chip's combo PHY, only Wi-Fi's own
+    // PHY enable switches Wi-Fi RX on, so it should be the last PHY bring-up.
+    let transport = BleConnector::new(peripherals.BT, Default::default())
+        .expect("Failed to initialize the BLE controller/transport");
+
     // Modem power save while disconnected stays off. The default follows the
     // blobs' `CONFIG_ESP_WIFI_STA_DISCONNECTED_PM_ENABLE`, which is on.
     let wifi_controller = esp_radio::wifi::WifiController::new(
@@ -432,8 +438,6 @@ async fn main(spawner: Spawner) -> ! {
     }
 
     // find more examples https://github.com/embassy-rs/trouble/tree/main/examples/esp32
-    let transport = BleConnector::new(peripherals.BT, Default::default())
-        .expect("Failed to initialize the BLE controller/transport");
     // The host's resources, its stack and the runner driving it all live in
     // `firmware::ble` from here on — in statics, and in a task of their own —
     // rather than in this frame. That is what lets the application loop below
