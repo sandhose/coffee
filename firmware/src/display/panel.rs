@@ -55,18 +55,17 @@ impl Surface<'_> {
 /// talking to a controller in an unknown state — which is also what makes a
 /// panel that is plugged in halfway through a session start working on its own.
 ///
-/// Three hardware facts shape this function, all learned on the panel (see
-/// DISPLAY.md's as-built notes):
+/// Three hardware facts shape this function (see DISPLAY.md's as-built notes):
 ///
-/// - `display_bw` writes the frame to *both* RAM banks before refreshing, so
+/// - `display_bw` writes the frame to both RAM banks before refreshing, so
 ///   with the DU waveform ([`RefreshMode::Fast`]) the diff it drives is empty —
 ///   a visual no-op. Fast frames therefore go through `display_partial` with a
 ///   full-screen window, the path that keeps `0x26` holding the previous frame.
-/// - The panel is *not* deep-slept between renders: waking re-runs init, which
+/// - The panel is not deep-slept between renders: waking re-runs init, which
 ///   wipes the banks and would force every render back to a flashing `Full`.
 ///   The redraw floor refreshes the glass at least every 20 minutes, which is
 ///   the periodic-refresh hygiene the deep-sleep advice exists to protect.
-/// - A *mode* change is that same wake, spelled differently: the two init
+/// - A mode change is that same wake, spelled differently: the two init
 ///   sequences differ by one register but are reached only through a hardware
 ///   reset, so switching costs a second or two and wipes the diff base. Hence
 ///   `mode` being an argument the black-and-white path may still lose: an init,
@@ -151,19 +150,18 @@ pub(super) async fn show(
 /// panel — the caller's cue to compose a whole frame and go through [`show`]
 /// instead.
 ///
-/// Two things it will not do, both deliberate:
+/// Two things it will not do:
 ///
-/// - **It refuses a panel that is not [`PanelState::Ready`] in [`Mode::Bw`].**
-///   Every waveform a window can use drives the *difference* between the
+/// - It refuses a panel that is not [`PanelState::Ready`] in [`Mode::Bw`].
+///   Every waveform a window can use drives the difference between the
 ///   controller's two RAM banks, and a `Fresh` panel's banks hold whatever the
 ///   init auto-filled them with. A `Gray4` panel is refused for a blunter
 ///   reason: the mode has no windowed refresh at all. [`show`] can rescue
 ///   either case by re-initialising and pushing a full frame; a window covering
 ///   one band of the glass cannot create a diff base for the rest of it, so it
 ///   declines and lets the caller do it properly.
-/// - **It uses [`RefreshMode::Fast`] (DU), never [`RefreshMode::Turbo`] (A2).**
-///   A2 is the obvious choice for a 1 Hz animation and it is the wrong one: the
-///   driver's own hygiene note calls the fastest waveform the worst for
+/// - It uses [`RefreshMode::Fast`] (DU), never [`RefreshMode::Turbo`] (A2).
+///   The driver's own hygiene note calls the fastest waveform the worst for
 ///   ghosting, and everything else on this panel is tuned around DU. The cost
 ///   is that a tick settles in about half a second, so the animation's real
 ///   period is nearer 1.5 s than the 1 s [`BREW_TICK`] arms — which is fine for

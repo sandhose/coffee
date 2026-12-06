@@ -1,7 +1,7 @@
 //! The setup screen's two QR codes, encoded once and kept.
 //!
 //! [`coffee_screens::provisioning`] draws the codes; this module is where they
-//! come from, and the split is deliberate. Everything a screen module must not
+//! come from. Everything a screen module must not
 //! have is here — three static buffers, the flag that says whether they have
 //! been taken, the firmware constants the payloads are built from, and the
 //! two `defmt` lines a refusal is worth — leaving the composition beside it

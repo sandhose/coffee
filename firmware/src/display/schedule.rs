@@ -15,7 +15,7 @@ use crate::status::SystemStatus;
 ///
 /// `screen` is what makes a switch always reach the glass: two screens can
 /// hash to the same `content` (an empty dashboard and an empty anything do),
-/// and skipping *that* refresh would leave the reader pressing a button that
+/// and skipping that refresh would leave the reader pressing a button that
 /// visibly does nothing. `epoch` is the [`REDRAW_FLOOR`]-wide slot the render
 /// falls in, so the floor is expressed as part of the gate rather than as a
 /// second rule beside it; `content` is the selected screen's own projection.
@@ -41,7 +41,7 @@ impl Stamp {
 /// The part of [`crate::nfc::State`] that is worth waking the panel for.
 ///
 /// The reader publishes every time anything about it moves, which is right —
-/// it has no idea what a refresh costs. Deciding what a refresh is *worth*
+/// it has no idea what a refresh costs. Deciding what a refresh is worth
 /// belongs here, and this is that decision, written as a projection so the
 /// comparison is one `==` and the rule is one struct to read.
 ///
@@ -114,7 +114,7 @@ pub(super) enum Woke {
 /// Ask for a redraw no later than `at`.
 ///
 /// Earliest-wins, and every path into the schedule goes through it: an alert
-/// that comes up while a publish is waiting out its two minutes must not have
+/// that comes up while a publish is waiting out its debounce must not have
 /// to wait for it, and a publish must never push an already-armed redraw
 /// further out.
 ///
@@ -124,7 +124,7 @@ pub(super) enum Woke {
 /// GRAY_PUBLISH_DEBOUNCE`, and if the reader presses BOOT to
 /// [`Screen::Brewing`] before that deadline, the press's own `arm(&mut
 /// armed, now)` (see [`run`]) wins outright — `now` is always earlier. The
-/// pending deadline never fires *as* the wrong duration for the wrong
+/// pending deadline never fires as the wrong duration for the wrong
 /// screen; it only ever fires as "redraw whatever is up right now", which is
 /// what every arm here already means.
 ///
@@ -134,7 +134,7 @@ pub(super) fn arm(armed: &mut Option<Instant>, at: Instant) {
 }
 
 /// Which debounce a publish, or a held alert change, should arm — read from
-/// which screen is up *right now*, not from which one was up when the event
+/// which screen is up right now, not from which one was up when the event
 /// that is arming a redraw fired.
 ///
 /// One function rather than the same `match mode_of(screen)` inlined at both
@@ -145,7 +145,7 @@ pub(super) fn arm(armed: &mut Option<Instant>, at: Instant) {
 /// [`arm`] for why reading `screen` at arm time rather than freezing it is
 /// safe even though the screen can change before the deadline: earliest-wins
 /// arming means a later switch either fires sooner (and redraws the new
-/// screen, correctly) or not before this deadline (and the redraw was for
+/// screen) or not before this deadline (and the redraw was for
 /// this screen after all).
 ///
 /// [`run`]: super::run

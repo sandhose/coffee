@@ -66,10 +66,10 @@ impl Screen {
     /// keeps pressing and a reader who walks away both end up in the same
     /// place.
     ///
-    /// [`Screen::Provisioning`] is deliberately **not** in the cycle: it is
-    /// selected by the board, not by a press. Pressing while it is up goes to
-    /// [`Screen::Status`] rather than round to the dashboard, which is the
-    /// point — somebody pressing BOOT on the setup screen is debugging a board
+    /// [`Screen::Provisioning`] is not in the cycle: it is selected by the
+    /// board, not by a press. Pressing while it is up goes to
+    /// [`Screen::Status`] rather than round to the dashboard, because somebody
+    /// pressing BOOT on the setup screen is debugging a board
     /// that will not join a network, and the status screen is the link
     /// diagnostics. The auto-return brings the setup screen back.
     ///
@@ -123,13 +123,13 @@ pub(super) const fn home(provisioning: Option<net::Provisioning>) -> Screen {
 
 /// Which panel mode a screen is drawn in.
 ///
-/// The whole of the two-mode decision, in one total match, and deliberately a
-/// function of the screen and nothing else: no counter, no deadline and no
+/// The whole of the two-mode decision, in one total match, and a function of
+/// the screen and nothing else: no counter, no deadline and no
 /// hardware state feeds into it, so "which mode is the panel in" is always
 /// answerable from "which screen is up" — which is what lets [`run`] pick the
 /// buffer after the render match rather than threading a mode out of every arm.
 ///
-/// The split is the panel's, not a taste: [`Mode::Gray4`] has one waveform, the
+/// The split follows from the panel: [`Mode::Gray4`] has one waveform, the
 /// flashing GC one, and neither DU nor a partial window. The screens that get
 /// it are the ones nobody is waiting in front of and that hold the glass for
 /// hours, where two and a half seconds once every few minutes buys real greys
@@ -148,7 +148,7 @@ pub(super) const fn mode_of(screen: Screen) -> Mode {
 
 /// Receiver slots on [`SCREENS`]: exactly one, held by [`crate::nfc`].
 ///
-/// Not a number with room to grow, on purpose. This watch exists for one
+/// This watch exists for one
 /// consumer and one purpose — pacing a poll loop — and a second observer of
 /// "which screen is up" would almost certainly be a module making a rendering
 /// decision from outside the render task, which is the thing this shape is
@@ -157,7 +157,7 @@ const SCREEN_SLOTS: usize = 1;
 
 /// The selected screen, published for [`crate::nfc`].
 ///
-/// Deliberately *not* a receiver on anything richer: pacing is not rendering,
+/// Not a watch on anything richer: pacing is not rendering,
 /// and handing the scan loop a view model would invite it to have opinions
 /// about what is drawn. A one-byte [`Screen`] also costs nothing to observe,
 /// where a view would cost a copy per poll.

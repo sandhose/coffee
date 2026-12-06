@@ -14,8 +14,7 @@ use crate::{BUILD_ID, VERSION, clock, config, history, metrics, net, ota, storag
 ///
 /// Its own `#[inline(never)]` function so the ~600-byte [`metrics::Snapshot`]
 /// clone lives in a frame that is gone before anything in the render path is
-/// on one — the reason the previous shape of this code scoped it inside a
-/// block, kept now that there are two builders wanting the same three values.
+/// on one.
 ///
 /// Returns `(connected, seconds since the last accepted read, identity, the
 /// machine's lifetime counter)`.
@@ -67,18 +66,14 @@ pub(super) async fn build_dashboard(band: Band, alerts: u64, machine_total: Opti
     };
 
     // A day the board watched and on which nothing was brewed only gets a
-    // daily slot at the *next* local midnight, so on the board's first morning
+    // daily slot at the next local midnight, so on the board's first morning
     // `today` is absent while `observed_hours` already counts real, empty
-    // hours. Absent is under-claiming there: every observed hour of today is a
-    // measured zero (had any of them counted, the slot would exist), so the
-    // honest reading is "nobody brewed, over the hours we watched" — and the
-    // card can now say exactly that, because the figure is a plain count and
-    // the caption carries the day's one hedge: a `0` under "brews today" when
-    // the board watched the whole day, and a `0` under "N h missed" when it did
-    // not (see `dashboard::today_metric` and `today_caption` — the old `~`
-    // prefix and the "N h observed" caption are both gone). The alternative is a
-    // `-` on a board that has been watching an empty kitchen all morning and
-    // knows perfectly well what it saw.
+    // hours. Every observed hour of today is a measured zero (had any of them
+    // counted, the slot would exist), so the reading is "nobody brewed, over
+    // the hours we watched": the figure is a plain count and the caption
+    // carries the day's one hedge, a `0` under "brews today" when the board
+    // watched the whole day and a `0` under "N h missed" when it did not (see
+    // `dashboard::today_metric` and `today_caption`).
     //
     // `observed_hours` is the input to that decision and — uniquely on `View` —
     // is not itself drawn anywhere; it stays plumbed through here because this
@@ -98,7 +93,7 @@ pub(super) async fn build_dashboard(band: Band, alerts: u64, machine_total: Opti
             view.weekdays = detail.weekday_profile(unix);
         }
 
-        // Today by hour, walking the *local* day's real UTC hour marks — the
+        // Today by hour, walking the local day's real UTC hour marks — the
         // same walk `Summary` does for its observed/gap counts, so the row and
         // the caption beside it can never disagree.
         if let Some(unix) = now_unix {
