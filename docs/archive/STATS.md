@@ -267,7 +267,15 @@ sections (tag u8, len u8, payload):
   0x04 machine serial    u16   (from MachineId — forensics across swaps)
   0x05 reset reason      u8    (SocResetReason mapping, on BOOT records)
   0x06 anchor            u32 unix_minute matching the prefix's uptime
+  0x07 brew detail       volume_ml u16 (0xFFFF unknown), strength u8 (0xFF
+                         unknown)                                  (version 2)
+  0x08 brew timing       end_second u8 (0..=59), duration_secs u16 (0xFFFF
+                         unknown): completion second within the prefix's
+                         minute, in the prefix's clock               (version 3)
 ```
+
+The section list and version history in `coffee-core/src/record.rs`'s module
+docs are the authoritative copy.
 
 - **hourly ring**: prefix + product-delta section. Typically 1–3 products
   moved → ~16–20 B. `total` stays absolute, so the self-healing anchor is
@@ -278,7 +286,9 @@ sections (tag u8, len u8, payload):
   reason on BOOT). Written at local midnight, on boot (rate-limited to one
   per hour — OTA development reboots dozens of times a day), and on epoch
   breaks.
-- **events ring**: prefix + one product-delta entry. `APPROX` set whenever
+- **events ring**: prefix + one product-delta entry, plus brew detail and
+  brew timing on a brew the bridge watched live (16 B without them, 26 B
+  with). `APPROX` set whenever
   the entry is a catch-up (delta > 1 or a widened interval), so the ticker
   can render "~14:32" instead of a falsely precise time. **Product codes
   ≥ 0x80 are reserved for care events** (EF562 product codes top out at

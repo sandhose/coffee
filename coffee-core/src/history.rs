@@ -103,9 +103,9 @@ use heapless::Vec;
 use crate::clock::Uptime;
 use crate::event::{BrewEvent, BrewSource};
 use crate::record::{
-    Baseline, CARE_KINDS, Event, Flags, HourlyDelta, MAX_PRODUCTS, Prefix, ProductCount,
-    ProductDelta, Record, RecordView, Ring, STRENGTH_UNKNOWN, Stamp, TOTAL_CODE, care_code,
-    care_kind, is_care_code,
+    Baseline, BrewTiming, CARE_KINDS, Event, Flags, HourlyDelta, MAX_PRODUCTS, Prefix,
+    ProductCount, ProductDelta, Record, RecordView, Ring, STRENGTH_UNKNOWN, Stamp, TOTAL_CODE,
+    care_code, care_kind, is_care_code,
 };
 use crate::snapshot::{Accepted, Snapshot};
 use crate::time::{
@@ -686,6 +686,56 @@ impl TickerEntry {
             Some(_) => STRENGTH_UNKNOWN - 1,
             None => STRENGTH_UNKNOWN,
         }
+    }
+}
+
+/// How far a [`ReplayedEvent`]'s instant can be trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Precision {
+    /// Wall-clock time to the second: a [`Flags::TIME_VALID`] record carrying a
+    /// brew-timing section.
+    Second,
+    /// Good to the minute at best. Either the record carries no timing, so the
+    /// instant is the start of its stamp's minute, or it was stamped with
+    /// uptime and dated through an anchor, whose minute-truncated mapping
+    /// leaves the second up to a minute off either way.
+    Minute,
+}
+
+/// One events-ring record read back for a consumer outside the aggregates: the
+/// instant dated through the anchors replay has seen, with the record's timing
+/// and brew detail. See [`History::replayed_event`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ReplayedEvent {
+    /// Product code, or a care code (see [`crate::record::CARE_CODE_BASE`]).
+    pub code: u8,
+    /// Operations the record stands for. Above 1 it is a catch-up.
+    pub count: u8,
+    /// The record's [`Flags::APPROX`]: the instant is an interval, not a brew.
+    pub approx: bool,
+    /// Unix seconds of the brew's completion (or of the counter read that
+    /// revealed a synthetic event), or `None` for an uptime-stamped record whose
+    /// boot has no anchor.
+    pub completed_unix: Option<i64>,
+    /// How far [`ReplayedEvent::completed_unix`] can be trusted.
+    pub precision: Precision,
+    /// Seconds from the brew's start to its completion, from the record's
+    /// timing. `None` on version 1 and 2 records, synthetic and care events, and
+    /// a live brew whose duration was not observed.
+    pub duration_secs: Option<u16>,
+    /// Millilitres dispensed, if measured.
+    pub volume_ml: Option<u16>,
+    /// Ground coffee in half-bean units summed across the shots, if measured.
+    pub strength: Option<u8>,
+}
+
+impl ReplayedEvent {
+    /// Unix seconds of the brew's start, when both its completion and its
+    /// duration are known. Same [`ReplayedEvent::precision`] as the completion.
+    pub fn started_unix(&self) -> Option<i64> {
+        Some(self.completed_unix? - i64::from(self.duration_secs?))
     }
 }
 
@@ -1746,6 +1796,9 @@ struct Movement {
     /// Ground coffee in half-bean units, summed across the brew's shots
     /// ([`total_strength`]), likewise.
     strength: Option<u8>,
+    /// Completion second and duration, for a brew watched happening. In the
+    /// clock `stamp` is in.
+    timing: Option<BrewTiming>,
 }
 
 /// What makes a replayed record the same record as another one.
@@ -1912,6 +1965,9 @@ impl History {
                 volume_ml: event.volume_ml,
                 // One figure for the whole brew: see [`crate::brew::total_strength`].
                 strength: crate::brew::total_strength(event.strength, event.strength2),
+                // A synthetic event's instant is the counter read, not the brew.
+                timing: live
+                    .then(|| BrewTiming::new(end_secs_at(at_unix, event.at), event.duration_secs)),
             },
         );
 
@@ -2356,6 +2412,37 @@ impl History {
     pub fn newest_record_unix_minute(&self) -> Option<u32> {
         let unix = self.newest_record_unix?;
         u32::try_from(unix / 60).ok()
+    }
+
+    /// An events-ring record as a consumer outside the aggregates reads it,
+    /// dated through the anchors replay has registered so far.
+    ///
+    /// Call it after [`History::replay_record`] has seen the whole ring, so
+    /// every anchor on flash is known; it mutates nothing and suppresses no
+    /// duplicates. `None` for another ring's record or one with no entry.
+    pub fn replayed_event(&self, ring: Ring, view: RecordView<'_>) -> Option<ReplayedEvent> {
+        if ring != Ring::Events {
+            return None;
+        }
+        let prefix = view.prefix();
+        let entry = view.product_deltas().next()?;
+        let timing = view.brew_timing();
+        let minute_unix = self.replay_unix(prefix);
+        let precision = match timing {
+            Some(_) if prefix.time_valid() => Precision::Second,
+            _ => Precision::Minute,
+        };
+        Some(ReplayedEvent {
+            code: entry.code,
+            count: entry.delta,
+            approx: prefix.flags.contains(Flags::APPROX),
+            completed_unix: minute_unix
+                .map(|unix| unix + timing.map_or(0, |t| i64::from(t.end_second()))),
+            precision,
+            duration_secs: timing.and_then(BrewTiming::duration_secs),
+            volume_ml: view.brew_volume_ml(),
+            strength: view.brew_strength(),
+        })
     }
 
     /// The records to write once this boot first learns what time it is.
@@ -3009,6 +3096,7 @@ impl History {
                 total: snapshot.total.or(self.live_total).unwrap_or(0),
                 volume_ml: None,
                 strength: None,
+                timing: None,
             },
         );
     }
@@ -3036,6 +3124,9 @@ impl History {
             ProductDelta::new(movement.code, delta),
         )
         .with_brew_detail(movement.volume_ml, movement.strength);
+        if let Some(timing) = movement.timing {
+            event = event.with_timing(timing);
+        }
         if movement.approx {
             event = event.approx();
         }
@@ -3263,6 +3354,15 @@ const fn stamp_at(at_unix: Option<i64>, uptime: Uptime) -> Stamp {
     match at_unix {
         Some(unix) if unix >= 0 => Stamp::Unix((unix / 60) as u32),
         _ => Stamp::from_uptime(uptime),
+    }
+}
+
+/// The instant [`stamp_at`] stamps, in whole seconds of the same clock: the
+/// [`BrewTiming`] beside a stamp must count from the minute the stamp names.
+const fn end_secs_at(at_unix: Option<i64>, uptime: Uptime) -> u64 {
+    match at_unix {
+        Some(unix) if unix >= 0 => unix as u64,
+        _ => uptime.as_secs(),
     }
 }
 
@@ -4403,6 +4503,243 @@ mod tests {
             ),
             (ESPRESSO, 2, true, None)
         );
+    }
+
+    /// A watched brew's event record carries the second it completed and how
+    /// long it ran, in the clock its prefix is stamped with; a brew the counters
+    /// revealed carries neither, because its instant is the counter read.
+    #[test]
+    fn a_watched_brew_records_its_completion_second_and_duration() {
+        let start = utc_at(2026, 2, 2, 6, 0) + 17;
+        let mut bridge = Bridge::new(start);
+        bridge.refresh();
+        bridge.advance(300 + 25);
+        bridge.live_brew(COFFEE);
+
+        let event = *bridge.events.last().unwrap();
+        let completed = start + 325;
+        assert_eq!(event.prefix.stamp(), Stamp::Unix((completed / 60) as u32));
+        let timing = event.timing.expect("a watched brew is timed");
+        assert_eq!(i64::from(timing.end_second()), completed % 60);
+        assert_eq!(timing.duration_secs(), Some(30));
+
+        // Through the codec and a replay into a history that knows nothing.
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| event.encode(b).unwrap());
+        let replayed = History::new()
+            .replayed_event(Ring::Events, view)
+            .expect("an events-ring record with an entry");
+        assert_eq!(replayed.completed_unix, Some(completed));
+        assert_eq!(replayed.started_unix(), Some(completed - 30));
+        assert_eq!(replayed.precision, Precision::Second);
+        assert_eq!(replayed.volume_ml, Some(115));
+
+        // The machine counts a cup nobody watched.
+        bridge.machine.brew(ESPRESSO);
+        bridge.advance(300);
+        bridge.refresh();
+        let synthetic = *bridge.events.last().unwrap();
+        assert_eq!(synthetic.entry.code, ESPRESSO);
+        assert_eq!(synthetic.timing, None);
+    }
+
+    /// The completion second counts from the minute the stamp names, so a
+    /// brew reported a few seconds late is timed from its own instant, and
+    /// without a clock both are uptime.
+    #[test]
+    fn brew_timing_follows_the_stamp_across_lag_and_clocks() {
+        let start = utc_at(2026, 2, 2, 6, 0);
+        let brew = |at: Uptime| {
+            BrewEvent::from_done(Brew::Done {
+                since: Uptime::from_millis(at.as_millis() - 42_500),
+                at,
+                product: Some(COFFEE),
+                volume_ml: None,
+                strength: None,
+                strength2: None,
+            })
+            .unwrap()
+        };
+
+        // Completed at uptime 118 s (06:01:58), reported at 06:02:05.
+        let mut history = History::new();
+        let batch = history.on_brew(
+            Now::synced(start + 125, Uptime::from_secs(125)),
+            &brew(Uptime::from_secs(118)),
+        );
+        let event = batch.events[0];
+        assert_eq!(
+            event.prefix.stamp(),
+            Stamp::Unix(((start + 118) / 60) as u32)
+        );
+        let timing = event.timing.unwrap();
+        assert_eq!(timing.end_second(), 58);
+        assert_eq!(timing.duration_secs(), Some(42));
+
+        let batch = History::new().on_brew(
+            Now::unsynced(Uptime::from_secs(3725)),
+            &brew(Uptime::from_secs(3719)),
+        );
+        let event = batch.events[0];
+        assert_eq!(event.prefix.stamp(), Stamp::Uptime(61));
+        assert_eq!(event.timing.unwrap().end_second(), 59);
+
+        // A live event whose duration nobody saw keeps its completion second.
+        let mut unknown = brew(Uptime::from_secs(118));
+        unknown.duration_secs = None;
+        let batch =
+            History::new().on_brew(Now::synced(start + 118, Uptime::from_secs(118)), &unknown);
+        let timing = batch.events[0].timing.unwrap();
+        assert_eq!((timing.end_second(), timing.duration_secs()), (58, None));
+    }
+
+    /// A ring as a device that has run every version holds it, replayed in
+    /// an order that puts the anchor after the record it dates: each event
+    /// comes back with as much timing as its record carried and no more.
+    #[test]
+    fn replay_of_a_mixed_ring_yields_each_events_timing() {
+        let unix = utc_at(2026, 2, 2, 6, 0);
+        let minute = (unix / 60) as u32;
+        let mut bytes: std::vec::Vec<(Ring, std::vec::Vec<u8>)> = std::vec::Vec::new();
+        let mut push = |ring: Ring, version: u8, record: Record<'_>| {
+            let mut buf = [0u8; 512];
+            let used = record.encode(&mut buf).unwrap();
+            buf[0] = version;
+            bytes.push((ring, buf[..used].to_vec()));
+        };
+        let event = |stamp: Stamp, boot: u16, total: u32, code: u8| {
+            Event::new(stamp, boot, total, ProductDelta::new(code, 1))
+        };
+        let deltas = [ProductDelta::new(ESPRESSO, 1)];
+
+        // 0: version 1 catch-up. 1: version 2 live brew.
+        push(
+            Ring::Events,
+            1,
+            Record::Event(event(Stamp::Unix(minute), 1, START_TOTAL, ESPRESSO).approx()),
+        );
+        push(
+            Ring::Events,
+            2,
+            Record::Event(
+                event(Stamp::Unix(minute + 1), 1, START_TOTAL + 1, COFFEE)
+                    .with_brew_detail(Some(115), Some(8)),
+            ),
+        );
+        // 2: an hourly record in another ring, which yields no event.
+        push(
+            Ring::Hourly,
+            VERSION,
+            Record::Hourly(HourlyDelta::new(
+                Stamp::Unix(minute + 60),
+                1,
+                START_TOTAL + 1,
+                &deltas,
+            )),
+        );
+        // 3: version 3 live brew: done at 06:02:40 after 31 s.
+        push(
+            Ring::Events,
+            VERSION,
+            Record::Event(
+                event(Stamp::Unix(minute + 2), 1, START_TOTAL + 2, COFFEE)
+                    .with_brew_detail(Some(115), Some(8))
+                    .with_timing(BrewTiming::new(unix as u64 + 160, Some(31))),
+            ),
+        );
+        // 4: version 3 synthetic and 5: care event, neither timed.
+        push(
+            Ring::Events,
+            VERSION,
+            Record::Event(event(Stamp::Unix(minute + 3), 1, START_TOTAL + 3, ESPRESSO).approx()),
+        );
+        let descale = care_code(2).unwrap();
+        push(
+            Ring::Events,
+            VERSION,
+            Record::Event(event(Stamp::Unix(minute + 4), 1, START_TOTAL + 3, descale)),
+        );
+        // 6: before boot 9's first sync: done at uptime 30:15 after 45 s, and
+        // 7: the anchor saying uptime minute 40 was 07:00.
+        push(
+            Ring::Events,
+            VERSION,
+            Record::Event(
+                event(Stamp::Uptime(30), 9, START_TOTAL + 4, COFFEE)
+                    .with_timing(BrewTiming::new(30 * 60 + 15, Some(45))),
+            ),
+        );
+        let seven = utc_at(2026, 2, 2, 7, 0);
+        push(
+            Ring::Baseline,
+            VERSION,
+            Record::Baseline(Baseline::anchor(
+                9,
+                40,
+                START_TOTAL + 4,
+                (seven / 60) as u32,
+            )),
+        );
+        // 8: a boot that never synced.
+        push(
+            Ring::Events,
+            VERSION,
+            Record::Event(
+                event(Stamp::Uptime(5), 11, START_TOTAL + 5, COFFEE)
+                    .with_timing(BrewTiming::new(5 * 60 + 1, None)),
+            ),
+        );
+
+        let mut history = History::new();
+        for (ring, record) in &bytes {
+            history.replay_record(*ring, RecordView::decode(record).unwrap());
+        }
+        history.finish_replay(Now::synced(seven + 3600, Uptime::ZERO), &Snapshot::new());
+        assert_eq!(history.detail().ticker().count(), 7.min(TICKER_LEN));
+
+        let replayed: std::vec::Vec<Option<ReplayedEvent>> = bytes
+            .iter()
+            .map(|(ring, record)| {
+                history.replayed_event(*ring, RecordView::decode(record).unwrap())
+            })
+            .collect();
+        let timing = |i: usize| {
+            let r = replayed[i].unwrap();
+            (
+                r.completed_unix,
+                r.started_unix(),
+                r.duration_secs,
+                r.precision,
+            )
+        };
+
+        assert_eq!(timing(0), (Some(unix), None, None, Precision::Minute));
+        assert!(replayed[0].unwrap().approx);
+        assert_eq!(timing(1), (Some(unix + 60), None, None, Precision::Minute));
+        assert_eq!(replayed[1].unwrap().volume_ml, Some(115));
+        assert_eq!(replayed[2], None);
+        assert_eq!(
+            timing(3),
+            (
+                Some(unix + 160),
+                Some(unix + 129),
+                Some(31),
+                Precision::Second
+            )
+        );
+        assert_eq!(replayed[3].unwrap().strength, Some(8));
+        assert_eq!(timing(4), (Some(unix + 180), None, None, Precision::Minute));
+        assert_eq!(timing(5), (Some(unix + 240), None, None, Precision::Minute));
+        assert_eq!(replayed[5].unwrap().code, descale);
+        // Uptime minute 30 is 06:50 through the anchor; the seconds and the
+        // duration survive, the wall-clock second is only as good as the anchor.
+        let dated = seven - 10 * 60 + 15;
+        assert_eq!(
+            timing(6),
+            (Some(dated), Some(dated - 45), Some(45), Precision::Minute)
+        );
+        assert_eq!(replayed[7], None);
+        assert_eq!(timing(8), (None, None, None, Precision::Minute));
     }
 
     // -----------------------------------------------------------------------

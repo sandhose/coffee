@@ -21,6 +21,10 @@
 //!   0x06 anchor            u32 unix_minute matching the prefix's uptime
 //!   0x07 brew detail       volume_ml u16 (0xFFFF unknown), strength u8 (0xFF),
 //!                          the latter summed across the brew's shots
+//!   0x08 brew timing       end_second u8 (0..=59), duration_secs u16 (0xFFFF
+//!                          unknown): the brew completed at second `end_second`
+//!                          of the prefix's minute, in the prefix's clock, and
+//!                          started `duration_secs` before that
 //! ```
 //!
 //! Everything is little-endian and decoded with `from_le_bytes` on slices: the
@@ -52,6 +56,12 @@
 //!   same answer as a v2 event whose volume was never observable. Under rule 3
 //!   above, bumping [`VERSION`] is a statement about what this build *writes*,
 //!   not a filter on what it reads.
+//! * **3** — adds `0x08` (brew timing: the completion second and the duration of
+//!   a live-observed brew, on an event record). Before it, an event record was
+//!   dated to the minute and carried no duration. Version 1 and 2 records decode
+//!   unchanged and have no timing, which is also the answer for a version 3
+//!   event nothing watched (a synthetic or care event). See [`BrewTiming`] for
+//!   what the seconds mean on a record stamped with uptime.
 //!
 //! # Robustness
 //!
@@ -61,10 +71,12 @@
 //! can hand back CRC-valid items from a previous ring cycle, and a decoder that
 //! panics there takes the whole device down.
 
+use core::num::NonZeroU8;
+
 use crate::clock::Uptime;
 
 /// Version written by this implementation. See the module's version history.
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 
 /// Length of the fixed prefix every record starts with.
 pub const PREFIX_LEN: usize = 12;
@@ -200,10 +212,22 @@ pub const VOLUME_UNKNOWN: u16 = 0xFFFF;
 /// the record stores the wire's own value for it.
 pub const STRENGTH_UNKNOWN: u8 = 0xFF;
 
+/// Bytes of a brew-timing payload: `end_second` u8 then `duration_secs` u16.
+pub const BREW_TIMING_LEN: usize = 3;
+
+/// Sentinel for a brew whose duration was not observed, in the brew-timing
+/// section.
+pub const DURATION_UNKNOWN: u16 = 0xFFFF;
+
 /// Worst-case encoded length of an event record: the delta entry plus the brew
-/// detail a live brew carries.
-pub const EVENT_MAX_LEN: usize =
-    PREFIX_LEN + SECTION_HEADER_LEN + DELTA_ENTRY_LEN + SECTION_HEADER_LEN + BREW_DETAIL_LEN;
+/// detail and timing a live brew carries.
+pub const EVENT_MAX_LEN: usize = PREFIX_LEN
+    + SECTION_HEADER_LEN
+    + DELTA_ENTRY_LEN
+    + SECTION_HEADER_LEN
+    + BREW_DETAIL_LEN
+    + SECTION_HEADER_LEN
+    + BREW_TIMING_LEN;
 
 /// Worst-case encoded length of any record this crate writes.
 pub const MAX_LEN: usize = BASELINE_MAX_LEN;
@@ -227,6 +251,10 @@ pub mod tag {
     /// event record (the strength summed across its shots, see
     /// [`super::Event::strength`]). Version 2; see [`super::BREW_DETAIL_LEN`].
     pub const BREW_DETAIL: u8 = 0x07;
+    /// `end_second u8, duration_secs u16` — when a live-observed brew completed
+    /// within the prefix's minute, and how long it ran. Version 3; see
+    /// [`super::BrewTiming`].
+    pub const BREW_TIMING: u8 = 0x08;
 }
 
 /// Prefix flag bits.
@@ -725,6 +753,90 @@ impl<'a> Baseline<'a> {
     }
 }
 
+/// When a live-observed brew completed, to the second, and how long it ran: the
+/// payload of the [`tag::BREW_TIMING`] section.
+///
+/// The instant it describes is the brew's completion, which is also what the
+/// event record's prefix is stamped with: `end_second` is the second within the
+/// prefix's minute, so the completion is `time × 60 + end_second` and the start
+/// is that minus [`BrewTiming::duration_secs`].
+///
+/// Both halves are in the prefix's clock. On a [`Flags::TIME_VALID`] record that
+/// is unix time, exact to the second. On an uptime-stamped record it is the
+/// second within the uptime minute: the duration is still exact (a difference
+/// in one clock), but the [`tag::ANCHOR`] that dates the record maps uptime
+/// minutes onto unix minutes, both truncated, so the wall-clock completion is
+/// only known to within a minute either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct BrewTiming {
+    /// `end_second + 1`, so that `Option<BrewTiming>` takes its niche from the
+    /// zero and stays four bytes: [`Event`]s sit in `.bss`, in every batch.
+    end_second_plus_one: NonZeroU8,
+    /// The wire value, [`DURATION_UNKNOWN`] included.
+    duration_raw: u16,
+}
+
+impl BrewTiming {
+    /// The timing of a brew that completed at `end_secs` (seconds, in the clock
+    /// the record's prefix is stamped with) after running `duration_secs`.
+    ///
+    /// A duration of [`DURATION_UNKNOWN`] saturates one below it, so a
+    /// measurement never reads back as unknown.
+    pub const fn new(end_secs: u64, duration_secs: Option<u16>) -> Self {
+        let duration_raw = match duration_secs {
+            Some(DURATION_UNKNOWN) => DURATION_UNKNOWN - 1,
+            Some(secs) => secs,
+            None => DURATION_UNKNOWN,
+        };
+        Self::from_wire((end_secs % 60) as u8, duration_raw)
+    }
+
+    /// From the two wire fields; `end_second` must be below 60.
+    const fn from_wire(end_second: u8, duration_raw: u16) -> Self {
+        Self {
+            end_second_plus_one: NonZeroU8::MIN.saturating_add(end_second),
+            duration_raw,
+        }
+    }
+
+    /// The completion's second within the prefix's minute, `0..=59`.
+    pub const fn end_second(self) -> u8 {
+        self.end_second_plus_one.get() - 1
+    }
+
+    /// Seconds from the brew's start to its completion, if observed.
+    pub const fn duration_secs(self) -> Option<u16> {
+        match self.duration_raw {
+            DURATION_UNKNOWN => None,
+            secs => Some(secs),
+        }
+    }
+
+    /// Seconds from the start of the prefix's minute to the brew's start, if
+    /// the duration is known. Negative when the brew started in an earlier
+    /// minute.
+    pub const fn start_offset_secs(self) -> Option<i32> {
+        match self.duration_secs() {
+            Some(duration) => Some(self.end_second() as i32 - duration as i32),
+            None => None,
+        }
+    }
+
+    /// Decode a section payload. `None` if it is shorter than
+    /// [`BREW_TIMING_LEN`] or its second is out of range; bytes past
+    /// [`BREW_TIMING_LEN`] are ignored.
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let [end_second, lo, hi, ..] = *payload else {
+            return None;
+        };
+        if end_second >= 60 {
+            return None;
+        }
+        Some(Self::from_wire(end_second, u16::from_le_bytes([lo, hi])))
+    }
+}
+
 /// An events-ring record: one brew (or one care operation) for the ticker.
 ///
 /// Garnish, not backbone: the ring misses everything brewed while the bridge was
@@ -733,7 +845,8 @@ impl<'a> Baseline<'a> {
 /// The volume and strength below are what a live-observed brew measured. They
 /// are `None` on every event a counter delta produced and on every care event —
 /// nothing measured those — and `None` is also what a version 1 record decodes
-/// to, since it predates the section that carries them.
+/// to, since it predates the section that carries them. The timing follows the
+/// same rule, with version 2 records also predating its section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
     /// The record prefix.
@@ -756,6 +869,8 @@ pub struct Event {
     /// the only thing that fills this in, and it saturates clear of the
     /// sentinel.
     pub strength: Option<u8>,
+    /// Completion second and duration, for a brew watched happening.
+    pub timing: Option<BrewTiming>,
 }
 
 impl Event {
@@ -766,7 +881,15 @@ impl Event {
             entry,
             volume_ml: None,
             strength: None,
+            timing: None,
         }
+    }
+
+    /// Attach when a live observation saw the brew complete and how long it
+    /// ran. The timing must be in the clock the prefix is stamped with.
+    pub const fn with_timing(mut self, timing: BrewTiming) -> Self {
+        self.timing = Some(timing);
+        self
     }
 
     /// Attach what a live observation measured. Either half may be absent.
@@ -802,6 +925,11 @@ impl Event {
             w.section(tag::BREW_DETAIL, BREW_DETAIL_LEN)?;
             w.u16(self.volume_ml.unwrap_or(VOLUME_UNKNOWN))?;
             w.u8(self.strength.unwrap_or(STRENGTH_UNKNOWN))?;
+        }
+        if let Some(timing) = self.timing {
+            w.section(tag::BREW_TIMING, BREW_TIMING_LEN)?;
+            w.u8(timing.end_second())?;
+            w.u16(timing.duration_raw)?;
         }
         Ok(w.used)
     }
@@ -1059,6 +1187,13 @@ impl<'a> RecordView<'a> {
         (raw != STRENGTH_UNKNOWN).then_some(raw)
     }
 
+    /// When the event's brew completed within the prefix's minute and how long
+    /// it ran, or `None` if the record does not say: a version 1 or 2 record, an
+    /// event nothing watched, or a section too short or out of range to trust.
+    pub fn brew_timing(self) -> Option<BrewTiming> {
+        BrewTiming::decode(self.section(tag::BREW_TIMING)?)
+    }
+
     /// The anchor's unix minute, if present.
     pub fn anchor_unix_minute(self) -> Option<u32> {
         let p = self.section(tag::ANCHOR)?;
@@ -1085,7 +1220,7 @@ mod tests {
     /// Hourly record: two products moved in the 09:00 UTC hour.
     #[rustfmt::skip]
     const GOLDEN_HOURLY: [u8; 18] = [
-        0x02,                    // version 2
+        0x03,                    // version 3
         0x01,                    // flags: TIME_VALID
         0x23, 0x01,              // boot_id 0x0123
         0xBC, 0x3F, 0xC6, 0x01,  // time  = unix minute 29_769_660
@@ -1098,7 +1233,7 @@ mod tests {
     /// Baseline record: three absolute counters, care, serial, boot + reason.
     #[rustfmt::skip]
     const GOLDEN_BASELINE: [u8; 50] = [
-        0x02,                    // version 2
+        0x03,                    // version 3
         0x03,                    // flags: TIME_VALID | BOOT
         0x23, 0x01,              // boot_id 0x0123
         0xBC, 0x3F, 0xC6, 0x01,  // time  = unix minute 29_769_660
@@ -1121,7 +1256,7 @@ mod tests {
     /// Event record: a catch-up entry, so APPROX is set.
     #[rustfmt::skip]
     const GOLDEN_EVENT: [u8; 16] = [
-        0x02,                    // version 2
+        0x03,                    // version 3
         0x09,                    // flags: TIME_VALID | APPROX
         0x23, 0x01,              // boot_id 0x0123
         0xBC, 0x3F, 0xC6, 0x01,  // time  = unix minute 29_769_660
@@ -1130,12 +1265,31 @@ mod tests {
         0x02, 0x02,              //   Espresso ×2
     ];
 
-    /// A live brew's event record: one cup, measured, so the version 2
-    /// brew-detail section is there.
+    /// A live brew's event record: one cup, measured and timed, so the brew
+    /// detail and brew timing sections are both there.
     #[rustfmt::skip]
-    const GOLDEN_LIVE_EVENT: [u8; 21] = [
-        0x02,                    // version 2
+    const GOLDEN_LIVE_EVENT: [u8; 26] = [
+        0x03,                    // version 3
         0x01,                    // flags: TIME_VALID (a measured cup is exact)
+        0x23, 0x01,              // boot_id 0x0123
+        0xBC, 0x3F, 0xC6, 0x01,  // time  = unix minute 29_769_660
+        0x06, 0x16, 0x00, 0x00,  // total = 5638
+        0x01, 0x02,              // section 0x01, 2 bytes
+        0x02, 0x01,              //   Espresso ×1
+        0x07, 0x03,              // section 0x07, 3 bytes
+        0x73, 0x00,              //   115 ml
+        0x08,                    //   strength 8 half-beans (4 beans)
+        0x08, 0x03,              // section 0x08, 3 bytes
+        0x14,                    //   completed at second 20 of 09:00
+        0x1F, 0x00,              //   after 31 s, so started 08:59:49
+    ];
+
+    /// A live brew's event record as version 2 wrote it: measured, but dated to
+    /// the minute and with no duration.
+    #[rustfmt::skip]
+    const GOLDEN_LIVE_EVENT_V2: [u8; 21] = [
+        0x02,                    // version 2
+        0x01,                    // flags: TIME_VALID
         0x23, 0x01,              // boot_id 0x0123
         0xBC, 0x3F, 0xC6, 0x01,  // time  = unix minute 29_769_660
         0x06, 0x16, 0x00, 0x00,  // total = 5638
@@ -1164,7 +1318,7 @@ mod tests {
     /// minute that dates this boot's unsynced records.
     #[rustfmt::skip]
     const GOLDEN_ANCHOR: [u8; 18] = [
-        0x02,                    // version 2
+        0x03,                    // version 3
         0x10,                    // flags: ANCHOR (TIME_VALID clear!)
         0x23, 0x01,              // boot_id 0x0123
         0x2A, 0x00, 0x00, 0x00,  // time  = uptime minute 42
@@ -1208,6 +1362,7 @@ mod tests {
             ProductDelta::new(0x02, 1),
         )
         .with_brew_detail(Some(115), Some(8))
+        .with_timing(BrewTiming::new(u64::from(MINUTE) * 60 + 20, Some(31)))
     }
 
     fn anchor() -> Baseline<'static> {
@@ -1228,6 +1383,7 @@ mod tests {
             ("baseline", GOLDEN_BASELINE.to_vec()),
             ("event", GOLDEN_EVENT.to_vec()),
             ("live_event", GOLDEN_LIVE_EVENT.to_vec()),
+            ("live_event_v2", GOLDEN_LIVE_EVENT_V2.to_vec()),
             ("event_v1", GOLDEN_EVENT_V1.to_vec()),
             ("anchor", GOLDEN_ANCHOR.to_vec()),
         ]
@@ -1317,6 +1473,7 @@ mod tests {
         // full of sentinels.
         assert_eq!(view.brew_volume_ml(), None);
         assert_eq!(view.brew_strength(), None);
+        assert_eq!(view.brew_timing(), None);
         assert_eq!(view.sections().count(), 1);
     }
 
@@ -1365,6 +1522,145 @@ mod tests {
         assert_eq!(view.brew_strength(), Some(STRENGTH_UNKNOWN - 1));
     }
 
+    /// The version 3 half: a live brew round-trips its completion second and
+    /// duration, and the start falls out of the two.
+    #[test]
+    fn round_trips_brew_timing() {
+        let view = RecordView::decode(&GOLDEN_LIVE_EVENT).unwrap();
+        assert!(view.is_known_version());
+        let timing = view.brew_timing().unwrap();
+        assert_eq!(timing.end_second(), 20);
+        assert_eq!(timing.duration_secs(), Some(31));
+        assert_eq!(timing.start_offset_secs(), Some(-11));
+        assert_eq!(view.brew_volume_ml(), Some(115));
+        assert_eq!(view.brew_strength(), Some(8));
+
+        let mut buf = [0u8; EVENT_MAX_LEN];
+        for (end_secs, duration) in [
+            (0u64, Some(0u16)),
+            (59, Some(180)),
+            (125, None),
+            (u64::MAX, Some(DURATION_UNKNOWN - 1)),
+        ] {
+            let timing = BrewTiming::new(end_secs, duration);
+            let used = live_event().with_timing(timing).encode(&mut buf).unwrap();
+            assert_eq!(used, EVENT_MAX_LEN);
+            let back = RecordView::decode(&buf[..used]).unwrap().brew_timing();
+            assert_eq!(back, Some(timing), "{end_secs} s, {duration:?}");
+            assert_eq!(timing.end_second() as u64, end_secs % 60);
+            assert_eq!(timing.duration_secs(), duration);
+        }
+    }
+
+    /// An unobserved duration is its own wire value, and the completion second
+    /// beside it still reads back; a real duration of 0xFFFF saturates rather
+    /// than turning into that value.
+    #[test]
+    fn an_unknown_duration_keeps_the_completion_second() {
+        let mut buf = [0u8; EVENT_MAX_LEN];
+        let used = event()
+            .with_timing(BrewTiming::new(42, None))
+            .encode(&mut buf)
+            .unwrap();
+        assert_eq!(&buf[used - 5..used], &[tag::BREW_TIMING, 3, 42, 0xFF, 0xFF]);
+        let timing = RecordView::decode(&buf[..used])
+            .unwrap()
+            .brew_timing()
+            .unwrap();
+        assert_eq!(timing.end_second(), 42);
+        assert_eq!(timing.duration_secs(), None);
+        assert_eq!(timing.start_offset_secs(), None);
+
+        let saturated = BrewTiming::new(0, Some(DURATION_UNKNOWN));
+        assert_eq!(saturated.duration_secs(), Some(DURATION_UNKNOWN - 1));
+    }
+
+    /// A version 2 live event off a running device: the brew detail it carried
+    /// still decodes, and it has no timing, which is the same answer as an
+    /// event nothing watched.
+    #[test]
+    fn version_two_event_records_still_decode() {
+        let view = RecordView::decode(&GOLDEN_LIVE_EVENT_V2).unwrap();
+        assert!(!view.is_known_version());
+        assert_eq!(view.prefix().version, 2);
+        assert_eq!(view.prefix().stamp(), Stamp::Unix(MINUTE));
+        assert_eq!(
+            view.product_deltas().collect::<Vec<_>>(),
+            vec![ProductDelta::new(0x02, 1)]
+        );
+        assert_eq!(view.brew_volume_ml(), Some(115));
+        assert_eq!(view.brew_strength(), Some(8));
+        assert_eq!(view.brew_timing(), None);
+
+        // Version 3 appends its section after the version 2 shape and moves
+        // nothing in it.
+        assert_eq!(
+            &GOLDEN_LIVE_EVENT_V2[1..],
+            &GOLDEN_LIVE_EVENT[1..GOLDEN_LIVE_EVENT_V2.len()]
+        );
+    }
+
+    /// What a version 2 reader makes of a version 3 record: it walks the
+    /// sections, skips the tag it does not know by its length, and reads the
+    /// rest exactly as it would have read the version 2 record.
+    #[test]
+    fn version_three_records_read_by_a_reader_that_ignores_the_timing() {
+        let view = RecordView::decode(&GOLDEN_LIVE_EVENT).unwrap();
+        let known_to_v2 = |tag: u8| (tag::PRODUCT_DELTAS..=tag::BREW_DETAIL).contains(&tag);
+        let kept: Vec<Section<'_>> = view.sections().filter(|s| known_to_v2(s.tag)).collect();
+        let v2 = RecordView::decode(&GOLDEN_LIVE_EVENT_V2).unwrap();
+        assert_eq!(kept, v2.sections().collect::<Vec<_>>());
+        assert_eq!(view.sections().count(), kept.len() + 1);
+        assert_eq!(view.prefix().total, v2.prefix().total);
+        assert_eq!(view.prefix().stamp(), v2.prefix().stamp());
+
+        // ... and a later version's section after this one hides nothing.
+        let mut bytes = GOLDEN_LIVE_EVENT.to_vec();
+        bytes[0] = VERSION + 1;
+        bytes.extend_from_slice(&[0x09, 0x02, 0xAB, 0xCD]);
+        let view = RecordView::decode(&bytes).unwrap();
+        assert!(!view.is_known_version());
+        assert_eq!(view.brew_timing().unwrap().duration_secs(), Some(31));
+        assert_eq!(view.brew_volume_ml(), Some(115));
+    }
+
+    /// The timing section under the decoder's rules: a short or out-of-range
+    /// payload yields no timing and leaves the other sections readable, a
+    /// longer one is read as far as understood, and one cut off by the end of
+    /// the record fails the whole decode.
+    #[test]
+    fn a_corrupt_timing_section_yields_no_timing() {
+        let at = GOLDEN_LIVE_EVENT_V2.len();
+        assert_eq!(GOLDEN_LIVE_EVENT[at], tag::BREW_TIMING);
+
+        let mut short = GOLDEN_LIVE_EVENT.to_vec();
+        short.truncate(at + SECTION_HEADER_LEN + 2);
+        short[at + 1] = 2;
+        let view = RecordView::decode(&short).unwrap();
+        assert_eq!(view.brew_timing(), None);
+        assert_eq!(view.brew_volume_ml(), Some(115));
+
+        let mut out_of_range = GOLDEN_LIVE_EVENT.to_vec();
+        out_of_range[at + SECTION_HEADER_LEN] = 60;
+        let view = RecordView::decode(&out_of_range).unwrap();
+        assert_eq!(view.brew_timing(), None);
+        assert_eq!(view.brew_strength(), Some(8));
+
+        let mut longer = GOLDEN_LIVE_EVENT.to_vec();
+        longer[at + 1] = 4;
+        longer.push(0x77);
+        let timing = RecordView::decode(&longer).unwrap().brew_timing().unwrap();
+        assert_eq!(
+            (timing.end_second(), timing.duration_secs()),
+            (20, Some(31))
+        );
+
+        assert_eq!(
+            RecordView::decode(&GOLDEN_LIVE_EVENT[..GOLDEN_LIVE_EVENT.len() - 1]),
+            Err(DecodeError::TruncatedSection { at })
+        );
+    }
+
     /// A version 1 event record off a device that has been running for months:
     /// the retention window is 15 months, so this is the case that must not
     /// break. It decodes as a whole, and the fields version 1 never had come
@@ -1383,8 +1679,9 @@ mod tests {
         );
         assert_eq!(view.brew_volume_ml(), None);
         assert_eq!(view.brew_strength(), None);
+        assert_eq!(view.brew_timing(), None);
 
-        // Byte for byte what version 2 writes for the same event, save the
+        // Byte for byte what version 3 writes for the same event, save the
         // version marker: nothing about the old shape moved.
         assert_eq!(&GOLDEN_EVENT_V1[1..], &GOLDEN_EVENT[1..]);
     }
@@ -1488,10 +1785,12 @@ mod tests {
 
         let mut buf = [0u8; EVENT_MAX_LEN];
         assert_eq!(live_event().encode(&mut buf), Ok(EVENT_MAX_LEN));
-        assert_eq!(EVENT_MAX_LEN, 21);
         // The events with nothing to measure — every synthetic one, every care
         // one — stay the size version 1 wrote.
         assert_eq!(event().encode(&mut buf), Ok(16));
+        assert_eq!(EVENT_MAX_LEN, 26);
+        assert_eq!(size_of::<Option<BrewTiming>>(), 4);
+        assert_eq!(size_of::<Event>(), 24);
 
         assert_eq!(MAX_LEN, BASELINE_MAX_LEN);
         const { assert!(MAX_LEN >= HOURLY_MAX_LEN && MAX_LEN >= EVENT_MAX_LEN) };
@@ -1680,6 +1979,9 @@ mod tests {
                             view.machine_serial(),
                             view.reset_reason(),
                             view.anchor_unix_minute(),
+                            view.brew_volume_ml(),
+                            view.brew_strength(),
+                            view.brew_timing(),
                             view.has_absolute_counters(),
                         );
                     }
@@ -1716,6 +2018,7 @@ mod tests {
                     view.machine_serial(),
                     view.reset_reason(),
                     view.anchor_unix_minute(),
+                    view.brew_timing(),
                     view.is_known_version(),
                 );
             }
