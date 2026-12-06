@@ -3,7 +3,7 @@
 use coffee_core::history::{TICKER_LEN, WeekdayStat};
 use coffee_core::snapshot::MachineId;
 use coffee_core::time::{self, SECS_PER_HOUR};
-use coffee_screens::view::{Band, CareKind, CareStep, Cell, Status, StatusView, View};
+use coffee_screens::view::{Band, CareKind, CareStep, Cell, Network, Status, StatusView, View};
 use embassy_time::Instant;
 
 use super::CARE_TICK;
@@ -35,6 +35,24 @@ pub(super) fn link() -> (bool, Option<u64>, Option<MachineId>, Option<u32>) {
         snapshot.machine,
         snapshot.total,
     )
+}
+
+/// The status screen's NETWORK facts, from one [`net::net_info`] copy so the
+/// address, gateway and route all come from the same heartbeat sample.
+///
+/// Its own `#[inline(never)]` function so the full `NetInfo` (resolvers,
+/// association record) is copied in a frame of its own and only the
+/// on-glass projection is returned.
+#[inline(never)]
+pub(super) fn network() -> Network {
+    let info = net::net_info();
+    Network {
+        associated: info.wifi.is_some(),
+        ipv4: info.ipv4.map(|v4| v4.address),
+        gateway: info.ipv4.and_then(|v4| v4.gateway),
+        ipv6: info.ipv6.map(|v6| v6.address),
+        ipv6_route: info.ipv6.is_some_and(|v6| v6.gateway.is_some()),
+    }
 }
 
 /// Builds the whole dashboard's data in one pass.
@@ -154,7 +172,7 @@ pub(super) async fn build_status(
         band,
         hostname: config::hostname(),
         ssid: config::wifi_ssid(),
-        ip: net::ip_v4(),
+        network: network(),
         rssi: net::rssi_dbm(),
         // Flattened here rather than on the glass: the wording and the weight
         // belong to the state (see [`Status`]), and the screen only draws them.

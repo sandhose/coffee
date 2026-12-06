@@ -6,9 +6,10 @@
 //! the two a screen is drawn in is a property of the screen ([`mode_of`]) —
 //! and it reads the rest of the firmware through these seams: [`crate::history`]'s two
 //! statics, [`crate::metrics`]'s publish watch, [`crate::clock`]'s receiver,
-//! and [`crate::net::rssi_dbm`] — plus, for the status screen, the accessors
-//! [`crate::config`], [`crate::ota`], [`crate::storage`] and [`crate::status`]
-//! already expose to `/metrics`, and, for the NFC screen,
+//! and [`crate::net::rssi_dbm`] — plus, for the status screen,
+//! [`crate::net::net_info`] and the accessors [`crate::config`],
+//! [`crate::ota`], [`crate::storage`] and [`crate::status`] already expose to
+//! `/metrics`, and, for the NFC screen,
 //! [`crate::nfc::snapshot`]. It writes nothing anywhere except [`SCREENS`],
 //! which says which screen is up and is read by exactly one consumer for
 //! exactly one purpose (see below).
@@ -120,6 +121,10 @@
 //!   one holds the aggregate at [`SystemStatus::MachineAlert`]. Slow because
 //!   that mask flickers seventeen times in twelve minutes around a brew, and
 //!   none of those may cost a flash;
+//! - while [`Screen::Status`] is up, the same poll compares the network facts
+//!   that screen draws ([`data::network`]) and a change arms one
+//!   [`NETWORK_DEBOUNCE`] out; on every other screen a change only updates
+//!   the comparison;
 //! - a clock step arms one immediately, because the date, every ticker stamp
 //!   and both day windows appear at once when it lands;
 //! - a BOOT press arms one for now, because the reader is standing there
@@ -298,6 +303,17 @@ const ALERT_POLL: Duration = Duration::from_secs(5);
 /// for every mask change the poll's own two-consecutive-polls hold lets
 /// through.
 const ALERT_DEBOUNCE: Duration = Duration::from_secs(5);
+
+/// How far out a change in the status screen's network facts arms a redraw,
+/// while that screen is up.
+///
+/// The facts are sampled every [`ALERT_POLL`] against a heartbeat that samples
+/// them every 5 s, and after an association they step through no address,
+/// IPv4, an IPv6 address and then its route within a few seconds. Ten seconds
+/// usually lands past that run, so it is drawn once; a value that keeps
+/// flapping costs at most one flash per ten seconds, and only for the
+/// [`AUTO_RETURN`] the status screen stays up after a press.
+const NETWORK_DEBOUNCE: Duration = Duration::from_secs(10);
 
 /// How far out a change in the published [`SystemStatus`] arms a redraw — the
 /// arm the status LED and the glass share.
@@ -701,6 +717,9 @@ pub async fn run(mut panel: Panel) {
     let mut seen = 0u64;
     let mut held = 0u64;
     let mut next_poll = Instant::now();
+    // The status screen's network facts as of the last poll, tracked on every
+    // screen so that entering the status screen is not itself a change.
+    let mut last_network = data::network();
     // The last published [`SystemStatus`] this task has acted on.
     //
     // Compared rather than trusted as a notification, as `last_attention` is
@@ -1119,6 +1138,14 @@ pub async fn run(mut panel: Panel) {
                 debug!("display: alert mask held at {=u64:#x}", stable);
                 held = stable;
                 arm(&mut armed, now + redraw_debounce(screen, ALERT_DEBOUNCE));
+            }
+            let network = data::network();
+            if network != last_network {
+                last_network = network;
+                if screen == Screen::Status {
+                    debug!("display: network changed, redrawing status shortly");
+                    arm(&mut armed, now + NETWORK_DEBOUNCE);
+                }
             }
         }
 

@@ -41,7 +41,7 @@
     built on a host — see this module's docs"
 )]
 
-use core::net::Ipv4Addr;
+use core::net::{Ipv4Addr, Ipv6Addr};
 
 use coffee_core::brew::{Brew, Phase};
 use coffee_core::clock::Uptime;
@@ -53,7 +53,8 @@ use heapless::String;
 
 use crate::view::{
     BREWING_TITLE, Band, BrewingView, CARE_TITLE, CareKind, CareStep, CareView, Cell, NFC_TITLE,
-    NfcView, ProvisioningView, SETUP_TITLE, STATUS_TITLE, SetupReason, Status, StatusView, View,
+    Network, NfcView, ProvisioningView, SETUP_TITLE, STATUS_TITLE, SetupReason, Status, StatusView,
+    View,
 };
 
 /// Which pixel-art scene a brewing fixture is drawn with.
@@ -411,8 +412,8 @@ pub fn dashboard_day_one() -> View {
 
 // -- the status screen -------------------------------------------------------
 
-/// A board with nothing wrong with it: on the network, talking to a machine,
-/// history healthy, every refusal counter at zero.
+/// A board with nothing wrong with it: dual stack with an IPv6 default route,
+/// talking to a machine, history healthy, every refusal counter at zero.
 ///
 /// The row of zeros is the good state, and the screen shows it anyway, so a
 /// reader knows what the counters look like when they are fine.
@@ -421,7 +422,7 @@ pub fn status_healthy() -> StatusView {
         band: band(Some(STATUS_TITLE)),
         hostname: "coffee",
         ssid: Some("kitchen"),
-        ip: Some(Ipv4Addr::new(10, 67, 12, 84)),
+        network: DUAL_STACK,
         rssi: Some(-58),
         system: Some(Status {
             label: "connected",
@@ -453,8 +454,9 @@ pub fn status_healthy() -> StatusView {
     }
 }
 
-/// The same board having a bad morning: no lease, no link, no machine, no
-/// clock sync, a degraded history and every refusal counter off zero.
+/// The same board having a bad morning: no Wi-Fi link (so no address of
+/// either family), no machine, no clock sync, a degraded history and every
+/// refusal counter off zero.
 ///
 /// One fixture rather than five because the screen's job here is to be read at
 /// a glance by somebody who already knows something is wrong, and what that
@@ -464,7 +466,7 @@ pub fn status_faulty() -> StatusView {
         band: band_lost(Some(STATUS_TITLE)),
         hostname: "coffee",
         ssid: Some("kitchen"),
-        ip: None,
+        network: Network::default(),
         rssi: None,
         system: Some(Status {
             label: "degraded",
@@ -488,6 +490,76 @@ pub fn status_faulty() -> StatusView {
         implausible_buckets: 3,
         dropped_events: 96,
         epoch_breaks: 2,
+    }
+}
+
+/// The healthy board's network: a SLAAC address whose interface identifier is
+/// the EUI-64 of its MAC, so every group is long — the common worst case.
+const DUAL_STACK: Network = Network {
+    associated: true,
+    ipv4: Some(Ipv4Addr::new(10, 67, 12, 84)),
+    gateway: Some(Ipv4Addr::new(10, 67, 12, 1)),
+    ipv6: Some(Ipv6Addr::new(
+        0x2a01, 0xcb08, 0x08a4, 0xe200, 0x2ef7, 0xf1ff, 0xfe3b, 0x9a40,
+    )),
+    ipv6_route: true,
+};
+
+/// A global IPv6 address and no IPv6 default route: what the stack looked like
+/// when it dropped the router's route but kept the address. The badge goes
+/// solid; everything else is healthy.
+pub fn status_no_v6_route() -> StatusView {
+    StatusView {
+        network: Network {
+            ipv6_route: false,
+            ..DUAL_STACK
+        },
+        ..status_healthy()
+    }
+}
+
+/// An IPv4-only network: a lease, and no router advertising a prefix.
+pub fn status_ipv4_only() -> StatusView {
+    StatusView {
+        network: Network {
+            ipv6: None,
+            ipv6_route: false,
+            ..DUAL_STACK
+        },
+        ..status_healthy()
+    }
+}
+
+/// The widest thing every NETWORK and BLE value can say, to check nothing
+/// collides with its label: four-digit IPv6 groups in the face's widest
+/// glyphs, three-digit IPv4 octets, and the largest machine identity.
+pub fn status_widest() -> StatusView {
+    StatusView {
+        network: Network {
+            associated: true,
+            ipv4: Some(Ipv4Addr::new(222, 222, 222, 222)),
+            gateway: Some(Ipv4Addr::new(222, 222, 222, 220)),
+            ipv6: Some(Ipv6Addr::new(
+                0x2606, 0x4700, 0x9999, 0x8888, 0xbbbb, 0xdddd, 0x9999, 0x8888,
+            )),
+            ipv6_route: true,
+        },
+        band: Band::of(
+            Some(STATUS_TITLE),
+            true,
+            Some(12),
+            Some(NOW_UNIX),
+            coffee_core::label::signal_bars(Some(-100)),
+            false,
+        ),
+        rssi: Some(-100),
+        machine: Some(MachineId {
+            article: u16::MAX,
+            machine: u16::MAX,
+            serial: u16::MAX,
+            addr: [0xff; 6],
+        }),
+        ..status_healthy()
     }
 }
 
@@ -1152,5 +1224,21 @@ mod tests {
             assert_eq!(code, None, "{} leaked into a blind brew", product.name());
             assert_eq!(vessel_of(code), Vessel::Mug);
         }
+    }
+
+    /// Each status fixture shows the network state it is named for, and an
+    /// address losing its route is a different screen, not the same one.
+    #[test]
+    fn the_status_fixtures_cover_each_network_state() {
+        use crate::view::NetworkState;
+
+        assert_eq!(status_healthy().network.state(), NetworkState::DualStack);
+        assert_eq!(
+            status_no_v6_route().network.state(),
+            NetworkState::NoIpv6Route
+        );
+        assert_eq!(status_ipv4_only().network.state(), NetworkState::Ipv4Only);
+        assert_eq!(status_faulty().network.state(), NetworkState::Offline);
+        assert_ne!(status_healthy().content(), status_no_v6_route().content());
     }
 }

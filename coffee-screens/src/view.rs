@@ -6,7 +6,7 @@
 //! and nothing on the glass comes from anywhere else. `content()` is that
 //! equivalence made checkable — see the crate docs.
 
-use core::net::Ipv4Addr;
+use core::net::{Ipv4Addr, Ipv6Addr};
 
 use coffee_core::brew::Brew;
 use coffee_core::clock::Uptime;
@@ -260,6 +260,94 @@ pub struct Status {
     pub alarming: bool,
 }
 
+/// The station's link and the addresses it negotiated, as the status screen's
+/// NETWORK section draws them.
+///
+/// `PartialEq` because the display task also compares two of these to decide
+/// whether the status screen is worth redrawing, so it has to be exactly the
+/// network facts on the glass and nothing finer.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct Network {
+    /// Whether the station is associated with an access point.
+    pub associated: bool,
+    /// The DHCPv4 address, or `None` with no lease.
+    pub ipv4: Option<Ipv4Addr>,
+    /// The lease's default router, or `None` when it names none.
+    pub gateway: Option<Ipv4Addr>,
+    /// The global (SLAAC) IPv6 address, or `None` without one.
+    pub ipv6: Option<Ipv6Addr>,
+    /// Whether the stack has an IPv6 default route. Independent of
+    /// [`Network::ipv6`]: an address with no route is a state of its own.
+    pub ipv6_route: bool,
+}
+
+impl Network {
+    /// The one-word verdict on the NETWORK heading's badge.
+    pub const fn state(&self) -> NetworkState {
+        match (self.associated, self.ipv4, self.ipv6) {
+            (false, _, _) => NetworkState::Offline,
+            (true, None, None) => NetworkState::NoAddress,
+            (true, _, Some(_)) if !self.ipv6_route => NetworkState::NoIpv6Route,
+            (true, None, Some(_)) => NetworkState::Ipv6Only,
+            (true, Some(_), None) => NetworkState::Ipv4Only,
+            (true, Some(_), Some(_)) => NetworkState::DualStack,
+        }
+    }
+
+    fn hash(&self, hash: &mut Fnv) {
+        hash.byte(u8::from(self.associated));
+        hash.word(self.ipv4.map_or(u64::MAX, |ip| u64::from(ip.to_bits())));
+        hash.word(self.gateway.map_or(u64::MAX, |ip| u64::from(ip.to_bits())));
+        match self.ipv6 {
+            Some(ip) => {
+                hash.byte(1);
+                hash.bytes(&ip.octets());
+            }
+            None => hash.byte(0),
+        }
+        hash.byte(u8::from(self.ipv6_route));
+    }
+}
+
+/// What [`Network::state`] makes of a [`Network`], worst first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NetworkState {
+    /// Not associated with any access point.
+    Offline,
+    /// Associated, but neither DHCPv4 nor SLAAC has produced an address.
+    NoAddress,
+    /// A global IPv6 address and no IPv6 default route: the address is
+    /// reachable on the LAN only, and outbound IPv6 fails.
+    NoIpv6Route,
+    /// IPv6 routed, but no DHCPv4 lease. Alarming because IPv4 is the board's
+    /// primary path (the scrape target and the DHCP reservation are IPv4).
+    Ipv6Only,
+    /// A DHCPv4 lease and no global IPv6 address, which is how an IPv4-only
+    /// network looks.
+    Ipv4Only,
+    /// Both families up, IPv6 with a default route.
+    DualStack,
+}
+
+impl NetworkState {
+    /// The badge's wording.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Offline => "offline",
+            Self::NoAddress => "no address",
+            Self::NoIpv6Route => "no v6 route",
+            Self::Ipv6Only => "ipv6 only",
+            Self::Ipv4Only => "ipv4 only",
+            Self::DualStack => "dual stack",
+        }
+    }
+
+    /// Whether the badge is solid: somebody should do something about it.
+    pub const fn alarming(self) -> bool {
+        !matches!(self, Self::Ipv4Only | Self::DualStack)
+    }
+}
+
 /// Everything the status screen shows, as one flat `Copy` snapshot.
 ///
 /// The same contract [`View`] has — every field is on the glass and nothing on
@@ -281,8 +369,8 @@ pub struct StatusView {
     /// The network it is configured to join, up or not, or `None` when the
     /// board has no Wi-Fi credentials at all.
     pub ssid: Option<&'static str>,
-    /// The DHCPv4 address, or `None` with no lease.
-    pub ip: Option<Ipv4Addr>,
+    /// The station's association and negotiated addresses.
+    pub network: Network,
     /// Link strength in dBm, or `None` while the link is down. The staircase
     /// beside it is [`Band::bars`], i.e. the same reading quantised.
     pub rssi: Option<i32>,
@@ -364,7 +452,7 @@ impl StatusView {
             Some(ssid) => hash.bytes(ssid.as_bytes()),
             None => hash.byte(0xFF),
         }
-        hash.word(self.ip.map_or(u64::MAX, |ip| u64::from(ip.to_bits())));
+        self.network.hash(&mut hash);
 
         hash.bytes(self.system.map_or("", |status| status.label).as_bytes());
         hash.word(match self.machine {
@@ -915,3 +1003,35 @@ pub const BREWING_TITLE: &str = "BREWING";
 /// the programme is, the headline under the band says in full
 /// ([`CareKind::title`]); the band is read as "which screen is this".
 pub const CARE_TITLE: &str = "CARE";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The badge's verdict for every combination the heartbeat can report.
+    #[test]
+    fn network_state_names_each_combination() {
+        let v4 = Some(Ipv4Addr::new(10, 0, 0, 2));
+        let v6 = Some(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2));
+        let state = |associated, ipv4, ipv6, ipv6_route| {
+            Network {
+                associated,
+                ipv4,
+                gateway: None,
+                ipv6,
+                ipv6_route,
+            }
+            .state()
+        };
+
+        assert_eq!(state(false, v4, v6, true), NetworkState::Offline);
+        assert_eq!(state(true, None, None, false), NetworkState::NoAddress);
+        assert_eq!(state(true, v4, v6, false), NetworkState::NoIpv6Route);
+        assert_eq!(state(true, None, v6, false), NetworkState::NoIpv6Route);
+        assert_eq!(state(true, None, v6, true), NetworkState::Ipv6Only);
+        assert_eq!(state(true, v4, None, false), NetworkState::Ipv4Only);
+        assert_eq!(state(true, v4, v6, true), NetworkState::DualStack);
+        assert!(NetworkState::NoIpv6Route.alarming());
+        assert!(!NetworkState::Ipv4Only.alarming());
+    }
+}

@@ -353,6 +353,18 @@ pub fn screens() -> Vec<Screen> {
             view: ScreenView::Status(fixtures::status_faulty()),
         },
         Screen {
+            name: "status-no-v6-route",
+            view: ScreenView::Status(fixtures::status_no_v6_route()),
+        },
+        Screen {
+            name: "status-ipv4-only",
+            view: ScreenView::Status(fixtures::status_ipv4_only()),
+        },
+        Screen {
+            name: "status-widest",
+            view: ScreenView::Status(fixtures::status_widest()),
+        },
+        Screen {
             name: "nfc-presented",
             view: ScreenView::Nfc(fixtures::nfc_presented()),
         },

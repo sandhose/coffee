@@ -214,9 +214,11 @@ NFC → dashboard:
 
 - **Dashboard** — the layout above. What the panel shows by default and
   what it goes back to on its own.
-- **Status** — the board rather than the coffee: hostname, SSID, IPv4
-  address and RSSI (with the same `SignalBars` the band carries); BLE
-  state as a `Badge`, machine identity and last-read age; firmware
+- **Status** — the board rather than the coffee: a NETWORK block with
+  the network's state as a `Badge` on its heading, then hostname, SSID,
+  RSSI (with the same `SignalBars` the band carries), and the IPv4 and
+  IPv6 addresses; BLE state as a `Badge`, machine identity (article,
+  machine number and serial on one row) and last-read age; firmware
   version + `git describe` build id, OTA state + booted slot, clock
   sync, boot count, heap, storage health; and a DATA block with the
   aggregates' own honesty counters (`implausible_deltas`,
@@ -224,6 +226,36 @@ NFC → dashboard:
   written/failed. **Zeros are drawn.** A screen that only showed those
   counters once they were non-zero could not be trusted when they were
   zero, and "all four are zero" is the fact worth checking.
+
+  **The network badge names the IPv6 route.** It reads `offline` (not
+  associated), `no address` (associated, neither DHCPv4 nor SLAAC has
+  answered), `no v6 route` (a global IPv6 address and no IPv6 default
+  route), `ipv6 only` (no DHCPv4 lease), `ipv4 only` or `dual stack`;
+  the last two are quiet and the rest solid. "Address but no route" gets
+  a state of its own because the board has shipped with exactly that
+  bug: the address alone looks healthy and outbound IPv6 still fails.
+  `ipv4 only` is quiet because that is what an IPv4-only network looks
+  like, and the board cannot tell it from a broken router.
+
+  **The two address rows are two lines tall.** A full IPv6 address is up
+  to 316 px in the row face against a 224 px column, so the `ipv6` row
+  prints it split at the /64 boundary: the prefix (with a trailing colon)
+  over the interface identifier, every group printed without leading
+  zeros and none `::`-compressed, so nothing is elided and the widest
+  address still fits beside its label. The `ipv4` row puts the lease's
+  gateway under the address as `via <gateway>` (`via -` for a lease that
+  names none, nothing without a lease), which keeps the two families the
+  same shape. A missing address is the section's usual `-`. All of it is
+  one `net::net_info()` copy, so address, gateway and route come from the
+  same heartbeat sample. The access point's BSSID and channel, the
+  resolvers and the link-local address are on `/metrics`
+  (`jura_wifi_info`, `jura_ipv4_info`, `jura_ipv6_info`) and not here:
+  the column has no room left for them, and they rank below the route
+  and the gateway for somebody standing at a board that is not
+  reachable. The room for the two second lines is the machine's serial
+  sharing its identity row and a 2 px inset at the bottom of the body
+  (`MARGIN_BOTTOM`; the last row's hairline is Faint, so its type still
+  has 10 px of paper under it) where the top keeps 6 px.
 - **NFC** — what the PN532 last saw. A bench instrument, not a product:
   the question it answers is "what does the hardware see when I put this
   card on it". A full-width hero holds the identifier as spaced
@@ -378,7 +410,9 @@ Mechanics, all of them in `firmware/src/display.rs` and `display/`:
   the auto-return above brings it back.
 - The status view's content hash quantises everything volatile — heap to
   KiB, RSSI to its `SignalBars` bucket, ages to minutes — so an idle
-  board does not spend a refresh on noise. The NFC view's does the same:
+  board does not spend a refresh on noise. The network facts enter it
+  whole (association, both addresses, the gateway, the route bit), since
+  none of them moves on an idle board. The NFC view's does the same:
   every age on it is drawn through `coffee_l10n`'s `write_ago`, which
   does not resolve below a minute, so a minute is what the gate compares. A new
   card changes the hash whatever the clock says (the identifier is in
@@ -440,6 +474,19 @@ the outer `select4` takes that arm, the clock, the button and the deadline:
   so "fill water" still reaches a person at the machine fast on the
   screens that show it in B/W, without chaining a flash to every
   noisy-bit change on the two that don't.
+- **Network path**: status screen only. The same 5 s poll compares the
+  network facts the status screen draws (`display::data::network`) with
+  the previous poll's; while the status screen is up a change arms a
+  redraw 10 s out (`NETWORK_DEBOUNCE`), and on any other screen it only
+  updates the comparison, so the dashboard never refreshes for a lease
+  renewal and entering the status screen is not itself a change. After
+  an association the facts step through no address → IPv4 → IPv6
+  address → IPv6 route within a few seconds; ten seconds usually draws
+  the end of that run once, and since `arm` is earliest-wins a value
+  that flaps costs at most one flash per ten seconds, for the two
+  minutes the screen stays up after a press. Without this a status
+  screen entered mid-bring-up would hold "no v6 route" until some
+  unrelated event redrew it.
 - **Redraw floor**: 20 min — keeps "updated HH:MM" and ages honest.
   (The status bar shows *updated* time, not a live clock, precisely so
   nothing on glass demands per-minute refreshes.)
@@ -1012,7 +1059,10 @@ ever crosses an `await`.
 DHCPv4 address in an atomic beside `RSSI_DBM`, written by the same
 connection-manager heartbeat and cleared on the same link drop — not by
 `wait_for_ip`, which returns after the first lease and would never see a
-renewal. `firmware::BUILD_ID` comes from `git describe --always --dirty`
+renewal. The status screen has since moved to `net::net_info()`, the
+same heartbeat's whole association-and-addresses record that `/metrics`
+renders, because the gateway and the IPv6 address and route have to come
+from one sample with the IPv4 address. `firmware::BUILD_ID` comes from `git describe --always --dirty`
 in `firmware/build.rs`, falling back to `unknown` with no `.git` or no
 `git`; its `rerun-if-changed` watches `../.git/HEAD` and the ref that
 names, so the `-dirty` suffix follows commits rather than every
