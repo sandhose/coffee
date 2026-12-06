@@ -3,34 +3,31 @@
 //!
 //! Every screen in `coffee-screens` is generic over `D: DrawTarget` with a
 //! `ToneColor` bound on its colour, and both of `epd3in7`'s framebuffers build
-//! and draw perfectly well on a host. Put those two facts together and the
-//! panel's own pixels are available to a `cargo test` — which is all this
-//! crate is. It adds no rendering of its own: it fills a real [`BwFrame`] or
-//! [`Gray4Frame`], reads the bits back out through their `pixel` accessors and
-//! paints each one a colour.
+//! and draw on a host, so the panel's own pixels are available to a
+//! `cargo test`. This crate adds no rendering of its own: it fills a real
+//! [`BwFrame`] or [`Gray4Frame`], reads the bits back out through their `pixel`
+//! accessors and paints each one a colour.
 //!
-//! # What that buys
+//! # Uses
 //!
-//! - **Review without hardware.** `cargo run --bin gallery` writes every
-//!   screen, at both depths, into `target/screens/`.
-//! - **Regression tests with eyes.** The render suite in `tests/` asserts the
-//!   things a person would otherwise have to notice: that a screen is not
-//!   blank, not solid black, and — the one that has been asserted in prose for
-//!   as long as the brewing screen has existed — that its animated stage lands
-//!   on exactly the same pixels whether it arrives as a full frame or through
-//!   the partial window.
+//! - Review without hardware: `cargo run --bin gallery` writes every screen,
+//!   at both depths, into `target/screens/`.
+//! - Regression tests: the render suite in `tests/` asserts the things a
+//!   person would otherwise have to notice: that a screen is not blank, not
+//!   solid black, and that the brewing screen's animated stage lands on exactly
+//!   the same pixels whether it arrives as a full frame or through the partial
+//!   window.
 //!
-//! # The inversion trap
+//! # Inversion
 //!
-//! [`BinaryColor::On`] means **ink** in this stack: `epd_ui`'s `ToneColor` maps
+//! [`BinaryColor::On`] means ink in this stack: `epd_ui`'s `ToneColor` maps
 //! the two dark tones onto `On`, and `epd3in7` packs `On` as a cleared bit,
 //! which the panel prints black. `embedded-graphics`' own
 //! `From<BinaryColor> for Rgb888` goes the other way — `On` is `WHITE` there,
-//! because in the usual LED-matrix reading a lit pixel is a bright one. Letting
-//! that conversion anywhere near this pipeline produces a photographic negative
-//! of every screen, which is exactly wrong and just plausible enough to be
-//! committed. So the mapping here is spelled out by hand, in [`shade`], and is
-//! never obtained by `.into()`.
+//! because in the usual LED-matrix reading a lit pixel is a bright one. That
+//! conversion would produce a photographic negative of every screen, so the
+//! mapping here is spelled out by hand, in [`shade`], and is never obtained by
+//! `.into()`.
 
 use coffee_l10n::L10n;
 use coffee_screens::fixtures::{self, BrewStage, BrewVariant, Scene};
@@ -81,9 +78,9 @@ pub const PANEL: Palette = Palette {
 
 /// The four levels as an even ramp: 255, 170, 85, 0.
 ///
-/// Deliberately unflattering. [`PANEL`] compresses the mids, which is honest
-/// about the hardware and useless for the one question a calibration image has
-/// to answer — *which of the four levels is this pixel on* — so the gallery
+/// [`PANEL`] compresses the mids, which is faithful to the hardware and useless
+/// for the one question a calibration image has to answer — which of the four
+/// levels is this pixel on — so the gallery
 /// emits one screen through this as well, and a tone that is hard to tell from
 /// its neighbour here is a tone that will be impossible to tell apart on glass.
 pub const LINEAR: Palette = Palette {
@@ -109,8 +106,7 @@ pub const NATIVE_SCALE: u32 = 1;
 
 // -- the bridge --------------------------------------------------------------
 
-/// One 1bpp pixel's colour. **The inversion trap lives here** — see the module
-/// docs.
+/// One 1bpp pixel's colour; see the module docs on inversion.
 const fn shade(color: BinaryColor, palette: Palette) -> Rgb888 {
     match color {
         // `On` is ink. Not white. Never `.into()`.
@@ -121,7 +117,7 @@ const fn shade(color: BinaryColor, palette: Palette) -> Rgb888 {
 
 /// One 2bpp pixel's colour.
 ///
-/// [`Gray2`]'s luma *is* the panel's level, which is the same identity
+/// [`Gray2`]'s luma is the panel's level, which is the same identity
 /// `epd_ui`'s `ToneColor for Gray2` is written against: 3 is paper and 0 is
 /// ink.
 fn level(color: Gray2, palette: Palette) -> Rgb888 {
@@ -160,8 +156,7 @@ pub fn gray4_frame() -> Gray4Frame {
 /// # Panics
 ///
 /// If the brewing screen's stage geometry stops being a byte-aligned,
-/// in-bounds window — which is a thing the render suite would rather fail on
-/// than paper over.
+/// in-bounds window.
 #[must_use]
 pub fn stage_window() -> PartialFrame {
     PartialFrame::new_landscape(
@@ -411,10 +406,8 @@ where
         ScreenView::Status(view) => status::draw(target, l10n, view),
         ScreenView::Nfc(view) => nfc::draw(target, l10n, view),
         ScreenView::Provisioning(view) => {
-            // Encoded per draw rather than memoised the way the firmware does
-            // it: the encoder is pure, three 408-byte buffers are nothing on a
-            // host stack, and a harness that cached them would be a harness
-            // that could show a stale code.
+            // Encoded per draw, unlike the firmware, which memoises: the encoder
+            // is pure and three 408-byte buffers are nothing on a host stack.
             let mut temp = [0u8; BUFFER_LEN];
             let mut join = [0u8; BUFFER_LEN];
             let mut url = [0u8; BUFFER_LEN];
@@ -439,9 +432,8 @@ where
 /// Eighteen of them, which is the whole of the screen's cycle: the picture runs
 /// through three frames three ticks apart and the beacon blinks on every tick,
 /// so the composition only repeats after twice the picture's cycle. The
-/// elapsed minute is held fixed across the run, because what this is a picture
-/// of is the animation and a figure that ticked over halfway through would be
-/// the one thing in it a reader looked at.
+/// elapsed minute is held fixed across the run so that only the animation
+/// changes.
 #[must_use]
 pub fn care_timeline(view: CareView) -> Vec<CareView> {
     (0..18).map(|beat| CareView { beat, ..view }).collect()
@@ -452,7 +444,7 @@ pub fn care_timeline(view: CareView) -> Vec<CareView> {
 ///
 /// The scene dimension is swept whole rather than sampled, because a scene is
 /// not a skin over one composition: some read a volume alone and some a volume
-/// *and* a second signal, they animate different regions on different beats,
+/// and a second signal, they animate different regions on different beats,
 /// and each one has its own way of running off the edge of the stage. Every
 /// property the render suite asserts is a property of a scene as much as of
 /// the screen around it — so the sweep is a loop over [`Scene::ALL`] and a new
@@ -465,7 +457,7 @@ pub fn care_timeline(view: CareView) -> Vec<CareView> {
 /// [`BrewStage::Done`] carries none. Beats are always swept, including where
 /// nothing moves — those frames coming out identical is itself the assertion.
 ///
-/// The product is *not* swept here: this sweep is about the animation, every
+/// The product is not swept here: this sweep is about the animation, every
 /// point of it would otherwise be multiplied by six, and one drink is enough to
 /// answer the questions it asks. [`BASE_PRODUCT`] is the one it uses, and the
 /// other five get their own smaller sweep in [`vessel_matrix`], which this
@@ -505,15 +497,13 @@ pub fn brewing_matrix() -> Vec<(String, BrewingView)> {
 
 /// The drink the animation sweep is drawn with: a plain coffee, in the mug.
 ///
-/// The default vessel on purpose — it is what this screen drew before it could
-/// tell one product from another, so the big sweep keeps asking the questions
-/// it was written to ask and the vessels are a dimension beside it rather than
-/// a change underneath it.
+/// The default vessel, so the animation sweep is independent of the vessels,
+/// which [`vessel_matrix`] sweeps beside it.
 pub const BASE_PRODUCT: fixtures::BrewProduct = fixtures::BrewProduct::Coffee;
 
 /// One representative sweep per vessel: scene x product x a few fills.
 ///
-/// Deliberately not the full matrix. What a vessel frame has to answer is
+/// Not the full matrix: what a vessel frame has to answer is
 /// whether the cup reads as that cup and whether the level in it is legible at
 /// the two ends and the middle — which is three fills, one beat and the
 /// celebration, per scene. Multiplying that by four beats and five deciles
@@ -579,14 +569,11 @@ pub fn doppio_matrix() -> Vec<(String, BrewingView)> {
 /// One Espresso Doppio, second by second: two passes into one cup.
 ///
 /// A doppio is not two coffees, it is one — ground and pulled twice into the
-/// same demitasse — and the PROGRESS payload reports it per *shot*: the
+/// same demitasse — and the PROGRESS payload reports it per shot: the
 /// percentage climbs to a hundred, the machine grinds again, and the percentage
 /// starts over. So the level in the cup climbs, drops back and climbs again,
-/// and **that is the honest picture**: the number on the wire fell, the screen's
-/// only rule is to draw the number it was given, and a cup that held its level
-/// through the second grind would be the screen deciding it knew better than
-/// the machine. The elapsed seconds keep climbing throughout, which is what
-/// tells a reader the brew did not restart.
+/// because the screen draws the number it was given. The elapsed seconds keep
+/// climbing throughout, which is what tells a reader the brew did not restart.
 ///
 /// The vessel is a demitasse for every frame of it: the second pass is a fact
 /// about the data, not about the crockery.

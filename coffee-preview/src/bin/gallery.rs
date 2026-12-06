@@ -21,10 +21,10 @@
 //!   fills and at the celebration: the demitasse, the twin pair, the tall
 //!   glass and the carafe.
 //! - `brewing/<scene>-doppio-t<nn>.png`, one Espresso Doppio second by second,
-//!   which is the one product whose *timeline* is the picture — the level
+//!   which is the one product whose timeline is the picture — the level
 //!   climbs, drops back for the second pull, and climbs again.
 //! - `brewing-<scene>-<variant>-strip.png`, a contact sheet of one brew — and
-//!   drawn through the *partial window*, i.e. the 8.4 KiB the panel actually
+//!   drawn through the partial window, i.e. the 8.4 KiB the panel actually
 //!   receives per tick.
 //! - `brewing-<scene>-<variant>.gif`, the same brew at roughly the rate it
 //!   happens. One per scene, because a real brew only ever plays one of them.
@@ -36,7 +36,7 @@
 //!
 //! Everything lands under `target/`, which `.gitignore` already covers — the
 //! sole exception being the golden, which is copied into the repository by
-//! hand and on purpose (see the render suite).
+//! hand (see the render suite).
 
 use std::fs;
 use std::io::BufWriter;
@@ -152,7 +152,7 @@ fn main() {
     //
     // The same frames as the per-vessel PNGs above, laid out as a grid so that
     // five silhouettes can be compared with one another rather than one at a
-    // time: a carafe has to read as a carafe *beside* a mug, and a demitasse
+    // time: a carafe has to read as a carafe beside a mug, and a demitasse
     // has to be visibly the smaller of the two.
     for scene in Scene::ALL {
         let stages: Vec<RgbImage> = preview::vessel_matrix()
@@ -296,9 +296,9 @@ const VESSEL_COLUMNS: usize = 4;
 /// Lay images out in a grid `columns` wide, separated by `gap` pixels of the
 /// palette's muted tone.
 ///
-/// [`strip`]'s two-dimensional twin, and it exists for the one question a row
-/// of frames cannot answer: whether five *different* cups read as five
-/// different cups, which needs them stacked as well as lined up.
+/// [`strip`]'s two-dimensional twin, for the one question a row of frames
+/// cannot answer: whether five different cups read as five different cups,
+/// which needs them stacked as well as lined up.
 fn sheet(images: &[RgbImage], columns: usize, gap: u32, palette: Palette) -> RgbImage {
     let rows: Vec<RgbImage> = images
         .chunks(columns)

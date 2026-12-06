@@ -3,7 +3,7 @@
 //!
 //! # Why these live here and not in `coffee-screens/tests/`
 //!
-//! They are tests *of* `coffee-screens`, and the natural home for them would
+//! They are tests of `coffee-screens`, and the natural home for them would
 //! be that crate's own `tests/` directory. Putting them there costs a
 //! dev-dependency from `coffee-screens` onto itself — the only way a crate's
 //! test target can switch on that crate's own `fixtures` feature — which puts
@@ -47,12 +47,12 @@ const MAX_INK: f64 = 0.60;
 
 /// The same two bounds for a screen that is drawn the other way up.
 ///
-/// [`coffee_screens::care`] inks the glass below the band on purpose, so the
+/// [`coffee_screens::care`] inks the glass below the band, so the
 /// detector above would fire on every frame of it. The band is read off the
 /// geometry rather than off a measurement: the ground is 250 of the panel's 280
 /// rows, so the ink floor is what is left once every mark, every hazard stripe
 /// and the label are paper — and the ceiling is the ground plus the band with
-/// nothing paper on either. A care screen that came in outside *these* has the
+/// nothing paper on either. A care screen that came in outside these has the
 /// same three faults the bounds above catch, one of them being that it forgot
 /// to draw its ground.
 const MIN_INK_INVERTED: f64 = 0.50;
@@ -62,14 +62,12 @@ const MAX_INK_INVERTED: f64 = 0.95;
 
 // -- the mapping itself ------------------------------------------------------
 
-/// `BinaryColor::On` is **ink**, and the preview must not invert it.
+/// `BinaryColor::On` is ink, and the preview must not invert it.
 ///
 /// The one test in this file that is about this crate rather than about the
 /// screens. `embedded-graphics`' own `From<BinaryColor> for Rgb888` maps `On`
-/// to white, which is the opposite of what this stack means by it, and a
-/// preview that quietly used it would produce a photographic negative of every
-/// screen — wrong, but plausible enough to survive a review. So the two
-/// extremes are pinned here.
+/// to white, the opposite of what this stack means by it, so the two extremes
+/// are pinned here.
 #[test]
 fn on_is_ink_and_off_is_paper() {
     let mut frame = bw_frame();
@@ -172,20 +170,18 @@ fn assert_ink(name: &str, depth: &str, ink: f64) {
     );
 }
 
-// -- the invariant the brewing screen has always claimed ----------------------
+// -- full frame and partial window agree --------------------------------------
 
 /// The animated stage lands on identical pixels whether it arrives as a whole
 /// frame or through the partial window.
 ///
-/// This is the property `brewing::draw_window`'s docs assert in prose and that
-/// nothing has ever checked. It matters because the two paths reach the glass
-/// completely differently — one is a 16.8 KiB full-frame push, the other is
-/// 8.4 KiB into a byte-addressed window at a different rotation offset — and
+/// The property `brewing::draw_window`'s docs state. The two paths reach the
+/// glass completely differently — one is a 16.8 KiB full-frame push, the other
+/// is 8.4 KiB into a byte-addressed window at a different rotation offset — and
 /// the only thing keeping them in step is that `stage()` and `window()` are
 /// the same four constants read twice. A drift here does not crash and does
 /// not show up in a single screenshot: it shows up as an animation that jumps
-/// one pixel every time the panel decides it owes a full frame, on hardware,
-/// in a kitchen.
+/// one pixel every time the panel pushes a full frame.
 ///
 /// Checked for every fixture rather than a representative one, because the two
 /// stage faces take different code paths and the window's arithmetic is a
@@ -238,7 +234,7 @@ fn brewing_stage_agrees_between_full_frame_and_window() {
 /// for every tick of its cycle.
 ///
 /// The same invariant as the brewing screen's above, asserted separately
-/// because the two screens share the window's *geometry* and nothing else: they
+/// because the two screens share the window's geometry and nothing else: they
 /// clear it to different tones, split it differently and animate different
 /// marks in it, so a drift in one would not be caught by the other.
 #[test]
@@ -338,14 +334,11 @@ fn the_care_window_moves_exactly_when_its_view_does() {
 
 /// A doppio's cup fills, empties and fills again, and the screen draws it.
 ///
-/// The one product whose *timeline* is the picture. An Espresso Doppio is one
+/// The one product whose timeline is the picture. An Espresso Doppio is one
 /// cup pulled twice, and the PROGRESS payload reports each pull separately: the
 /// percentage climbs to a hundred, the machine grinds again, and it starts from
-/// zero. So the level goes back down partway through, and it is supposed to —
-/// the number on the wire fell, and this screen's whole design is that it draws
-/// the number it was given rather than the one it would prefer. A cup that held
-/// its level through the second grind would be the firmware quietly editing the
-/// machine.
+/// zero. So the level goes back down partway through, because the screen draws
+/// the number it was given.
 ///
 /// The two frames compared are the same phase on the same beat, one in each
 /// pass, so the only thing that can differ between their pictures is how much
@@ -424,11 +417,10 @@ fn stage_ink(view: &BrewingView) -> usize {
 /// rotation, the palette and the PNG encoder — for changes that the coverage
 /// bands above are far too coarse to see.
 ///
-/// **Regenerating it is deliberate.** Run the gallery, look at
-/// `target/screens/golden/brewing-clawd-blind-b0.png` with your own eyes,
-/// decide the difference is the one you meant to make, and only then copy it
-/// over `coffee-preview/golden/`. A golden refreshed without that look is a
-/// golden that asserts nothing.
+/// To regenerate it, run the gallery, look at
+/// `target/screens/golden/brewing-clawd-blind-b0.png`, decide the difference is
+/// the one you meant to make, and only then copy it over
+/// `coffee-preview/golden/`.
 #[test]
 fn golden_brewing_scene_matches() {
     let path = concat!(
