@@ -170,9 +170,13 @@ async fn main(spawner: Spawner) -> ! {
     // `firmware::clock`).
     firmware::clock::init(esp_hal::rtc_cntl::Rtc::new(peripherals.RTC_TIMER));
 
-    let wifi_controller =
-        esp_radio::wifi::WifiController::new(peripherals.WIFI, Default::default())
-            .expect("Failed to initialize Wi-Fi controller");
+    // Modem power save while disconnected stays off. The default follows the
+    // blobs' `CONFIG_ESP_WIFI_STA_DISCONNECTED_PM_ENABLE`, which is on.
+    let wifi_controller = esp_radio::wifi::WifiController::new(
+        peripherals.WIFI,
+        esp_radio::wifi::ControllerConfig::default().with_sta_disconnected_pm(false),
+    )
+    .expect("Failed to initialize Wi-Fi controller");
 
     // Two stacks come back: the station's, which everything below uses, and the setup
     // hotspot's, which is idle until the board finds it cannot join a network at all (see
