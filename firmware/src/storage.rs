@@ -15,7 +15,7 @@
 //!      `- ... shared, locked per operation
 //! ```
 //!
-//! Every layer is load-bearing:
+//! Every layer is required:
 //!
 //! - [`FlashStorage::new`] consumes the `FLASH` peripheral, so there is exactly
 //!   one instance on the chip and [`init`] is the only place that may create
@@ -28,28 +28,29 @@
 //!   (8 s) and its feeder running every 2 s, a multi-second stall is a reboot,
 //!   not a hiccup.
 //! - The `Mutex` (plus a [`Partition`] view per ring) is not optional
-//!   plumbing: `sequential-storage` has *owned* its flash since 7.0, so three
-//!   queues over one chip require exactly this. `Partition` takes the lock per
+//!   plumbing: `sequential-storage` owns its flash, so three queues over one
+//!   chip require exactly this. `Partition` takes the lock per
 //!   flash op, so a long history replay and an OTA slot write interleave at
 //!   sector granularity instead of starving each other.
 //!
-//! `NoopRawMutex` is correct because every user lives on the single embassy
+//! `NoopRawMutex` suffices because every user lives on the single embassy
 //! executor; nothing touches flash from an interrupt.
 //!
 //! ## Why [`Flash`] and not `YieldingAsync<BlockingAsync<FlashStorage>>`
 //!
 //! Those two `embassy-embedded-hal` adapters do exactly what [`Flash`] does,
 //! but neither exposes the value it wraps, so a `MutexGuard` over the sandwich
-//! can only ever reach the *async* `NorFlash` traits. `esp-bootloader-esp-idf`'s
+//! can only ever reach the async `NorFlash` traits. `esp-bootloader-esp-idf`'s
 //! `Ota` — the otadata manipulation the whole OTA feature turns on — works on
-//! a `FlashRegion`, which borrows the `&mut FlashStorage` itself. Reproducing the two adapters here (~40 lines
-//! of delegation, byte for byte the same yields) is what makes
+//! a `FlashRegion`, which borrows the `&mut FlashStorage` itself. Reproducing
+//! the two adapters here (~40 lines of delegation, byte for byte the same
+//! yields) is what makes
 //! [`Slots::with_otadata`] possible without either hand-rolling otadata's
 //! on-flash format or standing up a second, unsynchronised [`FlashStorage`].
 //!
 //! # Interrupts
 //!
-//! esp-storage wraps each ROM flash call in a **global** interrupt-disable
+//! esp-storage wraps each ROM flash call in a global interrupt-disable
 //! critical section (`esp_sync::RawMutex` clears `mstatus.MIE`), and unlike
 //! ESP-IDF nothing here stays IRAM-safe — the radios are masked too. So all
 //! flash operations in this crate are single-sector, and the yields above are
@@ -79,7 +80,7 @@ pub use slots::{Slot, Slots, booted_slot};
 pub const SECTOR_SIZE: u32 = FlashStorage::SECTOR_SIZE;
 
 /// Label of the data partition the history rings live in, as spelled in
-/// `partitions.csv`. Looked up **by name** at boot: matching by type/subtype
+/// `partitions.csv`. Looked up by name at boot: matching by type/subtype
 /// would happily find any other `data, undefined` partition, and writing a
 /// ring into the wrong one means writing into `ota_1`.
 pub const STATS_LABEL: &str = "stats";
@@ -93,7 +94,7 @@ pub const STATS_OFFSET: u32 = 0x0041_0000;
 pub const STATS_SIZE: u32 = 0x0020_0000;
 
 /// Label of the data partition the runtime configuration lives in, as spelled
-/// in `partitions.csv`. Looked up **by name** for the same reason
+/// in `partitions.csv`. Looked up by name for the same reason
 /// [`STATS_LABEL`] is: the `data/nvs` subtype says nothing about whose bytes
 /// those are, and this one sits three sectors below `otadata`.
 pub const CONFIG_LABEL: &str = "nvs";
@@ -117,11 +118,11 @@ const OTA_APP_SLOTS: usize = 2;
 /// that a hexdump of the partition says who wrote it.
 const IDENTITY_MAGIC: u32 = 0xC0FF_EE52;
 
-/// Version of the *sub-layout* of the `stats` partition — the ring offsets and
+/// Version of the sub-layout of the `stats` partition — the ring offsets and
 /// sizes in [`Ring`], not the record format inside a ring (records carry their
-/// own version byte, see docs/archive/STATS.md). Bumping this is a deliberate decision to
-/// throw away all stored history, because every ring's identity stops matching
-/// and gets erased.
+/// own version byte, see docs/archive/STATS.md). Bumping this throws away all
+/// stored history, because every ring's identity stops matching and gets
+/// erased.
 pub const LAYOUT_VERSION: u8 = 1;
 
 /// Consecutive flash errors after which the history stops touching flash at
@@ -159,7 +160,7 @@ pub struct Flash {
     /// without anything outside being able to bypass the async wrappers below.
     raw: FlashStorage<'static>,
     /// Scratch for partition-table reads, guarded by the same mutex as the
-    /// flash it is filled from — which is the whole reason it lives in here
+    /// flash it is filled from — which is why it lives in here
     /// rather than in a static of its own. Needs no alignment: the
     /// `FlashStorage::read` path the table parser uses always bounces through
     /// esp-storage's hidden 4 KiB `FlashSectorBuffer` anyway.
@@ -197,8 +198,8 @@ impl embedded_storage_async::nor_flash::NorFlash for Flash {
     }
 
     async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
-        // One sector per ROM call, with a yield in between, *whatever the
-        // caller asked for*. esp-storage's own `erase` coalesces a range that
+        // One sector per ROM call, with a yield in between, whatever the
+        // caller asked for. esp-storage's own `erase` coalesces a range that
         // covers a whole 64 KiB block into one block erase — 150 ms to 2 s of
         // masked interrupts in a single critical section — and nothing in this
         // firmware may block that long.

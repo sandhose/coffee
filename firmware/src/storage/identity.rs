@@ -2,17 +2,17 @@
 //!
 //! # Ring identity sectors
 //!
-//! espflash does **not** erase a newly appearing partition's range when it
-//! repartitions, so on the first boot after the `stats` entry was added the
-//! region still holds whatever app-image bytes used to live at that address.
-//! Handed straight to `sequential-storage`, that garbage would be silently
-//! "repaired" by erasing pages — i.e. it would look like a working, empty ring
-//! either way, and a future partition-table change that *moved* the rings
-//! would be equally invisible.
+//! espflash does not erase a newly appearing partition's range when it
+//! repartitions, so on the first boot after a partition appears the region
+//! still holds whatever app-image bytes were at that address. Handed straight
+//! to `sequential-storage`, that garbage would be silently "repaired" by
+//! erasing pages — i.e. it would look like a working, empty ring either way,
+//! and a partition-table change that moved the rings would be equally
+//! invisible.
 //!
-//! So the **first sector of each ring region is an identity sector** holding
+//! So the first sector of each ring region is an identity sector holding
 //! [`Identity`] (magic + layout version + ring id), and the usable ring range
-//! handed out by [`init`] deliberately *excludes* it:
+//! handed out by [`init`] excludes it:
 //!
 //! ```text
 //! ring region:  [ identity sector (4 KiB) ][ usable range, handed out ... ]
@@ -37,7 +37,7 @@ use super::{FlashError, FlashPartition, IDENTITY_MAGIC, LAYOUT_VERSION, SECTOR_S
 
 /// Scratch space for the identity records read back from each ring.
 ///
-/// A static (via `StaticCell`) rather than a stack local, deliberately:
+/// A static (via `StaticCell`) rather than a stack local:
 /// esp-storage's `read`/`write` paths take a hidden 4 KiB
 /// `FlashSectorBuffer` stack frame that `#[deny(clippy::large_stack_frames)]`
 /// in `main.rs` cannot see, so `main`'s frame has no room to spare. The
@@ -89,7 +89,7 @@ pub(super) async fn open_ring(
 
     // The error log lives here, at the one call site, so that a failure names
     // the ring it happened on. Which of the individual flash operations failed
-    // says much less than *which ring* did: `events` failing on its own, for
+    // says much less than which ring did: `events` failing on its own, for
     // instance, is the signature of a flash-size header too small to reach the
     // end of the partition.
     stamp_identity(&mut region, ring, region_offset, scratch)
@@ -136,7 +136,7 @@ async fn stamp_identity(
         // One sector per call, so the shared flash mutex is taken and released
         // per sector instead of being held for the whole multi-second erase.
         // Each call still costs one interrupt-off ROM window (~30–45 ms, and
-        // that is a floor under radio load), which is exactly why `init` runs
+        // that is a floor under radio load), which is why `init` runs
         // before the radios do. It also keeps us clear of esp-storage's
         // block-erase path: `NorFlash::erase` over a range covering a whole
         // 64 KiB block issues one ROM block erase (150 ms–2 s of masked

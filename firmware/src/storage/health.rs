@@ -37,8 +37,8 @@ pub enum Health {
     /// Rings open and usable.
     Ok = 1,
     /// Was [`Health::Ok`], then [`MAX_CONSECUTIVE_ERRORS`] flash operations
-    /// failed in a row. Distinct from [`Health::Disabled`] on purpose: the
-    /// layout was sound at boot and something went wrong *later*, which is a
+    /// failed in a row. Distinct from [`Health::Disabled`] because the
+    /// layout was sound at boot and something went wrong later, which is a
     /// different bug and a different alert.
     Faulted = 2,
 }
@@ -86,7 +86,7 @@ pub fn note_flash_success() {
 /// Records a failed flash operation; trips [`health`] to [`Health::Faulted`]
 /// once [`MAX_CONSECUTIVE_ERRORS`] have failed in a row.
 ///
-/// Deliberately one-way: nothing here promotes `Faulted` back to `Ok`. A ring
+/// One-way: nothing here promotes `Faulted` back to `Ok`. A ring
 /// that started failing has an explanation somewhere (wrong layout, worn
 /// sector, a header that says 4 MB) and retrying it forever would keep paying
 /// interrupt-off windows for nothing. A reboot re-runs [`init`], which is the

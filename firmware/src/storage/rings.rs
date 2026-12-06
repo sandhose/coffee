@@ -9,21 +9,21 @@
 //! `Copy` reference to the one [`Mutex`] holding all three queues, their
 //! [`Cache`]s and the shared encode buffer.
 //!
-//! Three things about that shape are load-bearing:
+//! Three things about that shape matter:
 //!
-//! - **The caches are mandatory.** With `Cache::new_uncached()` every push
+//! - The caches are mandatory. With `Cache::new_uncached()` every push
 //!   re-scans every page of the ring, i.e. hundreds of interrupt-off ROM reads
 //!   per record. [`CalculatedPageStates`] + [`ArrayPagePointers`] cost ~1.1 KiB
 //!   of `.bss` in total and turn that into a handful of reads.
-//!   `CalculatedPageStates::new(n)` **panics if `n` is smaller than the real
-//!   page count**, so the page counts here are derived from [`Ring::size`] by
+//!   `CalculatedPageStates::new(n)` panics if `n` is smaller than the real
+//!   page count, so the page counts here are derived from [`Ring::size`] by
 //!   [`ring_pages`] and cross-checked against the queue's own range at compile
 //!   time — never written down twice.
-//! - **A cache belongs to its flash range forever.** Both the queue and its
+//! - A cache belongs to its flash range forever. Both the queue and its
 //!   cache live in the same static for the whole run; nothing re-creates one
 //!   without the other, which is the invariant `sequential-storage`'s own docs
-//!   spell out. Step 6's replay iterates the same [`Queues`] and inherits it.
-//! - **The encode buffer is a static, not a local.** esp-storage's write path
+//!   spell out. [`Rings::replay`] iterates the same [`Queues`] and inherits it.
+//! - The encode buffer is a static, not a local. esp-storage's write path
 //!   takes a hidden 4 KiB `FlashSectorBuffer` stack frame whenever its source
 //!   slice is not word-aligned, and `sequential-storage` hands our slice
 //!   straight to `NorFlash::write`. So [`RecordBuf`] is `#[repr(align(4))]` and
@@ -31,17 +31,18 @@
 //!   too.
 //!
 //! Only plain `NorFlash` is needed: `MultiwriteNorFlash` is what `pop` wants,
-//! and these rings are never popped — they are read by iteration (step 6) and
-//! recycled by overwrite.
+//! and these rings are never popped — they are read by iteration
+//! ([`Rings::replay`]) and recycled by overwrite.
 //!
-//! # What is *not* observable: auto-repair
+//! # What is not observable: auto-repair
 //!
 //! docs/archive/STATS.md asks for a `jura_stats_flash_repairs_total`, and
 //! `sequential-storage` cannot provide one. Its `run_with_auto_repair!` macro
-//! catches the internal `Corrupted` error, re-erases the half-erased page and retries the operation;
-//! a repair that works is therefore indistinguishable from a plain success at
-//! the API boundary, and the repair entry points (`try_repair`,
-//! `try_general_repair`) are private. What *is* observable is the strictly worse
+//! catches the internal `Corrupted` error, re-erases the half-erased page and
+//! retries the operation; a repair that works is therefore indistinguishable
+//! from a plain success at the API boundary, and the repair entry points
+//! (`try_repair`, `try_general_repair`) are private. What is observable is the
+//! strictly worse
 //! event: corruption that survived the repair, which surfaces as
 //! `jura_stats_push_errors_total{reason="corrupted"}`. See
 //! [`coffee_core::render::PushFailure`].
@@ -86,7 +87,7 @@ static REPLAY_MILLIS: AtomicU32 = AtomicU32::new(0);
 #[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
 #[repr(u8)]
 pub enum Ring {
-    /// Hourly *delta* records, 256 KiB (~15 months).
+    /// Hourly delta records, 256 KiB (~15 months).
     Hourly = 0,
     /// Full absolute baseline records, 128 KiB (~1–2.5 years).
     Baseline = 1,
@@ -102,8 +103,8 @@ impl Ring {
     ///
     /// Treat these as append-only: changing one costs every record stored in
     /// it (the identity check will force a re-erase). The 2 MiB partition
-    /// leaves ~1.5 MiB unassigned after `Events` precisely so that future
-    /// rings can be *added* without moving these.
+    /// leaves ~1.5 MiB unassigned after `Events` so that future rings can be
+    /// added without moving these.
     pub const fn offset(self) -> u32 {
         match self {
             Self::Hourly => 0x0_0000,
@@ -123,7 +124,7 @@ impl Ring {
 
     /// Which ring a [`coffee_core::record::Record`] belongs in.
     ///
-    /// The two enums are separate on purpose — the core crate's one is about
+    /// The two enums are separate — the core crate's one is about
     /// record kinds and knows nothing about flash, this one carries offsets and
     /// is stamped into the identity sectors — but their orders are pinned to
     /// each other by a `const` assertion just below, because
@@ -369,7 +370,7 @@ impl Rings {
     /// Encodes `record` and pushes it into the ring its kind belongs to.
     ///
     /// The whole path — encode, push, account — happens under one lock, so the
-    /// shared [`RecordBuf`] needs no lock of its own. The lock is *not* held
+    /// shared [`RecordBuf`] needs no lock of its own. The lock is not held
     /// across anything else: a push is a couple of word writes plus, every page
     /// or so, one sector erase, and [`Flash`] yields between each.
     ///
@@ -405,28 +406,27 @@ impl Rings {
     /// Reads every stored record back, oldest first, and hands each one to
     /// `apply`.
     ///
-    /// This is docs/archive/STATS.md's step 6, and the *only* read path into the rings.
-    /// Three things about it are load-bearing:
+    /// The only read path into the rings. Three things about it matter:
     ///
-    /// - **The baseline ring goes first.** Anchor records live there, and they
+    /// - The baseline ring goes first. Anchor records live there, and they
     ///   are what dates the hourly and event records a boot wrote before its
     ///   first SNTP sync. Feeding them in first means the aggregate almost
     ///   never has to hold an undatable record at all (it copes either way —
     ///   see `coffee_core::history::History::replay_record` — but the buffer it
     ///   would need is bounded, and this keeps it nearly empty).
-    /// - **It yields between items.** [`Flash`] yields after *writes* and
+    /// - It yields between items. [`Flash`] yields after writes and
     ///   between erased sectors, but not after a read — so an unyielded replay
     ///   of ~17,000 items would be one uninterruptible poll, and the MWDT feeder
     ///   ([`crate::wdt`], 8 s timeout, feeds every 2 s) would never run. This is
     ///   also why replay happens where it does in `main`: after the feeder task
     ///   is spawned, before either radio exists.
-    /// - **An undecodable item is counted and skipped, never fatal.** A
+    /// - An undecodable item is counted and skipped, never fatal. A
     ///   half-erased page can hand back CRC-valid bytes from the ring's previous
     ///   cycle (docs/archive/STATS.md, "Failure model"), and
     ///   `coffee_core::record::RecordView::decode` is written to survive
     ///   arbitrary input.
     ///
-    /// A ring whose iteration fails outright gives up on *that* ring, spends one
+    /// A ring whose iteration fails outright gives up on that ring, spends one
     /// consecutive-error credit, and lets the other two carry on: the records
     /// are independent by construction, so two thirds of a history is two thirds
     /// of a history.
@@ -486,7 +486,7 @@ impl Rings {
 ///
 /// `buf` is the same aligned scratch a push encodes through, reused rather than
 /// duplicated: it is sized for the codec's worst case, which is also the largest
-/// item this firmware ever wrote. An item claiming to be *bigger* than that
+/// item this firmware ever wrote. An item claiming to be bigger than that
 /// cannot have come from us — it is a header-CRC collision on garbage — and
 /// `sequential-storage` reports it as `BufferTooSmall`, which ends this ring's
 /// replay rather than being skippable (the iterator cannot step over an item it
@@ -594,7 +594,7 @@ fn account(ring: Ring, result: Result<(), QueueError<FlashError>>) -> Result<(),
 
 /// Maps `sequential-storage`'s error onto the exposition's `reason` label.
 ///
-/// [`QueueError::Corrupted`] is the interesting one: the library has *already*
+/// [`QueueError::Corrupted`] is the interesting one: the library has already
 /// tried to repair the page and failed, so this is corruption that outlived the
 /// recovery path, not the routine half-erased page docs/archive/STATS.md's failure model
 /// budgets for.

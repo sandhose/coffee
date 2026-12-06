@@ -5,8 +5,8 @@
 //! `ota_0`/`ota_1` are looked up the same way `stats` is, and handed out as
 //! [`Slots`] — a `Copy` handle carrying the two slots' geometry, which of them
 //! this boot is running from, and the reference needed to build a [`Partition`]
-//! view of either on demand. The OTA writer goes through the *same* mutex the
-//! history rings do, deliberately: per-operation locking means a slot write and
+//! view of either on demand. The OTA writer goes through the same mutex the
+//! history rings do: per-operation locking means a slot write and
 //! an hourly push interleave at sector granularity, so a 30-second update does
 //! not cost the history a record (docs/archive/STATS.md, "Runtime shape").
 
@@ -118,7 +118,7 @@ impl Slots {
     /// Which slot this boot is running from.
     ///
     /// From [`esp_bootloader_esp_idf::partitions::PartitionTable::booted_partition`],
-    /// i.e. the MMU mapping — **not** `Ota::current_app_partition`, which picks
+    /// i.e. the MMU mapping — not `Ota::current_app_partition`, which picks
     /// by highest sequence number and ignores `ota_state`, so after a revert it
     /// names the slot that was rejected (OTA.md's API caveat, verified against
     /// the 0.6.0 sources).
@@ -153,14 +153,14 @@ impl Slots {
     ///
     /// The whole otadata dance (parse the table, find the `data/ota` entry,
     /// bounds it into a `FlashRegion`, wrap that in [`Ota`]) lives here because
-    /// it needs the *synchronous* flash handle — see the module docs. The
-    /// shared mutex is held for the duration, which is sound precisely because
+    /// it needs the synchronous flash handle — see the module docs. The
+    /// shared mutex is held for the duration, which is sound because
     /// `f` cannot await: an otadata update is at most one sector read plus one
     /// erase-and-write (~50 ms), i.e. one flash operation's worth of lock, the
     /// same budget every other user of this mutex takes.
     ///
     /// Errors come from the table parse or from [`Ota::new`] (a missing or
-    /// wrongly sized `otadata` — it must be exactly 0x2000); errors *inside*
+    /// wrongly sized `otadata` — it must be exactly 0x2000); errors inside
     /// `f` are `f`'s own business.
     pub async fn with_otadata<R>(
         self,
@@ -188,8 +188,7 @@ impl Slots {
 /// The two checks per slot are the same pair `open_config` and `open_stats`
 /// make, written out here rather than shared: what each of the three has to say
 /// when it fails — which feature goes dark, and which file to go and fix — is
-/// the whole value of the message, and a helper taking three strings would be
-/// longer than the lines it replaced.
+/// the whole value of the message.
 pub(super) fn open_slots(
     shared: &'static SharedFlash,
     layout: &Layout,

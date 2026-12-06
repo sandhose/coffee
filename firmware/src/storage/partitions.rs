@@ -6,11 +6,10 @@
 //! `nvs` is looked up by label like `stats` is, checked against the same kind of
 //! compile-time cross-check, and handed out as a bare [`Partition`] view of the
 //! whole 16 KiB. Nothing here interprets it: [`crate::config`] puts a
-//! `sequential-storage` *map* on it and owns every decision about what is
+//! `sequential-storage` map on it and owns every decision about what is
 //! stored, why there is no identity sector, and what a first boot over
 //! never-erased flash looks like. The name is ESP-IDF's — no NVS library is
-//! involved, and nothing in this bare-metal firmware ever used the partition
-//! for anything else.
+//! involved.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -35,8 +34,8 @@ use super::{
 ///
 /// Cached because the real thing lives behind an async mutex while
 /// [`crate::metrics::render`] is a plain `fn`. It never changes at runtime:
-/// esp-storage reads it once, out of the *flashed bootloader header*, which is
-/// exactly why it is worth a gauge — see [`init`].
+/// esp-storage reads it once, out of the flashed bootloader header, which is
+/// why it is worth a gauge — see [`init`].
 static CAPACITY_BYTES: AtomicU32 = AtomicU32::new(0);
 
 /// What [`init`] hands back: the history rings and the OTA slots, each
@@ -71,7 +70,7 @@ pub struct Handles {
 /// any of it.
 ///
 /// [`Handles::slots`] and [`Handles::config`] are decided separately and
-/// *before* any of that, because the three features share nothing but the chip:
+/// before any of that, because the three features share nothing but the chip:
 /// a `stats` partition that does not check out must not take OTA or the
 /// configuration store down with it, and vice versa.
 ///
@@ -86,7 +85,7 @@ pub async fn init(flash: FLASH<'static>) -> Handles {
     };
 
     // Read before anything else, because everything else depends on it:
-    // esp-storage takes this from the *flashed bootloader header*, not from
+    // esp-storage takes this from the flashed bootloader header, not from
     // the chip, and bounds-checks every single operation against it. A 4 MB
     // header on an 8 MB module makes the whole `stats` partition
     // `OutOfBounds` — silently, since nothing else on the device reads flash.
@@ -199,9 +198,8 @@ pub(super) struct Layout {
 /// Reads and logs the partition table, the slot this boot actually came from
 /// and its OTA state, and returns the geometry the rest of [`init`] needs.
 ///
-/// The logging half is OTA plan step 1: knowing which slot is running is the
-/// prerequisite for every later OTA step, and it is free here because the
-/// table is already parsed.
+/// The slot is logged here because the table is already parsed, and which slot
+/// is running is what every OTA decision starts from.
 ///
 /// `raw` and `buf` share one lifetime because they have to: the entries borrow
 /// `buf`, and turning an entry into a readable region borrows `raw` for that
@@ -228,7 +226,7 @@ fn inspect_partitions<'a>(raw: &'a mut FlashStorage<'static>, buf: &'a mut [u8])
     }
 
     // `booted_partition()` reads the MMU mapping, i.e. the slot the bootloader
-    // actually jumped into. `Ota::current_app_partition()` is NOT the same
+    // actually jumped into. `Ota::current_app_partition()` is not the same
     // thing: it picks by highest sequence number and ignores `ota_state`, so
     // after a revert it names the slot that was rejected (verified in
     // esp-bootloader-esp-idf 0.6.0 — see OTA.md's API caveat).
@@ -276,8 +274,8 @@ fn inspect_partitions<'a>(raw: &'a mut FlashStorage<'static>, buf: &'a mut [u8])
                 // A fresh (or just-erased) otadata has no selected slot at
                 // all, and `current_ota_state` reports that as `InvalidState`
                 // rather than a state — which is the expected answer after
-                // every `cargo run`, since the runner erases otadata on
-                // purpose (see firmware/.cargo/config.toml).
+                // every `cargo run`, since the runner erases otadata (see
+                // firmware/.cargo/config.toml).
                 Ok(mut ota) => match ota.current_ota_state() {
                     Ok(state) => info!("storage: ota state {}", state),
                     Err(e) => info!("storage: no ota state yet ({})", e),
