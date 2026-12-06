@@ -57,7 +57,6 @@
 //!     esp_radio::wifi::Interface::station(),
 //!     esp_radio::wifi::Interface::access_point(),
 //!     firmware::net::WifiConfig::from_config(),
-//!     esp_hal::rng::Rng::new(),
 //! )
 //! .await;
 //! firmware::net::wait_for_ip(&stacks.station).await;
@@ -668,8 +667,8 @@ pub async fn start(
     station: Interface,
     access_point: Interface,
     config: Option<WifiConfig>,
-    rng: Rng,
 ) -> Stacks {
+    let rng = Rng::new();
     // Combine two 32-bit HWRNG reads into the 64-bit seed embassy-net wants for randomizing
     // local ports and DHCP transaction IDs (see module-level TODO re: RNG quality). One per
     // stack: the two share an executor and would otherwise pick identical local ports.
@@ -829,6 +828,15 @@ pub async fn wait_for_ip(stack: &Stack<'static>) {
         // Not a warning: a v4-only LAN is a perfectly good LAN, and nothing here needs v6.
         info!("net: no global IPv6 address (no router advertisements?), IPv4 only");
     }
+}
+
+/// Logs the station's addresses once it has a lease, via [`wait_for_ip`].
+///
+/// Its own task so that a down or misconfigured network never delays anything
+/// else.
+#[embassy_executor::task]
+pub async fn log_address(stack: Stack<'static>) {
+    wait_for_ip(&stack).await;
 }
 
 /// Waits until the stack has an **IPv4** configuration and returns it, re-checking every

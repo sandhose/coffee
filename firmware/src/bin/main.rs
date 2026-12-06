@@ -19,15 +19,6 @@ extern crate alloc;
 // For more information see: <https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html#application-description>
 esp_bootloader_esp_idf::esp_app_desc!();
 
-/// Logs the DHCP-acquired address once Wi-Fi comes up.
-///
-/// Its own task so that a down or misconfigured network never delays the BLE
-/// polling loop.
-#[embassy_executor::task]
-async fn log_address(stack: embassy_net::Stack<'static>) {
-    firmware::net::wait_for_ip(&stack).await;
-}
-
 // Still needed after the BLE stack moved into `firmware::ble`'s statics, which
 // REFACTOR.md expected to be the whole story: measured with the threshold
 // bisected, `main`'s frame is 8–12 KiB with the BLE bring-up removed entirely.
@@ -144,7 +135,6 @@ async fn main(spawner: Spawner) -> ! {
         esp_radio::wifi::Interface::station(),
         esp_radio::wifi::Interface::access_point(),
         firmware::net::WifiConfig::from_config(),
-        esp_hal::rng::Rng::new(),
     )
     .await;
     let net_stack = stacks.station;
@@ -159,7 +149,9 @@ async fn main(spawner: Spawner) -> ! {
         firmware::http::serve(net_stack, updater, config)
             .expect("Failed to spawn the metrics HTTP server"),
     );
-    spawner.spawn(log_address(net_stack).expect("Failed to spawn the address-logging task"));
+    spawner.spawn(
+        firmware::net::log_address(net_stack).expect("Failed to spawn the address-logging task"),
+    );
 
     // The setup kiosk on the other stack: the form, the DHCP server that lets a phone reach
     // it, and the DNS responder that makes the phone open it by itself. All three park in
