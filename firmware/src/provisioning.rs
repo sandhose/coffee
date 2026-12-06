@@ -127,12 +127,12 @@ const SAVE_PATH: &str = "/save";
 ///
 /// Bigger than `POST /config`'s 512, because this body is percent-encoded and
 /// that one is not. The worst case a browser can send that the store would
-/// still accept is every field at its [`Key::max_len`] — 32 + 32 + 64 × 4 = 320
-/// bytes — with every one of those bytes escaped as `%XX`, i.e. 960, plus
-/// 60 bytes of field names and 11 of `=`/`&`: 1031. UTF-8 does not make
+/// still accept is every field at its [`Key::max_len`] — 32 + 32 + 64 × 2 = 192
+/// bytes — with every one of those bytes escaped as `%XX`, i.e. 576, plus
+/// 39 bytes of field names and 7 of `=`/`&`: 622. UTF-8 does not make
 /// that worse (the limits are byte limits, and a `%XX` per byte is already the
 /// ceiling), but a portal browser is entitled to add fields of its own, so the
-/// cap is 2048 rather than 1088: the rule is that any submission whose
+/// cap is 2048 rather than 640: the rule is that any submission whose
 /// *decoded* fields could pass [`config::check`] must reach the parser and get
 /// a per-field answer, never a 413 it cannot comply with.
 ///
@@ -525,32 +525,9 @@ fn render_form(out: &mut String<PAGE_MAX>, reason: Provisioning) -> core::fmt::R
     write!(
         out,
         "{}></label><br><small>currently {}. Leave it empty to keep it.</small></p>\
-         <p><label>MQTT broker<br><input name=mqtt_broker maxlength={} value=\"",
+         <p><button>Save and reboot</button></p></form></body></html>",
         Key::OtaToken.max_len(),
         set_or_unset(Key::OtaToken),
-        Key::MqttBroker.max_len()
-    )?;
-    // Prefilled as `host:port` even when only a host was stored, because that
-    // is what the board is actually going to connect to — and it round-trips
-    // through `config::check` unchanged, so showing the port the default filled
-    // in cannot turn a save into a different setting.
-    if let Some((host, port)) = config::mqtt_broker() {
-        setup::write_html_escaped(out, host)?;
-        write!(out, ":{port}")?;
-    }
-    out.write_str(
-        "\"></label><br><small>where brew events are published, as <code>host</code> or \
-         <code>host:port</code>. Empty keeps the current one; with none stored the board \
-         publishes nothing.</small></p><p><label>MQTT topic prefix<br><input name=mqtt_topic \
-         maxlength=",
-    )?;
-    write!(out, "{} value=\"", Key::MqttTopic.max_len())?;
-    setup::write_html_escaped(out, config::mqtt_topic().unwrap_or(""))?;
-    out.write_str("\"></label><br><small>default <code>coffee/")?;
-    setup::write_html_escaped(out, hostname)?;
-    out.write_str(
-        "</code>; <code>/brew</code> and <code>/status</code> are hung off it.</small></p>\
-         <p><button>Save and reboot</button></p></form></body></html>",
     )
 }
 
@@ -695,9 +672,7 @@ where
             (Key::WifiPassword, true) => config.clear(*key).await,
             // The others have no "empty" meaning worth guessing at, and
             // clearing a token from a page with no token on it would be a way
-            // to lock a board out of OTA by accident — the same argument covers
-            // the MQTT pair, where an empty broker field on a portal page must
-            // not be how publishing gets switched off. `POST /config` is where
+            // to lock a board out of OTA by accident. `POST /config` is where
             // a key is deliberately cleared.
             (_, true) => continue,
         };

@@ -130,13 +130,6 @@ use crate::storage::{CONFIG_LABEL, CONFIG_SIZE, FlashError, FlashPartition, SECT
 /// `HOSTNAME` const in [`crate::net`] used to be.
 pub const DEFAULT_HOSTNAME: &str = "coffee";
 
-/// The port [`mqtt_broker`] assumes when the stored value names only a host.
-///
-/// 1883, i.e. `minimq::MQTT_INSECURE_DEFAULT_PORT` — spelled out here rather
-/// than imported so that this module keeps depending on nothing but flash.
-/// There is no TLS in this firmware, so 8883 has no meaning for it.
-pub const DEFAULT_MQTT_PORT: u16 = 1883;
-
 /// Longest value any key accepts, i.e. the width of one slot in [`Values`].
 /// Per-key limits are [`Key::max_len`] and are all `<=` this.
 const MAX_VALUE_LEN: usize = 64;
@@ -154,6 +147,9 @@ const VALUE_BUF_LEN: usize = 128;
 /// The discriminant is the map key on flash — **do not renumber**, that is a
 /// silent re-interpretation of stored values. Adding a variant is free (an
 /// unknown key is simply never fetched).
+///
+/// Ids 4 and 5 are reserved: boards in the field hold values under them that a
+/// new key would inherit.
 #[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
 #[repr(u8)]
 pub enum Key {
@@ -168,29 +164,16 @@ pub enum Key {
     WifiPassword = 2,
     /// Bearer token for `/update`, `/update/revert`, `/config` and `/reboot`.
     OtaToken = 3,
-    /// Where to publish brew events: `host` or `host:port`, port
-    /// [`DEFAULT_MQTT_PORT`] when unspelled (see [`mqtt_broker`]).
-    ///
-    /// **Unset is what turns the publisher off**, which is why it has no
-    /// fallback: a board nobody has pointed at a broker must not spend a socket
-    /// and a reconnect loop guessing at one (see [`crate::mqtt`]).
-    MqttBroker = 4,
-    /// Topic *prefix* the publisher hangs its topics off, e.g. `coffee/kitchen`
-    /// for `coffee/kitchen/brew` and `coffee/kitchen/status`. Unset means
-    /// `coffee/<hostname>` — see [`mqtt_topic`].
-    MqttTopic = 5,
 }
 
 impl Key {
     /// Every key, in discriminant order. Also the order [`describe`] lists
     /// them in.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 4] = [
         Self::Hostname,
         Self::WifiSsid,
         Self::WifiPassword,
         Self::OtaToken,
-        Self::MqttBroker,
-        Self::MqttTopic,
     ];
 
     /// Index into the per-key arrays in [`Values`], i.e. the discriminant.
@@ -210,8 +193,6 @@ impl Key {
             Self::WifiSsid => "wifi_ssid",
             Self::WifiPassword => "wifi_password",
             Self::OtaToken => "ota_token",
-            Self::MqttBroker => "mqtt_broker",
-            Self::MqttTopic => "mqtt_topic",
         }
     }
 
@@ -230,18 +211,10 @@ impl Key {
     ///   hex PSK included).
     /// - `ota_token`: 64, comfortably past the 32 hex characters `ota.sh`
     ///   suggests generating.
-    /// - `mqtt_broker`: 64, which holds a fully qualified name and `:65535`
-    ///   with room to spare; a LAN broker is `mqtt.lan` or an address.
-    /// - `mqtt_topic`: 64. It is a prefix rather than a whole topic, and the
-    ///   longest suffix hung off it is `/status`, so this bounds the topic
-    ///   buffer in [`crate::mqtt`] rather than any protocol limit (MQTT's own
-    ///   is 64 KiB).
     pub const fn max_len(self) -> usize {
         match self {
             Self::Hostname | Self::WifiSsid => 32,
-            Self::WifiPassword | Self::OtaToken | Self::MqttBroker | Self::MqttTopic => {
-                MAX_VALUE_LEN
-            }
+            Self::WifiPassword | Self::OtaToken => MAX_VALUE_LEN,
         }
     }
 
@@ -271,13 +244,6 @@ impl Key {
             // only safe default for remote code execution, so baking one is how
             // a fresh image gets an authenticated `/update` at all.
             Self::OtaToken => option_env!("OTA_TOKEN"),
-            // The broker's `None` is load-bearing: it is what "no MQTT on this
-            // board" is spelled as (see the variant's docs). The topic's is
-            // only *technically* absent — its default is `coffee/<hostname>`,
-            // which is not a `&'static str` because the hostname is not one
-            // either, so `mqtt_topic`'s caller builds it. This table holds what
-            // a *build* can decide, and neither of these is that.
-            Self::MqttBroker | Self::MqttTopic => None,
         }
     }
 }
@@ -400,7 +366,7 @@ impl Values {
 /// The values in force, published by [`load`].
 ///
 /// A [`OnceLock`] holding a reference rather than the [`Values`] itself: the
-/// struct is filled in place inside a [`StaticCell`] (no 335-byte move through
+/// struct is filled in place inside a [`StaticCell`] (no 264-byte move through
 /// a stack frame), and `try_get` is a plain `fn`, which is what lets
 /// [`hostname`] and friends be plain `fn`s too.
 static ACTIVE: OnceLock<&'static Values> = OnceLock::new();
@@ -421,7 +387,8 @@ struct Store {
 ///
 /// `Cache::new_uncached()` on purpose, unlike the rings' [`Cache`]s. A cache
 /// buys back page scans, and a scan here is at most four pages holding at most
-/// four live items — a handful of reads, four times, once per boot, plus one
+/// six live items ([`Key`]'s four and its two reserved ids) — a handful of
+/// reads, four times, once per boot, plus one
 /// write per `POST /config` line. The rings pay ~1.1 KiB of `.bss` for their
 /// caches because a push happens hourly forever; this would pay for nothing.
 type ConfigMap = MapStorage<u8, FlashPartition, Cache<Uncached, Uncached, Uncached, u8>>;
@@ -667,7 +634,7 @@ impl Config {
 /// Turns a failed map write into a log line and a [`SetError`].
 ///
 /// `FullStorage` is worth naming even though it should be unreachable — the map
-/// recycles pages, and four live items in four of them cannot fill it — because
+/// recycles pages, and six live items in four of them cannot fill it — because
 /// a range full of garbage that happens to CRC as live items is the one way to
 /// get there, and then the log line is the only clue.
 fn store_failed(key: Key, error: MapError<FlashError>) -> SetError {
@@ -693,11 +660,6 @@ fn store_failed(key: Key, error: MapError<FlashError>) -> SetError {
 /// - A hostname must additionally be a plain lowercase DNS label: `[a-z0-9-]`,
 ///   not starting or ending with `-`. Both of its uses want one — DHCP option
 ///   12 and mDNS — and mDNS is case-insensitive but not punctuation-tolerant.
-/// - An `mqtt_broker` must be something [`parse_broker`] can take apart, i.e.
-///   the exact syntax the publisher will later have to resolve. Validating with
-///   the parser rather than beside it is what keeps "stored successfully" from
-///   meaning "will fail silently at 3 a.m.".
-/// - An `mqtt_topic` must be a usable *prefix*: see [`is_topic_prefix`].
 pub fn check(key: Key, value: &str) -> Result<(), SetError> {
     if value.len() > key.max_len() {
         return Err(SetError::TooLong);
@@ -706,12 +668,6 @@ pub fn check(key: Key, value: &str) -> Result<(), SetError> {
         return Err(SetError::Invalid);
     }
     if key == Key::Hostname && !is_dns_label(value) {
-        return Err(SetError::Invalid);
-    }
-    if key == Key::MqttBroker && parse_broker(value).is_none() {
-        return Err(SetError::Invalid);
-    }
-    if key == Key::MqttTopic && !is_topic_prefix(value) {
         return Err(SetError::Invalid);
     }
     Ok(())
@@ -724,63 +680,6 @@ fn is_dns_label(label: &str) -> bool {
         && label
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
-/// Splits an `mqtt_broker` value into a host and a port, or `None` when it is
-/// not one.
-///
-/// `host` or `host:port`; a missing port is [`DEFAULT_MQTT_PORT`]. The host may
-/// be a DNS name or an IPv4 literal — [`crate::mqtt`] tries a literal parse
-/// before a DNS query, so both work without being spelled differently here.
-///
-/// **A bare IPv6 literal is deliberately not accepted.** Its colons are
-/// ambiguous with the port separator, and the bracketed form is a URL
-/// convention this key has no other reason to speak; a name (or the v4 address
-/// every broker on a home LAN also has) is the way to reach one. Refusing it in
-/// [`check`] is what makes that a stated limit rather than a value that stores
-/// fine and then resolves to nothing.
-///
-/// The charset is what a hostname or a dotted-quad can consist of, letters
-/// either case (DNS is case-insensitive, and a broker's name is not the mDNS
-/// label a hostname has to be). A port must be a non-zero decimal `u16`: zero
-/// means "any port" to a socket API and nothing at all to a broker.
-pub fn parse_broker(value: &str) -> Option<(&str, u16)> {
-    let (host, port) = match value.split_once(':') {
-        Some((host, port)) => {
-            let port: u16 = port.parse().ok()?;
-            if port == 0 {
-                return None;
-            }
-            (host, port)
-        }
-        None => (value, DEFAULT_MQTT_PORT),
-    };
-    if host.is_empty()
-        || !host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-    {
-        return None;
-    }
-    Some((host, port))
-}
-
-/// Whether `prefix` can have `/brew` and `/status` appended to it.
-///
-/// Three rules, all of them about the *joined* topic rather than about MQTT's
-/// own permissiveness (which allows almost anything, empty levels included):
-///
-/// - **No wildcards.** `+` and `#` are subscription syntax; a publisher that
-///   used one would either be rejected by the broker or, worse, publish to a
-///   topic whose name contains a character every subscriber has to escape.
-/// - **No empty levels**, which covers a leading `/`, a trailing `/` and a `//`
-///   in one rule: `split('/')` yields an empty piece for each. A trailing slash
-///   is the one somebody will actually type — `coffee/kitchen/` would publish
-///   to `coffee/kitchen//brew`, which is a *different* topic that looks
-///   identical in a log line.
-/// - Non-empty, which [`check`] has already established.
-fn is_topic_prefix(prefix: &str) -> bool {
-    !prefix.contains(['+', '#']) && !prefix.split('/').any(str::is_empty)
 }
 
 /// The values in force, or `None` before [`load`] has run.
@@ -821,32 +720,6 @@ pub fn wifi_password() -> Option<&'static str> {
 /// [`crate::http`]).
 pub fn ota_token() -> Option<&'static str> {
     values().and_then(|values| values.get(Key::OtaToken))
-}
-
-/// The MQTT broker to publish brew events to, split into host and port, or
-/// `None` when no broker is configured — which is what switches the publisher
-/// off entirely (see [`crate::mqtt`]).
-///
-/// Already parsed, because [`check`] refuses anything [`parse_broker`] cannot
-/// take apart: a stored value that reached this point *is* a host and a port,
-/// so the caller has no syntax error left to handle. The `and_then` still
-/// exists for the one case that outlives a stored value's validation — a key
-/// written by an older firmware whose rules differed — and answering `None`
-/// there is the same "no broker" the accessor already has a meaning for.
-pub fn mqtt_broker() -> Option<(&'static str, u16)> {
-    values()
-        .and_then(|values| values.get(Key::MqttBroker))
-        .and_then(parse_broker)
-}
-
-/// The configured MQTT topic prefix, or `None` for the default.
-///
-/// The default is `coffee/<hostname>` and is **not** returned here: it is two
-/// strings joined, and this module hands out `&'static str`s that live in
-/// [`Values`]' slots. [`crate::mqtt::topic_prefix`] is where the join happens,
-/// which is also where the buffer that holds the result belongs.
-pub fn mqtt_topic() -> Option<&'static str> {
-    values().and_then(|values| values.get(Key::MqttTopic))
 }
 
 /// Where the value in force for `key` came from — flash, the build, or nowhere.

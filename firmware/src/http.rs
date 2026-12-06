@@ -278,7 +278,7 @@ const MAX_HEADERS: usize = 32;
 const MAX_LOGGED_PATH: usize = 96;
 
 /// Largest `POST /config` body accepted. Every key at its maximum, spelled out
-/// with its name, is 392 bytes (60 of names, 320 of values, 12 of `=` and
+/// with its name, is 239 bytes (39 of names, 192 of values, 8 of `=` and
 /// newlines); this leaves room for comments and a repeated key without letting
 /// the endpoint become a place to park a kilobyte.
 const CONFIG_BODY_MAX: usize = 512;
@@ -292,7 +292,7 @@ const _: () = assert!(CONFIG_MAX_ENTRIES >= config::Key::ALL.len());
 /// Rendered `GET /config` listing. One line per key plus a header, each at most
 /// ~95 bytes; the writer reports truncation rather than overflowing (see
 /// [`serve_config`]).
-const CONFIG_LISTING_LEN: usize = 768;
+const CONFIG_LISTING_LEN: usize = 512;
 /// Longest error body `POST /config` builds. One clamped key name plus a
 /// sentence.
 const CONFIG_ERROR_LEN: usize = 224;
