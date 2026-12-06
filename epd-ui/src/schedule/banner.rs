@@ -7,14 +7,14 @@ use crate::{HorizontalAlignment, Theme, Tone, ToneColor, layout, line_extent, te
 
 use super::{Event, RoomState, fit_prefix, format_clock, format_span, room_state};
 
-/// The default screen a room display shows: the word **FREE** or **BUSY** as
+/// The default screen a room display shows: the word `FREE` or `BUSY` as
 /// large as the kit can draw it, over a line saying until when.
 ///
 /// A domain [`HeroPanel`](crate::HeroPanel) — one figure, centred, meant to
 /// be read across a room — except the figure is a *state* and the state is
-/// carried by inversion rather than by size alone. **BUSY** fills the panel
+/// carried by inversion rather than by size alone. `BUSY` fills the panel
 /// with a solid [`Tone::Ink`] band and prints the word in [`Tone::Paper`]; a
-/// [`Badge::Solid`](crate::BadgeStyle::Solid) writ large. **FREE** is the
+/// [`Badge::Solid`](crate::BadgeStyle::Solid) writ large. `FREE` is the
 /// opposite: a [`Tone::Paper`] panel inside a 1px [`Tone::Ink`] frame with ink
 /// letters.
 ///

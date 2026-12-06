@@ -20,7 +20,7 @@ use super::{HorizontalAlignment, Theme, Tone, ToneColor, layout, line_extent, te
 /// it vanishes in black & white (see the [module docs](super)), and what
 /// carries the reading is the Ink fill inside an Ink outline, which is the same
 /// arrangement [`BarChart`](super::BarChart) uses and for the same reason.
-/// Deliberately the *opposite* nesting from a chart bar, though: here the
+/// The nesting is the opposite of a chart bar's, though: here the
 /// outline is the whole track and the fill is a fraction of it, so the empty
 /// part of a 1-bit gauge is white-inside-a-box rather than absent.
 ///
@@ -33,7 +33,7 @@ use super::{HorizontalAlignment, Theme, Tone, ToneColor, layout, line_extent, te
 /// Not rounded, despite the rest of the kit ([`Card`](super::Card),
 /// [`Badge`](super::Badge)) speaking in radii. Two reasons, both about a panel
 /// with no anti-aliasing: a 5px radius on a 1px outline is a visibly lumpy
-/// staircase at this size, and — worse — the fill's leading edge would have to
+/// staircase at this size, and the fill's leading edge would have to
 /// be either square, and so poke through the track's rounded corner, or
 /// rounded, and so read as a separate blob sliding along a rail. Square ends
 /// make the widget read as an instrument scale, which is what it is. The
@@ -145,9 +145,9 @@ impl<'a> Gauge<'a> {
     /// [`Gauge::height`] itself.
     ///
     /// The track spans the full width of `area`. There is no minimum fill width,
-    /// so a value that rounds to nothing draws an empty track — which is honest,
-    /// and the reason a *reading* that must not disappear belongs in
-    /// [`Gauge::value_text`] rather than in the bar.
+    /// so a value that rounds to nothing draws an empty track; a reading that
+    /// must not disappear belongs in [`Gauge::value_text`] rather than in the
+    /// bar.
     pub fn draw<D>(&self, target: &mut D, theme: &Theme, area: Rectangle) -> Rectangle
     where
         D: DrawTarget,

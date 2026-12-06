@@ -13,9 +13,9 @@ use super::{HorizontalAlignment, Theme, Tone, ToneColor, layout, text};
 /// docs](super) require of type on this glass and what makes the pair identical
 /// in grayscale and in black & white.
 ///
-/// The key sits *above* the value rather than beside it, and that is not a
-/// stylistic choice. These rows exist to be drawn into the partial-refresh
-/// window of the black & white mode, which is 432px wide, and the values are
+/// The key sits *above* the value rather than beside it. These rows exist to
+/// be drawn into the partial-refresh window of the black & white mode, which
+/// is 432px wide, and the values are
 /// things like seven bytes of hex or a URL out of an NDEF record — a key column
 /// would take 80px off the only axis the value has any room on. Stacked, the
 /// value gets the full width and the key costs 10px of height.

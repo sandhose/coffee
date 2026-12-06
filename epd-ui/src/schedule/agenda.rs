@@ -22,7 +22,7 @@ enum RowKind {
 /// A vertical list of events, one row each, the current or next one emphasised.
 ///
 /// The [`ListRow`](crate::ListRow) specialised for time: where a list row
-/// is a label and a trailing value, an agenda row is a **time gutter** on the
+/// is a label and a trailing value, an agenda row is a time gutter on the
 /// left (`"10:00"`), the title beside it, and the location trailing on the
 /// right. Same rhythm, same [`list_row_height`](crate::Theme::list_row_height)
 /// pitch and hairline, so an agenda drops into a column beside a stack of list
@@ -32,7 +32,7 @@ enum RowKind {
 ///
 /// Exactly one row is marked: the event that is happening now, or — if none is
 /// — the next one to start. It gets a [`Tone::Faint`] band behind it *and* a
-/// short [`Tone::Ink`] bar down its left edge. Two cues for one fact on purpose:
+/// short [`Tone::Ink`] bar down its left edge. Two cues for one fact:
 /// the band is the grayscale signal and it vanishes in black & white (see the
 /// [module docs](crate)), so the ink bar is what carries the emphasis into
 /// 1-bit — the same reasoning [`ListRow`](crate::ListRow) leaves to its

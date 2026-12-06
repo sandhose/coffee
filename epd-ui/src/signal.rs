@@ -29,9 +29,8 @@ use super::{Tone, ToneColor};
 /// leaves an interior to be hollow, and the shortest bar is `2/(N+1)` of the
 /// height rather than `1/N` — at four bars and 12px tall that is 4px instead of
 /// 3px, which is the difference between a hole in the middle and a bar that
-/// looks filled whatever its state. Getting the shortest bar wrong is the whole
-/// widget wrong: it is exactly the bar that separates "no signal" from "one
-/// bar".
+/// looks filled whatever its state — and the shortest bar is the one that
+/// separates "no signal" from "one bar".
 #[derive(Clone, Copy, Debug)]
 pub struct SignalBars {
     /// How many bars are filled, counting from the short end. `0` is a dead
@@ -91,8 +90,7 @@ impl SignalBars {
     /// inverted band ([`Tone::Paper`] text on an [`Tone::Ink`] fill) *both*
     /// tones become Paper: a Muted outline on black is invisible in grayscale
     /// and gone entirely in black & white, so the hollow bars have to be drawn
-    /// in the band's own ink. Filled against hollow still reads, which is the
-    /// property the widget is built around.
+    /// in the band's own ink. Filled against hollow still reads.
     ///
     /// [`StatusBarPainter`](super::StatusBarPainter) calls this for you, so a
     /// caller handing bars to a cluster does not have to know which style the

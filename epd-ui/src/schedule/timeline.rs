@@ -20,7 +20,7 @@ use super::{Event, fit_prefix, format_clock};
 /// # Past versus upcoming, in outline versus fill
 ///
 /// The one distinction the strip must keep is over-and-done versus still-to-come,
-/// and it draws that as **outline for the past, fill for the rest** — never as a
+/// and it draws that as outline for the past, fill for the rest — never as a
 /// grey, because a grey block would vanish in black & white (see the
 /// [module docs](crate)) and take half the day's history with it. A past
 /// event is a 1px [`Tone::Muted`] hollow box; an ongoing or upcoming one is a

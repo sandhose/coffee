@@ -21,21 +21,19 @@
 //! [`ToneColor for BinaryColor`](ToneColor#impl-ToneColor-for-BinaryColor)
 //! folds four levels onto two: `Paper` and `Faint` both become
 //! [`BinaryColor::Off`], `Muted` and `Ink` both become
-//! [`BinaryColor::On`]. Two consequences are worth knowing before you design a
-//! screen that has to work in both modes:
+//! [`BinaryColor::On`]. What that means for a screen that has to work in both
+//! modes:
 //!
-//! - **A [`Tone::Faint`] fill disappears.** It is paper in B/W. So no
-//!   information may live in a Faint fill alone — it always needs an outline,
-//!   a position or a label carrying the same fact. [`BarChart`] is built that
-//!   way on purpose: a logged bar is a Faint fill *inside an Ink stroke*, so
-//!   in B/W it degrades to a hollow bar of the right height rather than to
-//!   nothing.
-//! - **A [`Tone::Muted`] shadow becomes solid black.** [`Card`]'s drop shadow
-//!   is a grey lip on the dashboard and a hard black lip in the NFC window.
-//!   That is not a bug to be worked around: a black offset lip is a perfectly
-//!   respectable 1-bit shadow idiom, and it reads as deliberate. What it is
-//!   *not* is subtle, so cards in B/W should be used sparingly.
-//! - **Mid tones never carry text, in either mode.** Not because of the fold —
+//! - A [`Tone::Faint`] fill disappears: it is paper in B/W. So no information
+//!   may live in a Faint fill alone — it always needs an outline, a position
+//!   or a label carrying the same fact. A logged [`BarChart`] bar is a Faint
+//!   fill *inside an Ink stroke*, so in B/W it degrades to a hollow bar of the
+//!   right height rather than to nothing.
+//! - A [`Tone::Muted`] shadow becomes solid black. [`Card`]'s drop shadow is a
+//!   grey lip on the dashboard and a hard black lip in the NFC window, which
+//!   is a usable 1-bit shadow idiom but not a subtle one, so cards in B/W
+//!   should be used sparingly.
+//! - Mid tones never carry text, in either mode. Not because of the fold —
 //!   because of the glass. A grey glyph at this pitch has no anti-aliasing to
 //!   hold its edges and reads as smudged from the far side of a kitchen, so
 //!   every label, caption, figure and footer line in the widgets above is
@@ -44,10 +42,9 @@
 //!   one of them out. The mid tones are for *objects*: [`Card`]'s drop shadow
 //!   and tinted body, [`Rule`]'s engraved second row, [`ListRow`]'s hairline,
 //!   [`BarChart`]'s bar fills, [`Gauge`]'s tinted track, [`Badge`]'s quiet
-//!   outline. The [`schedule`] family predates this rule and still greys its
-//!   finished events; it is due the same pass whenever a panel actually draws
-//!   it.
-//! - **Inverting is the one thing 1-bit does *better*.** A
+//!   outline. The [`schedule`] family is the exception: it still draws
+//!   finished events and some secondary labels in Muted.
+//! - Inverting is the one thing 1-bit does *better*. A
 //!   [`Tone::Paper`]-on-[`Tone::Ink`] band loses nothing in the fold — both
 //!   tones are at the extremes already — so [`StatusBar`]'s
 //!   [`Inverted`](StatusBarStyle::Inverted) style and a
@@ -87,13 +84,13 @@
 //!
 //! Two conventions run through all of it:
 //!
-//! - **Draw errors are discarded.** Every frame buffer in `epd3in7` fails
+//! - Draw errors are discarded. Every frame buffer in `epd3in7` fails
 //!   with [`Infallible`](core::convert::Infallible), and the only other error
 //!   a widget can provoke is a glyph a font does not have — which the
 //!   [`Theme`]'s renderers are built to ignore. Returning a `Result` nobody
 //!   can act on would only push `let _ =` out to the call sites.
-//! - **Everything that builds a style or a font run is `#[inline(never)]`.**
-//!   The crate denies `clippy::large_stack_frames`, and `embedded-graphics`
+//! - Everything that builds a style or a font run is `#[inline(never)]`. The
+//!   crate denies `clippy::large_stack_frames`, and `embedded-graphics`
 //!   styles plus `u8g2-fonts`' glyph walker are chunky enough that a handful
 //!   inlined into one function overruns the threshold. Each such function
 //!   carries a comment saying so, and all text goes through the single
@@ -105,7 +102,7 @@
 //!   widget behind it is `#[inline(never)]`, because the rectangles, points and
 //!   borrowed slices of eight call sites still all live in that one frame. Split
 //!   a screen into an `#[inline(never)]` function per section, the way the
-//!   firmware's `draw` already does, and each stays comfortably inside the
+//!   `coffee-screens` dashboard does, and each stays comfortably inside the
 //!   budget.
 //!
 //! # Why some widgets are drawn one at a time
@@ -116,11 +113,11 @@
 //! icon. Without `dyn` and without an allocator, the way out is to keep the
 //! heterogeneity in the *call sequence*, and two shapes do that:
 //!
-//! - **A returned rectangle.** [`ListRow`], [`Gauge`], [`Header`] and
+//! - A returned rectangle: [`ListRow`], [`Gauge`], [`Header`] and
 //!   [`KeyValueList`] each hand back what is left of the area below what they
 //!   drew, so a screen threads one rectangle through a series of calls and never
 //!   adds up a pitch itself.
-//! - **A painter.** [`StatusBar::draw`] paints its band and returns a
+//! - A painter: [`StatusBar::draw`] paints its band and returns a
 //!   [`StatusBarPainter`] holding a cursor per cluster, whose methods are
 //!   generic over one glyph each. See [`StatusBar`] for the call-site shape.
 //!
@@ -184,7 +181,7 @@ pub use u8g2_fonts::types::HorizontalAlignment;
 /// widget code drive a 4-level grayscale frame and a 1-bit one. See the
 /// [module docs](self) for what each one degrades to in black & white.
 ///
-/// The ordering of the variants is deliberate: paper to ink, lightest first.
+/// Variants are ordered paper to ink, lightest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tone {
     /// The background. Also what a frame is cleared to.
@@ -197,19 +194,19 @@ pub enum Tone {
     /// an engraved [`Rule`], any large area that wants to read as tinted rather
     /// than drawn.
     ///
-    /// **Vanishes in black & white.** Never the only carrier of a fact.
+    /// Vanishes in black & white, so never the only carrier of a fact.
     Faint,
     /// One step off ink: drop shadows, the outline of a quiet pill, a dead
     /// signal bar, a chart's not-yet slot — the edges of objects that have to
     /// be seen without being read.
     ///
-    /// **Never type.** A mid-tone glyph has no anti-aliasing to hold its edges
+    /// Not for type: a mid-tone glyph has no anti-aliasing to hold its edges
     /// at this pitch and reads as smudged; see the [module docs](self).
     ///
-    /// **Becomes ink in black & white**, so a screen that relies on Muted for
+    /// Becomes ink in black & white, so a screen that relies on Muted for
     /// hierarchy loses that hierarchy in B/W and has to fall back on size.
     Muted,
-    /// Ink. Titles, the big numbers, strokes, anything load-bearing.
+    /// Ink. Titles, the big numbers, strokes, anything that must be read.
     Ink,
 }
 
@@ -229,8 +226,8 @@ impl Tone {
 ///
 /// Implemented here for the only two colour types the panel has —
 /// [`Gray2`] for the grayscale mode and [`BinaryColor`] for the black & white
-/// one — but it is deliberately a public trait: a host-side simulator target
-/// (`Rgb888`, say) only has to implement this to render the same widgets.
+/// one. It is public so a host-side simulator target (`Rgb888`, say) only has
+/// to implement this to render the same widgets.
 pub trait ToneColor: PixelColor {
     /// The colour this target uses for `tone`.
     fn from_tone(tone: Tone) -> Self;
@@ -239,7 +236,6 @@ pub trait ToneColor: PixelColor {
 impl ToneColor for Gray2 {
     /// [`Gray2`]'s luma *is* the panel's 2-bit level, so this mapping is the
     /// hardware's own: 3 = white, 2 = light grey, 1 = dark grey, 0 = black.
-    /// These are the four constants the coffee dashboard was written against.
     fn from_tone(tone: Tone) -> Self {
         match tone {
             Tone::Paper => Self::new(3),
@@ -254,11 +250,9 @@ impl ToneColor for BinaryColor {
     /// Four levels onto two, splitting down the middle: the two light tones
     /// become paper and the two dark ones become ink.
     ///
-    /// The split is where it is because the alternative — rounding `Muted` to
-    /// paper so only true `Ink` prints — would silently delete every caption,
-    /// label and footer on the screen. Losing the *distinction* between Muted
-    /// and Ink is recoverable by choosing fonts; losing the text is not. See
-    /// the [module docs](self) for the full list of consequences.
+    /// `Muted` goes to ink so the shadows, outlines and Muted labels drawn in it
+    /// still print; what is lost is only its distinction from `Ink`. See the
+    /// [module docs](self) for the full list of consequences.
     fn from_tone(tone: Tone) -> Self {
         match tone {
             Tone::Paper | Tone::Faint => Self::Off,

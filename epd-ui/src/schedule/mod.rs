@@ -21,18 +21,14 @@
 //! the pane's full width for its title and a detail line under it, at the price
 //! of only showing a few hours at a time. So the strip is what a screen puts
 //! *beside* something else as a footnote about the day, and the column is what a
-//! screen hands a whole pane to when the day itself is the subject — which is
-//! why the firmware's room sign uses the column and leaves the strip in the kit
-//! for the screens whose main business is elsewhere.
+//! screen hands a whole pane to when the day itself is the subject.
 //!
 //! # Time is minutes since midnight
 //!
 //! Every instant in this module is a `u16` count of minutes since local
-//! midnight, `0..=1440`. That is deliberate, and it is what keeps the module
-//! free of a date library on a chip that has no room for one. The firmware
-//! already turns a Unix timestamp into civil fields with its own clock
-//! module — so the call site does the one multiply it takes to
-//! reach this representation:
+//! midnight, `0..=1440`, which keeps the module free of a date library on a
+//! chip that has no room for one. A call site that already has civil fields
+//! does the one multiply it takes to reach this representation:
 //!
 //! ```ignore
 //! let now = u16::from(civil.hour) * 60 + u16::from(civil.minute);
@@ -46,8 +42,8 @@
 //! # The sorted precondition
 //!
 //! [`Agenda`], [`Timeline`], [`DayColumn`] and [`NextEvent`] all take a
-//! `&[Event]` the caller
-//! is expected to have **sorted by [`Event::start`]** — which a calendar feed
+//! `&[Event]` the caller is expected to have sorted by [`Event::start`] — which
+//! a calendar feed
 //! is already, and which is what lets the widgets draw in slice order without a
 //! sort of their own. [`room_state`] is the one function that must be correct
 //! regardless, since a wrong answer there means a sign that lies about whether
@@ -62,7 +58,7 @@
 //! *inversion*, which is the one thing 1-bit does better, so a busy room is a
 //! solid black band with white letters on both the grayscale dashboard and the
 //! 1-bit reader. [`Timeline`] and [`DayColumn`] distinguish a past event from an
-//! upcoming one by **outline versus fill** rather than by tone, because an
+//! upcoming one by outline versus fill rather than by tone, because an
 //! outline survives the fold where a grey does not — and the column pushes that
 //! one step further, spending a Muted outline on the past and an Ink one on a
 //! tentative hold so it can tell three states apart without a grey fill in
@@ -197,14 +193,14 @@ pub enum RoomState<'a> {
 /// overlapping, ragged slice, because it is what a sign states as fact. So it
 /// makes no ordering assumption:
 ///
-/// - **Busy** if any [`busy`](Event::busy) event contains `now`. The run is
+/// - Busy if any [`busy`](Event::busy) event contains `now`. The run is
 ///   then *coalesced* to a fixpoint — every busy event whose start touches the
 ///   run's end (`start <= until`) extends it — so a wall of back-to-back
 ///   meetings reads as one "busy until 17:00" rather than flickering free in
 ///   the one-minute seams between them. The reported [`title`](RoomState::Busy::title)
 ///   is the earliest-starting event covering `now`, i.e. the meeting a person
 ///   would say is "happening".
-/// - **Free** otherwise, until the earliest busy event that starts strictly
+/// - Free otherwise, until the earliest busy event that starts strictly
 ///   after `now`, or [`None`](RoomState::Free::until) if the day holds no more.
 ///
 /// Tentative events ([`Event::tentative`]) are skipped entirely: they never
@@ -283,17 +279,17 @@ pub fn format_clock(minutes: u16) -> heapless::String<8> {
 
 /// A span of minutes as a human magnitude: `"25 min"`, `"1 h"`, `"1 h 10"`.
 ///
-/// The relative-time helper, and deliberately *just the magnitude* — no leading
-/// preposition. English needs a different one either side of now ("in 25 min"
-/// for a start still to come, "for 25 min" for a duration, "free for" on a
-/// banner), and a formatter that baked one in would force every other caller to
-/// fight it; so the widgets prepend their own word and this returns the part
-/// they all share. Under an hour it counts minutes; at an hour or more it reads
-/// as `H h MM` with the minutes zero-padded so `"1 h 05"` cannot be misread as
-/// `"1 h 50"`, dropping the minutes entirely when they are zero.
+/// The relative-time helper, and just the magnitude — no leading preposition.
+/// English needs a different one either side of now ("in 25 min" for a start
+/// still to come, "for 25 min" for a duration, "free for" on a banner), so the
+/// widgets prepend their own word and this returns the part they all share.
+/// Under an hour it counts minutes; at an hour or more it reads as `H h MM`
+/// with the minutes zero-padded so `"1 h 05"` cannot be misread as `"1 h 50"`,
+/// dropping the minutes entirely when they are zero.
 ///
 /// A stack [`heapless::String`], for the same reason as [`format_clock`]; the
-/// capacity clears the longest output (`"1440 min"`) with room to spare.
+/// capacity clears the longest output (`"1092 h 15"`, for `u16::MAX`) with room
+/// to spare.
 #[must_use]
 pub fn format_span(minutes: u16) -> heapless::String<12> {
     let mut out = heapless::String::new();
@@ -313,7 +309,7 @@ pub fn format_span(minutes: u16) -> heapless::String<12> {
 /// fits and stop, returning a sub-slice of the original with no allocation and
 /// no ellipsis. There is no `"…"` because the [`Theme`](crate::Theme)'s
 /// faces stop at U+00FF (see [`text`](crate::text)) and the ellipsis glyph
-/// is above it — so the honest truncation is a hard cut, which on a fixed panel
+/// is above it — so truncation is a hard cut, which on a fixed panel
 /// with authored strings reads as "there was more" well enough.
 ///
 /// Prefix widths only ever grow, so the scan can stop at the first char

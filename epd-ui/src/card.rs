@@ -17,19 +17,18 @@ use super::{HorizontalAlignment, Theme, Tone, ToneColor, glyph_size, icon, layou
 /// *is* the shadow, and the card's 1px [`Tone::Ink`] outline is what keeps the
 /// two edges from merging into one grey blob.
 ///
-/// In black & white the lip goes solid black. See the [module docs](super) —
-/// it reads as a deliberate hard shadow rather than as a mistake, but it is
-/// loud, so a 1-bit screen wants fewer cards than a grayscale one.
+/// In black & white the lip goes solid black, a hard shadow that is loud, so a
+/// 1-bit screen wants fewer cards than a grayscale one. See the
+/// [module docs](super).
 ///
 /// # Where the shadow lives
 ///
 /// Inside the area, not outside it. [`Card::new`] takes the area the card and
 /// its shadow together must fit in, and shrinks the card body by
 /// [`Theme::shadow_offset`] so the lip lands on the last rows and columns of
-/// that area. This is the only arrangement under which
-/// [`layout::columns`](super::layout::columns) can be used to place cards
-/// without every call site subtracting the shadow itself — and it means two
-/// vertically adjacent cards never have one's shadow fall on the other.
+/// that area. [`layout::columns`](super::layout::columns) can then place cards
+/// without every call site subtracting the shadow itself, and two vertically
+/// adjacent cards never have one's shadow fall on the other.
 ///
 /// # The body's own tone
 ///
@@ -147,8 +146,7 @@ pub enum Emphasis {
     #[default]
     Normal,
     /// Held back: the glyph drops to [`Tone::Muted`], so the card still reads
-    /// but stops attracting the eye. The coffee dashboard's water card when the
-    /// tank is fine.
+    /// but stops attracting the eye.
     Quiet,
     /// Loud: the body is tinted [`Tone::Faint`] under the same Ink glyph and
     /// Ink type, so the whole card lifts off the page rather than one line of
@@ -156,8 +154,8 @@ pub enum Emphasis {
     ///
     /// On a four-grey panel a tinted plate is as loud as a colour change; in
     /// black & white it is invisible, since Faint is paper there — so an alert
-    /// that must survive B/W has to be in the *words*, which is why the
-    /// dashboard's low-water card says "LOW" rather than relying on the tint.
+    /// that must survive B/W has to be in the *words* (a metric of `"LOW"`,
+    /// say), not in the tint.
     Alert,
 }
 
@@ -183,9 +181,8 @@ impl Emphasis {
 /// number, and a caption under it.
 ///
 /// The label is inset from the card's left edge while the icon, number and
-/// caption are centred on it. That asymmetry is deliberate and is what makes
-/// the label read as a *tab* on the card rather than as a title over the
-/// number — centre it and the card immediately looks like a poster.
+/// caption are centred on it, so the label reads as a *tab* on the card rather
+/// than as a title over the number.
 ///
 /// The strings are borrowed and nothing is formatted here, so a caller that
 /// wants a thousands separator or a unit suffix builds the string it wants and

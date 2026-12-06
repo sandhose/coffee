@@ -12,15 +12,13 @@ use super::{Event, fit_prefix, format_clock};
 /// A vertical timeline: time runs down the area, events are blocks placed by
 /// when they happen.
 ///
-/// The sibling of [`Timeline`](super::Timeline) turned through ninety degrees,
-/// and the shape every commercial room panel settles on for a reason. A
-/// horizontal strip has one axis to spend and spends it on the clock, which
+/// The sibling of [`Timeline`](super::Timeline) turned through ninety degrees.
+/// A horizontal strip has one axis to spend and spends it on the clock, which
 /// leaves a block 40px wide and one line tall — enough for a position, not
 /// enough for a name. Down the page a block gets the *full pane width* for its
 /// title and the height it earns from its duration, so a half-hour meeting is a
-/// readable box with a name and a start time in it rather than a tick mark. That
-/// is the whole reason this exists next to the strip: the strip answers "how
-/// much of the day is gone", the column answers "what is in the next few hours,
+/// readable box with a name and a start time in it rather than a tick mark. The
+/// strip answers "how much of the day is gone", the column answers "what is in the next few hours,
 /// and how long is the gap I could grab".
 ///
 /// # The area is the window
@@ -44,17 +42,15 @@ use super::{Event, fit_prefix, format_clock};
 /// labels are measured rather than assumed ([`text_width`], [`text_extent`]) so
 /// swapping the theme's caption face for a larger one widens the gutter instead
 /// of overlapping the blocks. The hairlines are ruled *under* the blocks, so a
-/// solid one covers them and a hollow one shows the hour crossing it — which
-/// happens to be useful, since an hour line inside a 90-minute box is how you
-/// see it is 90 minutes long. It is deliberate that they are *only* decoration:
+/// solid one covers them and a hollow one shows the hour crossing it, which is
+/// how a 90-minute box shows it is 90 minutes long. They are only decoration:
 /// in black & white they vanish and the column loses its ruling but not one
 /// fact, because every hour that matters is also printed as a label and every
 /// block carries its own start time.
 ///
 /// The window's first and last hour land exactly on the column's top and bottom
 /// edges, and their labels are nudged inside rather than allowed to hang past
-/// them — nothing in the kit draws outside the rectangle it was handed, and on
-/// the firmware's room sign the row below the column belongs to the status bar.
+/// them, since nothing in the kit draws outside the rectangle it was handed.
 ///
 /// # Past, confirmed, tentative — in outline versus fill
 ///
@@ -62,21 +58,20 @@ use super::{Event, fit_prefix, format_clock};
 /// fill (see the [module docs](crate) for why a grey fill is a fact you
 /// throw away in 1-bit):
 ///
-/// - **Past** (`end <= now`) is a 1px [`Tone::Muted`] hollow box with Muted
+/// - Past (`end <= now`) is a 1px [`Tone::Muted`] hollow box with Muted
 ///   text. Done and dimmed on the grayscale panel; in 1-bit it goes as black as
 ///   the rest, but it is still *hollow*, and hollow-versus-solid is the
 ///   distinction that survives.
-/// - **Confirmed and not past** is a solid [`Tone::Ink`] block with
+/// - Confirmed and not past is a solid [`Tone::Ink`] block with
 ///   [`Tone::Paper`] letters — the same inversion [`RoomBanner`](super::RoomBanner)
 ///   uses for BUSY, and the heaviest mark on the column, because a slot that is
 ///   actually taken is the thing a person at the door needs to see first.
-/// - **Tentative and not past** ([`!event.busy`](Event::busy)) is a 1px
+/// - Tentative and not past ([`!event.busy`](Event::busy)) is a 1px
 ///   [`Tone::Ink`] outline with Ink text. A held-but-not-blocking slot should
 ///   read lighter than a confirmed one without reading as *finished*, so it
 ///   borrows the past's hollowness and the future's ink rather than getting a
 ///   tone of its own. The three states are then distinguishable by outline
-///   weight and text colour alone, with no reliance on grey — which is the test
-///   this family applies to everything it draws.
+///   weight and text colour alone, with no reliance on grey.
 ///
 /// A block's title is [`fit_prefix`]-truncated to the block's width, and a block
 /// tall enough for two lines adds the start clock and the location under it
@@ -93,7 +88,7 @@ use super::{Event, fit_prefix, format_clock};
 /// Three marks for one instant, because two of them can be swallowed. A 1px
 /// [`Tone::Ink`] line across the event lane says exactly where in the hour we
 /// are, and disappears the moment it crosses the ink of the meeting in progress
-/// — which is precisely when a room sign is being read. So it is backed by a
+/// — which is when a room sign is most often read. So it is backed by a
 /// small filled triangle pointing right at the lane's left edge, sitting in the
 /// paper channel that the blocks' inset leaves clear, and by the current time
 /// printed in the gutter in [`Tone::Ink`] where every other label is Muted. Any
@@ -123,8 +118,8 @@ impl<'a> DayColumn<'a> {
     /// Inset from the event lane's edges to a block, so two adjacent blocks do
     /// not weld into one bar and the now-triangle has paper to sit on.
     const BLOCK_INSET: i32 = 2;
-    /// Shortest block the column will draw. Below this a booking is a hairline,
-    /// which is still an honest "something is here" and better than nothing.
+    /// Shortest block the column will draw, so even a very short booking leaves
+    /// a visible mark.
     const MIN_BLOCK_H: i32 = 2;
     /// Horizontal inset from a block's edge to its text.
     const PADDING_X: i32 = 4;
@@ -186,8 +181,7 @@ impl<'a> DayColumn<'a> {
     ///
     /// A window's closing hour maps exactly to the row past the column, so a
     /// hairline or a marker drawn at `map(to)` would land outside the rectangle
-    /// the widget was handed — on the status bar below it, in the firmware's
-    /// case. Nothing in the kit draws outside its area, so the closing hour is
+    /// the widget was handed. Nothing in the kit draws outside its area, so the closing hour is
     /// ruled on the column's last row instead.
     fn row(&self, minute: u16, area: Rectangle) -> i32 {
         self.map(minute, area).min(layout::bottom(area) - 1)

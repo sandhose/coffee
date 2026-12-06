@@ -9,9 +9,8 @@ use super::{HorizontalAlignment, Theme, Tone, ToneColor, text};
 ///
 /// Separate from the [`Theme`] because nothing else on a screen has to agree
 /// with them: a bar's width is between the bar and its neighbours, and no other
-/// widget can be laid out against it. [`BarGeometry::DEFAULT`] is the coffee
-/// dashboard's week — seven 30px bars with 16px gaps span 306px, which is what
-/// its chart card was sized around.
+/// widget can be laid out against it. With [`BarGeometry::DEFAULT`],
+/// seven 30px bars with 16px gaps span 306px.
 #[derive(Clone, Copy, Debug)]
 pub struct BarGeometry {
     /// Width of one bar.
@@ -33,7 +32,7 @@ pub struct BarGeometry {
 }
 
 impl BarGeometry {
-    /// The coffee dashboard's geometry: 30px bars, 16px gaps, 32px tall.
+    /// 30px bars, 16px gaps, 32px tall.
     pub const DEFAULT: Self = Self {
         width: 30,
         gap: 16,
@@ -63,7 +62,7 @@ impl Default for BarGeometry {
 /// | the highlight | [`Tone::Ink`] | — | solid |
 /// | after it | — | [`Tone::Muted`] | hollow stub |
 ///
-/// The past bars carry their fill *inside* an ink stroke precisely because the
+/// The past bars carry their fill *inside* an ink stroke because the
 /// fill vanishes in B/W (see the [module docs](super)): what is left is an
 /// outline of the right height, which still reads. A past bar and a pending one
 /// then differ only in height — but a pending one is 3px tall, so that
@@ -130,9 +129,7 @@ impl<'a> BarChart<'a> {
     /// [`BarChart::highlight`].
     ///
     /// Offered here rather than left to the caller so that the number printed
-    /// beside a chart cannot disagree with the bars drawn in it, which is
-    /// exactly the sort of inconsistency a wall display gets away with for
-    /// weeks.
+    /// beside a chart cannot disagree with the bars drawn in it.
     #[must_use]
     pub fn total(&self) -> u32 {
         self.logged().iter().copied().map(u32::from).sum()

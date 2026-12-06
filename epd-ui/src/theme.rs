@@ -167,8 +167,7 @@ impl Theme {
     /// sides.
     ///
     /// Handed a frame's `bounding_box()`, this is the rectangle every other
-    /// widget is laid out inside — which is the whole reason widgets take an
-    /// area rather than reading a global.
+    /// widget is laid out inside.
     #[must_use]
     pub fn content_area(&self, bounds: Rectangle) -> Rectangle {
         super::layout::inset(bounds, self.margin)
@@ -186,9 +185,7 @@ impl Theme {
 /// The default theme: two serif families, and the coffee dashboard's geometry
 /// to the pixel.
 ///
-/// Every number here is the one the dashboard shipped with, so a screen built
-/// out of these widgets against this theme reproduces that layout rather than
-/// approximating it. Deviating from it is a `..*SERIF` away — see [`Theme`].
+/// Deviating from it is a `..*SERIF` away — see [`Theme`].
 pub static SERIF: Theme = Theme {
     title: &FONT_TITLE,
     subtitle: &FONT_SUBTITLE,

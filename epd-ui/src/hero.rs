@@ -34,9 +34,8 @@ use super::{HorizontalAlignment, Theme, Tone, ToneColor, line_extent, text};
 ///
 /// Not at all: all three lines are [`Tone::Ink`] and differ only in face, so a
 /// hero panel is the same pixels in grayscale and in a 1-bit partial-refresh
-/// window. That is what makes it safe on the NFC screen as well as the
-/// dashboard — and it is the [module docs](super)' rule about text in general,
-/// not a concession this widget makes.
+/// window, which makes it safe on the NFC screen as well as the dashboard. See
+/// the [module docs](super)' rule about text.
 #[derive(Clone, Copy, Debug)]
 pub struct HeroPanel<'a> {
     /// The figure itself, already formatted — `"09:24"`, `"5,503"`, `"62%"`.

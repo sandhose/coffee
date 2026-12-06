@@ -35,14 +35,12 @@ use super::{HorizontalAlignment, Theme, Tone, ToneColor, glyph_size, icon, layou
 ///
 /// # The hairline
 ///
-/// [`Tone::Faint`], on the row's last pixel row, and therefore **gone in black
-/// & white** (see the [module docs](super)). That is the intended degradation
-/// and not a compromise: what separates two rows is the pitch between them, and
-/// the rule is only there to make the rhythm visible on a panel with room to
-/// spare. A 1-bit list of Ink hairlines would read as a table — much heavier
-/// than the rows it is dividing. Where a 1-bit screen genuinely needs a divided
-/// list, [`Rule`](super::Rule) drawn by the caller is the honest way to ask for
-/// one.
+/// [`Tone::Faint`], on the row's last pixel row, and therefore gone in black &
+/// white (see the [module docs](super)). What separates two rows is the pitch
+/// between them; the rule only makes the rhythm visible on the grayscale
+/// panel. A 1-bit list of Ink hairlines would read as a table — much heavier
+/// than the rows it is dividing. Where a 1-bit screen needs a divided list,
+/// the caller draws a [`Rule`](super::Rule).
 #[derive(Clone, Copy, Debug)]
 pub struct ListRow<'a> {
     /// The row's label, in [`Theme::caption`] and [`Tone::Ink`].

@@ -12,9 +12,9 @@ use super::{Tone, ToneColor};
 
 /// Draw one run of text with its baseline at `at`, aligned around that point.
 ///
-/// **Every string this module puts on the glass goes through here**, and so
-/// should every string a screen built on it draws itself. That is not a style
-/// preference: the crate denies `clippy::large_stack_frames`, and
+/// Every string this module puts on the glass goes through here, and so should
+/// every string a screen built on it draws itself: the crate denies
+/// `clippy::large_stack_frames`, and
 /// `u8g2-fonts`' glyph walker leaves enough on the stack that a dozen text
 /// calls inlined into one `draw` function overruns the threshold. One
 /// `#[inline(never)]` function means one small frame reused by every call site
@@ -94,7 +94,7 @@ const LINE_REFERENCE: &str = "Hg";
 ///
 /// Both figures are floored at zero and a string the face cannot render at all
 /// measures `(0, 0)`, which degrades to a flat band rather than to a panic.
-/// Note that this is the *inked* box, so a run of digits reports no drop at all
+/// This is the *inked* box, so a run of digits reports no drop at all
 /// — use [`line_extent`] for the face's line box, which is what layout wants.
 ///
 /// `#[inline(never)]` for the same reason as [`text`]: same glyph walker.

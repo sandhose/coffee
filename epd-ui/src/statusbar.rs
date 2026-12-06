@@ -23,17 +23,16 @@ pub enum StatusBarStyle {
     /// [`Tone::Ink`] content on [`Tone::Paper`], with the engraved
     /// [`Rule`] along the bar's outer-facing edge.
     ///
-    /// This is the coffee dashboard's footer generalised, and it is the right
-    /// default: it adds one line of provenance to a screen without taking a
-    /// band of ink away from the data. The cost is that it only reads as a
-    /// status *line*, not as a status *bar* — nothing frames it but the rule.
+    /// Adds one line of provenance to a screen without taking a band of ink
+    /// away from the data, at the cost of reading as a status *line* rather
+    /// than a status *bar* — nothing frames it but the rule.
     #[default]
     Engraved,
     /// [`Tone::Paper`] content on a solid [`Tone::Ink`] band, and no rule —
     /// the band is its own separator.
     ///
-    /// Reads as a proper status bar, and it is the one place in this kit where
-    /// the fold to black & white makes a widget *better*: an engraved line is
+    /// Reads as a proper status bar, and the fold to black & white makes it
+    /// *better*: an engraved line is
     /// the same ink-on-paper in both modes, whereas an inverted band becomes
     /// hard white-on-black and gains contrast the grayscale version cannot
     /// reach (see the [module docs](super)).
@@ -174,7 +173,7 @@ impl StatusBar {
     ///
     /// Measured off the font rather than named in the [`Theme`] so that swapping
     /// the caption face for a bigger one grows the bar instead of clipping it —
-    /// see [`line_extent`](super::line_extent). Deliberately independent of
+    /// see [`line_extent`](super::line_extent). Independent of
     /// [`StatusBar::style`]; see the [type docs](Self).
     #[must_use]
     pub fn height(theme: &Theme) -> i32 {
@@ -265,7 +264,7 @@ impl StatusBar {
 pub struct StatusBarPainter<'a, D> {
     target: &'a mut D,
     theme: &'a Theme,
-    /// Tone for every item: Muted on an engraved bar, Paper on an inverted one.
+    /// Tone for every item: Ink on an engraved bar, Paper on an inverted one.
     tone: Tone,
     baseline: i32,
     left_x: i32,
@@ -281,7 +280,7 @@ where
     D: DrawTarget,
     D::Color: ToneColor,
 {
-    /// The tone this bar draws its items in — Muted on paper, Paper on ink.
+    /// The tone this bar draws its items in — Ink on paper, Paper on ink.
     ///
     /// Exposed so a screen can draw something this kit has no widget for into a
     /// bar (a hand-rolled glyph, a divider) without having to know which style

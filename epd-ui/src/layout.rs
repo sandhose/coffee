@@ -1,4 +1,4 @@
-//! Four rectangle helpers, and deliberately not a fifth.
+//! Rectangle helpers: insets, columns, edge bands and edge coordinates.
 //!
 //! Widgets in this module are handed a [`Rectangle`] and draw inside it, so
 //! *something* has to carve a 480x280 frame into header, cards and footer.
@@ -49,7 +49,7 @@ fn shrink(size: u32, by: i32) -> u32 {
 /// last column rather than being spread around: a one- or two-pixel ragged
 /// right edge is invisible, whereas columns of unequal width are not.
 ///
-/// `N` is a const parameter so the result destructures — which is the point:
+/// `N` is a const parameter so the result destructures:
 ///
 /// ```ignore
 /// let [today, lifetime, water] = layout::columns::<3>(body, theme.card_gutter);

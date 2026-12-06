@@ -17,10 +17,9 @@ use super::{Tone, ToneColor, layout};
 /// # Scaling
 ///
 /// The series is scaled to its own minimum and maximum, so the line always uses
-/// the full height of its area. That is the only choice that makes a sparkline
-/// worth drawing at 30px tall, and it has a consequence worth stating on the
-/// screen: two sparklines side by side are **not** comparable, because they are
-/// almost certainly on different scales. Where they have to be, the caller
+/// the full height of its area, which a 30px-tall sparkline needs to show any
+/// shape at all. Two sparklines side by side are therefore not comparable,
+/// because they are almost certainly on different scales. Where they have to be, the caller
 /// should pad both series to a common range before handing them over.
 ///
 /// # In black & white
@@ -35,12 +34,12 @@ use super::{Tone, ToneColor, layout};
 /// Three cases, all of which real data produces on the first few refreshes
 /// after a boot:
 ///
-/// - **Empty.** Nothing is drawn. An empty area is the honest rendering of no
-///   data, and a placeholder squiggle would be a lie.
-/// - **One sample.** A line needs two points, so the single sample is drawn as
+/// - Empty: nothing is drawn, rather than a placeholder squiggle that would
+///   look like data.
+/// - One sample: a line needs two points, so the single sample is drawn as
 ///   the dot, in the middle of the area — regardless of [`Sparkline::dot`],
 ///   since without it there would be nothing on the glass at all.
-/// - **Flat.** A series whose values are all equal has no range to scale
+/// - Flat: a series whose values are all equal has no range to scale
 ///   against, and is drawn as a horizontal line across the vertical *centre*.
 ///   Putting it at the top or the bottom would imply a level the data does not
 ///   carry.

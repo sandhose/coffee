@@ -12,15 +12,13 @@ use super::{HorizontalAlignment, Rule, Theme, Tone, ToneColor, layout, text};
 /// [`Theme::title`] and the slot [`Theme::subtitle`], both [`Tone::Ink`], so
 /// the pair reads as "what this is" followed by "and when / which one" rather
 /// than as two competing headings — a difference of size, never of tone (see
-/// the [module docs](super)). Sharing the baseline is
-/// what holds them together despite the size difference, and is why
-/// [`text`](super::text) positions by baseline at all.
+/// the [module docs](super)). Sharing the baseline is what holds them together
+/// despite the size difference, and is why [`text`](super::text) positions by
+/// baseline at all.
 ///
 /// The slot is a plain `&str` rather than an `Option`, because a header whose
 /// right-hand side is empty reads as a layout bug. A screen with nothing to
-/// put there should say so — the coffee dashboard passes `"no time sync"`
-/// where the date goes when the board never managed to reach the NTP pool,
-/// which is both honest and the same shape as the string it replaces.
+/// put there should say so, e.g. `"no time sync"` where the date would go.
 #[derive(Clone, Copy, Debug)]
 pub struct Header<'a> {
     /// The left-hand title.

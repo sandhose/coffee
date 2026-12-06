@@ -8,15 +8,14 @@ use super::{Tone, ToneColor, layout};
 /// A horizontal rule made of two 1px lines: [`Tone::Ink`], and
 /// [`Tone::Faint`] directly beneath it.
 ///
-/// The second line is the whole point. The panel has no anti-aliasing and no
-/// sub-pixel anything, so a single 1px line is as heavy as a rule can get and
-/// reads as a hairline; a 2px line reads as a bar. Ink over faint reads as
-/// *engraved* — the eye takes the light row for a highlight below a groove —
-/// which is a weight neither of the other two options can reach.
+/// The panel has no anti-aliasing and no sub-pixel anything, so a single 1px
+/// line is as heavy as a rule can get and reads as a hairline; a 2px line reads
+/// as a bar. Ink over faint reads as *engraved* — the eye takes the light row
+/// for a highlight below a groove — which is a weight neither of the other two
+/// options can reach.
 ///
-/// In black & white the faint row vanishes and this degrades to exactly the
-/// 1px hairline it was trying to avoid. That is the right degradation: nothing
-/// is lost but the texture.
+/// In black & white the faint row vanishes and this degrades to a plain 1px
+/// hairline, losing only the texture.
 #[derive(Clone, Copy, Debug)]
 pub struct Rule {
     /// X of the rule's left end.

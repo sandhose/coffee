@@ -36,12 +36,12 @@ use super::{Event, fit_prefix, format_clock, format_span};
 ///
 /// # Two sizes of "next"
 ///
-/// The card came out of a dashboard corner, where the next meeting is a footnote
-/// beside something else and a caption-sized title is right. A room sign is the
-/// other case: the next meeting is half of what the panel exists to say, it sits
-/// directly under a [`RoomBanner`](super::RoomBanner) that shouts FREE or BUSY in
-/// the display face, and a caption under all that reads as a caption — nothing to
-/// do with the space available, only with what it is next to. So
+/// In a dashboard corner the next meeting is a footnote beside something else
+/// and a caption-sized title is right. A room sign is the other case: the next
+/// meeting is half of what the panel exists to say, it sits directly under a
+/// [`RoomBanner`](super::RoomBanner) that shouts FREE or BUSY in the display
+/// face, and a caption under all that reads as a caption — nothing to do with
+/// the space available, only with what it is next to. So
 /// [`NextEvent::strong()`] moves the title up to the theme's subtitle face and
 /// leaves the tab and the detail line alone, which is enough for the title to
 /// hold its own against the banner without becoming a second headline. The
@@ -109,9 +109,7 @@ impl<'a> NextEvent<'a> {
     ///
     /// Measured rather than fixed, so a caller can centre the card in a pane
     /// without knowing which face [`strong()`](Self::strong) picked. The `None`
-    /// card is one line shorter because it has no clock to print, which is
-    /// deliberate: it is short because it says less, not because it is a
-    /// placeholder.
+    /// card is one line shorter because it has no clock to print.
     #[must_use]
     pub fn height(&self, theme: &Theme) -> i32 {
         let (label_r, label_d) = line_extent(theme.label);

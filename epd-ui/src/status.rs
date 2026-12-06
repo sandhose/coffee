@@ -178,8 +178,7 @@ pub fn wifi_link<D>(
 /// `"updated HH:MM"`, next to a refresh glyph.
 ///
 /// The panel holds an image for as long as half an hour, so the time on it is
-/// the time of the *render*, not the current time. Saying "updated" beside it
-/// is the difference between a display that is stale and a display that lies.
+/// the time of the *render*, not the current time; "updated" says which.
 ///
 /// With no clock this degrades to `"updated --:--"`, which is the same shape
 /// and very nearly the same width, so a footer does not visibly reflow between
