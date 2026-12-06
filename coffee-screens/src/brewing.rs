@@ -765,7 +765,7 @@ mod tests {
             "the figures line's descender falls out of the stage"
         );
         assert!(BADGE_DY + Badge::height(&SERIF) <= CAPTION_H);
-        assert!(BADGE_DY >= 0, "the badge would be drawn over the picture");
+        const { assert!(BADGE_DY >= 0, "the badge would be drawn over the picture") };
     }
 
     /// The badge gutter holds the widest phase word with air to spare, and the

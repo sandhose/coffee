@@ -1179,7 +1179,6 @@ const BEAN_BOUNCE: [i32; 4] = [0, -1, -1, 0];
 mod tests {
     use coffee_core::brew::Phase;
 
-    use embedded_graphics::prelude::*;
     use embedded_graphics::primitives::Rectangle;
 
     use super::super::check::{dimensions, frame, is_solid, stage};
