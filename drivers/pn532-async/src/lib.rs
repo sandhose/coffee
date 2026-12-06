@@ -535,25 +535,42 @@ where
     /// `expected`, copying its parameters into `out`.
     ///
     /// Returns how many parameter bytes were written.
-    #[expect(
-        clippy::large_stack_frames,
-        reason = "the lint sums every MIR local of the function, temporaries \
-        included and without overlap; the largest single local is 24 bytes."
-    )]
     fn parse_response(
         &self,
         expected: Command,
         out: &mut [u8],
     ) -> Result<usize, Error<SPI::Error, IRQ::Error>> {
+        let params = Self::frame_params(&self.buf)?;
+
+        let (&code, params) = params.split_first().ok_or(Error::BadFrame)?;
+        if code != expected.response_code() {
+            return Err(Error::UnexpectedResponse {
+                expected: expected.response_code(),
+                actual: code,
+            });
+        }
+
+        let available = out.len();
+        let out = out.get_mut(..params.len()).ok_or(Error::BufferTooSmall {
+            needed: params.len(),
+            available,
+        })?;
+        out.copy_from_slice(params);
+        Ok(params.len())
+    }
+
+    /// Locate the normal information frame in `buf`, check its length and
+    /// data checksums and its direction byte, and return what follows the
+    /// TFI: the response code and its parameters.
+    fn frame_params(buf: &[u8]) -> Result<&[u8], Error<SPI::Error, IRQ::Error>> {
         // Skip the preamble, which is nominally one byte but which the chip is
         // allowed to pad, and find the start of packet.
-        let start = self
-            .buf
+        let start = buf
             .windows(2)
             .position(|w| matches!(w, [START_1, START_2]))
             .ok_or(Error::BadFrame)?;
 
-        let body = &self.buf[start + 2..];
+        let body = &buf[start + 2..];
         let (&len, rest) = body.split_first().ok_or(Error::BadFrame)?;
         let (&lcs, rest) = rest.split_first().ok_or(Error::BadFrame)?;
 
@@ -585,22 +602,7 @@ where
         if sum != 0 {
             return Err(Error::BadChecksum);
         }
-
-        let (&code, params) = params.split_first().ok_or(Error::BadFrame)?;
-        if code != expected.response_code() {
-            return Err(Error::UnexpectedResponse {
-                expected: expected.response_code(),
-                actual: code,
-            });
-        }
-
-        let available = out.len();
-        let out = out.get_mut(..params.len()).ok_or(Error::BufferTooSmall {
-            needed: params.len(),
-            available,
-        })?;
-        out.copy_from_slice(params);
-        Ok(params.len())
+        Ok(params)
     }
 
     // -- composable pieces ---------------------------------------------------
@@ -898,11 +900,6 @@ where
     /// everything live across the `.await` above, and the crate's
     /// `large_stack_frames` budget is tight against a 253-byte response
     /// buffer already.
-    #[expect(
-        clippy::large_stack_frames,
-        reason = "the lint sums every MIR local of the function, temporaries \
-        included and without overlap; the largest single local is 24 bytes."
-    )]
     fn parse_felica_target(
         payload: &[u8],
     ) -> Result<Option<FelicaTarget>, Error<SPI::Error, IRQ::Error>> {
@@ -918,6 +915,15 @@ where
             .get(FELICA_TARGET_HEADER_LEN..FELICA_TARGET_HEADER_LEN + usize::from(pol_res_len))
             .ok_or(Error::BadPayload)?;
 
+        Self::parse_pol_res(tg, pol_res).map(Some)
+    }
+
+    /// Parse one FeliCa `POL_RES` (response code, `IDm[8]`, `PMm[8]`,
+    /// optional system code) into the target numbered `tg`.
+    fn parse_pol_res(
+        tg: u8,
+        pol_res: &[u8],
+    ) -> Result<FelicaTarget, Error<SPI::Error, IRQ::Error>> {
         if pol_res.len() < FELICA_POL_RES_MIN_LEN {
             return Err(Error::BadPayload);
         }
@@ -939,12 +945,12 @@ where
             Some(_) => return Err(Error::BadPayload),
         };
 
-        Ok(Some(FelicaTarget {
+        Ok(FelicaTarget {
             tg,
             idm,
             pmm,
             system_code,
-        }))
+        })
     }
 
     /// Look for one 106 kbps ISO/IEC 14443 Type B card and activate it.
