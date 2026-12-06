@@ -463,15 +463,6 @@ pub fn now_unix() -> Option<i64> {
     CLOCK.try_get()?.unix_at(now_uptime())
 }
 
-/// Unix seconds at an arbitrary uptime, or `None` before the first sync.
-///
-/// The signed case is the normal one: BLE stamps a `last_success` long before
-/// Wi-Fi and SNTP come up, so most of what gets dated here *precedes* the
-/// anchor.
-pub fn unix_at(at: Uptime) -> Option<i64> {
-    CLOCK.try_get()?.unix_at(at)
-}
-
 /// Seconds since the clock was last set from the network, or `None` if it
 /// never has been. Exported as `jura_clock_last_sync_age_seconds`.
 ///

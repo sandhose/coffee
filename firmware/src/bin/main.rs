@@ -93,20 +93,8 @@ async fn main(spawner: Spawner) -> ! {
     // again, so the next person to raise this gets a build error, not a
     // rollback at the office.
     //
-    // 88 KiB, not 96, since the MQTT publisher landed. Measured, it costs
-    // 4.7 KiB of `.bss`: 2.0 KiB of packet buffers (`firmware::mqtt`'s size
-    // constants have the breakdown) and 2.7 KiB of task future, which is what
-    // `minimq`'s nested async call chain comes to. The stack had 1.5 KiB of room
-    // above `build.rs`'s floor and the heap has ~38 KiB free, so the publisher
-    // is paid for out of the pool with 30% headroom rather than the one with 3%.
-    //
-    // That is this table's trade run backwards, and it leaves both sides better
-    // than a coin flip: free heap ~38 -> ~30 KiB (the ~122 KiB of measured
-    // steady-state use, display buffer included, is unchanged), and the stack
-    // comes out at 52.4 KiB — 4.4 KiB above the floor, where it had 1.5. The 8
-    // KiB is deliberately more than the 4.7 needed, so the next `.bss` byte is
-    // not another round of this. Reversing it is one line, and the link ASSERT
-    // is what catches the other direction.
+    // At 88 KiB, free heap is ~30 KiB over the ~122 KiB of measured
+    // steady-state use; 96 KiB gives ~38 KiB free for 8 KiB of stack.
     esp_alloc::heap_allocator!(size: 88 * 1024);
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
@@ -261,13 +249,6 @@ async fn main(spawner: Spawner) -> ! {
     // Keeps the wall clock set. Like the two above, it waits for the stack on
     // its own; nothing here blocks on it having succeeded.
     spawner.spawn(firmware::clock::sync(net_stack).expect("Failed to spawn the SNTP client task"));
-    // Pushes every completed brew to an MQTT broker, if this board has been
-    // told about one — `mqtt_broker` unset makes the task log a line and return
-    // (see `firmware::mqtt` and CONFIG.md). Like the three above it waits for a
-    // lease itself, and like the display it is deliberately not on the
-    // watchdog's list: a broker that is down is not a reason to reboot the
-    // bridge.
-    spawner.spawn(firmware::mqtt::publish(net_stack).expect("Failed to spawn the MQTT publisher"));
 
     // The RAM brew aggregates, and the records they imply. Needs neither radio,
     // and never waits for one: it wakes on an accepted publish, on the UTC

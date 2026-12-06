@@ -1658,7 +1658,6 @@ dependencies = [
  "esp-storage",
  "heapless 0.9.4",
  "jura-protocol",
- "minimq",
  "nfc-cards",
  "pn532-async",
  "portable-atomic",
@@ -2359,21 +2358,6 @@ name = "micromath"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b8215034f6bc076597465737e237afa33ca92c0f16c76647268a6953a4b7fcf"
-
-[[package]]
-name = "minimq"
-version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d8606202542081e9abc53b8bc50a05805d7aac039aa4b65a9cbc6e40e720048"
-dependencies = [
- "defmt 1.1.1",
- "embassy-time",
- "embedded-io-async 0.7.0",
- "heapless 0.9.4",
- "num_enum",
- "serde",
- "thiserror",
-]
 
 [[package]]
 name = "miniz_oxide"

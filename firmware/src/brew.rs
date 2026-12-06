@@ -19,7 +19,7 @@
 //! consumer was busy would arrive as one, and a statistic that quietly loses a
 //! cup is worse than no statistic. So this module publishes both — [`BREW`],
 //! the level a screen renders, and [`EVENTS`], a queue of [`BrewEvent`]s for
-//! the consumers that count ([`crate::history`] now, an MQTT publisher later).
+//! the consumers that count ([`crate::history`]).
 //!
 //! Only *real* observations reach that queue, and only completions do. What
 //! does not: a demo brew (see below), a link that dropped mid-brew (see
@@ -93,18 +93,15 @@ static BREW: Watch<CriticalSectionRawMutex, Brew, 2> = Watch::new();
 ///   something slow (a 17 KiB aggregate behind an async mutex, a flash write)
 ///   cannot lose one. Overflow drops the *oldest* rather than blocking the
 ///   publisher; see [`publish_event`] for why that is the right way round.
-/// * **2 subscribers, both taken.** [`crate::history`] has one and
-///   [`crate::mqtt`] — the publisher these events were shaped for — has the
-///   other on every board with a broker configured (it returns before
-///   subscribing on a board without one). Same rule as [`BREW`]'s
-///   slots: the next consumer raises this count in its own change, because
+/// * **1 subscriber**, [`crate::history`]'s. Same rule as [`BREW`]'s slots:
+///   the next consumer raises this count in its own change, because
 ///   [`PubSubChannel::subscriber`] hands back an error past this count rather
 ///   than failing loudly.
 /// * **1 publisher**, nominal. The publish site uses
 ///   [`PubSubChannel::immediate_publisher`], which takes no publisher slot at
 ///   all — this is the number of *awaiting* publishers, and there are none by
 ///   construction: the only feeder is a sync BLE poll that must never block.
-static EVENTS: PubSubChannel<CriticalSectionRawMutex, BrewEvent, 4, 2, 1> = PubSubChannel::new();
+static EVENTS: PubSubChannel<CriticalSectionRawMutex, BrewEvent, 4, 1, 1> = PubSubChannel::new();
 
 /// The tracker itself. One per boot, not one per session: [`reset`] clears it
 /// on a lost link rather than replacing it, so the watch always has *some*
@@ -384,15 +381,15 @@ pub fn receiver() -> Option<Receiver<'static, CriticalSectionRawMutex, Brew, 2>>
     BREW.receiver()
 }
 
-/// Subscribes to completed-brew events. Returns `None` if both subscriber slots
-/// are already taken (see [`EVENTS`]'s slot count).
+/// Subscribes to completed-brew events. Returns `None` if every subscriber slot
+/// is already taken (see [`EVENTS`]'s slot count).
 ///
 /// Defensive in exactly the same way as [`receiver`], and for the same reason:
 /// a build that outgrows the count degrades to one consumer that never hears
 /// about a brew, so it is the caller's job to say so out loud rather than this
 /// one's to panic. Losing this subscription is a resolution loss and not a
 /// correctness one — reconciliation still finds the brews in the counters.
-pub fn events() -> Option<Subscriber<'static, CriticalSectionRawMutex, BrewEvent, 4, 2, 1>> {
+pub fn events() -> Option<Subscriber<'static, CriticalSectionRawMutex, BrewEvent, 4, 1, 1>> {
     EVENTS.subscriber().ok()
 }
 

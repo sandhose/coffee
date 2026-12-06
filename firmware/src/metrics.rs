@@ -357,7 +357,6 @@ fn diagnostics() -> Diagnostics {
             coffee_core::care::Programme::Running { kind, step, .. } => Some((kind, step)),
             _ => None,
         },
-        mqtt: crate::mqtt::counters(),
     }
 }
 
