@@ -1,0 +1,34 @@
+import type { CompareMode, DailyRange, PatternMode } from "./types";
+import { isDate, mondayOfIsoWeek, type Zoom } from "./time";
+
+/** Page state carried in the URL. Absent keys mean the default (today, this week). */
+export interface DashboardSearch {
+  zoom?: Zoom;
+  date?: string;
+  page?: number;
+  range?: DailyRange;
+  week?: string;
+  pmode?: PatternMode;
+  cmp?: CompareMode;
+}
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
+  return typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : undefined;
+}
+
+export function validateSearch(raw: Record<string, unknown>): DashboardSearch {
+  const out: DashboardSearch = {};
+  const zoom = oneOf(raw.zoom, ["day", "week", "month"] as const);
+  if (zoom && zoom !== "day") out.zoom = zoom;
+  if (typeof raw.date === "string" && isDate(raw.date)) out.date = raw.date;
+  const page = Number(raw.page);
+  if (Number.isInteger(page) && page > 1 && page < 100_000) out.page = page;
+  const range = oneOf(String(raw.range ?? ""), ["30", "90", "all"] as const);
+  if (range && range !== "30") out.range = range;
+  if (typeof raw.week === "string" && mondayOfIsoWeek(raw.week)) out.week = raw.week;
+  const pmode = oneOf(raw.pmode, ["week", "4w", "12w", "all"] as const);
+  if (pmode && pmode !== "week") out.pmode = pmode;
+  const cmp = oneOf(raw.cmp, ["none", "12w", "all"] as const);
+  if (cmp && cmp !== "12w") out.cmp = cmp;
+  return out;
+}

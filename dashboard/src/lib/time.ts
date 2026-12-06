@@ -171,12 +171,24 @@ const dateFmt = new Intl.DateTimeFormat("en-GB", {
   month: "short",
   year: "numeric",
 });
+const shortDateFmt = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" });
+const weekdayDayFmt = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric" });
 const dayMonthFmt = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short" });
 const monthFmt = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "long", year: "numeric" });
 
 /** "Sun 6 Dec 2026" for a calendar date string. */
 export function formatDate(date: string): string {
   return dateFmt.format(new Date(dateToUtcMs(date)));
+}
+
+/** "Sun 6 Dec". */
+export function formatShortDate(date: string): string {
+  return shortDateFmt.format(new Date(dateToUtcMs(date)));
+}
+
+/** "Sun 6". */
+export function formatWeekdayDay(date: string): string {
+  return weekdayDayFmt.format(new Date(dateToUtcMs(date)));
 }
 
 export function formatDayMonth(date: string): string {
