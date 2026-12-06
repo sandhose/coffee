@@ -496,10 +496,11 @@ where
     }
 
     /// Hardware reset plus the mode-specific register setup.
-    #[expect(
+    #[allow(
         clippy::large_stack_frames,
         reason = "the figure is the size of the async state machine, not a \
-        stack frame; the SPI transaction futures dominate it."
+        stack frame; the SPI transaction futures dominate it. It crosses the \
+        threshold only with 64-bit pointers."
     )]
     async fn init(
         &mut self,
@@ -676,11 +677,12 @@ where
     ///
     /// Conversion runs through a small stack buffer so the plane leaves in a
     /// handful of big writes and no 16.8 KiB scratch allocation is needed.
-    #[expect(
+    #[allow(
         clippy::large_stack_frames,
         reason = "the figure is the size of the async state machine, which \
         holds the 280-byte conversion buffer across the SPI awaits; the \
-        caller's future owns it, not the stack."
+        caller's future owns it, not the stack. It crosses the threshold only \
+        with 64-bit pointers."
     )]
     async fn write_plane(
         &mut self,
@@ -738,7 +740,8 @@ where
     #[allow(
         clippy::large_stack_frames,
         reason = "the figure is the size of the async state machine, not a \
-        stack frame; the SPI transaction futures dominate it."
+        stack frame; the SPI transaction futures dominate it. It crosses the \
+        threshold only with 64-bit pointers."
     )]
     pub async fn display_partial(
         &mut self,

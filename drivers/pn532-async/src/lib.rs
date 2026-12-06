@@ -432,11 +432,12 @@ where
     ///
     /// The prefix byte and the frame go out in one transaction so chip-select
     /// stays asserted across them.
-    #[expect(
+    #[allow(
         clippy::large_stack_frames,
         reason = "the figure is the size of the async state machine, which the \
         caller's task holds in its statically allocated pool, not on the \
-        stack; the SPI transaction future dominates it."
+        stack; the SPI transaction future dominates it. It crosses the \
+        threshold only with 64-bit pointers."
     )]
     async fn write_frame(
         &mut self,
