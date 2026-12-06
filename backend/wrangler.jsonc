@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "coffee-log",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "coffee-log",
+      "database_id": "7ffed791-f4cd-4fd1-b4e7-7054aaf2796a",
+      "migrations_dir": "migrations"
+    }
+  ]
+  // Secrets (wrangler secret put): DEVICE_TOKEN, READ_TOKEN.
+}
