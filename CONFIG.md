@@ -3,7 +3,7 @@
 Four per-board strings — the hostname, the Wi-Fi credentials and the HTTP
 bearer token — live on flash instead of in the binary,
 so one OTA image is generic across boards. Implemented in `firmware/src/config.rs`, exposed by
-`firmware/src/http.rs`, driven by `config.sh`.
+`firmware/src/http/settings.rs`, driven by `config.sh`.
 
 ## Why
 
@@ -94,7 +94,7 @@ superseded item for the map to collect.
 
 The history rings each start with an identity sector (magic + layout version +
 ring id) and hand `sequential-storage` only the range past it. See
-`firmware/src/storage.rs`'s module docs for why: espflash does not erase a
+`firmware/src/storage/identity.rs`'s module docs for why: espflash does not erase a
 newly appearing partition's range, so a queue handed raw app-image bytes would
 "repair" its way to a plausible-looking empty ring, and a layout change that
 *moved* the rings would be equally invisible.

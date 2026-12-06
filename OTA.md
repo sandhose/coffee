@@ -164,7 +164,7 @@ sectors ≈ 10–13 s cumulative interrupts-off.
 
 ## What steps 3–4 actually found
 
-Implemented in `firmware/src/ota.rs` (engine + fail-safe), `http.rs` (routes)
+Implemented in `firmware/src/ota.rs` (engine + fail-safe), `http/update.rs` (routes)
 and `ota.sh` (build → image → push). Everything above held up; these are the
 corrections, all verified against the esp-bootloader-esp-idf sources (0.5.0, rechecked on 0.6.0) rather than paraphrased.
 
