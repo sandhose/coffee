@@ -48,9 +48,7 @@ pub(super) fn height(theme: &Theme) -> i32 {
     reason = "already its own `#[inline(never)]` composition: the three short \
     string buffers (machine, date, updated) plus the `StatusBarPainter` this \
     function builds and drives are its floor rather than something a further \
-    split would shrink. Not exercised while this crate lived in `firmware`, \
-    which never denied this lint at the library root — only individual heavy \
-    call sites did."
+    split would shrink below the 1024-byte `stack-size-threshold`."
 )]
 pub(super) fn draw<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, band: &Band)
 where

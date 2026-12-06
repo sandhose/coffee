@@ -1,7 +1,7 @@
 //! The e-paper stats display: what reaches the glass, and when.
 //!
 //! DISPLAY.md is the design; this module is that design with the numbers
-//! filled in. It owns one task, which owns the panel, a 16.8 KiB [`BwFrame`]
+//! filled in. It owns one task, which owns the panel, a 16.4 KiB [`BwFrame`]
 //! and a 32.8 KiB [`Gray4Frame`] — one buffer per panel mode, because which of
 //! the two a screen is drawn in is a property of the screen ([`mode_of`]) —
 //! and it reads the rest of the firmware through these seams: [`crate::history`]'s two
@@ -25,7 +25,7 @@
 //! [`history::with_detail`] closure that copies out the seven typical-week
 //! sums, the twenty-four hour cells and the ticker, plus a
 //! [`metrics::snapshot`] and a clock read — and everything after that draws
-//! from the copy. The 17 KiB `DETAIL` lock is therefore never held anywhere
+//! from the copy. The 18 KiB `DETAIL` lock is therefore never held anywhere
 //! near an SPI transfer, which is the one hard rule the read API has: a panel
 //! refresh is two seconds of DMA and the history task must not wait on it.
 //!
@@ -187,11 +187,10 @@
 //! # Failure is quiet
 //!
 //! Nothing here panics and nothing here is required for the firmware to work.
-//! A panel that is not plugged in (which is the state this code ships in) draws
-//! into a driver whose `BUSY` pin reads low — see `bsp`'s pull-down, which
-//! exists because the driver's busy wait has no timeout — and
-//! every driver error is logged and retried from a fresh init on the next
-//! render rather than ending the task.
+//! A board with no panel plugged in draws into a driver whose `BUSY` pin reads
+//! low — see `bsp`'s pull-down, which exists because the driver's busy wait has
+//! no timeout — and every driver error is logged and retried from a fresh init
+//! on the next render rather than ending the task.
 //!
 //! [`View`]: coffee_screens::view::View
 //! [`StatusView`]: coffee_screens::view::StatusView
@@ -525,7 +524,7 @@ pub async fn run(mut panel: Panel) {
     let mut frame = BwFrame::with_rotation(Rotation::Rotate90);
     // The 4-gray buffer for the two screens `mode_of` sends there: 280 / 4 = 70
     // bytes per native row over 480 rows, so 32.8 KiB beside the `BwFrame`'s
-    // 16.8 and the stage's 10.3 — ~60 KiB of the 152 KiB heap (`bsp::init`'s
+    // 16.4 and the stage's 10.3 — ~60 KiB of the 152 KiB heap (`bsp::init`'s
     // two `heap_allocator!` calls), held for the life of the task.
     //
     // The same rotation as the `BwFrame` above so that a screen composes
@@ -537,7 +536,7 @@ pub async fn run(mut panel: Panel) {
     let mut gray = Gray4Frame::with_rotation(Rotation::Rotate90);
     // The brewing screen's animated band, as its own small buffer: 176 / 8 =
     // 22 bytes per native row over 480 rows, so 10 560 bytes beside the frame's
-    // 16.8 KiB, against a 152 KiB heap (`bsp::init`'s two `heap_allocator!` calls).
+    // 16.4 KiB, against a 152 KiB heap (`bsp::init`'s two `heap_allocator!` calls).
     // Taken once here rather than per brew, and here rather than anywhere
     // later, for the reason the `BwFrame` above is: this is the least
     // fragmented the heap will ever be, and the moment somebody is standing at
@@ -1315,7 +1314,7 @@ pub async fn run(mut panel: Panel) {
             // this screen was already up, the panel has a diff base to work
             // from, and the window budget is not spent — is drawn into
             // `stage` and pushed as a partial window, which is 10.3 KiB of SPI
-            // over one band of glass instead of 16.8 KiB over all of it, and
+            // over one band of glass instead of 16.4 KiB over all of it, and
             // which is what makes a 1 Hz animation affordable at all. Nothing
             // outside that band can have moved: `brewing`'s layout puts every
             // animated thing inside the stage, and `BrewingView::content`

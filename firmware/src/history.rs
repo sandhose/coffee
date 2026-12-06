@@ -13,8 +13,8 @@
 //!   [`crate::metrics::render`] is a plain `fn` called from the HTTP handler
 //!   and can only get data out from behind one of those. Cloning 200 bytes with
 //!   interrupts masked is the same order as the snapshot clone next to it.
-//! - [`DETAIL`] is ~17 KiB behind an async mutex, held across `await`s like
-//!   [`crate::http`]'s body buffer, because copying 17 KiB with interrupts
+//! - [`DETAIL`] is ~18 KiB behind an async mutex, held across `await`s like
+//!   [`crate::http`]'s body buffer, because copying 18 KiB with interrupts
 //!   masked is too long.
 //!
 //! Both are `static`s rather than locals, so neither lands in the task's future
@@ -104,7 +104,7 @@ const HOUR: Duration = Duration::from_secs(3600);
 /// leave out a window it cannot vouch for rather than report zero.
 static SUMMARY: CsMutex<RefCell<Option<Summary>>> = CsMutex::new(RefCell::new(None));
 
-/// The state machine and its ~17 KiB aggregate (see the module docs).
+/// The state machine and its ~18 KiB aggregate (see the module docs).
 static DETAIL: Mutex<CriticalSectionRawMutex, History> = Mutex::new(History::new());
 
 /// Raised by [`flush_shutdown`], served by [`run`]'s fifth arm: "this boot is
@@ -176,7 +176,7 @@ pub async fn replay(rings: Option<Rings>) {
 /// Runs `f` against the full aggregate.
 ///
 /// `async` because the lock is: the display task and the HTML dashboard read
-/// through this, and 17 KiB is too much to copy inside a critical section.
+/// through this, and 18 KiB is too much to copy inside a critical section.
 pub async fn with_detail<R>(f: impl FnOnce(&History) -> R) -> R {
     f(&*DETAIL.lock().await)
 }

@@ -7,16 +7,14 @@ use super::{HorizontalAlignment, Theme, Tone, ToneColor, layout, text};
 
 /// One labelled value: a small key above a larger value line.
 ///
-/// This is the NFC screen's `UID` / `04 A2 24 B2 5C 6A 80` pattern. The key is
+/// A card reader's `UID` over `04 A2 24 B2 5C 6A 80`, for example. The key is
 /// [`Theme::label`] and the value [`Theme::subtitle`], both in [`Tone::Ink`]:
 /// the hierarchy is carried by size alone, which is what the [module
 /// docs](super) require of type on this glass and what makes the pair identical
 /// in grayscale and in black & white.
 ///
-/// The key sits *above* the value rather than beside it. These rows exist to
-/// be drawn into the partial-refresh window of the black & white mode, which
-/// is 432px wide, and the values are
-/// things like seven bytes of hex or a URL out of an NDEF record — a key column
+/// The key sits *above* the value rather than beside it. The values are things
+/// like seven bytes of hex or a URL out of an NDEF record, and a key column
 /// would take 80px off the only axis the value has any room on. Stacked, the
 /// value gets the full width and the key costs 10px of height.
 #[derive(Clone, Copy, Debug)]

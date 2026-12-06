@@ -47,7 +47,7 @@
 //!
 //! # The derived history series
 //!
-//! The six series above the machine block come from
+//! The ten series from `jura_brews_today` to `jura_cups_since_care` come from
 //! [`crate::history::Summary`], not from the machine: they are the device's own
 //! windowing of the same counters Prometheus windows server-side, which makes
 //! them a cross-check of the date math against a system that has no bugs of

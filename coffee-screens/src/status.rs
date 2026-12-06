@@ -294,9 +294,7 @@ where
     reason = "already its own `#[inline(never)]` composition: the model/ \
     serial/last string buffers plus the `Badge` on the heading and the three \
     `ListRow` calls' own intermediates are its floor rather than something a \
-    further split would shrink. Not exercised while this crate lived in \
-    `firmware`, which never denied this lint at the library root — only \
-    individual heavy call sites did."
+    further split would shrink below the 1024-byte `stack-size-threshold`."
 )]
 fn draw_link<D>(
     frame: &mut D,
@@ -375,9 +373,7 @@ where
     reason = "already split to its own `#[inline(never)]` section: five short \
     string buffers (firmware, update, clock, boots, heap) plus six `ListRow` \
     calls' own intermediates are this section's floor rather than something a \
-    further split would shrink. Not exercised while this crate lived in \
-    `firmware`, which never denied this lint at the library root — only \
-    individual heavy call sites did."
+    further split would shrink below the 1024-byte `stack-size-threshold`."
 )]
 fn draw_system<D>(
     frame: &mut D,
@@ -463,9 +459,8 @@ where
     clippy::large_stack_frames,
     reason = "already its own `#[inline(never)]` composition: the three \
     40-byte line buffers (refused, lost, written) plus the loop that draws \
-    them are its floor rather than something a further split would shrink. \
-    Not exercised while this crate lived in `firmware`, which never denied \
-    this lint at the library root — only individual heavy call sites did."
+    them are its floor rather than something a further split would shrink \
+    below the 1024-byte `stack-size-threshold`."
 )]
 fn draw_data<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &StatusView)
 where

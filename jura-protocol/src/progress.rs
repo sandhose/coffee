@@ -61,10 +61,8 @@
 /// that cannot be a strength is not reported as one, except 0xfe.
 ///
 /// 0x18 because the machine's own scale tops out around 12 half-beans a shot
-/// (six beans — the same ceiling
-/// `coffee_core::history::TickerEntry::code_of` leans on), so this is twice
-/// what we believe: a machine a whole notch beyond our belief still reads
-/// honestly, while a marker never does.
+/// (six beans), so this is twice what we believe: a machine a whole notch
+/// beyond our belief still reads honestly, while a marker never does.
 ///
 /// 0x00 is not excluded: a zeroed strength byte mid-recipe means
 /// "no beans for this step", which is a fact about the brew and not a missing

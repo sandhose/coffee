@@ -114,8 +114,8 @@ const HAZARD_H: i32 = 24;
 /// Period of the diagonal stripes, in pixels.
 ///
 /// Twelve, half of it paper — a stripe six pixels wide at 45 degrees, which is
-/// the coarsest pattern that still reads as stripes across a 480 px band and
-/// the finest that a DU refresh will not turn to mush. Whole pixels throughout:
+/// the coarsest pattern that still reads as stripes across a 480 px band. A DU
+/// refresh turns any period finer than eight to mush. Whole pixels throughout:
 /// each row is a set of horizontal runs offset by one from the row above, so
 /// there is no geometry here a rasteriser has to round.
 const STRIPE_PERIOD: i32 = 12;

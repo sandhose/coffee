@@ -32,8 +32,10 @@ usage: config.sh get
        config.sh reboot
 
 keys: hostname, wifi_ssid, wifi_password, ota_token
-      (an empty value clears the key, so the value compiled into the
-       image shows through again)
+      (an empty value clears the key: hostname and ota_token fall back
+       to the value compiled into the image, if any; a cleared wifi_ssid
+       brings up the setup hotspot, a cleared wifi_password means an
+       open network)
 
 env:  OTA_TOKEN  required — the bearer token the running firmware holds
       HOST       default coffee.local

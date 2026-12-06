@@ -275,9 +275,8 @@ where
     clippy::large_stack_frames,
     reason = "already its own `#[inline(never)]` composition: the address and \
     local-name buffers plus the four-row label/value loop's own strings are \
-    its floor rather than something a further split would shrink. Not \
-    exercised while this crate lived in `firmware`, which never denied this \
-    lint at the library root — only individual heavy call sites did."
+    its floor rather than something a further split would shrink below the \
+    1024-byte `stack-size-threshold`."
 )]
 fn draw_details<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &ProvisioningView)
 where

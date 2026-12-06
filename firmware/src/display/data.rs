@@ -39,7 +39,7 @@ pub(super) fn link() -> (bool, Option<u64>, Option<MachineId>, Option<u32>) {
 
 /// Builds the whole dashboard's data in one pass.
 ///
-/// The `with_detail` closure is the only place the 17 KiB aggregate is touched,
+/// The `with_detail` closure is the only place the 18 KiB aggregate is touched,
 /// it copies rather than borrows, and it awaits nothing inside — which is the
 /// contract [`history::with_detail`] documents and the reason the lock cannot
 /// end up held across an SPI transfer.
@@ -137,7 +137,7 @@ const DESCALE: usize = 2;
 ///
 /// Every figure here comes from an accessor that is a load off an atomic or a
 /// `&'static str`, with one exception: the four data-quality counters live
-/// behind the same 17 KiB lock the dashboard reads, so they are copied out in
+/// behind the same 18 KiB lock the dashboard reads, so they are copied out in
 /// one short closure that awaits nothing — the contract
 /// [`history::with_detail`] documents, and the reason the lock cannot end up
 /// held across an SPI transfer.

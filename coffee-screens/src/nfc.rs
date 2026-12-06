@@ -169,9 +169,8 @@ where
     clippy::large_stack_frames,
     reason = "already its own `#[inline(never)]` composition: the value and \
     caption buffers plus the two `HeroPanel` builder calls (one per branch) \
-    are its floor rather than something a further split would shrink. Not \
-    exercised while this crate lived in `firmware`, which never denied this \
-    lint at the library root — only individual heavy call sites did."
+    are its floor rather than something a further split would shrink below \
+    the 1024-byte `stack-size-threshold`."
 )]
 fn draw_hero<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &NfcView)
 where
@@ -308,9 +307,7 @@ where
     reason = "already split to its own `#[inline(never)]` section: the four \
     short string buffers (atqa, sak, length, age) plus the four `ListRow` \
     calls' own intermediates are this section's floor rather than something a \
-    further split would shrink. Not exercised while this crate lived in \
-    `firmware`, which never denied this lint at the library root — only \
-    individual heavy call sites did."
+    further split would shrink below the 1024-byte `stack-size-threshold`."
 )]
 fn draw_anticollision<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &NfcView)
 where
@@ -385,9 +382,7 @@ where
     reason = "already its own `#[inline(never)]` composition: the firmware/ \
     totals string buffers, the `Badge` this section draws on the heading, and \
     the two-line caption loop are its floor rather than something a further \
-    split would shrink. Not exercised while this crate lived in `firmware`, \
-    which never denied this lint at the library root — only individual heavy \
-    call sites did."
+    split would shrink below the 1024-byte `stack-size-threshold`."
 )]
 fn draw_reader<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &NfcView) -> Rectangle
 where

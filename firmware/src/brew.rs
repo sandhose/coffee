@@ -77,7 +77,7 @@ static BREW: Watch<CriticalSectionRawMutex, Brew, 2> = Watch::new();
 ///
 /// * Capacity 4. The shortest brew observed end to end was 31 s, so four
 ///   queued events is minutes of slack for a consumer stalled on something
-///   slow (a 17 KiB aggregate behind an async mutex, a flash write). Overflow
+///   slow (an 18 KiB aggregate behind an async mutex, a flash write). Overflow
 ///   drops the oldest rather than blocking the publisher; see
 ///   [`publish_event`].
 /// * 1 subscriber, [`crate::history`]'s. [`PubSubChannel::subscriber`]

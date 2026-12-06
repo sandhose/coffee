@@ -403,9 +403,8 @@ fn today_caption(view: &View) -> String<24> {
     clippy::large_stack_frames,
     reason = "already its own `#[inline(never)]` composition: the three line \
     buffers (last, week, descale) plus the loop that draws them are its floor \
-    rather than something a further split would shrink. Not exercised while \
-    this crate lived in `firmware`, which never denied this lint at the \
-    library root — only individual heavy call sites did."
+    rather than something a further split would shrink below the 1024-byte \
+    `stack-size-threshold`."
 )]
 fn draw_captions<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
 where
@@ -549,12 +548,11 @@ where
 #[inline(never)]
 #[allow(
     clippy::large_stack_frames,
-    reason = "already split to its own `#[inline(never)]` section: the frame is \
-    the label and basis strings, the seven-cell projection, and the \
+    reason = "already split to its own `#[inline(never)]` section: the frame \
+    is the label and basis strings, the seven-cell projection, and the \
     weekday-initials loop's own points and rectangles, which is this \
-    section's floor rather than something a further split would shrink. Not \
-    exercised while this crate lived in `firmware`, which never denied this \
-    lint at the library root — only individual heavy call sites did."
+    section's floor rather than something a further split would shrink below \
+    the 1024-byte `stack-size-threshold`."
 )]
 fn draw_week<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
 where
@@ -775,12 +773,10 @@ where
 #[inline(never)]
 #[allow(
     clippy::large_stack_frames,
-    reason = "already its own `#[inline(never)]` composition: the busiest-hour \
-    caption buffer plus the row axis, the cell loop and the tick-label loop's \
-    own points are its floor rather than something a further split would \
-    shrink. Not exercised while this crate lived in `firmware`, which never \
-    denied this lint at the library root — only individual heavy call sites \
-    did."
+    reason = "already its own `#[inline(never)]` composition: the \
+    busiest-hour caption buffer plus the row axis, the cell loop and the \
+    tick-label loop's own points are its floor rather than something a \
+    further split would shrink below the 1024-byte `stack-size-threshold`."
 )]
 fn draw_hours<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
 where

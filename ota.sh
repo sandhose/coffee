@@ -78,5 +78,5 @@ echo "ota.sh: pushing $SIZE bytes to http://$HOST/update"
 # curl sets Content-Length, which the device requires to size the slot write.
 curl_update --data-binary "@$IMAGE" "http://$HOST/update"
 
-echo "ota.sh: the board is rebooting into the new image; give the self-test"
-echo "        ~2 minutes, then check jura_ota_state on http://$HOST/metrics"
+echo "ota.sh: the board is rebooting into the new image; the self-test has up to"
+echo "        5 minutes from boot, then check jura_ota_state on http://$HOST/metrics"

@@ -276,17 +276,17 @@ pub fn l10n() -> L10n {
     L10n::new().expect("coffee-l10n has no en-GB data in this build")
 }
 
-/// One of the four screens that do not animate, with the fixture behind it.
+/// One of the five screens other than brewing, with the fixture behind it.
 ///
 /// An enum rather than a boxed closure so that both consumers — the gallery
 /// and the render suite — draw through the same [`draw_screen`] and cannot
 /// drift apart on, say, whether the setup screen got its QR codes.
 #[allow(
     clippy::large_enum_variant,
-    reason = "the variants are the view models themselves, whose whole point \
-    is to be flat snapshots; boxing them to even out an enum that only ever \
-    exists as eight entries in one `Vec` would put an indirection between a \
-    fixture and the `draw` it is handed to, for no measurable saving on a host"
+    reason = "the variants are the flat view models themselves, and the enum \
+    only exists as the entries of the one host-side `Vec` that `screens()` \
+    returns, so boxing would add an indirection between a fixture and its \
+    `draw` for no measurable saving"
 )]
 pub enum ScreenView {
     /// [`dashboard::draw`].

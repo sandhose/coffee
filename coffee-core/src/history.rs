@@ -319,7 +319,7 @@ pub const MAX_PLAUSIBLE_COUNTER_DELTA: u32 = MAX_PLAUSIBLE_BUCKET_BREWS;
 /// A fixed-capacity ring of `T`, oldest entry dropped when it wraps.
 ///
 /// Hand-rolled rather than `heapless::Deque` for one reason: [`History::new`]
-/// must be `const`, so that the firmware can put a ~17 KiB aggregate straight
+/// must be `const`, so that the firmware can put a ~18 KiB aggregate straight
 /// into `.bss` instead of building it on a task's stack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Recent<T: Copy, const N: usize> {
@@ -679,9 +679,10 @@ impl TickerEntry {
     ///
     /// `0xFE` rather than `0xFF` for a real 255: the sentinel is a value in the
     /// same space, so the one thing this must never do is turn a measurement
-    /// into "unknown". Unreachable in practice — the machine's scale tops out
-    /// around 12 half-beans a shot — which is exactly why it is a clamp here
-    /// rather than a worry at every call site.
+    /// into "unknown". Unreachable in practice — each shot is bounded by
+    /// `MAX_PLAUSIBLE_STRENGTH_HALF_BEANS` (0x18), so a two-shot total is at
+    /// most 48 (see [`crate::brew::total_strength`]) — so it is a clamp here
+    /// rather than a check at every call site.
     const fn code_of(strength: Option<u8>) -> u8 {
         match strength {
             Some(half_beans) if half_beans != STRENGTH_UNKNOWN => half_beans,
@@ -834,7 +835,7 @@ impl WeekdayStat {
 }
 
 // ---------------------------------------------------------------------------
-// Detail: the ~17 KiB aggregate
+// Detail: the ~16.4 KiB aggregate
 // ---------------------------------------------------------------------------
 
 /// Everything a display or dashboard can ask about, built incrementally.
@@ -843,7 +844,7 @@ impl WeekdayStat {
 /// critical section, so `render` gets the small [`Summary`] instead and only
 /// the display task ever looks in here.
 ///
-/// Not `Copy`: at ~16 KiB an implicit copy is a stack overflow,
+/// Not `Copy`: at ~16.4 KiB an implicit copy is a stack overflow,
 /// and there is exactly one of these on the device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detail {
@@ -855,7 +856,7 @@ pub struct Detail {
     /// Stored the positive way round, even though every reader wants the
     /// negation ([`Detail::is_gap`]): it makes the zero value of the whole
     /// aggregate mean "nothing is known", which is both the honest default and
-    /// what puts these ~17 KiB in `.bss` rather than `.data` — no flash image,
+    /// what puts these ~16.4 KiB in `.bss` rather than `.data` — no flash image,
     /// no boot-time memcpy.
     observed: [u8; GAP_BITMAP_BYTES],
     /// UTC year each heatmap row was last written for, so January does not
@@ -916,7 +917,7 @@ pub struct Detail {
 
 impl Detail {
     /// An aggregate that knows nothing. `const` so the firmware can put it in
-    /// `.bss` rather than build 17 KiB on a stack.
+    /// `.bss` rather than build 16.4 KiB on a stack.
     pub const fn new() -> Self {
         Self {
             heatmap: [[0; HOURS_PER_DAY]; HEATMAP_DAYS],
@@ -1312,7 +1313,7 @@ fn daily_slot(local_day: i64) -> (usize, u16) {
 ///
 /// `metrics::render` is a plain `fn` called from the HTTP handler, so whatever
 /// it reads has to come out from behind a `critical_section::Mutex`, which
-/// rules out the 17 KiB [`Detail`].
+/// rules out the 16.4 KiB [`Detail`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Summary {
@@ -1781,7 +1782,7 @@ impl History {
     /// A history that knows nothing.
     ///
     /// `const` because the firmware const-initialises this into `.bss`
-    /// rather than building ~17 KiB on a task's stack. Set the boot id with
+    /// rather than building ~18 KiB on a task's stack. Set the boot id with
     /// [`History::set_boot_id`] once it is known.
     pub const fn new() -> Self {
         Self {
@@ -3631,7 +3632,7 @@ mod tests {
 
         // `TickerEntry`'s volume and strength and `HourWindow`'s volume sit in
         // padding those types already had; see the entry's own ceiling below.
-        assert_eq!(detail, 16_808, "Detail grew; is that deliberate?");
+        assert_eq!(detail, 16_808, "Detail is no longer 16 808 B");
 
         // [`TICKER_LEN`] of these are inside that `Detail`, so a byte here is
         // eight there: `Option<i64>` (16) + `Uptime` (8) fill two words and leave an
@@ -3654,8 +3655,8 @@ mod tests {
         // rather than an `Uptime`: sixteen of the wider entry would put this
         // over the budget below on its own, and the comparison it exists for is
         // only accurate to the several seconds a statistics handshake takes.
-        assert_eq!(history, 18_384, "History grew; is that deliberate?");
-        assert!(history <= 18 * 1024, "over docs/archive/STATS.md's ~18 KiB budget");
+        assert_eq!(history, 18_384, "History is no longer 18 384 B");
+        assert!(history <= 18 * 1024, "History is over its 18 KiB budget");
 
         // The Summary crosses a critical section on every republish and is
         // cloned out of one on every scrape, so it is the size that actually
@@ -3663,14 +3664,14 @@ mod tests {
         // here (no four-byte hole left), against the 1.4 KiB per-day array the
         // same figure would cost in `Detail`.
         assert_eq!(summary, 136);
-        assert!(summary <= 200, "docs/archive/STATS.md sizes the Summary at ~200 B");
+        assert!(summary <= 200, "Summary is over its 200 B budget");
 
         // The batch is returned by value from every step, so it lands on the
         // history task's stack.
         assert!(core::mem::size_of::<Batch>() <= 1024);
 
         // The const initialiser has to be all-zero, or the linker puts these
-        // ~17 KiB in `.data`: 17 KiB of flash image and a memcpy before `main`,
+        // ~18 KiB in `.data`: 18 KiB of flash image and a memcpy before `main`,
         // for a value that means "nothing is known yet". Measured on the
         // firmware: `b` (bss) with this, `d` (data) without.
         let fresh = Detail::new();

@@ -69,7 +69,8 @@ const NDEF_DATA_START_PAGE: u8 = 4;
 /// regardless of what the Capability Container claims, to bound the work done
 /// for a corrupt or hostile CC. NTAG213 and the Ultralight EV1 parts fit
 /// within it; the larger NTAG215 (504 bytes) and NTAG216 (888 bytes) data
-/// areas are read only up to this cap.
+/// areas are read only up to this cap, and an NDEF TLV that does not end within
+/// it is reported as no message (see [`find_ndef_tlv`]).
 const NDEF_DATA_CAP: usize = 256;
 
 /// Type 2 Tag TLV: padding with no length or value; skip one byte and
@@ -431,17 +432,18 @@ pub struct Scan {
 /// command — commonly [`read_signature`] or [`read_counter`] — with a NAK, and
 /// per the Type 2 Tag state machine a NAK drops the PICC into HALT, where it
 /// ignores every further command until it is reselected. Nothing at this layer
-/// can reselect (that is the reader's job, below [`Transceive`]). So the reads
-/// that almost always work — [`get_version`] and the plain-`READ`-based
-/// [`read_ndef`] — run first, and the ones most likely to NAK ([`read_signature`],
-/// [`read_counter`]) run last, where a halt they trigger can no longer take
-/// out anything else. Each is also wrapped so its own failure stays local.
+/// can reselect (that is the reader's job, below [`Transceive`]). So
+/// [`get_version`] and the plain-`READ`-based [`read_ndef`] run first, and the
+/// ones most likely to NAK ([`read_signature`], [`read_counter`]) run last,
+/// where a halt they trigger can no longer take out anything else. Each is
+/// also wrapped so its own failure stays local. The exception is the original
+/// Ultralight and Ultralight C, which predate `GET_VERSION`: its failure halts
+/// them before [`read_ndef`] runs, so their `ndef` comes back `None`.
 pub async fn scan<T: Transceive>(t: &mut T) -> Result<Scan, Error<T::Error>> {
     let version = get_version(t).await.ok();
     let product = version.as_ref().map_or(Product::Unknown, Version::product);
-    // Plain READ, and the tag is still fresh here — do it before anything that
-    // might NAK and halt the card. Tolerate its failure too, so one stubborn
-    // tag never fails the whole scan.
+    // Plain READ, ahead of the reads likely to NAK and halt the card. Tolerate
+    // its failure too, so one stubborn tag never fails the whole scan.
     let ndef = read_ndef(t).await.unwrap_or(None);
     // Most likely to NAK on clones; kept last for that reason.
     let signature = read_signature(t).await.ok();
