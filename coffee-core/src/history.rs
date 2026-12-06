@@ -5793,6 +5793,171 @@ mod tests {
         assert!(forwards.detail().is_gap(slot.index as usize, 5));
     }
 
+    /// A ring partly written by a wall clock running 48 minutes fast, followed
+    /// by correctly stamped records whose stamps are earlier than the fast ones
+    /// and a first replay at a "now" earlier than the newest stamp.
+    ///
+    /// Counts are keyed on each record's own stamp, so every replay order gives
+    /// the same day and the same cells; a fast stamp only moves its brews to a
+    /// later hour. What a stamp ahead of "now" does reach is what is keyed on the
+    /// newest stamp: the clock floor and the reboot coverage bridge until real
+    /// time passes it, and the BOOT rate limit for an hour after that.
+    #[test]
+    fn replay_tolerates_records_stamped_by_a_clock_running_ahead() {
+        fn encoded(encode: impl FnOnce(&mut [u8]) -> usize) -> std::vec::Vec<u8> {
+            let mut buf = [0u8; crate::record::MAX_LEN];
+            let used = encode(&mut buf);
+            buf[..used].to_vec()
+        }
+        let stamp = |unix: i64| Stamp::Unix((unix / 60) as u32);
+        let hourly = |unix: i64, boot: u16, total: u32, code: u8, delta: u8| {
+            let deltas = [ProductDelta::new(code, delta)];
+            encoded(|b| {
+                HourlyDelta::new(stamp(unix), boot, total, &deltas)
+                    .encode(b)
+                    .unwrap()
+            })
+        };
+        let event = |unix: i64, boot: u16, total: u32, code: u8| {
+            encoded(|b| {
+                Event::new(stamp(unix), boot, total, ProductDelta::new(code, 1))
+                    .encode(b)
+                    .unwrap()
+            })
+        };
+        let counters = [ProductCount::new(ESPRESSO, 1082)];
+        let fast_boot_at = utc_at(2026, 12, 6, 14, 20);
+
+        // Write order. Boot 1 ran on the fast clock (real time = stamp - 48 min),
+        // boot 2 on SNTP time.
+        let records = [
+            (
+                Ring::Hourly,
+                hourly(utc_at(2026, 12, 6, 12, 0), 1, START_TOTAL, ESPRESSO, 1),
+            ),
+            (
+                Ring::Events,
+                event(utc_at(2026, 12, 6, 13, 50), 1, START_TOTAL + 2, COFFEE),
+            ),
+            (
+                Ring::Hourly,
+                hourly(utc_at(2026, 12, 6, 14, 0), 1, START_TOTAL + 2, COFFEE, 2),
+            ),
+            (
+                Ring::Baseline,
+                encoded(|b| {
+                    Baseline::new(stamp(fast_boot_at), 1, START_TOTAL + 2, &counters)
+                        .boot(1)
+                        .encode(b)
+                        .unwrap()
+                }),
+            ),
+            (
+                Ring::Events,
+                event(utc_at(2026, 12, 6, 13, 40), 2, START_TOTAL + 3, ESPRESSO),
+            ),
+            (
+                Ring::Hourly,
+                hourly(utc_at(2026, 12, 6, 14, 0), 2, START_TOTAL + 3, ESPRESSO, 1),
+            ),
+            (
+                Ring::Hourly,
+                hourly(utc_at(2026, 12, 6, 15, 0), 2, START_TOTAL + 4, RISTRETTO, 1),
+            ),
+        ];
+        let replay = |order: &[usize]| {
+            let mut history = History::new();
+            for &i in order {
+                let (ring, bytes) = &records[i];
+                history.replay_record(*ring, RecordView::decode(bytes).unwrap());
+            }
+            history
+        };
+
+        let forwards = replay(&[0, 1, 2, 3, 4, 5, 6]);
+        let backwards = replay(&[6, 5, 4, 3, 2, 1, 0]);
+        let rotated = replay(&[3, 4, 5, 6, 0, 1, 2]);
+
+        let day_start = utc_at(2026, 12, 6, 0, 0);
+        let day_end = utc_at(2026, 12, 7, 0, 0);
+        let today = local_day_number(day_start + 12 * SECS_PER_HOUR);
+        for other in [&backwards, &rotated] {
+            let counted = assert_same_hours(
+                forwards.detail(),
+                other.detail(),
+                day_start,
+                day_end,
+                day_end,
+            );
+            assert_eq!(counted, 5);
+            assert_eq!(other.detail().daily(today), Some(5));
+            assert_eq!(
+                other.newest_record_unix_minute(),
+                Some((utc_at(2026, 12, 6, 15, 0) / 60) as u32)
+            );
+        }
+        let cell = |history: &History, hour: u8| {
+            let at = utc_at(2026, 12, 6, hour, 0);
+            history.detail().heatmap_cell(
+                time::heatmap_slot(at).index as usize,
+                usize::from(hour),
+                day_end,
+            )
+        };
+        assert_eq!(cell(&forwards, 11), Some(1));
+        assert_eq!(
+            cell(&forwards, 13),
+            Some(3),
+            "the fast 14:00 record and the real one both close 13:00"
+        );
+        assert_eq!(cell(&forwards, 14), Some(1));
+        assert_eq!(forwards.detail().ticker().count(), 2);
+
+        // The first boot after the fix, 35 minutes before real time reaches the
+        // fast BOOT record, with the ring as it stood then.
+        let now = utc_at(2026, 12, 6, 13, 45);
+        let written_by_then = [0, 1, 2, 3, 4];
+        let snapshot = Snapshot::new();
+        let mut early = replay(&written_by_then);
+        assert_eq!(
+            early.newest_record_unix_minute(),
+            Some((fast_boot_at / 60) as u32),
+            "the clock floor is 35 minutes ahead of real time"
+        );
+        let summary = early.summary(Now::synced(now, Uptime::from_secs(60)), &snapshot);
+        assert_eq!(
+            summary.today,
+            Some(3),
+            "stamps ahead of now still count today"
+        );
+        let batch = early.on_clock_sync(Now::synced(now, Uptime::from_secs(60)), &snapshot, None);
+        assert_eq!(batch.len(), 1, "the anchor, but no BOOT baseline yet");
+        let mut later = replay(&[0, 1, 2, 3, 4, 5, 6]);
+        let after = fast_boot_at + BOOT_RECORD_INTERVAL_SECS;
+        let batch = later.on_clock_sync(Now::synced(after, Uptime::from_secs(60)), &snapshot, None);
+        assert_eq!(
+            batch.len(),
+            2,
+            "an hour past the fast stamp, BOOT baselines are written again"
+        );
+
+        // A seed behind the newest stamp has nothing to be continuous against.
+        let mut bridge = Bridge::new(now);
+        for &i in &written_by_then {
+            let (ring, bytes) = &records[i];
+            bridge
+                .history
+                .replay_record(*ring, RecordView::decode(bytes).unwrap());
+        }
+        let at = bridge.at();
+        bridge.history.finish_replay(at, &bridge.snapshot);
+        bridge.refresh();
+        assert!(bridge.gap(now));
+        bridge.machine.brew(COFFEE);
+        bridge.poll_until(now + 300);
+        assert_eq!(bridge.summary().today, Some(4));
+    }
+
     /// Replay ignores what it cannot date and refuses what it cannot believe.
     #[test]
     fn replay_refuses_undatable_and_implausible_records() {
