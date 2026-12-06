@@ -700,6 +700,7 @@ pub async fn start(
             controller
                 .set_config(&station_config(&config))
                 .expect("Failed to apply Wi-Fi station configuration");
+            apply_tx_power(&mut controller);
             // The stack goes to the connection manager as well as to the caller: it is
             // the one task that already sits idle with a live link in hand every few
             // seconds, which is where both cached readings come from (see [`rssi_dbm`]
@@ -717,6 +718,7 @@ pub async fn start(
             status::set(SystemStatus::WifiDown);
             match controller.set_config(&access_point_config()) {
                 Ok(()) => {
+                    apply_tx_power(&mut controller);
                     info!(
                         "net: setup access point '{}' up on {}",
                         ap_ssid().as_str(),
@@ -1027,6 +1029,7 @@ fn start_access_point(controller: &mut WifiController<'static>, config: &WifiCon
         AP_ADDRESS
     );
     let Err(e) = controller.set_config(&provisioning_config(config)) else {
+        apply_tx_power(controller);
         // Deliberately after the call: the panel must never claim a hotspot the radio refused.
         entered_provisioning(Provisioning::Unreachable);
         return;
@@ -1038,12 +1041,29 @@ fn start_access_point(controller: &mut WifiController<'static>, config: &WifiCon
         e
     );
     match controller.set_config(&station_config(config)) {
-        Ok(()) => warn!("net: station restored, retrying the access point after the next backoff"),
+        Ok(()) => {
+            apply_tx_power(controller);
+            warn!("net: station restored, retrying the access point after the next backoff")
+        }
         Err(e) => warn!(
             "net: could not restore the station either: {:?}; the radio is down until the next \
              attempt (BLE is unaffected)",
             e
         ),
+    }
+}
+
+/// Maximum Wi-Fi TX power in 0.25 dBm units: 20 dBm, the PHY init data limit ESP-IDF runs at.
+///
+/// `WifiController::new` caps the power at 20 units (5 dBm), too low for the station's frames to
+/// reach the access point reliably. The cap only applies to a started driver, and `set_config`
+/// restarts the driver on a mode change, so it is applied after every successful `set_config`.
+pub(crate) const MAX_TX_POWER: i8 = 80;
+
+/// Applies [`MAX_TX_POWER`]. A refusal is logged and leaves the radio at whatever cap it had.
+fn apply_tx_power(controller: &mut WifiController<'static>) {
+    if let Err(e) = controller.set_max_tx_power(MAX_TX_POWER) {
+        warn!("net: could not set the Wi-Fi TX power: {:?}", e);
     }
 }
 
