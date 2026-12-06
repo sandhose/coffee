@@ -3,7 +3,7 @@
 //!
 //! [`Session::open`] does the discovery, the first heartbeat and the About
 //! read; [`Session::run`] is the loop that keeps the alert bitfield and the
-//! counters fresh for as long as the link lives. The caller (`src/bin/main.rs`)
+//! counters fresh for as long as the link lives. The caller ([`crate::ble::app`])
 //! owns the scan, the connection and the GATT client, and races [`Session::run`]
 //! against `client.task()` and its own link watcher.
 //!
@@ -14,12 +14,11 @@
 //! and a reconnect, ~35 s of no data at all. So a session must not end over a
 //! single flaky ATT exchange: [`is_fatal`] splits the errors a GATT call can
 //! return into the ones that end the session (the caller reconnects) and the
-//! ones that mean *this request failed* — logged, counted where they map onto
-//! a metric, and the loop carries on to the next tick. That is the same
-//! instinct the status decode path always had (a garbage read is logged and
-//! the previous values stay published), applied to the transport errors too.
+//! ones that mean this request failed — logged, counted where they map onto
+//! a metric, and the loop carries on to the next tick, the same way a status
+//! read that fails to decode is logged and the previous values stay published.
 //!
-//! What makes that split safe is that a dying link is *not* one of those
+//! What makes that split safe is that a dying link is not one of those
 //! errors: see [`is_fatal`] for why the session can never observe one, and why
 //! the caller's link watcher is what actually ends a session.
 
@@ -49,26 +48,25 @@ const PROGRESS_BUF_LEN: usize = 32;
 /// Whether an error from a GATT call ends the session, or is just this one
 /// request failing.
 ///
-/// **A dead link is not an error here.** Read against trouble-host 0.8.0:
+/// A dead link is not an error here. Per trouble-host 0.8.0:
 /// `GattClient::request` pushes the ATT PDU into the host's outbound queue —
-/// `Connection::send` returns `()`, and the host's TX runner *drops* the
+/// `Connection::send` returns `()`, and the host's TX runner drops the
 /// packet with a warning once the connection is gone — and then awaits a
 /// plain `embassy_sync::Channel` that only `GattClient::task` ever feeds.
 /// Neither has close semantics, so a read or write issued on (or outliving) a
 /// dead link parks until the 30 s ATT transaction timeout rather than
 /// returning `Disconnected`. That is why the caller races this session against
-/// `client.task()` and its own link watcher; ending a session is *their* job,
+/// `client.task()` and its own link watcher; ending a session is their job,
 /// and this function never sees the case. (`GattClient::new`'s MTU exchange
 /// does return `Disconnected` once the link is gone; `GATT_SETUP_TIMEOUT` in
-/// `app.rs` covers a peer that never answers it.)
+/// [`crate::ble::app`] covers a peer that never answers it.)
 ///
 /// What is left is per-request faults, and every one of them is survivable:
 ///
-/// - `Att(_)` — the *peer* answered with an ATT error response. The link is
+/// - `Att(_)` — the peer answered with an ATT error response. The link is
 ///   healthy; this one request was refused.
-/// - `UnexpectedGattResponse` — a response that does not match the request.
-///   The dongle is an old BLE module; this is exactly the class of hiccup that
-///   used to cost a whole reconnect.
+/// - `UnexpectedGattResponse` — a response that does not match the request,
+///   the class of hiccup this dongle's old BLE module produces.
 /// - `InvalidValue` / `InsufficientSpace` — the codec failed to encode the
 ///   request or decode the response (trouble maps `codec::Error` onto these
 ///   two).
@@ -122,8 +120,8 @@ pub struct Session<'a, 'd, C: Controller, P: PacketPool> {
     heartbeat_retry: Option<Instant>,
     session_start: Instant,
     last_alerts: Option<u64>,
-    /// The last mask read *after* the trust window, i.e. the only one an edge
-    /// may be computed against (see 5a).
+    /// The last mask read after the trust window, i.e. the only one an edge
+    /// may be computed against (see `read_status`).
     last_trusted: Option<u64>,
     /// The two inputs to the session's LED status. They are combined by
     /// [`status::session_status`] (MachineAlert > Degraded > Connected) and

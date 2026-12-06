@@ -1,9 +1,7 @@
 //! The BLE application loop: scan, connect, run a session, repeat.
 //!
-//! One task, spawned by `main` with the handles [`crate::ble::start`] returned.
-//! It is a task rather than a future stitched onto `main` because everything it
-//! borrows is `'static` now — see [`crate::ble::start`] — and because the host
-//! runner it races against is one too.
+//! One task, spawned by `main` with the `'static` handles [`crate::ble::start`]
+//! returned.
 //!
 //! Its three steps live in three places: the scan is here (the sink it polls is
 //! [`crate::ble::scan`]), the connect is here, and everything past a GATT
@@ -27,10 +25,10 @@ const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
 /// 128 and 11 units of 0.625 ms in LE Set Scan Parameters. trouble's
 /// `ScanConfig::default()` is `window == interval`, the receiver on 100% of
 /// the time, and under coex that starves Wi-Fi for the whole
-/// `SCAN_TIMEOUT`: measured on the C6, /metrics scrapes went from ~36 ms to
-/// 1–12 s (TCP SYN retransmits) while the scan loop ran. These are the
-/// values that measurement validated, and short windows keep each Wi-Fi
-/// outage short. The dongle advertises far more often than every 80 ms.
+/// `SCAN_TIMEOUT`: on the C6, /metrics scrapes take 1–12 s (TCP SYN
+/// retransmits) instead of ~36 ms while such a scan runs. Short windows keep
+/// each Wi-Fi outage short. The dongle advertises far more often than every
+/// 80 ms.
 const SCAN_INTERVAL: Duration = Duration::from_micros(80_000);
 /// See [`SCAN_INTERVAL`].
 const SCAN_WINDOW: Duration = Duration::from_micros(6_875);
@@ -46,16 +44,15 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 ///
 /// Also the first delay of the failure backoff: every round that produced no
 /// counters doubles it, capped at [`RETRY_INTERVAL_MAX`], and the first one
-/// that publishes resets it. The case that pays for itself is the machine
-/// being switched off — the office one sleeps overnight — where the loop would
-/// otherwise spend a 20 s scan every 10 s, forever, stealing coex airtime from
-/// Wi-Fi for nothing (see [`SCAN_INTERVAL`] on what that costs).
+/// that publishes resets it. Without the backoff a switched-off machine (the
+/// office one sleeps overnight) would cost a 20 s scan every 10 s, taking coex
+/// airtime from Wi-Fi (see [`SCAN_INTERVAL`] on what that costs).
 const RETRY_INTERVAL: Duration = Duration::from_secs(10);
 /// Cap on the backoff over consecutive failed rounds (see [`RETRY_INTERVAL`]).
 ///
-/// Two minutes is well inside `session::BACKGROUND_STATS_INTERVAL`, so a
-/// machine that comes back is picked up within the interval its counters would
-/// have been re-read in anyway.
+/// Two minutes is well inside `session::schedule::BACKGROUND_STATS_INTERVAL`
+/// (5 min), so a machine that comes back is picked up within the interval its
+/// counters would have been re-read in anyway.
 const RETRY_INTERVAL_MAX: Duration = Duration::from_secs(120);
 /// How often the watchdog is stamped while waiting between rounds (see
 /// [`idle`]). Short enough to leave the grace period most of its margin, and
@@ -74,11 +71,8 @@ const GATT_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// exactly one place instead of counting a failure at each of the five sites
 /// that can produce one.
 ///
-/// [`Self::as_str`] is deliberately label-shaped: REFACTOR.md item 4 wants
-/// this as `jura_ble_rounds_total{result="failed", cause="..."}`, which is a
-/// one-line change here once the rendering seam (and its golden test, in
-/// `coffee_core::render`) is ready for it. Until then it is logged and
-/// nothing more.
+/// [`Self::as_str`] returns metric-label values; for now the cause is only
+/// logged.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RoundFailure {
     /// Nothing matching advertised within [`SCAN_TIMEOUT`] — usually the
@@ -168,7 +162,7 @@ pub async fn run(stack: &'static BleStack, mut central: BleCentral, sink: &'stat
 ///
 /// Every other wake point in a round stamps as it goes, so this is the only
 /// gap that needs its own — and it is the only one that can approach `wdt`'s
-/// 120 s BLE grace, because [`RETRY_INTERVAL_MAX`] *is* 120 s. A loop waiting
+/// 120 s BLE grace, because [`RETRY_INTERVAL_MAX`] is 120 s. A loop waiting
 /// out its backoff against a machine that is switched off must not reboot the
 /// board.
 async fn idle(delay: Duration) {
@@ -194,7 +188,7 @@ async fn find_dongle(central: &mut BleCentral, sink: &'static AdvSink) -> Option
     let found = match scanner
         .scan(&ScanConfig {
             // Active: the name and the manufacturer data arrive in
-            // separate reports, and the scan *response* carries half
+            // separate reports, and the scan response carries half
             // of them.
             active: true,
             interval: SCAN_INTERVAL,
@@ -217,7 +211,7 @@ async fn find_dongle(central: &mut BleCentral, sink: &'static AdvSink) -> Option
                 // separate reports (advertisement vs. scan response), so a
                 // peer that arrives without its machine info gets one merge
                 // window for the other report to land — and is taken anyway
-                // if it does not, since the codec key is only *preferably*
+                // if it does not, since the codec key is only preferably
                 // from the advertisement (see below).
                 Ok(peer) if peer.info.is_none() => Some(
                     with_timeout(MERGE_WINDOW, sink.wait())
@@ -253,9 +247,7 @@ async fn find_dongle(central: &mut BleCentral, sink: &'static AdvSink) -> Option
 /// 2-5. Connect, hand the link to the session, and tear it down again.
 ///
 /// Returns how many statistics refreshes published, or why none did. A
-/// session that ran but never published counts as [`RoundFailure::SessionDied`]
-/// — the same rule as before, where it was a `record_round(false)` at the
-/// bottom of the loop.
+/// session that ran but never published counts as [`RoundFailure::SessionDied`].
 async fn attempt(
     stack: &'static BleStack,
     central: &mut BleCentral,

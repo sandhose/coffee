@@ -25,7 +25,7 @@ where
     /// fault: there is nothing a session could do with the dongle then.
     ///
     /// Errors here are fatal by construction — without the characteristic
-    /// handles or the key there is no session to contain an error *in*, so the
+    /// handles or the key there is no session to contain an error in, so the
     /// caller reconnects.
     pub async fn open(
         client: &'a GattClient<'d, C, P, MAX_SERVICES>,
@@ -69,8 +69,7 @@ where
         // discovery for it runs last so a dongle that lacks it never delays
         // the heartbeat above. A missing characteristic surfaces as
         // `BleHostError::BleHost(Error::NotFound)`, which `is_fatal` treats
-        // as fatal (rightly, for the required characteristics) — so this is
-        // handled here rather than routed through it.
+        // as fatal, so this is handled here rather than routed through it.
         let progress: Option<Characteristic<[u8]>> = match client
             .characteristic_by_uuid(service, &uuid(jura::uuids::PROGRESS))
             .await

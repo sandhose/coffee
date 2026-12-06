@@ -52,10 +52,8 @@ type BleRunner = Runner<'static, BleController, DefaultPacketPool>;
 ///
 /// Everything the host owns — the resources, the stack, the advertisement sink
 /// the runner borrows as its event handler — goes into a static here rather
-/// than into the caller's frame. That is what lets the application loop be a
-/// spawned task instead of an `async` block stitched to `main` by a `select`:
-/// a task's arguments must be `'static`, and before this they were locals of
-/// `main`.
+/// than into the caller's frame, because the application loop is a spawned
+/// task and a task's arguments must be `'static`.
 ///
 /// The runner is spawned rather than returned: it is not the application's
 /// business to remember to drive it, and it is the one part that must keep
@@ -97,10 +95,9 @@ const RUNNER_DEATH_GRACE: Duration = Duration::from_secs(5);
 ///
 /// # Why this reboots instead of restarting the runner
 ///
-/// Re-entering `run_with_handler` is tempting (it takes `&mut self`, so it
-/// compiles, and its control loop does re-issue an HCI `Reset` on entry), and
-/// it is what a supervised-task pattern would normally do. It is wrong here,
-/// verified against trouble-host 0.8.0:
+/// Re-entering `run_with_handler` compiles (it takes `&mut self`) and its
+/// control loop re-issues an HCI `Reset` on entry, but it leaves the host
+/// unable to connect again (trouble-host 0.8.0):
 ///
 /// - Nothing clears host-side state on entry to `run`. `ControlRunner::run`
 ///   starts at the HCI `Reset` and never touches `connections` or `channels`.
@@ -114,14 +111,13 @@ const RUNNER_DEATH_GRACE: Duration = Duration::from_secs(5);
 ///   never send.
 /// - `ConnectionManager::connect` only reuses slots that are `Disconnected`
 ///   with no references, so that slot is gone for good — along with whatever
-///   PDUs sat in its queues. With [`CONNECTIONS_MAX`] = 1 that is the *only*
+///   PDUs sat in its queues. With [`CONNECTIONS_MAX`] = 1 that is the only
 ///   slot: the first restart would look like it worked and then never accept
 ///   a connection again.
 ///
-/// So a restart buys nothing and costs a silent, permanent BLE outage — the
-/// exact failure mode this firmware rebooted to avoid. With the watchdog armed
-/// and OTA's fail-safe below it, a reset is the cheap, bounded answer: ~30 s
-/// of downtime against forever.
+/// A restart would therefore be a silent, permanent BLE outage. With the
+/// watchdog armed and OTA's fail-safe below it, a reset bounds the outage to
+/// ~30 s.
 #[embassy_executor::task]
 async fn host_runner(mut runner: BleRunner, sink: &'static AdvSink) {
     match runner.run_with_handler(sink).await {

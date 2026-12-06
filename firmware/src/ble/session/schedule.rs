@@ -7,7 +7,7 @@ use crate::metrics::Trigger;
 
 /// How often the lifetime (per-product) counters are re-read when nothing
 /// happens at the machine. Each handshake occupies the link for ~10 s and the
-/// counters only move when somebody brews — which the alert bitfield now
+/// counters only move when somebody brews — which the alert bitfield
 /// announces within seconds (see [`EVENT_REFRESH_DELAY`]) — so the background
 /// cadence only has to bound how stale a brew that produced no alert edge can
 /// get. Both metrics are served from their last snapshot in between.
@@ -126,7 +126,7 @@ impl Schedule {
     /// Puts a refresh that failed back on the schedule, on an exponential
     /// backoff, and returns the delay it picked (for the log line).
     ///
-    /// 5c reschedules *before* the handshake, so a refresh that times out (5e)
+    /// 5c reschedules before the handshake, so a refresh that times out (5e)
     /// or is discarded (5f) would otherwise sit at a full
     /// [`BACKGROUND_STATS_INTERVAL`] — five minutes without counters after a
     /// boot whose first refresh lost the race with the dongle's stale-session
@@ -138,7 +138,7 @@ impl Schedule {
     /// Only ever pulls in, never pushes out (see [`pull_in`]): an event edge
     /// that lands during the failed handshake keeps its earlier deadline. The
     /// other query is left alone, so 5c's stagger — which is enforced when a
-    /// refresh *runs*, not when it is scheduled — still keeps the two apart.
+    /// refresh runs, not when it is scheduled — still keeps the two apart.
     ///
     /// The retry inherits whatever trigger is pending rather than the failed
     /// attempt's, because `record_refresh` counts attempts as they start and

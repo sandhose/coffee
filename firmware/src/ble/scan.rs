@@ -6,9 +6,9 @@
 //! data arrive in separate reports, and this is what latches them into one
 //! [`Peer`].
 //!
-//! The sink lives in this crate rather than next to the scan loop because it
-//! has to: the host runner is a spawned task (see [`crate::ble::start`]) and
-//! the handler it borrows must therefore be `'static`.
+//! The sink is a `'static` object of its own rather than state of the scan
+//! loop because the host runner is a spawned task (see [`crate::ble::start`])
+//! and the handler it borrows must therefore be `'static`.
 
 use core::cell::Cell;
 
@@ -26,19 +26,17 @@ use crate::ble::{Peer, log_machine_info};
 /// runner, so this only latches data and wakes the scan loop; every decision
 /// about what to do with a peer is the scan loop's.
 ///
-/// The two halves are deliberately different primitives:
+/// The two halves are different primitives:
 ///
-/// - [`Self::latch`] is the *merge* state, and only the callback writes it.
+/// - [`Self::latch`] is the merge state, and only the callback writes it.
 ///   A `Cell` rather than a `RefCell` because [`Peer`] is `Copy` and every
 ///   access is a whole-value get or set: there is no borrow to hold, so there
 ///   is no borrow rule left for the two tasks (the runner and
 ///   [`crate::ble::app`]) to break.
-/// - [`Self::found`] is the *wakeup*, and it fires exactly where the latch
+/// - [`Self::found`] is the wakeup, and it fires exactly where the latch
 ///   changes in a way the scan loop cares about: a new peer, or the second
-///   report filling in the first one's missing machine info. That is what
-///   lets the loop wait on an event instead of polling every 100 ms — and
-///   what makes its merge window an exact deadline rather than a quantised
-///   one.
+///   report filling in the first one's missing machine info. The loop waits
+///   on it, so its merge window is an exact deadline.
 pub struct AdvSink {
     latch: Cell<Option<Peer>>,
     found: Signal<CriticalSectionRawMutex, Peer>,
@@ -71,10 +69,6 @@ impl AdvSink {
     }
 
     fn consider(&self, kind: AddrKind, addr: BdAddr, data: &[u8]) {
-        // The walk over the report's AD structures is protocol, not radio, so
-        // it lives in `jura_protocol` where it can be tested on a host. What
-        // is left here is the part that needs a clock and a log: merging two
-        // reports into one peer.
         let found = jura::adv::parse(data);
         if !found.is_match() {
             return;

@@ -58,7 +58,7 @@ where
     //   a week, so a cadence of their own would be pure link
     //   traffic.
     //
-    // A refresh whose deadline is pulled in is never *pushed* out
+    // A refresh whose deadline is pulled in is never pushed out
     // by a later trigger (see `pull_in`), and only one runs per
     // wake — lifetime first when both are due (5c). One that
     // fails puts itself back on the schedule sooner than the
@@ -102,13 +102,12 @@ where
             // 5c. Statistics refresh: at most one query per wake, and
             // lifetime wins when both fall due.
             //
-            // The two queries must never be sent back to back (they
-            // used to be, 100 ms apart): the command characteristic
-            // keeps reporting the *previous* command's completion
-            // marker (see 5e), so every read handed back the other
-            // query's answer — the maintenance blob parsed as lifetime
-            // product counters, giving 1.6 M ristretti. Hence
-            // STATS_STAGGER rather than "run the second one now".
+            // The two queries must never be sent back to back: the
+            // command characteristic keeps reporting the previous
+            // command's completion marker (see 5e), so a read hands
+            // back the other query's answer (the maintenance blob
+            // parsed as lifetime product counters gives 1.6 M
+            // ristretti). STATS_STAGGER keeps them apart.
             //
             // Rescheduling happens here, before the handshake, so no
             // refresh can retry itself in a tight loop: a failed one

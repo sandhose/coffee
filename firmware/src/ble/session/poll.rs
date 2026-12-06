@@ -15,33 +15,29 @@ use crate::status;
 /// How often the machine status (the alert bitfield) is re-read inside a
 /// session while nothing is being dispensed.
 ///
-/// This is now the sample rate the live brew screen is built on, not just an
-/// alert-freshness knob: [`crate::brew::observe`] runs off every read, and a
-/// slower poll would show a pour catching up in jumps rather than sliding.
-/// 1 Hz is what the Jutta-Proto reference implementation's heartbeat thread
-/// polls at, and it was validated for ~12 min against this dongle on
-/// 2026-08-09 without a single dropped or malformed read.
+/// This is also the sample rate the live brew screen is built on:
+/// [`crate::brew::observe`] runs off every read, and a slower poll would show a
+/// pour catching up in jumps rather than sliding. 1 Hz is what the Jutta-Proto
+/// reference implementation's heartbeat thread polls at, and ~12 min against
+/// this dongle at 1 Hz produced no dropped or malformed read.
 pub(super) const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 /// The same read, while the PROGRESS payload says a brew is running.
 ///
-/// A pour is the only part of a session where the *resolution* of the sampling
+/// A pour is the only part of a session where the resolution of the sampling
 /// matters: byte 5 counts dispensed volume in 5 ml quanta and the terminal
 /// payload clears the recipe bytes in the same read that ends the brew, so at
 /// 1 Hz the last quantum of a step can be live for less than one poll period
-/// and never be seen (a 2026-08-13 2 Espressi recorded 10 ml a cup against a
-/// 15 ml recipe that way). Twice the rate halves that window, and it puts a
-/// moving percentage on the glass twice as often while somebody is standing
-/// there watching it.
+/// and never be seen (a 2 Espressi recorded 10 ml a cup against a 15 ml recipe
+/// that way). Twice the rate halves that window and updates the brew screen
+/// twice as often.
 ///
-/// 2 Hz and not more, deliberately. Nothing is known about polling this dongle
-/// faster than the 2026-08-09 capture's 1 Hz; the BlueFrog is an old BLE module
-/// whose connection establishment already fails transiently at a 15 ms interval
-/// (see `crate::ble::app`'s `RequestedConnParams`, 30-50 ms), each poll is two
-/// GATT round trips rather than one (STATUS then PROGRESS), and this radio is
-/// shared with Wi-Fi under coex. So this buys the resolution that was actually
-/// missing and leaves the rest of the headroom alone — the honest fix for the
-/// missed quantum is [`coffee_core::brew::Tracker`] trusting the recipe target
-/// at a completed step, not out-sampling the machine.
+/// No more than 2 Hz: only 1 Hz has been validated against this dongle, the
+/// BlueFrog is an old BLE module whose connection establishment already fails
+/// transiently at a 15 ms interval (see `crate::ble::app`'s
+/// `RequestedConnParams`, 30-50 ms), each poll is two GATT round trips (STATUS
+/// then PROGRESS), and this radio is shared with Wi-Fi under coex. The missed
+/// quantum itself is covered by [`coffee_core::brew::Tracker`] trusting the
+/// recipe target at a completed step.
 pub(super) const BREW_STATUS_INTERVAL: Duration = Duration::from_millis(500);
 /// How long after a brew/care alert edge the matching refresh is run. The
 /// machine shows "enjoy your product" (and the ready screen returns) a moment
@@ -59,7 +55,7 @@ where
     P: PacketPool,
     C::Error: defmt::Format,
 {
-    /// Reads status if its deadline has passed. Checked from the main tick *and*
+    /// Reads status if its deadline has passed. Checked from the main tick and
     /// from the stats handshake's polling loop, for the same reason
     /// `heartbeat_if_due` is: a ~10 s handshake must not starve the status poll
     /// a live brew screen is built on — a second coffee started right behind a
@@ -144,19 +140,17 @@ where
         }
 
         metrics::publish_alerts(mask);
-        // Every status poll also reads PROGRESS when this dongle serves it:
-        // it costs the same as the status read already happening on this
-        // cadence, and 1 Hz was validated for ~12 min against the EF562M on
-        // 2026-08-09 with zero failures. A dongle that doesn't serve it, or
-        // a poll whose read/decode fails, falls back to the status bits
-        // alone (`progress` stays `None` for that sample).
+        // Every status poll also reads PROGRESS when this dongle serves it
+        // (see `STATUS_INTERVAL` on the rate). A dongle that doesn't serve
+        // it, or a poll whose read/decode fails, falls back to the status
+        // bits alone (`progress` stays `None` for that sample).
         let progress = self.read_progress().await?;
         crate::brew::observe(mask, progress.as_ref());
         crate::care::observe(mask, progress.as_ref());
 
         // Adaptive cadence (see `BREW_STATUS_INTERVAL`), decided by the
-        // *payload* rather than by the tracker's published state, and that is
-        // the load-bearing part: the tracker also reports `Active` for a brew
+        // payload rather than by the tracker's published state, because the
+        // tracker also reports `Active` for a brew
         // it started from the alert bits alone, whose start is confirmed by
         // counting polls (`coffee_core::brew::START_CONFIRM_POLLS` — a two-poll
         // hold that means ~2 s only because the polls are seconds apart), and
@@ -164,7 +158,7 @@ where
         // Neither wants its clock rescaled; only the mode that gains resolution
         // from a faster poll asks for one.
         //
-        // Dated from *after* the two reads rather than from the deadline they
+        // Dated from after the two reads rather than from the deadline they
         // were due at, so a fast cadence can never compound their latency into
         // a poll that is always overdue: what this promises is that much quiet
         // between polls, not that many polls a second.
@@ -180,7 +174,7 @@ where
         // be re-read within seconds of moving instead of on the background
         // cadence.
         //
-        // Edges are computed against the last *trusted* mask, never against
+        // Edges are computed against the last trusted mask, never against
         // the opening snapshot the dongle serves stale: at t+7 s the real
         // alerts appear all at once, and half of them would look like brew
         // events. The first trusted read therefore only sets the baseline —
@@ -209,7 +203,7 @@ where
             self.refresh_care_soon();
         }
         // A programme the tracker watched end is an earlier cue than any of
-        // those bits: the service alerts go quiet *inside* a programme and only
+        // those bits: the service alerts go quiet inside a programme and only
         // move once it is over, and on 2026-08-21 `cleaning_alert` rose three
         // seconds after the end phase.
         if crate::care::take_finished() {
@@ -221,7 +215,7 @@ where
         }
 
         // Same trust gate as the metrics: the stale opening snapshot must not
-        // flash the LED orange (nor, worse, clear a real alert). Only
+        // flash the LED orange (nor clear a real alert). Only
         // `block`-typed alerts escalate — `info` and `state` bits are advisory
         // or transient (see `jura::status::mask_has_blocking`).
         self.blocking_alert = jura::status::mask_has_blocking(mask);
@@ -289,7 +283,7 @@ where
         // Change-only capture log: byte 1's phase enum is only partially
         // mapped (see `jura_protocol::progress::Phase`), so this is how
         // future values get captured for it. Idle payloads must not log —
-        // only when the decoded bytes moved *and* the payload is active or
+        // only when the decoded bytes moved and the payload is active or
         // was active a moment ago (a brew going idle still gets its final
         // frame logged).
         let active = parsed.is_some_and(|p| p.active());
