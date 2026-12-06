@@ -56,4 +56,35 @@ opt-level = "s"
 codegen-units = 1     # LLVM can perform better optimizations using a single thread
 debug         = 2     # prefer slower builds but better debugging experience
 lto           = 'fat'
-opt-level     = 's'
+opt-level     = 'z'
+
+# The ECDSA verifications dominate a TLS handshake's time on the device, so the
+# arithmetic and hashes under them stay at `s` (p384's field code is the
+# exception: at `s` it costs ~22 KiB). Only built by the firmware's
+# `tls-spike-rustls` feature.
+[profile.release.package.p256]
+opt-level = "s"
+
+[profile.release.package.primeorder]
+opt-level = "s"
+
+[profile.release.package.elliptic-curve]
+opt-level = "s"
+
+[profile.release.package.ecdsa]
+opt-level = "s"
+
+[profile.release.package.crypto-bigint]
+opt-level = "s"
+
+[profile.release.package.sha2]
+opt-level = "s"
+
+[profile.release.package.aes]
+opt-level = "s"
+
+[profile.release.package.ghash]
+opt-level = "s"
+
+[profile.release.package.polyval]
+opt-level = "s"
