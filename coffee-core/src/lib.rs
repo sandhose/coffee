@@ -34,4 +34,5 @@ pub mod record;
 pub mod render;
 pub mod setup;
 pub mod snapshot;
+pub mod status;
 pub mod time;

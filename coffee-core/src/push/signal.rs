@@ -11,6 +11,10 @@
 //! A signal is stamped with the uptime it happened at and dated only when it
 //! is sent, through the clock's mapping at that moment: by then the clock has
 //! usually synced. While it has not, `at` is left out.
+//!
+//! Status signals carry [`PushedStatus`], not the board's detailed status:
+//! [`StatusFilter`] turns the stream of published statuses into the
+//! transitions worth a row.
 
 use heapless::Deque;
 
@@ -26,7 +30,7 @@ pub enum SignalKind {
         /// The bit's new level.
         on: bool,
     },
-    /// The board's system status became this, spelled `[a-z][a-z0-9_]{0,31}`.
+    /// The pushed status became this ([`PushedStatus::wire_name`]).
     Status(&'static str),
 }
 
@@ -168,10 +172,228 @@ impl AlertEdges {
     }
 }
 
+/// The status vocabulary the backend stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushedStatus {
+    /// The board started; sent once per boot.
+    Booting,
+    /// No session with the machine: scanning, no dongle found, connecting, or
+    /// waiting between attempts.
+    Away,
+    /// A session with the machine is up.
+    Connected,
+    /// A session is up and the machine reports a blocking alert.
+    MachineAlert,
+}
+
+impl PushedStatus {
+    /// The name the backend stores (`[a-z][a-z0-9_]{0,31}`).
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Booting => "booting",
+            Self::Away => "away",
+            Self::Connected => "connected",
+            Self::MachineAlert => "machine_alert",
+        }
+    }
+}
+
+/// How long a pushed status must hold before it is sent. Covers one
+/// reconnect after a session drops: the BLE task's 10 s retry, a scan of up to
+/// 20 s, a 15 s connect timeout and a 10 s GATT setup timeout.
+pub const STATUS_DEBOUNCE_MS: u64 = 60_000;
+
+/// Reduces published statuses to the transitions to send.
+///
+/// The first status of a boot is sent at once. After that a status different
+/// from the last one sent becomes pending, and is sent once it has held for
+/// [`STATUS_DEBOUNCE_MS`], stamped with the moment it began; going back to the
+/// last sent status before then cancels it. Maturity is checked when the next
+/// status is observed, so the caller must keep observing: the firmware's BLE
+/// task republishes its status every round and every session poll.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StatusFilter {
+    sent: Option<PushedStatus>,
+    pending: Option<(PushedStatus, Uptime)>,
+}
+
+impl StatusFilter {
+    /// Nothing observed yet.
+    pub const fn new() -> Self {
+        Self {
+            sent: None,
+            pending: None,
+        }
+    }
+
+    /// Feeds one published status, `None` for one the backend is not told
+    /// about. Returns the transition to queue, with the uptime it began at.
+    pub fn observe(
+        &mut self,
+        now: Uptime,
+        status: Option<PushedStatus>,
+    ) -> Option<(Uptime, PushedStatus)> {
+        let matured = match self.pending {
+            Some((pending, since))
+                if now.as_millis().saturating_sub(since.as_millis()) >= STATUS_DEBOUNCE_MS =>
+            {
+                self.pending = None;
+                self.sent = Some(pending);
+                Some((since, pending))
+            }
+            _ => None,
+        };
+        let Some(status) = status else {
+            return matured;
+        };
+        if self.sent.is_none() {
+            self.sent = Some(status);
+            return Some((now, status));
+        }
+        if self.sent == Some(status) {
+            self.pending = None;
+        } else if self.pending.map(|(p, _)| p) != Some(status) {
+            self.pending = Some((status, now));
+        }
+        matured
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::status::SystemStatus::{self, *};
     use std::vec::Vec;
+
+    /// Feeds `(second, status)` pairs through a filter that has already sent
+    /// `start` (nothing when `None`); returns `(second it began, wire name)`
+    /// for each transition queued.
+    fn filtered(
+        start: Option<SystemStatus>,
+        statuses: impl IntoIterator<Item = (u64, SystemStatus)>,
+    ) -> Vec<(u64, &'static str)> {
+        let mut filter = StatusFilter::new();
+        if let Some(start) = start {
+            assert!(filter.observe(Uptime::ZERO, start.pushed()).is_some());
+        }
+        statuses
+            .into_iter()
+            .filter_map(|(secs, status)| filter.observe(Uptime::from_secs(secs), status.pushed()))
+            .map(|(at, pushed)| (at.as_secs(), pushed.wire_name()))
+            .collect()
+    }
+
+    /// The BLE task with the machine switched off: a 20 s scan, `no_dongle`,
+    /// a 10 s wait, and again, from `from` for `secs` seconds.
+    fn machine_off(from: u64, secs: u64) -> impl Iterator<Item = (u64, SystemStatus)> {
+        (from..from + secs)
+            .step_by(30)
+            .flat_map(|t| [(t, Scanning), (t + 20, NoDongle)])
+    }
+
+    /// A live session's status poll, once a second.
+    fn polls(
+        status: SystemStatus,
+        from: u64,
+        secs: u64,
+    ) -> impl Iterator<Item = (u64, SystemStatus)> {
+        (from..from + secs).map(move |t| (t, status))
+    }
+
+    #[test]
+    fn booting_is_sent_at_once_and_the_scan_cycle_once() {
+        let statuses = core::iter::once((0, Booting)).chain(machine_off(2, 3600));
+        assert_eq!(filtered(None, statuses), [(0, "booting"), (2, "away")]);
+    }
+
+    #[test]
+    fn a_machine_switched_off_is_one_away() {
+        let statuses = polls(Connected, 1, 100)
+            .chain([(101, Scanning)])
+            .chain(machine_off(102, 8 * 3600));
+        assert_eq!(filtered(Some(Connected), statuses), [(101, "away")]);
+    }
+
+    #[test]
+    fn a_reconnect_after_an_absence_is_one_connected() {
+        let statuses = machine_off(0, 600)
+            .chain([(600, Scanning), (603, Connecting), (605, Connected)])
+            .chain(polls(Connected, 606, 600));
+        assert_eq!(filtered(Some(Scanning), statuses), [(605, "connected")]);
+    }
+
+    #[test]
+    fn a_reconnect_shorter_than_the_debounce_is_nothing() {
+        // The session drops, the BLE task waits 10 s, finds the dongle in 3 s
+        // and is back up 2 s later.
+        let statuses = polls(Connected, 1, 100)
+            .chain([
+                (101, Scanning),
+                (111, Scanning),
+                (114, Connecting),
+                (116, Connected),
+            ])
+            .chain(polls(Connected, 117, 600));
+        assert_eq!(filtered(Some(Connected), statuses), []);
+    }
+
+    #[test]
+    fn a_pending_status_goes_out_when_the_next_one_arrives() {
+        // A long wait between rounds: nothing is observed between 100 and 200,
+        // and the away that began at 100 still goes out, before the connected.
+        let statuses = [(100, Scanning), (200, Connecting), (202, Connected)]
+            .into_iter()
+            .chain(polls(Connected, 203, 120));
+        assert_eq!(
+            filtered(Some(Connected), statuses),
+            [(100, "away"), (202, "connected")]
+        );
+    }
+
+    #[test]
+    fn stale_refreshes_and_wifi_drops_are_not_pushed() {
+        let statuses = polls(Connected, 1, 100)
+            .chain(polls(Degraded, 101, 300))
+            .chain([(401, WifiDown)])
+            .chain(polls(Connected, 402, 300))
+            .chain([(702, BleDown)]);
+        assert_eq!(filtered(Some(Connected), statuses), []);
+    }
+
+    #[test]
+    fn a_blocking_alert_that_holds_is_sent_and_its_end_too() {
+        let statuses = polls(MachineAlert, 10, 300).chain(polls(Connected, 310, 300));
+        assert_eq!(
+            filtered(Some(Connected), statuses),
+            [(10, "machine_alert"), (310, "connected")]
+        );
+    }
+
+    #[test]
+    fn a_new_candidate_restarts_the_debounce() {
+        // Connected at 0 is replaced as the candidate by an alert at 50, which
+        // has held only 30 s when the next status arrives at 80.
+        let statuses = [(0, Connected), (50, MachineAlert), (80, MachineAlert)];
+        assert_eq!(filtered(Some(Scanning), statuses), []);
+    }
+
+    #[test]
+    fn pushed_names_fit_the_backend() {
+        for status in [
+            PushedStatus::Booting,
+            PushedStatus::Away,
+            PushedStatus::Connected,
+            PushedStatus::MachineAlert,
+        ] {
+            let name = status.wire_name();
+            assert!((1..=32).contains(&name.len()));
+            assert!(name.as_bytes()[0].is_ascii_lowercase());
+            assert!(
+                name.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            );
+        }
+    }
 
     #[test]
     fn a_full_queue_drops_its_oldest_and_counts_it() {

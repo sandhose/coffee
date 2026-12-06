@@ -58,7 +58,7 @@ pub mod connector;
 pub mod tls;
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use coffee_core::push::arena::{self, HEAD_LEN, Work};
 use coffee_core::push::delivery::{Delivery, Result as Outcome, ScanOutcome, State, Stats};
@@ -66,7 +66,7 @@ use coffee_core::push::endpoint::{Endpoint, Scheme};
 use coffee_core::push::http::{self, Request, ResponseParser};
 use coffee_core::push::json::{self, Ack};
 use coffee_core::push::ledger::Ledger;
-use coffee_core::push::signal::{AlertEdges, SignalItem, SignalKind, SignalQueue};
+use coffee_core::push::signal::{AlertEdges, SignalItem, SignalKind, SignalQueue, StatusFilter};
 use coffee_core::push::{Identity, delivery::BATCH_SIGNALS};
 use coffee_core::record::{Record, RecordView, Ring};
 use coffee_core::render::BufWriter;
@@ -121,10 +121,8 @@ static SIGNALS: CsMutex<RefCell<SignalQueue<SIGNAL_QUEUE>>> =
 /// Turns alert masks into per-bit transitions.
 static ALERTS: CsMutex<RefCell<AlertEdges>> = CsMutex::new(RefCell::new(AlertEdges::new()));
 
-/// The last status queued, as `SystemStatus as u8`; [`NO_STATUS`] before the
-/// first.
-static LAST_STATUS: AtomicU8 = AtomicU8::new(NO_STATUS);
-const NO_STATUS: u8 = u8::MAX;
+/// Turns published statuses into the status transitions to send.
+static STATUS: CsMutex<RefCell<StatusFilter>> = CsMutex::new(RefCell::new(StatusFilter::new()));
 
 /// This boot's signal run id, drawn from the hardware RNG when the task
 /// starts (the radios are up by then, so the RNG has its entropy source).
@@ -173,19 +171,20 @@ pub fn observe_alerts(mask: u64) {
     }
 }
 
-/// Queues a status transition. Called by [`crate::status::set`] on every
-/// publish; a status equal to the last one queues nothing.
+/// Queues the status transition [`StatusFilter`] reports, if any. Called by
+/// [`crate::status::set`] on every publish.
 pub fn observe_status(status: SystemStatus) {
-    if LAST_STATUS.swap(status as u8, Ordering::Relaxed) == status as u8 {
-        return;
-    }
     let now = clock::now_uptime();
-    critical_section::with(|cs| {
+    let queued = critical_section::with(|cs| {
+        let (at, pushed) = STATUS.borrow_ref_mut(cs).observe(now, status.pushed())?;
         SIGNALS
             .borrow_ref_mut(cs)
-            .push(now, SignalKind::Status(status.wire_name()))
+            .push(at, SignalKind::Status(pushed.wire_name()));
+        Some(())
     });
-    NUDGE.signal(());
+    if queued.is_some() {
+        NUDGE.signal(());
+    }
 }
 
 /// Appends the `jura_push_*` series to a `/metrics` body.
