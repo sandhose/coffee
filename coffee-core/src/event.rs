@@ -64,6 +64,10 @@ pub struct BrewEvent {
     pub strength: Option<u8>,
     /// Shot 2 strength, same units; `None` for a single-shot product.
     pub strength2: Option<u8>,
+    /// How long the brew took, in whole seconds.
+    pub duration_secs: Option<u16>,
+    /// When it started.
+    pub started: Option<Uptime>,
     /// When it completed — for a synthetic event, when the counter read that
     /// revealed it landed. Uptime rather than wall-clock time because that is
     /// the clock the whole crate is honest in: dating it is
@@ -86,12 +90,12 @@ impl BrewEvent {
     /// it a refresh later.
     pub fn from_done(brew: Brew) -> Option<Self> {
         let Brew::Done {
+            since,
             at,
             product: Some(code),
             volume_ml,
             strength,
             strength2,
-            ..
         } = brew
         else {
             return None;
@@ -103,6 +107,8 @@ impl BrewEvent {
             volume_ml,
             strength,
             strength2,
+            duration_secs: Some(u16::try_from(at.saturating_secs_since(since)).unwrap_or(u16::MAX)),
+            started: Some(since),
             at,
         })
     }
@@ -119,6 +125,8 @@ impl BrewEvent {
             volume_ml: None,
             strength: None,
             strength2: None,
+            duration_secs: None,
+            started: None,
             at,
         }
     }
@@ -149,6 +157,8 @@ mod tests {
                 volume_ml: Some(115),
                 strength: Some(8),
                 strength2: None,
+                duration_secs: Some(31),
+                started: Some(Uptime::from_secs(100)),
                 at: Uptime::from_secs(131),
             }
         );
@@ -190,9 +200,28 @@ mod tests {
         assert_eq!(event.source, BrewSource::Synthetic);
         assert_eq!((event.code, event.count), (0x02, 3));
         assert!(
-            event.volume_ml.is_none() && event.strength.is_none() && event.strength2.is_none(),
+            event.volume_ml.is_none()
+                && event.strength.is_none()
+                && event.strength2.is_none()
+                && event.duration_secs.is_none()
+                && event.started.is_none(),
             "a counter delta knows the count and the moment it was read, and \
              nothing else"
         );
+    }
+
+    /// A `Done` whose instants are the other way round (a caller that mixed two
+    /// clocks) reports a zero duration rather than a wrapped eternity.
+    #[test]
+    fn a_backwards_duration_saturates() {
+        let brew = Brew::Done {
+            since: Uptime::from_secs(200),
+            at: Uptime::from_secs(100),
+            product: Some(1),
+            volume_ml: None,
+            strength: None,
+            strength2: None,
+        };
+        assert_eq!(BrewEvent::from_done(brew).unwrap().duration_secs, Some(0));
     }
 }
