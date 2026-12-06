@@ -496,6 +496,11 @@ where
     }
 
     /// Hardware reset plus the mode-specific register setup.
+    #[expect(
+        clippy::large_stack_frames,
+        reason = "the figure is the size of the async state machine, not a \
+        stack frame; the SPI transaction futures dominate it."
+    )]
     async fn init(
         &mut self,
         mode: Mode,
@@ -671,6 +676,12 @@ where
     ///
     /// Conversion runs through a small stack buffer so the plane leaves in a
     /// handful of big writes and no 16.8 KiB scratch allocation is needed.
+    #[expect(
+        clippy::large_stack_frames,
+        reason = "the figure is the size of the async state machine, which \
+        holds the 280-byte conversion buffer across the SPI awaits; the \
+        caller's future owns it, not the stack."
+    )]
     async fn write_plane(
         &mut self,
         buf: &[u8],
@@ -680,7 +691,7 @@ where
 
         for source in buf.chunks(PLANE_CHUNK * 2) {
             let n = source.len() / 2;
-            for (byte, pair) in out[..n].iter_mut().zip(source.chunks_exact(2)) {
+            for (byte, pair) in out[..n].iter_mut().zip(source.as_chunks::<2>().0) {
                 *byte = (plane_nibble(pair[0], plane) << 4) | plane_nibble(pair[1], plane);
             }
             self.data(&out[..n]).await?;
