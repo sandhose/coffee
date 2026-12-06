@@ -41,7 +41,7 @@ use crate::record::RecordView;
 
 /// Events per request. With [`BATCH_SIGNALS`] the worst-case body is
 /// [`WORST_BODY`] bytes.
-pub const BATCH_EVENTS: usize = 10;
+pub const BATCH_EVENTS: usize = 6;
 
 /// Signals per request.
 pub const BATCH_SIGNALS: usize = 4;
@@ -51,7 +51,7 @@ pub const CURSOR_MACHINES: usize = 4;
 
 /// The longest body [`super::json::render_batch`] can produce for one batch;
 /// the firmware's request buffer is sized from it.
-pub const WORST_BODY: usize = 1984;
+pub const WORST_BODY: usize = 1384;
 
 /// First retry delay.
 pub const BACKOFF_BASE_SECS: u32 = 5;
@@ -673,17 +673,17 @@ mod tests {
 
     #[test]
     fn a_fresh_backend_gets_the_whole_ring_in_batches() {
-        let ring = ring_of(30);
+        let ring = ring_of(3 * BATCH_EVENTS as u32);
         let mut backend = Backend::default();
         let mut delivery = Delivery::new();
         assert!(delivery.scan().is_none());
         start(&mut delivery, &backend, &[MACHINE]);
         assert_eq!(
             drain(&mut delivery, &ring, &mut backend, &one_machine),
-            [10, 10, 10]
+            [BATCH_EVENTS; 3]
         );
-        assert_eq!(backend.stored.len(), 30);
-        assert_eq!(delivery.stats().inserted, 30);
+        assert_eq!(backend.stored.len(), 3 * BATCH_EVENTS);
+        assert_eq!(delivery.stats().inserted, 3 * BATCH_EVENTS as u32);
         assert_eq!(delivery.stats().duplicates, 0);
         assert_eq!(delivery.stats().backlog, 0);
         assert_eq!(delivery.stats().requests[Result::Ok.index()], 4);
@@ -879,7 +879,7 @@ mod tests {
 
     #[test]
     fn a_refused_batch_is_dropped_and_stepped_past() {
-        let ring = ring_of(14);
+        let ring = ring_of(BATCH_EVENTS as u32 + 4);
         let mut delivery = Delivery::new();
         start(&mut delivery, &Backend::default(), &[MACHINE]);
         let scan = ring.scan(&delivery).unwrap();
@@ -891,7 +891,7 @@ mod tests {
             queue.iter().map(|s| s.item(7, 17, |_| None)),
             Some(MACHINE),
         );
-        assert_eq!((batch.events.len(), batch.signals.len()), (10, 1));
+        assert_eq!((batch.events.len(), batch.signals.len()), (BATCH_EVENTS, 1));
         let settled = delivery.settle(&batch, Err(Result::of_status(400)), Uptime::ZERO, 0);
         assert_eq!(
             settled,
@@ -900,10 +900,10 @@ mod tests {
                 wait_secs: 0
             }
         );
-        assert_eq!(delivery.stats().dropped, 11);
+        assert_eq!(delivery.stats().dropped, BATCH_EVENTS as u32 + 1);
         let scan = ring.scan(&delivery).unwrap();
         assert_eq!(scan.pending, 4);
-        assert_eq!(scan.candidates[0].total, 1010);
+        assert_eq!(scan.candidates[0].total, 1000 + BATCH_EVENTS as u32);
     }
 
     #[test]

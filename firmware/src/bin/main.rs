@@ -200,6 +200,11 @@ async fn main(spawner: Spawner) -> ! {
     // `history::replay` rebuilt above.
     spawner.spawn(firmware::history::run(rings).expect("Failed to spawn the history task"));
 
+    // Delivers the rings to the coffee-log backend; inert without `push_url`
+    // and `push_token` (see `firmware::push`). After the radios, which the
+    // RNG behind its signal run id draws entropy from.
+    spawner.spawn(firmware::push::run(net_stack, rings).expect("Failed to spawn the pusher task"));
+
     // Synthetic counter movements for developing away from the machine. Only
     // publishes while the BLE session is down, and goes through the same
     // `metrics::publish` seam the BLE loop does — see `firmware::sim`.

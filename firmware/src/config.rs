@@ -217,9 +217,7 @@ impl Key {
     pub const fn max_len(self) -> usize {
         match self {
             Self::Hostname | Self::WifiSsid => 32,
-            Self::WifiPassword | Self::OtaToken | Self::PushUrl | Self::PushToken => {
-                MAX_VALUE_LEN
-            }
+            Self::WifiPassword | Self::OtaToken | Self::PushUrl | Self::PushToken => MAX_VALUE_LEN,
         }
     }
 

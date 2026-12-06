@@ -64,6 +64,22 @@ impl SystemStatus {
         }
     }
 
+    /// The snake_case name the coffee-log backend stores
+    /// (`[a-z][a-z0-9_]{0,31}`).
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Booting => "booting",
+            Self::WifiDown => "wifi_down",
+            Self::BleDown => "ble_down",
+            Self::Scanning => "scanning",
+            Self::NoDongle => "no_dongle",
+            Self::Connecting => "connecting",
+            Self::Connected => "connected",
+            Self::Degraded => "degraded",
+            Self::MachineAlert => "machine_alert",
+        }
+    }
+
     /// Whether this state is one somebody should do something about.
     ///
     /// Drives the badge's weight on the status screen: a solid pill for a
@@ -113,6 +129,7 @@ static STATUS: Watch<CriticalSectionRawMutex, SystemStatus, 3> = Watch::new();
 /// not anything is listening.
 pub fn set(status: SystemStatus) {
     STATUS.sender().send(status);
+    crate::push::observe_status(status);
 }
 
 /// Subscribes to status changes. Returns `None` if more than two receivers

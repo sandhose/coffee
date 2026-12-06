@@ -179,6 +179,8 @@ pub use stack::{Stacks, start};
 /// - 1 for the DNS resolver. Not ours to create or skip: `embassy_net::new` adds a
 ///   `dns::Socket` to the `SocketSet` unconditionally when the `dns` feature is on, and that
 ///   feature is on so [`crate::clock`] can resolve `pool.ntp.org` (see `firmware/Cargo.toml`).
+/// - 1 for the coffee-log pusher's TCP socket ([`crate::push`]), held while it has something
+///   to send.
 /// - 1 for the SNTP client's UDP socket ([`crate::clock::sync`]). Held only for the seconds a
 ///   query takes — `embassy-net`'s `Drop` removes it from the `SocketSet` outright — but the
 ///   pool has to cover the peak, and a query can overlap an mDNS answer and a scrape.
@@ -187,7 +189,7 @@ pub use stack::{Stacks, start};
 /// solicitations and advertisements are ICMPv6, dispatched by the interface itself), not a
 /// socket like the DHCPv4 client is, and the metrics listener serves both families from the
 /// same wildcard-bound sockets (see [`crate::http`]).
-const SOCKET_COUNT: usize = 1 + crate::http::SOCKET_QUEUE + 1 + 1 + 1;
+const SOCKET_COUNT: usize = 1 + crate::http::SOCKET_QUEUE + 1 + 1 + 1 + 1;
 
 /// The name this board goes by on the network.
 ///

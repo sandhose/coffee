@@ -475,6 +475,45 @@ impl Rings {
         REPLAY_DONE.store(true, Ordering::Relaxed);
         replay
     }
+
+    /// Reads the Events ring, oldest record first, into `apply`. The pusher's
+    /// read path (see [`crate::push`]).
+    ///
+    /// Holds the queues' mutex for the whole pass, so [`Rings::push_record`]
+    /// waits rather than appending under the iterator, and yields after every
+    /// item like [`Rings::replay`]. Undecodable items are skipped. Returns
+    /// whether the whole ring was read; a failure is logged but not counted
+    /// against the history's health, since a read the pusher retries later
+    /// must not disable the writer.
+    pub async fn read_events<F>(self, mut apply: F) -> bool
+    where
+        F: FnMut(RecordView<'_>),
+    {
+        let mut queues = self.0.lock().await;
+        let queues = &mut *queues;
+        let mut iterator: QueueIterator<'_, _, _> = match queues.events.iter().await {
+            Ok(iterator) => iterator,
+            Err(e) => {
+                error!("storage: events ring cannot be iterated: {}", e);
+                return false;
+            }
+        };
+        loop {
+            match iterator.next(&mut queues.buf.0).await {
+                Ok(Some(entry)) => {
+                    if let Ok(view) = RecordView::decode(&entry) {
+                        apply(view);
+                    }
+                }
+                Ok(None) => return true,
+                Err(e) => {
+                    error!("storage: events ring read stopped: {}", e);
+                    return false;
+                }
+            }
+            yield_now().await;
+        }
+    }
 }
 
 /// Walks one ring oldest-to-newest, decoding into `apply` and accounting into
