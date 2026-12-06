@@ -1,7 +1,7 @@
 # Runtime configuration
 
-Four per-board strings — the hostname, the Wi-Fi credentials and the HTTP
-bearer token — live on flash instead of in the binary,
+Six per-board strings — the hostname, the Wi-Fi credentials, the HTTP
+bearer token and the coffee-log backend's URL and token — live on flash instead of in the binary,
 so one OTA image is generic across boards. Implemented in `firmware/src/config.rs`, exposed by
 `firmware/src/http/settings.rs`, driven by `config.sh`.
 
@@ -76,11 +76,11 @@ over the whole range:
 | buffer | one 128-byte `align(4)` static, behind the store's mutex |
 
 A map keeps the *last* value written for a key and collects superseded ones
-page by page, which is exactly the shape of "four settings, occasionally
+page by page, which is exactly the shape of "a few settings, occasionally
 changed". The cache is deliberately absent: the rings pay ~1.1 KiB of `.bss`
 for theirs because a push happens hourly forever, whereas a scan here is four
-pages holding at most six live items (the four keys and the two reserved ids,
-see "Not versioned" below) — a handful of reads, four times, once per boot.
+pages holding at most eight live items (the six keys and the two reserved ids,
+see "Not versioned" below) — a handful of reads, six times, once per boot.
 
 **Clearing a key is an empty stored value, not a removal.** `map::remove_item`
 requires the async `MultiwriteNorFlash`, which `storage::Flash` does not implement
@@ -130,7 +130,7 @@ An item is one key byte plus up to 64 value bytes plus the map's header,
 word-aligned: ~80 bytes, so ~48 per 4 KiB page and roughly 190 writes before
 all four pages have been recycled once. At 100k erase cycles that is millions
 of `POST /config` calls. Nothing here rations writes, and `FullStorage` should
-be unreachable — six live items cannot fill 16 KiB. It is still handled and
+be unreachable — eight live items cannot fill 16 KiB. It is still handled and
 logged, because a range full of garbage that happens to CRC as live items is
 the one way to get there and the log line would be the only clue.
 
@@ -142,6 +142,8 @@ the one way to get there and the log line would be the only clue.
 | `wifi_ssid` | 32 | no | none — unset until provisioned |
 | `wifi_password` | 64 | yes | none — unset until provisioned |
 | `ota_token` | 64 | yes | `option_env!("OTA_TOKEN")`, else unset |
+| `push_url` | 64 | no | none — the pusher is off |
+| `push_token` | 64 | yes | none — the pusher is off |
 
 `ota_token` is the only key with a build-time fallback left, and the only
 `option_env!` in the firmware. The Wi-Fi credentials deliberately have none:
@@ -161,6 +163,26 @@ The limits are not arbitrary:
   included).
 - **64 for `ota_token`**, comfortably past the 32 hex characters `ota.sh`
   suggests generating.
+- **64 for `push_url` and `push_token`**, the slot width. `push_url` is the
+  coffee-log backend's base URL (`backend/README.md`): `http://` or
+  `https://`, a host, an optional port and an optional path prefix the
+  `/v1/...` paths are appended to; anything else is refused on write.
+  `push_token` is its `DEVICE_TOKEN`, printable ASCII without spaces, the
+  grammar the backend accepts. Ids 6 and 7 on flash.
+
+### The coffee-log pusher
+
+With both `push_url` and `push_token` set, the board pushes every brew, care
+event and alert/status transition to that backend (`firmware/src/push.rs`).
+With either unset it does nothing, and `jura_push_state{state="disabled"}`
+says so. This build has a plain-TCP connector only: an `https://` URL leaves
+the pusher at `state="no_connector"`, and `http://` works against a LAN server.
+The token is never logged and never on `/metrics`.
+
+```sh
+OTA_TOKEN=... ./config.sh set push_url https://coffee-log.example push_token ...
+OTA_TOKEN=... ./config.sh reboot
+```
 
 No value may contain a control character. The wire format is `key=value` lines,
 so a newline would silently become two settings; the rest are refused because
@@ -191,7 +213,7 @@ values. A separate token would be a second thing to lose, not a second wall.
 partition view comes from) and the Wi-Fi bring-up (its first consumer), still
 ahead of both radios like every other flash user at boot. It:
 
-1. fills one `Values` — 264 bytes of `.bss`, one fixed slot per key — with the
+1. fills one `Values` — 396 bytes of `.bss`, one fixed slot per key — with the
    compile-time fallbacks;
 2. overrides, per key, whatever the map holds;
 3. publishes the result through a `OnceLock<&'static Values>`, which is what
@@ -267,6 +289,8 @@ hostname = coffee (baked in)
 wifi_ssid = Guapitos Inc. (flash)
 wifi_password = (set) (flash)
 ota_token = (set) (baked in)
+push_url = (unset)
+push_token = (unset)
 ```
 
 `(flash)` versus `(baked in)` is the question the endpoint exists to answer:
@@ -389,6 +413,6 @@ that does and does not buy.
   A new key must take id 6 or later, or it would inherit one of those values.
 - **Not JSON.** See above.
 - **Not hot-reloading.** See "Boot and merge semantics".
-- **Not a general settings store.** Four keys, all of them facts about *this
+- **Not a general settings store.** Six keys, all of them facts about *this
   board on this network*. Tuning knobs (scan intervals, refresh cadences,
   thresholds) stay in code where they can be reasoned about and reviewed.

@@ -8,6 +8,7 @@
 #   OTA_TOKEN=... ./config.sh get
 #   OTA_TOKEN=... ./config.sh set wifi_ssid MyNetwork wifi_password secret
 #   OTA_TOKEN=... ./config.sh set hostname ""            # clear it
+#   OTA_TOKEN=... ./config.sh set push_url https://coffee-log.example push_token ...
 #   OTA_TOKEN=... ./config.sh reboot
 #   OTA_TOKEN=... HOST=192.0.2.7 ./config.sh get
 #
@@ -31,11 +32,12 @@ usage: config.sh get
        config.sh set <key> <value> [<key> <value> ...]
        config.sh reboot
 
-keys: hostname, wifi_ssid, wifi_password, ota_token
+keys: hostname, wifi_ssid, wifi_password, ota_token, push_url, push_token
       (an empty value clears the key: hostname and ota_token fall back
        to the value compiled into the image, if any; a cleared wifi_ssid
        brings up the setup hotspot, a cleared wifi_password means an
-       open network)
+       open network; with push_url or push_token cleared the coffee-log
+       pusher stays off)
 
 env:  OTA_TOKEN  required — the bearer token the running firmware holds
       HOST       default coffee.local

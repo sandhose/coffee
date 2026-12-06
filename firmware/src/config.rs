@@ -80,7 +80,7 @@
 //!
 //! # Secrets
 //!
-//! Two of the keys are secrets ([`Key::secret`]). Nothing in this module
+//! Three of the keys are secrets ([`Key::secret`]). Nothing in this module
 //! derives `Debug` or [`defmt::Format`] for anything that holds a value, no log
 //! line here ever formats one (the [`Key`] is logged, never what was stored),
 //! and [`describe`] — what `GET /config` returns — prints `(set)`/`(unset)` for
@@ -150,21 +150,35 @@ pub enum Key {
     WifiPassword = 2,
     /// Bearer token for `/update`, `/update/revert`, `/config` and `/reboot`.
     OtaToken = 3,
+    /// The coffee-log backend's base URL (see [`crate::push`]).
+    PushUrl = 6,
+    /// The coffee-log device token.
+    PushToken = 7,
 }
 
 impl Key {
     /// Every key, in discriminant order. Also the order [`describe`] lists
     /// them in.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Hostname,
         Self::WifiSsid,
         Self::WifiPassword,
         Self::OtaToken,
+        Self::PushUrl,
+        Self::PushToken,
     ];
 
-    /// Index into the per-key arrays in [`Values`], i.e. the discriminant.
+    /// Index into the per-key arrays in [`Values`], i.e. the position in
+    /// [`Key::ALL`].
     const fn index(self) -> usize {
-        self as usize
+        match self {
+            Self::Hostname => 0,
+            Self::WifiSsid => 1,
+            Self::WifiPassword => 2,
+            Self::OtaToken => 3,
+            Self::PushUrl => 4,
+            Self::PushToken => 5,
+        }
     }
 
     /// The map key on flash.
@@ -179,6 +193,8 @@ impl Key {
             Self::WifiSsid => "wifi_ssid",
             Self::WifiPassword => "wifi_password",
             Self::OtaToken => "ota_token",
+            Self::PushUrl => "push_url",
+            Self::PushToken => "push_token",
         }
     }
 
@@ -196,16 +212,20 @@ impl Key {
     /// - `wifi_password`: 64, the WPA2-Personal passphrase maximum (a 64-char
     ///   hex PSK included).
     /// - `ota_token`: 64, comfortably past a 32-hex-character token.
+    /// - `push_url`, `push_token`: 64, the slot width; the deployed URL is 39
+    ///   bytes and the device token 64.
     pub const fn max_len(self) -> usize {
         match self {
             Self::Hostname | Self::WifiSsid => 32,
-            Self::WifiPassword | Self::OtaToken => MAX_VALUE_LEN,
+            Self::WifiPassword | Self::OtaToken | Self::PushUrl | Self::PushToken => {
+                MAX_VALUE_LEN
+            }
         }
     }
 
     /// Whether the value must never be printed back out. See the module docs.
     pub const fn secret(self) -> bool {
-        matches!(self, Self::WifiPassword | Self::OtaToken)
+        matches!(self, Self::WifiPassword | Self::OtaToken | Self::PushToken)
     }
 
     /// What this key is worth when flash has nothing for it.
@@ -219,6 +239,8 @@ impl Key {
             // `crate::net::start`); the setup access point supplies the
             // credentials instead (PROVISIONING.md).
             Self::WifiSsid | Self::WifiPassword => None,
+            // `None` leaves the pusher inert.
+            Self::PushUrl | Self::PushToken => None,
             // `None` takes the guarded routes off the table entirely (see
             // `crate::http`), so baking a token is how a fresh image gets an
             // authenticated `/update` at all.
@@ -274,8 +296,8 @@ impl Source {
 /// The values in force for this boot: one fixed slot per key, filled once by
 /// [`load`] and read-only afterwards.
 ///
-/// Fixed slots: the whole thing is 264 bytes of `.bss`. No
-/// `Debug`/`defmt::Format`, because two of the four slots are secrets.
+/// Fixed slots: the whole thing is 396 bytes of `.bss`. No
+/// `Debug`/`defmt::Format`, because three of the six slots are secrets.
 struct Values {
     /// `bytes[key][..lens[key]]` is the value, valid UTF-8 by construction:
     /// [`Values::set`] is the only writer and it takes a `&str`.
@@ -340,7 +362,7 @@ impl Values {
 /// The values in force, published by [`load`].
 ///
 /// A [`OnceLock`] holding a reference rather than the [`Values`] itself: the
-/// struct is filled in place inside a [`StaticCell`] (no 264-byte move through
+/// struct is filled in place inside a [`StaticCell`] (no 396-byte move through
 /// a stack frame), and `try_get` is a plain `fn`, so [`hostname`] and friends
 /// can be too.
 static ACTIVE: OnceLock<&'static Values> = OnceLock::new();
@@ -360,8 +382,8 @@ struct Store {
 /// The map: `u8` keys, `&[u8]` values, no cache.
 ///
 /// Uncached, unlike the rings' [`Cache`]s: a scan here is at most four pages
-/// holding at most six live items ([`Key`]'s four and its two reserved ids),
-/// four times per boot plus one write per `POST /config` line. The rings'
+/// holding at most eight live items ([`Key`]'s six and its two reserved ids),
+/// six times per boot plus one write per `POST /config` line. The rings'
 /// caches cost ~1.1 KiB of `.bss`.
 type ConfigMap = MapStorage<u8, FlashPartition, Cache<Uncached, Uncached, Uncached, u8>>;
 
@@ -517,7 +539,7 @@ async fn open(partition: FlashPartition, values: &mut Values) -> Option<Store> {
         }
         // Nothing in a fetch yields (a read is a single ROM call and `Flash`
         // only yields after writes), and an uncached fetch is a page scan.
-        // Four of them back to back should not be one uninterruptible poll.
+        // Six of them back to back should not be one uninterruptible poll.
         yield_now().await;
     }
 
@@ -589,7 +611,7 @@ impl Config {
 
 /// Turns a failed map write into a log line and a [`SetError`].
 ///
-/// `FullStorage` should be unreachable (six live items cannot fill four
+/// `FullStorage` should be unreachable (eight live items cannot fill four
 /// recycled pages) unless garbage happens to CRC as live items, in which case
 /// the log line is the only clue.
 fn store_failed(key: Key, error: MapError<FlashError>) -> SetError {
@@ -610,6 +632,8 @@ fn store_failed(key: Key, error: MapError<FlashError>) -> SetError {
 ///   echoes values back, so a terminal escape would reach the reader.
 /// - A hostname must additionally be a plain lowercase DNS label: `[a-z0-9-]`,
 ///   not starting or ending with `-`, as DHCP option 12 and mDNS both want.
+/// - `push_url` must parse as an `http://` or `https://` endpoint, and
+///   `push_token` must be printable ASCII without spaces.
 pub fn check(key: Key, value: &str) -> Result<(), SetError> {
     if value.len() > key.max_len() {
         return Err(SetError::TooLong);
@@ -618,6 +642,13 @@ pub fn check(key: Key, value: &str) -> Result<(), SetError> {
         return Err(SetError::Invalid);
     }
     if key == Key::Hostname && !is_dns_label(value) {
+        return Err(SetError::Invalid);
+    }
+    if key == Key::PushUrl && coffee_core::push::endpoint::Endpoint::parse(value).is_err() {
+        return Err(SetError::Invalid);
+    }
+    // The backend's token grammar: printable ASCII, no space.
+    if key == Key::PushToken && !value.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
         return Err(SetError::Invalid);
     }
     Ok(())
@@ -668,6 +699,16 @@ pub fn wifi_password() -> Option<&'static str> {
 /// [`crate::http`]).
 pub fn ota_token() -> Option<&'static str> {
     values().and_then(|values| values.get(Key::OtaToken))
+}
+
+/// The coffee-log backend URL, or `None` when unprovisioned.
+pub fn push_url() -> Option<&'static str> {
+    values().and_then(|values| values.get(Key::PushUrl))
+}
+
+/// The coffee-log device token, or `None` when unprovisioned. Never log it.
+pub fn push_token() -> Option<&'static str> {
+    values().and_then(|values| values.get(Key::PushToken))
 }
 
 /// Where the value in force for `key` came from: flash, the build, or nowhere.

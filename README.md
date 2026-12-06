@@ -77,8 +77,9 @@ OTA_TOKEN=... cargo run --features sim
 
 ### Configuration
 
-The hostname, the Wi-Fi credentials and the bearer token live on the `nvs`
-flash partition at runtime, so one OTA image is generic across boards and
+The hostname, the Wi-Fi credentials, the bearer token and the coffee-log
+backend's URL and token (`push_url`, `push_token`; see `backend/README.md`)
+live on the `nvs` flash partition at runtime, so one OTA image is generic across boards and
 reconfiguring one does not mean rebuilding it — see [CONFIG.md](CONFIG.md).
 
 **Wi-Fi credentials are not bakeable**: they come from the setup hotspot below
