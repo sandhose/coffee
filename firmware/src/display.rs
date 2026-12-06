@@ -704,13 +704,6 @@ fn link() -> (bool, Option<u64>, Option<MachineId>, Option<u32>) {
 /// contract [`history::with_detail`] documents and the reason the lock cannot
 /// end up held across an SPI transfer.
 #[inline(never)]
-#[allow(
-    clippy::large_stack_frames,
-    reason = "the figure is the size of the generated async state machine, not \
-    of a stack frame: it holds the `View` being filled in plus the mutex-lock \
-    future for the duration of one `await`. The part that really would sit on \
-    a stack — the 632-byte `Snapshot` clone — is scoped out into `link`."
-)]
 async fn build_dashboard(band: Band, alerts: u64, machine_total: Option<u32>) -> View {
     let summary = history::summary();
     let now_unix = band.now_unix;
@@ -878,12 +871,6 @@ async fn build_status(
 /// to come from [`crate::button`], which may or may not have been spawned — a
 /// board with no button task simply never leaves [`Screen::Dashboard`].
 #[embassy_executor::task]
-#[allow(
-    clippy::large_stack_frames,
-    reason = "an `embassy_executor::task` future lives in the task pool's \
-    static allocation, not on a stack, and this one nests `build`'s and \
-    `show`'s. See `show` for where the kilobytes actually come from."
-)]
 pub async fn run(mut panel: Panel) {
     let mut frame = BwFrame::with_rotation(Rotation::Rotate90);
     // The 4-gray buffer for the two screens `mode_of` sends there: 280 / 4 = 70
@@ -2068,16 +2055,8 @@ impl Surface<'_> {
 ///
 /// Split out of [`run`] and `#[inline(never)]` for the reason every SPI helper
 /// in this tree is: one esp-hal DMA transaction future is around a kilobyte, and
-/// the whole point of `deny(large_stack_frames)` is that they do not all pile
-/// into one frame.
+/// they must not all pile into one frame.
 #[inline(never)]
-#[allow(
-    clippy::large_stack_frames,
-    reason = "one esp-hal DMA SPI transaction future is around a kilobyte on \
-    its own, and a refresh nests several (both RAM banks, twice over, plus the \
-    LUT upload). Async state machine, not a stack frame — which is exactly why \
-    it is `#[inline(never)]` and not folded into `run`'s."
-)]
 async fn show(
     panel: &mut Panel,
     state: &mut PanelState,
@@ -2173,12 +2152,6 @@ async fn show(
 /// `#[inline(never)]` for the reason [`show`] is: the DMA transaction futures
 /// inside it are around a kilobyte each and must not land in [`run`]'s frame.
 #[inline(never)]
-#[allow(
-    clippy::large_stack_frames,
-    reason = "as `show`: the figure is the async state machine's, and the SPI \
-    transaction futures dominate it — a windowed refresh writes the window \
-    three times over (the update, then both banks)."
-)]
 async fn show_window(
     panel: &mut Panel,
     state: &mut PanelState,
