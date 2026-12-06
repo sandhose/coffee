@@ -172,13 +172,12 @@ const PROGRESS_BUF_LEN: usize = 32;
 ///   two).
 /// - `OutOfMemory` — the packet pool was empty when the request wanted a
 ///   buffer. Transient local pressure, not a dead link.
-/// - `Timeout` — the 30 s ATT transaction timeout. trouble-host has already
-///   asked for a disconnect when it returns this, so the session ends through
-///   `client.task()` and the link watcher rather than through this function.
 ///
-/// Everything else is fatal, and — since `BleHostError::Controller(_)` and the
-/// link-state variants cannot reach a GATT client operation at all — a branch
-/// that should stay unreachable. If
+/// `Timeout` is fatal: it is the 30 s ATT transaction timeout, and
+/// trouble-host requests a disconnect before returning it, so the link is
+/// already leaving `Connected`. Everything else is fatal too, and — since
+/// `BleHostError::Controller(_)` and the link-state variants cannot reach a
+/// GATT client operation at all — a branch that should stay unreachable. If
 /// one of them ever does turn up, tearing the session down and reconnecting is
 /// the safe answer.
 fn is_fatal<E>(err: &BleHostError<E>) -> bool {
@@ -193,7 +192,6 @@ fn is_fatal<E>(err: &BleHostError<E>) -> bool {
                 | Error::InvalidValue
                 | Error::InsufficientSpace
                 | Error::OutOfMemory
-                | Error::Timeout
         ),
     }
 }
