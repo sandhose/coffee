@@ -96,7 +96,9 @@ embassy-net = { version = "0.9.1", features = [
   "udp",
 ] }
 embedded-io-async = { version = "0.7.0", features = ["defmt"] }
-esp-alloc = { version = "0.11.0", features = ["defmt", "esp32c6"] }
+# `alloc-hooks`: the pusher watches the free heap while a TLS connection is
+# open (`push::tls::heap`).
+esp-alloc = { version = "0.11.0", features = ["alloc-hooks", "defmt", "esp32c6"] }
 esp-backtrace = { version = "0.20.0", features = [
   "defmt",
   "esp32c6",
@@ -293,3 +295,16 @@ static_cell      = "2.1.1"
 # but not `core::sync::atomic`'s (see `metrics::BOOT_COUNT`). Keep it
 # semver-compatible with the version esp-hal depends on.
 portable-atomic = { version = "1.14", default-features = false }
+
+# The pusher's TLS connector (`push::tls`): rustls's no_std unbuffered client
+# and the RustCrypto primitives its provider is built from. No `getrandom`
+# anywhere in this set; randomness comes from the chip's RNG through the
+# provider. `force-soft-compact` trades SHA-2 speed for flash; the hashes are
+# a small part of a handshake next to the ECDSA verifications.
+rustls    = { version = "0.23.48", default-features = false }
+p256      = { version = "0.13.2", default-features = false, features = ["arithmetic", "ecdh", "ecdsa"] }
+p384      = { version = "0.13.1", default-features = false, features = ["arithmetic", "ecdsa"] }
+sha2      = { version = "0.10.9", default-features = false, features = ["force-soft-compact"] }
+hmac      = { version = "0.12.1", default-features = false }
+aes-gcm   = { version = "0.10.3", default-features = false, features = ["aes"] }
+rand_core = { version = "0.6.4", default-features = false }

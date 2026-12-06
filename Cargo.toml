@@ -60,8 +60,7 @@ opt-level     = 'z'
 
 # The ECDSA verifications dominate a TLS handshake's time on the device, so the
 # arithmetic and hashes under them stay at `s` (p384's field code is the
-# exception: at `s` it costs ~22 KiB). Only built by the firmware's
-# `tls-spike-rustls` feature.
+# exception: at `s` it costs ~22 KiB).
 [profile.release.package.p256]
 opt-level = "s"
 

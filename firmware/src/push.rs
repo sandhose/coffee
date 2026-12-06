@@ -55,13 +55,14 @@
 //! there.
 
 pub mod connector;
+pub mod tls;
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use coffee_core::push::arena::{self, HEAD_LEN, Work};
 use coffee_core::push::delivery::{Delivery, Result as Outcome, ScanOutcome, State, Stats};
-use coffee_core::push::endpoint::Endpoint;
+use coffee_core::push::endpoint::{Endpoint, Scheme};
 use coffee_core::push::http::{self, Request, ResponseParser};
 use coffee_core::push::json::{self, Ack};
 use coffee_core::push::ledger::Ledger;
@@ -78,7 +79,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, with_timeout};
 use esp_hal::rng::Rng;
 
-use self::connector::{Connection, Connector, NetBuffers, TcpConnector};
+use self::connector::{AnyConnector, Connection, Connector, NetBuffers};
 use crate::scratch::{self, Placed};
 use crate::status::SystemStatus;
 use crate::storage::Rings;
@@ -128,6 +129,9 @@ const NO_STATUS: u8 = u8::MAX;
 /// This boot's signal run id, drawn from the hardware RNG when the task
 /// starts (the radios are up by then, so the RNG has its entropy source).
 static RUN: AtomicU32 = AtomicU32::new(0);
+
+/// Whether the endpoint is `https://`, so `/metrics` carries the TLS figures.
+static TLS: AtomicBool = AtomicBool::new(false);
 
 /// What `/metrics` shows.
 static STATS: CsMutex<RefCell<Stats>> = CsMutex::new(RefCell::new(Stats::new(State::Disabled)));
@@ -194,6 +198,9 @@ fn publish(delivery: &Delivery) {
     let dropped = critical_section::with(|cs| SIGNALS.borrow_ref(cs).dropped());
     let mut stats = *delivery.stats();
     stats.signals_dropped = dropped;
+    if TLS.load(Ordering::Relaxed) {
+        stats.tls = Some(tls::stats());
+    }
     critical_section::with(|cs| *STATS.borrow_ref_mut(cs) = stats);
 }
 
@@ -204,8 +211,8 @@ fn set_state(state: State) {
 /// Pushes to the provisioned backend for as long as the board runs.
 ///
 /// Returns at once, leaving a state on `/metrics`, when nothing is provisioned
-/// (`disabled`), the URL does not parse (`bad_endpoint`) or no connector
-/// serves its scheme (`no_connector`). Spawn once, after the radios.
+/// (`disabled`) or the URL does not parse (`bad_endpoint`). `http://` URLs go
+/// over plain TCP, `https://` ones over [`tls`]. Spawn once, after the radios.
 #[embassy_executor::task]
 pub async fn run(stack: Stack<'static>, rings: Option<Rings>) {
     RUN.store(Rng::new().random(), Ordering::Relaxed);
@@ -220,15 +227,8 @@ pub async fn run(stack: Stack<'static>, rings: Option<Rings>) {
         set_state(State::BadEndpoint);
         return;
     };
-    let mut connector = TcpConnector::new(stack);
-    if connector.scheme() != endpoint.scheme {
-        warn!(
-            "push: no connector for {} in this build, not pushing",
-            endpoint.scheme
-        );
-        set_state(State::NoConnector);
-        return;
-    }
+    TLS.store(endpoint.scheme == Scheme::Https, Ordering::Relaxed);
+    let mut connector = AnyConnector::new(stack, endpoint.scheme);
     info!(
         "push: pushing to {}:{}{}",
         endpoint.host, endpoint.port, endpoint.prefix

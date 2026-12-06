@@ -54,11 +54,14 @@
 //! interrupt-off flash windows and yields; feeding from the loop removes the
 //! dependence on the executor reaching the feeder's 2 s timer in time, where a
 //! miss means a reboot mid-slot-write.
+//! The other is the pusher's TLS provider ([`crate::push::tls`]), before
+//! each public-key operation of a handshake, which together hold the executor
+//! for up to about a second.
 //!
 //! [`feed_now`] ignores the heartbeats: it is an unconditional feed for an
 //! operation that monopolises the executor, so it is only sound for callers
 //! whose operation is itself bounded (the OTA writer's bound is the image
-//! size). The feeder keeps running, and withholding on stale heartbeats,
+//! size, a handshake's its few public-key operations). The feeder keeps running, and withholding on stale heartbeats,
 //! throughout.
 
 use core::cell::RefCell;
@@ -170,7 +173,8 @@ pub fn arm(mut wdt: Wdt<TIMG0<'static>>) {
 /// Feeds the watchdog unconditionally, ignoring every heartbeat.
 ///
 /// For long, executor-monopolising operations that feed as they go (the OTA
-/// slot writer). See the module docs before adding a second caller. A no-op before [`arm`] has run.
+/// slot writer, the TLS handshake). See the module docs before adding a
+/// caller. A no-op before [`arm`] has run.
 pub fn feed_now() {
     WDT.lock(|slot| {
         if let Some(wdt) = slot.borrow_mut().as_mut() {

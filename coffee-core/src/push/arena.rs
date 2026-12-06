@@ -62,6 +62,8 @@ pub const REQUEST_LEN: usize = BODY_LEN - WORK_LEN - TCP_RX - TCP_TX - TLS_IN - 
 
 const _: () = assert!(WORK_ALIGN <= 8);
 const _: () = assert!(HEAD_LEN + WORST_BODY <= REQUEST_LEN);
+// The response is read through the request region, one TLS record at a time.
+const _: () = assert!(REQUEST_LEN >= TLS_IN);
 
 /// The buffer, split. Every region is exclusive.
 #[derive(Debug)]

@@ -1,0 +1,572 @@
+//! The rustls crypto provider and client configuration of the pusher's TLS
+//! connector, written against RustCrypto crates only.
+//!
+//! Portable: no esp-hal, no defmt, no `crate::` paths, so the host proof in
+//! `tools/tls-proof` includes this file by path and runs the provider,
+//! verifier and roots the firmware links.
+//!
+//! What it offers, and why that is enough for Cloudflare's edge:
+//!
+//! - TLS 1.3 only, `TLS_AES_128_GCM_SHA256` only.
+//! - Key exchange P-256 only. The verifier needs P-256 arithmetic anyway, and
+//!   an X25519 implementation does not fit the OTA slot next to it.
+//! - ECDSA verification over P-256 and P-384 with SHA-256 and SHA-384, which
+//!   covers every ECDSA chain Cloudflare's CAs issue: a P-256 leaf key signs
+//!   CertificateVerify, and intermediates and roots are P-256 or P-384.
+//!   There is no RSA and no Ed25519: an RSA-only chain fails verification.
+//!
+//! Every key exchange and signature verification calls
+//! [`Platform::before_op`] first: rustls runs the whole chain verification
+//! inside one synchronous `process_tls_records` call.
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+use core::sync::atomic::{AtomicPtr, Ordering};
+
+use aes_gcm::aead::AeadInPlace;
+use aes_gcm::{Aes128Gcm, KeyInit};
+use coffee_core::push::ticket::TicketSlot;
+use rustls::client::{
+    ClientSessionStore, Resumption, Tls12ClientSessionValue, Tls13ClientSessionValue,
+};
+use rustls::crypto::cipher::{
+    AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter, MessageEncrypter,
+    Nonce, OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload, Tls13AeadAlgorithm,
+    UnsupportedOperationError, make_tls13_aad,
+};
+use rustls::crypto::{
+    ActiveKeyExchange, CipherSuiteCommon, CryptoProvider, GetRandomFailed, KeyProvider,
+    SecureRandom, SharedSecret, SupportedKxGroup, WebPkiSupportedAlgorithms, hash, hmac,
+};
+use rustls::pki_types::{
+    AlgorithmIdentifier, CertificateDer, InvalidSignature, PrivateKeyDer, ServerName,
+    SignatureVerificationAlgorithm, UnixTime, alg_id,
+};
+use rustls::time_provider::TimeProvider;
+use rustls::{
+    CipherSuite, ClientConfig, ConnectionTrafficSecrets, ContentType, Error, NamedGroup,
+    PeerMisbehaved, ProtocolVersion, RootCertStore, SignatureScheme, SupportedCipherSuite,
+    Tls13CipherSuite,
+};
+use sha2::{Digest, Sha256, Sha384};
+
+/// What the provider needs from the machine it runs on.
+pub struct Platform {
+    /// Called before every public-key operation. Each one runs to completion
+    /// without yielding.
+    pub before_op: fn(),
+    /// Fills the buffer from a cryptographically secure source.
+    pub fill_random: fn(&mut [u8]),
+    /// Unix seconds, or `None` while the wall clock is unknown. `None` fails
+    /// every handshake with `Error::FailedToGetCurrentTime`.
+    pub unix_now: fn() -> Option<u64>,
+}
+
+static PLATFORM: AtomicPtr<Platform> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Installs the platform hooks. Must run before [`client_config`].
+pub fn install(platform: &'static Platform) {
+    PLATFORM.store(
+        platform as *const Platform as *mut Platform,
+        Ordering::Release,
+    );
+}
+
+fn platform() -> &'static Platform {
+    let ptr = PLATFORM.load(Ordering::Acquire);
+    assert!(!ptr.is_null(), "tls provider used before install()");
+    // SAFETY: only ever set from a `&'static Platform` in `install`.
+    unsafe { &*ptr }
+}
+
+fn before_op<T>(f: impl FnOnce() -> T) -> T {
+    (platform().before_op)();
+    f()
+}
+
+struct Rng;
+
+impl rand_core::RngCore for Rng {
+    fn next_u32(&mut self) -> u32 {
+        let mut b = [0; 4];
+        (platform().fill_random)(&mut b);
+        u32::from_le_bytes(b)
+    }
+    fn next_u64(&mut self) -> u64 {
+        let mut b = [0; 8];
+        (platform().fill_random)(&mut b);
+        u64::from_le_bytes(b)
+    }
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        (platform().fill_random)(dest);
+    }
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+        (platform().fill_random)(dest);
+        Ok(())
+    }
+}
+
+impl rand_core::CryptoRng for Rng {}
+
+#[derive(Debug)]
+struct Random;
+
+impl SecureRandom for Random {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), GetRandomFailed> {
+        (platform().fill_random)(buf);
+        Ok(())
+    }
+}
+
+impl KeyProvider for Random {
+    fn load_private_key(
+        &self,
+        _key_der: PrivateKeyDer<'static>,
+    ) -> Result<Arc<dyn rustls::sign::SigningKey>, Error> {
+        Err(Error::General("this provider has no signing keys".into()))
+    }
+}
+
+#[derive(Debug)]
+struct Clock;
+
+impl TimeProvider for Clock {
+    fn current_time(&self) -> Option<UnixTime> {
+        (platform().unix_now)()
+            .map(|secs| UnixTime::since_unix_epoch(core::time::Duration::from_secs(secs)))
+    }
+}
+
+// ---------------------------------------------------------------- hashing
+
+struct Sha256Hash;
+
+impl hash::Hash for Sha256Hash {
+    fn start(&self) -> Box<dyn hash::Context> {
+        Box::new(Sha256Context(Sha256::new()))
+    }
+    fn hash(&self, data: &[u8]) -> hash::Output {
+        hash::Output::new(&Sha256::digest(data)[..])
+    }
+    fn output_len(&self) -> usize {
+        32
+    }
+    fn algorithm(&self) -> hash::HashAlgorithm {
+        hash::HashAlgorithm::SHA256
+    }
+}
+
+struct Sha256Context(Sha256);
+
+impl hash::Context for Sha256Context {
+    fn fork_finish(&self) -> hash::Output {
+        hash::Output::new(&self.0.clone().finalize()[..])
+    }
+    fn fork(&self) -> Box<dyn hash::Context> {
+        Box::new(Sha256Context(self.0.clone()))
+    }
+    fn finish(self: Box<Self>) -> hash::Output {
+        hash::Output::new(&self.0.finalize()[..])
+    }
+    fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+}
+
+struct HmacSha256;
+
+impl hmac::Hmac for HmacSha256 {
+    fn with_key(&self, key: &[u8]) -> Box<dyn hmac::Key> {
+        Box::new(HmacSha256Key(
+            <::hmac::Hmac<Sha256> as ::hmac::Mac>::new_from_slice(key)
+                .expect("HMAC takes any key length"),
+        ))
+    }
+    fn hash_output_len(&self) -> usize {
+        32
+    }
+}
+
+struct HmacSha256Key(::hmac::Hmac<Sha256>);
+
+impl hmac::Key for HmacSha256Key {
+    fn sign_concat(&self, first: &[u8], middle: &[&[u8]], last: &[u8]) -> hmac::Tag {
+        use ::hmac::Mac;
+        let mut ctx = self.0.clone();
+        ctx.update(first);
+        for m in middle {
+            ctx.update(m);
+        }
+        ctx.update(last);
+        hmac::Tag::new(&ctx.finalize().into_bytes()[..])
+    }
+    fn tag_len(&self) -> usize {
+        32
+    }
+}
+
+// ------------------------------------------------------------------- AEAD
+
+const GCM_TAG_LEN: usize = 16;
+
+struct Aes128GcmTls13;
+
+impl Tls13AeadAlgorithm for Aes128GcmTls13 {
+    fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
+        Box::new(GcmCipher(
+            Aes128Gcm::new_from_slice(key.as_ref()).expect("rustls passes key_len() bytes"),
+            iv,
+        ))
+    }
+    fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
+        Box::new(GcmCipher(
+            Aes128Gcm::new_from_slice(key.as_ref()).expect("rustls passes key_len() bytes"),
+            iv,
+        ))
+    }
+    fn key_len(&self) -> usize {
+        16
+    }
+    fn extract_keys(
+        &self,
+        key: AeadKey,
+        iv: Iv,
+    ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
+        Ok(ConnectionTrafficSecrets::Aes128Gcm { key, iv })
+    }
+}
+
+struct GcmCipher(Aes128Gcm, Iv);
+
+impl MessageEncrypter for GcmCipher {
+    fn encrypt(
+        &mut self,
+        m: OutboundPlainMessage<'_>,
+        seq: u64,
+    ) -> Result<OutboundOpaqueMessage, Error> {
+        let total_len = self.encrypted_payload_len(m.payload.len());
+        let mut payload = PrefixedPayload::with_capacity(total_len);
+        payload.extend_from_chunks(&m.payload);
+        payload.extend_from_slice(&m.typ.to_array());
+        let nonce = Nonce::new(&self.1, seq).0;
+        let aad = make_tls13_aad(total_len);
+        let tag = self
+            .0
+            .encrypt_in_place_detached((&nonce).into(), &aad, payload.as_mut())
+            .map_err(|_| Error::EncryptError)?;
+        payload.extend_from_slice(&tag);
+        Ok(OutboundOpaqueMessage::new(
+            ContentType::ApplicationData,
+            ProtocolVersion::TLSv1_2,
+            payload,
+        ))
+    }
+
+    fn encrypted_payload_len(&self, payload_len: usize) -> usize {
+        payload_len + 1 + GCM_TAG_LEN
+    }
+}
+
+impl MessageDecrypter for GcmCipher {
+    fn decrypt<'a>(
+        &mut self,
+        mut m: InboundOpaqueMessage<'a>,
+        seq: u64,
+    ) -> Result<InboundPlainMessage<'a>, Error> {
+        let payload = &mut m.payload;
+        let len = payload.len();
+        if len < GCM_TAG_LEN {
+            return Err(Error::DecryptError);
+        }
+        let nonce = Nonce::new(&self.1, seq).0;
+        let aad = make_tls13_aad(len);
+        let (body, tag) = payload.split_at_mut(len - GCM_TAG_LEN);
+        let tag = aes_gcm::Tag::clone_from_slice(tag);
+        self.0
+            .decrypt_in_place_detached((&nonce).into(), &aad, body, &tag)
+            .map_err(|_| Error::DecryptError)?;
+        payload.truncate(len - GCM_TAG_LEN);
+        m.into_tls13_unpadded_message()
+    }
+}
+
+static TLS13_AES_128_GCM_SHA256: Tls13CipherSuite = Tls13CipherSuite {
+    common: CipherSuiteCommon {
+        suite: CipherSuite::TLS13_AES_128_GCM_SHA256,
+        hash_provider: &Sha256Hash,
+        // RFC 8446 section 5.5 allows 2^24.5 full-size records under AES-GCM.
+        confidentiality_limit: 1 << 24,
+    },
+    hkdf_provider: &rustls::crypto::tls13::HkdfUsingHmac(&HmacSha256),
+    aead_alg: &Aes128GcmTls13,
+    quic: None,
+};
+
+// ----------------------------------------------------------- key exchange
+
+#[derive(Debug)]
+struct P256;
+
+impl SupportedKxGroup for P256 {
+    fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+        let (secret, public) = before_op(|| {
+            let secret = p256::ecdh::EphemeralSecret::random(&mut Rng);
+            let public = p256::EncodedPoint::from(secret.public_key());
+            (secret, public)
+        });
+        Ok(Box::new(P256Active { secret, public }))
+    }
+    fn name(&self) -> NamedGroup {
+        NamedGroup::secp256r1
+    }
+}
+
+struct P256Active {
+    secret: p256::ecdh::EphemeralSecret,
+    public: p256::EncodedPoint,
+}
+
+impl ActiveKeyExchange for P256Active {
+    fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, Error> {
+        let peer = p256::PublicKey::from_sec1_bytes(peer)
+            .map_err(|_| Error::from(PeerMisbehaved::InvalidKeyShare))?;
+        let shared = before_op(|| self.secret.diffie_hellman(&peer));
+        Ok(SharedSecret::from(&shared.raw_secret_bytes()[..]))
+    }
+    fn pub_key(&self) -> &[u8] {
+        self.public.as_bytes()
+    }
+    fn group(&self) -> NamedGroup {
+        NamedGroup::secp256r1
+    }
+}
+
+// ------------------------------------------------------------ verification
+
+/// ECDSA over a named curve with an explicit hash. Prehashes, so any hash
+/// works with any curve, as webpki's algorithm table requires.
+#[derive(Debug)]
+struct Ecdsa {
+    curve: Curve,
+    sha384: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Curve {
+    P256,
+    P384,
+}
+
+impl SignatureVerificationAlgorithm for Ecdsa {
+    fn verify_signature(
+        &self,
+        public_key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), InvalidSignature> {
+        use p256::ecdsa::signature::hazmat::PrehashVerifier;
+
+        before_op(|| {
+            let mut digest = [0u8; 48];
+            let digest = if self.sha384 {
+                digest.copy_from_slice(&Sha384::digest(message));
+                &digest[..48]
+            } else {
+                digest[..32].copy_from_slice(&Sha256::digest(message));
+                &digest[..32]
+            };
+            match self.curve {
+                Curve::P256 => {
+                    let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(public_key)
+                        .map_err(|_| InvalidSignature)?;
+                    let sig = p256::ecdsa::Signature::from_der(signature)
+                        .map_err(|_| InvalidSignature)?;
+                    key.verify_prehash(digest, &sig)
+                        .map_err(|_| InvalidSignature)
+                }
+                Curve::P384 => {
+                    let key = p384::ecdsa::VerifyingKey::from_sec1_bytes(public_key)
+                        .map_err(|_| InvalidSignature)?;
+                    let sig = p384::ecdsa::Signature::from_der(signature)
+                        .map_err(|_| InvalidSignature)?;
+                    key.verify_prehash(digest, &sig)
+                        .map_err(|_| InvalidSignature)
+                }
+            }
+        })
+    }
+
+    fn public_key_alg_id(&self) -> AlgorithmIdentifier {
+        match self.curve {
+            Curve::P256 => alg_id::ECDSA_P256,
+            Curve::P384 => alg_id::ECDSA_P384,
+        }
+    }
+
+    fn signature_alg_id(&self) -> AlgorithmIdentifier {
+        if self.sha384 {
+            alg_id::ECDSA_SHA384
+        } else {
+            alg_id::ECDSA_SHA256
+        }
+    }
+}
+
+static ECDSA_P256_SHA256: Ecdsa = Ecdsa {
+    curve: Curve::P256,
+    sha384: false,
+};
+static ECDSA_P256_SHA384: Ecdsa = Ecdsa {
+    curve: Curve::P256,
+    sha384: true,
+};
+static ECDSA_P384_SHA256: Ecdsa = Ecdsa {
+    curve: Curve::P384,
+    sha384: false,
+};
+static ECDSA_P384_SHA384: Ecdsa = Ecdsa {
+    curve: Curve::P384,
+    sha384: true,
+};
+
+static ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
+    all: &[
+        &ECDSA_P256_SHA256,
+        &ECDSA_P256_SHA384,
+        &ECDSA_P384_SHA256,
+        &ECDSA_P384_SHA384,
+    ],
+    // TLS 1.3 binds the curve to the scheme for CertificateVerify.
+    mapping: &[
+        (
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            &[&ECDSA_P256_SHA256],
+        ),
+        (
+            SignatureScheme::ECDSA_NISTP384_SHA384,
+            &[&ECDSA_P384_SHA384],
+        ),
+    ],
+};
+
+/// The provider: one suite, two groups, ECDSA-only verification.
+pub fn provider() -> CryptoProvider {
+    CryptoProvider {
+        cipher_suites: vec![SupportedCipherSuite::Tls13(&TLS13_AES_128_GCM_SHA256)],
+        kx_groups: vec![&P256],
+        signature_verification_algorithms: ALGORITHMS,
+        secure_random: &Random,
+        key_provider: &Random,
+    }
+}
+
+// ------------------------------------------------------------------- roots
+
+/// The ECDSA roots of the CAs Cloudflare issues edge certificates from
+/// (Google Trust Services, Let's Encrypt, SSL.com), all P-384. A chain to any
+/// other root, or an RSA chain, does not validate.
+pub const ROOTS: &[(&str, &[u8])] = &[
+    ("GTS Root R4", include_bytes!("roots/gts-root-r4.der")),
+    ("ISRG Root X2", include_bytes!("roots/isrg-root-x2.der")),
+    (
+        "SSL.com Root Certification Authority ECC",
+        include_bytes!("roots/sslcom-root-ecc.der"),
+    ),
+    (
+        "SSL.com TLS ECC Root CA 2022",
+        include_bytes!("roots/sslcom-tls-ecc-root-2022.der"),
+    ),
+];
+
+// ------------------------------------------------------------- resumption
+
+/// The session store: one TLS 1.3 ticket for one server, used once (see
+/// [`TicketSlot`]). TLS 1.2 sessions are never offered.
+#[derive(Debug)]
+pub struct TicketStore {
+    slot:
+        critical_section::Mutex<RefCell<TicketSlot<ServerName<'static>, Tls13ClientSessionValue>>>,
+    kx_hint: critical_section::Mutex<RefCell<Option<NamedGroup>>>,
+}
+
+impl Default for TicketStore {
+    fn default() -> Self {
+        Self {
+            slot: critical_section::Mutex::new(RefCell::new(TicketSlot::new())),
+            kx_hint: critical_section::Mutex::new(RefCell::new(None)),
+        }
+    }
+}
+
+impl TicketStore {
+    /// Whether a ticket is waiting to be used.
+    pub fn has_ticket(&self) -> bool {
+        critical_section::with(|cs| self.slot.borrow(cs).borrow().is_full())
+    }
+
+    /// Drops any held ticket.
+    pub fn clear(&self) {
+        critical_section::with(|cs| self.slot.borrow(cs).borrow_mut().clear());
+    }
+}
+
+impl ClientSessionStore for TicketStore {
+    fn set_kx_hint(&self, _server_name: ServerName<'static>, group: NamedGroup) {
+        critical_section::with(|cs| *self.kx_hint.borrow(cs).borrow_mut() = Some(group));
+    }
+
+    fn kx_hint(&self, _server_name: &ServerName<'_>) -> Option<NamedGroup> {
+        critical_section::with(|cs| *self.kx_hint.borrow(cs).borrow())
+    }
+
+    fn set_tls12_session(&self, _: ServerName<'static>, _: Tls12ClientSessionValue) {}
+
+    fn tls12_session(&self, _: &ServerName<'_>) -> Option<Tls12ClientSessionValue> {
+        None
+    }
+
+    fn remove_tls12_session(&self, _: &ServerName<'static>) {}
+
+    fn insert_tls13_ticket(
+        &self,
+        server_name: ServerName<'static>,
+        value: Tls13ClientSessionValue,
+    ) {
+        critical_section::with(|cs| self.slot.borrow(cs).borrow_mut().insert(server_name, value));
+    }
+
+    fn take_tls13_ticket(
+        &self,
+        server_name: &ServerName<'static>,
+    ) -> Option<Tls13ClientSessionValue> {
+        critical_section::with(|cs| self.slot.borrow(cs).borrow_mut().take(server_name))
+    }
+}
+
+/// Builds a client configuration: the provider above, the pinned roots
+/// through full webpki path validation, and `store` for resumption.
+///
+/// About 2 KiB of heap, kept for as long as tickets should resume: rustls
+/// resumes a ticket only under the verifier that issued it, compared by
+/// pointer, so a configuration built per connection never resumes.
+pub fn client_config(store: Arc<TicketStore>) -> Result<Arc<ClientConfig>, Error> {
+    let mut roots = RootCertStore::empty();
+    let (added, _ignored) =
+        roots.add_parsable_certificates(ROOTS.iter().map(|(_, der)| CertificateDer::from(*der)));
+    if added != ROOTS.len() {
+        return Err(Error::General("a pinned root failed to parse".into()));
+    }
+
+    let mut config = ClientConfig::builder_with_details(Arc::new(provider()), Arc::new(Clock))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.resumption = Resumption::store(store);
+    config.alpn_protocols = Vec::from([b"http/1.1".to_vec()]);
+    Ok(Arc::new(config))
+}

@@ -3,8 +3,8 @@
 //! The pusher speaks HTTP/1.1 over any [`Connection`]: an
 //! `embedded-io-async` stream with a polite close. A [`Connector`] turns a host
 //! and port into one. [`TcpConnector`] is plain TCP over embassy-net, for
-//! `http://` endpoints; a TLS connector for `https://` wraps a TCP stream the
-//! same way and reports [`Scheme::Https`].
+//! `http://` endpoints; [`TlsConnector`] wraps a TCP stream in TLS for
+//! `https://`. [`AnyConnector`] picks one by the URL's scheme.
 //!
 //! What the pusher expects of an implementation:
 //!
@@ -34,6 +34,8 @@ use embassy_net::dns::DnsQueryType;
 use embassy_net::tcp::TcpSocket;
 use embassy_net::{IpAddress, Stack};
 use embassy_time::{Duration, with_timeout};
+
+use super::tls::{TlsConn, TlsConnector};
 
 /// A byte stream to the backend.
 #[allow(
@@ -229,5 +231,103 @@ impl Connector for TcpConnector {
             self.open(host, port, buffers.tcp_rx, buffers.tcp_tx)
                 .await?,
         ))
+    }
+}
+
+/// The connector for the provisioned URL's scheme.
+pub enum AnyConnector {
+    /// `http://`.
+    Plain(TcpConnector),
+    /// `https://`.
+    Tls(TlsConnector),
+}
+
+impl AnyConnector {
+    /// The connector serving `scheme`.
+    pub fn new(stack: Stack<'static>, scheme: Scheme) -> Self {
+        let tcp = TcpConnector::new(stack);
+        match scheme {
+            Scheme::Http => Self::Plain(tcp),
+            Scheme::Https => Self::Tls(TlsConnector::new(tcp)),
+        }
+    }
+}
+
+/// A connection from [`AnyConnector`].
+pub enum AnyConn<'a> {
+    /// Plain TCP.
+    Plain(TcpConn<'a>),
+    /// TLS.
+    Tls(TlsConn<'a>),
+}
+
+impl embedded_io_async::ErrorType for AnyConn<'_> {
+    type Error = embedded_io_async::ErrorKind;
+}
+
+impl embedded_io_async::Read for AnyConn<'_> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        use embedded_io_async::Error as _;
+        match self {
+            Self::Plain(conn) => conn.read(buf).await.map_err(|e| e.kind()),
+            Self::Tls(conn) => conn.read(buf).await.map_err(|e| e.kind()),
+        }
+    }
+}
+
+impl embedded_io_async::Write for AnyConn<'_> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        use embedded_io_async::Error as _;
+        match self {
+            Self::Plain(conn) => conn.write(buf).await.map_err(|e| e.kind()),
+            Self::Tls(conn) => conn.write(buf).await.map_err(|e| e.kind()),
+        }
+    }
+
+    async fn flush(&mut self) -> Result<(), Self::Error> {
+        use embedded_io_async::Error as _;
+        match self {
+            Self::Plain(conn) => conn.flush().await.map_err(|e| e.kind()),
+            Self::Tls(conn) => conn.flush().await.map_err(|e| e.kind()),
+        }
+    }
+}
+
+impl Connection for AnyConn<'_> {
+    async fn close(self) {
+        match self {
+            Self::Plain(conn) => conn.close().await,
+            Self::Tls(conn) => conn.close().await,
+        }
+    }
+}
+
+impl Connector for AnyConnector {
+    type Conn<'a> = AnyConn<'a>;
+
+    fn scheme(&self) -> Scheme {
+        match self {
+            Self::Plain(c) => c.scheme(),
+            Self::Tls(c) => c.scheme(),
+        }
+    }
+
+    fn ready(&self) -> Result<(), NotReady> {
+        match self {
+            Self::Plain(c) => c.ready(),
+            Self::Tls(c) => c.ready(),
+        }
+    }
+
+    async fn connect<'a>(
+        &mut self,
+        host: &str,
+        port: u16,
+        buffers: NetBuffers<'a>,
+    ) -> Result<AnyConn<'a>, ConnectError> {
+        match self {
+            Self::Plain(c) => Ok(AnyConn::Plain(c.connect(host, port, buffers).await?)),
+            Self::Tls(c) => Ok(AnyConn::Tls(c.connect(host, port, buffers).await?)),
+        }
     }
 }
