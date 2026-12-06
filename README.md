@@ -44,8 +44,8 @@ Ten workspace members:
   from (imported from an earlier e-paper playground).
 - **`drivers/epd3in7/`** — the Waveshare 3.7" e-paper panel driver.
 - **`drivers/pn532-async/`**, **`drivers/nfc-cards/`** — an async PN532 NFC
-  reader driver and card-format helpers, imported alongside `epd-ui` for a
-  future NFC-tap feature; not yet wired into the firmware.
+  reader driver and card-format helpers, imported alongside `epd-ui`;
+  `firmware/src/nfc.rs` drives the reader with them.
 
 ## Firmware
 
@@ -141,7 +141,9 @@ Open items:
 1. **BLE**: scan for the BlueFrog, connect, read About, run the statistics
    handshake, log per-product lifetime counters via defmt.
    ✅ **working on hardware** (2026-07-30: read real counters off the machine)
-2. **WiFi**: STA + DHCP module ready to wire (`firmware/src/net.rs`). ✅ scaffolded
+2. **WiFi**: STA + DHCP, a setup hotspot for first-time provisioning
+   (PROVISIONING.md), runtime configuration (CONFIG.md) and OTA updates
+   (OTA.md) (`firmware/src/net.rs`). ✅ shipped
 3. Metrics: a Prometheus `/metrics` endpoint on the device, scraped rather
    than pushed (see "Prometheus" below) — the design settled on pull instead
    of the originally planned push-to-a-server-and-ingest path. ✅ shipped
@@ -225,7 +227,7 @@ On a LAN with no router advertisements the two IPv6 lines become
 `net: no global IPv6 address (no router advertisements?), IPv4 only` and the
 mDNS line loses its second address; nothing else changes.
 
-The server is `edge-http`'s socket-queue server (`firmware/src/http.rs`): eight
+The server is `edge-http`'s socket-queue server (`firmware/src/http/server.rs`): eight
 acceptor tasks stand in for the accept backlog smoltcp does not have, and three
 worker tasks serve the queued connections. So a browser's parallel connections
 (the page, a favicon, a retried tab) queue up behind the scraper instead of
