@@ -90,16 +90,16 @@ pub fn init() -> Board {
     // Second heap region, for coex. Unlike the reclaimed region above it is a
     // `static` in `.bss`, and esp-hal's `stack.x` gives the CPU0 stack whatever
     // RWDATA is left after `.bss`, so every byte added here comes off the
-    // stack. The two together are a constant 153.6 KiB with the current
+    // stack. The two together are a constant 151.6 KiB with the current
     // `.bss` (measured from the release ELF's `.bss` and `_stack_start` -
     // `_stack_end`):
     //
     // |  this size | `.bss`    |   stack  |
     // |------------|-----------|----------|
-    // |     64 KiB | 232.6 KiB | 89.6 KiB |
-    // |     88 KiB | 256.6 KiB | 65.6 KiB |
-    // |     96 KiB | 264.6 KiB | 57.6 KiB |  <- here, 9.6 KiB above the floor
-    // |    112 KiB | 280.6 KiB | 41.6 KiB |  under `STACK_FLOOR`, fails to link
+    // |     64 KiB | 234.6 KiB | 87.6 KiB |
+    // |     88 KiB | 258.6 KiB | 63.6 KiB |
+    // |     96 KiB | 266.6 KiB | 55.6 KiB |  <- here, 7.6 KiB above the floor
+    // |    112 KiB | 282.6 KiB | 39.6 KiB |  under `STACK_FLOOR`, fails to link
     //
     // An 18.6 KiB stack overflows into `.bss` under `main`'s 8–12 KiB frame,
     // surfacing as a `Store/AMO access fault` inside the Wi-Fi blob's

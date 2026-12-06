@@ -126,13 +126,13 @@ use crate::snapshot::{Rejected, Snapshot, Trigger};
 /// renders a full machine against it — and a budget asserted against a mirrored
 /// copy only proves the mirror. The firmware's static reads this constant.
 ///
-/// 14.5 KiB: the test's worst case (24 products, a care programme running, the
-/// network info series with their longest label values) renders 13,823 bytes,
+/// 16.5 KiB: the test's worst case (24 products, a care programme running, the
+/// network info series with their longest label values) renders 13,862 bytes,
 /// and the test insists on 1 KiB to spare. A realistic three-product machine
-/// renders ~11.9 KiB. The stats blob can carry 63 products, which this does not
-/// cover. Running out produces a silently incomplete exposition rather than an
-/// error, hence the margin.
-pub const BODY_LEN: usize = 14_848;
+/// renders ~11.9 KiB. The most the stats blob can describe, 63 products with
+/// every alert bit set, renders 16,622 bytes. Running out produces a silently
+/// incomplete exposition rather than an error, hence the margin.
+pub const BODY_LEN: usize = 16_896;
 
 /// Capacity of the sanitized product label buffer.
 ///
@@ -816,7 +816,7 @@ pub fn render_into(
     }
     if let Some(dbm) = diagnostics.wifi_rssi_dbm {
         let _ = out.write_str(
-            "# HELP jura_wifi_rssi_dbm Wi-Fi signal strength in dBm; absent while the link is down.\n\
+            "# HELP jura_wifi_rssi_dbm Signal strength of the Wi-Fi station link in dBm, sampled every 5 s; absent while the link is down.\n\
              # TYPE jura_wifi_rssi_dbm gauge\n",
         );
         let _ = writeln!(out, "jura_wifi_rssi_dbm {dbm}");
@@ -1552,7 +1552,7 @@ jura_ipv6_default_route 0
 # HELP jura_wifi_info The Wi-Fi station's association: SSID, access point BSSID, channel, the station's MAC and its IPv6 link-local address; always 1, absent while the link is down.
 # TYPE jura_wifi_info gauge
 jura_wifi_info{ssid=\"coffee net\",bssid=\"02:11:22:33:44:55\",channel=\"6\",mac=\"40:4c:ca:01:02:03\",ipv6_link_local=\"fe80::424c:caff:fe01:203\"} 1
-# HELP jura_wifi_rssi_dbm Wi-Fi signal strength in dBm; absent while the link is down.
+# HELP jura_wifi_rssi_dbm Signal strength of the Wi-Fi station link in dBm, sampled every 5 s; absent while the link is down.
 # TYPE jura_wifi_rssi_dbm gauge
 jura_wifi_rssi_dbm -61
 # HELP jura_ipv4_info The Wi-Fi station's DHCPv4 lease: address, prefix length, gateway and DNS servers (comma-separated); always 1, absent without a lease.
@@ -1969,6 +1969,25 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
             "the worst case no longer fits the body buffer with 1 KiB to spare: {} bytes",
             body.len()
         );
+
+        // Everything the stats blob can describe: printed for `BODY_LEN`'s
+        // comment, not asserted, since no machine is known to report all of it.
+        let counters: std::vec::Vec<(u8, u32)> = core::iter::once((0u8, 20_000u32))
+            .chain((1..=63u8).map(|code| (code, 1_000_000 + u32::from(code))))
+            .collect();
+        let mut most = Snapshot::new();
+        assert!(
+            most.publish(
+                Candidate::from_counters(counters.into_iter()),
+                full().machine,
+                Uptime::from_secs(3558)
+            )
+            .accepted
+        );
+        most.care = Some([u16::MAX; 6]);
+        most.alerts = Some(u64::MAX);
+        let body = render(&most, &worst_case_diagnostics());
+        std::println!("63 products, every alert bit: {} bytes", body.len());
     }
 
     /// [`diagnostics`] with every optional series present and every
