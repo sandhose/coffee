@@ -23,24 +23,21 @@ pub const QUERY_MAINTENANCE_COUNTERS: [u8; 5] = [0x00, 0x00, 0x04, 0x01, 0x00];
 /// byte 0 in the clean after it; byte 4 read `0d` and `0f` for one minute each
 /// and 0 otherwise.
 pub const QUERY_MAINTENANCE_PERCENT: [u8; 5] = [0x00, 0x00, 0x08, 0x01, 0x00];
-/// Query: the **resettable** per-product counter bank, same layout as
+/// Query: the resettable per-product counter bank, same layout as
 /// [`QUERY_LIFETIME_ALL`]'s response.
 ///
-/// The machine XML's second, resettable bank (`@TR:42`) was the one selector
-/// no public source had: `jura.py` guessed `0x10` and nobody had sent it. It
-/// is right — confirmed 2026-08-14 on article 15416, where mode 0x10 answers
-/// with a full 192-byte block layout whose every counter sits *below* the
-/// lifetime bank's (block 0: 29316 against 29705), which is what a bank reset
-/// at some point in the machine's life looks like. [`total_agrees`] holds on
-/// it too.
+/// This is the machine XML's second, resettable bank (`@TR:42`). On article
+/// 15416 mode 0x10 answers with a full 192-byte block layout whose every
+/// counter sits below the lifetime bank's (block 0: 29316 against 29705),
+/// which is what a bank reset at some point in the machine's life looks like.
+/// [`total_agrees`] holds on it too.
 ///
-/// Found by sweeping the mode byte rather than by guessing: 0x01, 0x04 and
-/// 0x08 are powers of two, which reads as a bitmask over statistics banks, so
-/// the unprobed bits were a short list. 0x02, 0x20 and 0x80 are ignored by the
-/// dongle (no completion at all); 0x40 answers with only two set blocks
-/// (37982 and 37472 on that machine), units unidentified.
+/// The mode byte reads as a bitmask over statistics banks (0x01, 0x04, 0x08,
+/// 0x10). 0x02, 0x20 and 0x80 are ignored by the dongle (no completion at
+/// all); 0x40 answers with only two set blocks (37982 and 37472 on that
+/// machine), units unidentified.
 ///
-/// Nothing consumes this yet: it is a *different bank*, not a different view
+/// Nothing consumes this: it is a different bank, not a different view
 /// of the same one, so a consumer has to decide what a reset means for its
 /// history before diffing it. The counters this project publishes come from
 /// [`QUERY_LIFETIME_ALL`].
@@ -48,7 +45,7 @@ pub const QUERY_DAILY_COUNTERS: [u8; 5] = [0x00, 0x00, 0x10, 0xFF, 0xFF];
 
 /// Counter value of an unset product slot: a 3-byte block reading `00 ff ff`.
 ///
-/// **This is the one real hardware produces** — every unused slot in the
+/// This is the one real hardware produces: every unused slot in the
 /// EF562M capture of 2026-08-06 is `00 ff ff`, i.e. 0x00FFFF = 65535 as a
 /// 3-byte big-endian value.
 pub const UNSET: u32 = 0xFFFF;
@@ -108,10 +105,10 @@ pub enum BlobError {
 
 /// Tell which query a freshly read stats-data blob answers, from its content.
 ///
-/// **Length does not discriminate.** On the EF562M (capture 2026-08-06)
-/// `5a401534` is a fixed **200-byte** buffer for *both* modes; only the
+/// Length does not discriminate. On the EF562M (capture 2026-08-06)
+/// `5a401534` is a fixed 200-byte buffer for both modes; only the
 /// meaningful prefix differs (192 bytes of counter blocks vs. 12 bytes of
-/// maintenance values). Older captures came back at exactly 192 / 14 bytes,
+/// maintenance values). Some captures came back at exactly 192 / 14 bytes,
 /// so both shapes are accepted.
 ///
 /// The rules, in order:
@@ -122,7 +119,7 @@ pub enum BlobError {
 ///   byte 12 — unused product slots read `00 ff ff`.
 /// * **Lifetime**: at least [`LIFETIME_LEN`] bytes and *not* maintenance-shaped.
 ///
-/// One case is genuinely ambiguous: a factory-fresh machine whose every
+/// One case is ambiguous: a factory-fresh machine whose every
 /// counter is zero produces a lifetime blob that is all zeroes past byte 12
 /// and so classifies as maintenance. That is accepted — publishing zeroes for
 /// a machine that has brewed nothing is correct either way, the maintenance
@@ -205,33 +202,26 @@ pub fn counters(decoded: &[u8]) -> impl Iterator<Item = (u8, u32)> + '_ {
         .filter(|&(_, v)| v != UNSET && v != UNSET_WIDE)
 }
 
-/// What block 0 is counted modulo: the machine's total is a **16-bit** counter,
+/// What block 0 is counted modulo: the machine's total is a 16-bit counter,
 /// even though the blob gives it a 3-byte slot like every other block.
 ///
-/// Block 0's semantics were an open question for a fortnight — the co-working
-/// EF562M read 5501 there against a per-product sum of 71037, which looked like
-/// a different quantity entirely. It is the same quantity, wrapped:
+/// Block 0 counts products dispensed — one per button press, so a "2 Espressi"
+/// adds 1, not 2. On the co-working EF562M, which has wrapped it once, it reads
+/// the per-product sum less exactly 65536:
 ///
 /// | date | Σ product counters | block 0 | difference |
 /// |---|---|---|---|
 /// | 2026-07-30 | 71037 | 5501 | 65536 |
 /// | 2026-08-09 | 71217 | 5681 | 65536 |
 ///
-/// Exactly 65536 on both readings, and the ten-day movement agrees too (+180
-/// products, +180 on block 0). So block 0 counts **products dispensed** — one
-/// per button press, so a "2 Espressi" adds 1, not 2 — in a u16 that has
-/// already wrapped once on that machine.
-///
-/// Those three readings all come from one machine, which was the weakness of
-/// the evidence. **A second machine settled it on 2026-08-14**: article 15416,
-/// which has dispensed fewer than 65536 products and so reads block 0 equal to
-/// the sum outright — 29705 both sides, zero wraps. It holds on that machine's
-/// resettable bank ([`QUERY_DAILY_COUNTERS`]) too. Two machines, one of them
-/// unwrapped and one wrapped once, is what promoted this from a logged
-/// observation to a [`validate_lifetime`] rejection.
+/// The ten-day movement agrees too (+180 products, +180 on block 0). Article
+/// 15416, which has dispensed fewer than 65536 products, reads block 0 equal to
+/// the sum outright (29705 both sides), and the relation holds on that
+/// machine's resettable bank ([`QUERY_DAILY_COUNTERS`]) too.
+/// [`validate_lifetime`] rejects a blob that breaks it.
 pub const BLOCK_ZERO_MODULUS: u32 = 1 << 16;
 
-/// Sum of the per-product counters (every set block **except** block 0).
+/// Sum of the per-product counters (every set block except block 0).
 ///
 /// Unset slots are skipped, exactly as [`counters`] skips them. Does no shape
 /// checking; run [`validate_lifetime`] first on anything off the wire.
@@ -249,11 +239,8 @@ pub fn product_sum(decoded: &[u8]) -> u32 {
 /// block 0 itself unset), which is not a disagreement — there is simply
 /// nothing to compare.
 ///
-/// [`validate_lifetime`] rejects a blob this returns `Some(false)` for. It did
-/// not until 2026-08-14: while the relation rested on one machine, a validator
-/// encoding that machine's accident would have rejected every counter read on
-/// the next one. The second machine agreeing is what earned it the promotion —
-/// see [`BLOCK_ZERO_MODULUS`] for both machines' figures.
+/// [`validate_lifetime`] rejects a blob this returns `Some(false)` for; see
+/// [`BLOCK_ZERO_MODULUS`] for the figures from both machines it holds on.
 pub fn total_agrees(decoded: &[u8]) -> Option<bool> {
     let total = counters(decoded).find(|&(code, _)| code == 0)?.1;
     Some(total == product_sum(decoded) % BLOCK_ZERO_MODULUS)
@@ -289,7 +276,7 @@ pub const MAINTENANCE_KINDS: [&str; 6] = [
 /// [`MAINTENANCE_VALUES_LEN`] bytes are read; the rest of the 200-byte buffer
 /// is the machine's zero padding.
 ///
-/// Validates the shape rather than truncating: a short blob used to publish
+/// Validates the shape rather than truncating: a short blob would publish
 /// zeroes for the kinds it did not cover, and a blob full of counter blocks is
 /// the lifetime response arriving one command late (see [`classify`]).
 pub fn maintenance_values(decoded: &[u8]) -> Result<[u16; MAINTENANCE_KINDS.len()], BlobError> {
@@ -340,7 +327,7 @@ pub fn product_name_ef562(code: u8) -> Option<&'static str> {
     })
 }
 
-/// Whether an EF562 product brews **two shots**, and therefore has a second
+/// Whether an EF562 product brews two shots, and therefore has a second
 /// strength worth believing.
 ///
 /// Read straight off [`product_name_ef562`]'s table: the three "2 ×" pairs
@@ -348,8 +335,7 @@ pub fn product_name_ef562(code: u8) -> Option<&'static str> {
 /// the two-cup special (0x3F). See docs/archive/RESEARCH.md's product list for
 /// the provenance of the table itself.
 ///
-/// Why a predicate rather than something a caller reads off the name: the
-/// PROGRESS payload's byte 4 carries a *phantom* shot-2 strength on products
+/// The PROGRESS payload's byte 4 carries a phantom shot-2 strength on products
 /// that have no second shot — a plain Coffee (0x03) was captured with bytes 3
 /// and 4 both reading 0x08 for the whole brew (2026-08-09, see
 /// [`crate::progress::BrewProgress::strength2`]) — so anything that sums the two
@@ -365,18 +351,18 @@ pub const fn is_double_shot_ef562(code: u8) -> bool {
     matches!(code, 0x11 | 0x12 | 0x13 | 0x30 | 0x3F)
 }
 
-/// How many cups an EF562 product fills: 2 for the four **pair** products, 1 for
+/// How many cups an EF562 product fills: 2 for the four pair products, 1 for
 /// everything else including the doppio.
 ///
 /// The pairs are 0x11 (2 Ristretti), 0x12 (2 Espressi), 0x13 (2 Coffee) and 0x3F
 /// (2 coffee special): two cups of the recipe, side by side, one button press.
-/// The doppio (0x30) is deliberately **not** one — it is two sequential shots
-/// into a single cup, which the 2026-08-09 capture proves by resetting the
-/// dispensed byte at the shot boundary.
+/// The doppio (0x30) is not one — it is two sequential shots into a single cup,
+/// which the 2026-08-09 capture shows by resetting the dispensed byte at the
+/// shot boundary.
 ///
-/// This exists because of what the PROGRESS payload does *not* say. On
-/// 2026-08-13 the co-working X300 poured a 2 Coffee (0x13) as 2 x 100 ml and the
-/// payload reported 100: bytes 5 and 6 (dispensed and target) are **per-cup**
+/// The PROGRESS payload does not say how many cups fill. On 2026-08-13 the
+/// co-working X300 poured a 2 Coffee (0x13) as 2 x 100 ml and the payload
+/// reported 100: bytes 5 and 6 (dispensed and target) are per-cup
 /// figures while both cups fill in one pass, so a consumer that reads them as
 /// the whole product halves a pair. The supporting evidence for "one pass"
 /// rather than two banked cycles: 55 s end to end (a single 115 ml Coffee takes
@@ -385,9 +371,9 @@ pub const fn is_double_shot_ef562(code: u8) -> bool {
 /// moving +2 while the 0x13 counter moved +1 — the machine itself counts a pair
 /// as two drinks.
 ///
-/// Separate from [`is_double_shot_ef562`] rather than a replacement for it: that
-/// one answers "is byte 4 a real second strength", this one answers "how many
-/// cups came out", and the doppio is the product where the two answers differ.
+/// Distinct from [`is_double_shot_ef562`]: that one answers "is byte 4 a real
+/// second strength", this one answers "how many cups came out", and the doppio
+/// is the product where the two answers differ.
 ///
 /// Conservative in the same way as the rest of this table: a code nothing names
 /// is one cup. Pot (0x0C) too — it fills a carafe from one recipe and no capture
@@ -402,8 +388,8 @@ pub const fn cup_count_ef562(code: u8) -> u8 {
 /// Whether an EF562 product's PROGRESS byte 4 is a strength worth believing —
 /// true for the doppio (0x30) alone.
 ///
-/// Stricter than [`is_double_shot_ef562`], and stricter on purpose. Byte 4 is
-/// *capture-proven* genuine on exactly one product: the 2026-08-09 doppio, whose
+/// Stricter than [`is_double_shot_ef562`]. Byte 4 is capture-proven genuine on
+/// exactly one product: the 2026-08-09 doppio, whose
 /// byte 4 followed the strength knob across the second shot's boundary while
 /// byte 3 held its own value. Everywhere else the byte has only ever been a
 /// phantom — a plain Coffee (0x03) repeating byte 3's 0x08 for the whole brew in
@@ -425,9 +411,8 @@ mod tests {
 
     /// Captured from the co-working EF562M on 2026-07-30; the JURA app showed
     /// 71 cleanings, 25 filter changes, 29 descalings, 2704 coffee rinses at
-    /// the time. This read came back at exactly [`MAINTENANCE_LEN`] bytes,
-    /// before we learned the buffer is really 200 bytes wide (see
-    /// [`CAPTURE_MAINTENANCE`]).
+    /// the time. This read came back at exactly [`MAINTENANCE_LEN`] bytes; the
+    /// 200-byte form of the same response is [`CAPTURE_MAINTENANCE`].
     const MAINTENANCE_BLOB: [u8; MAINTENANCE_LEN] = [
         0x00, 0x47, 0x00, 0x19, 0x00, 0x1d, 0x00, 0x00, 0x0a, 0x90, 0x00, 0x00, 0x00, 0x00,
     ];
@@ -508,12 +493,9 @@ mod tests {
         ]);
 
         // The README prints the first few blocks, not a whole machine, so its
-        // total counts products this excerpt does not contain: 334 against the
-        // 213 that are here. That is a fact about the excerpt rather than a
-        // counterexample to the block-0 rule, but `validate_lifetime` cannot
-        // know the difference and correctly turns it away. Parsing is what this
-        // test is for, so it goes through `counters` directly, which validates
-        // nothing.
+        // total counts products this excerpt does not contain (334 against the
+        // 213 here) and `validate_lifetime` turns it away. Parsing goes through
+        // `counters` directly, which validates nothing.
         assert_eq!(
             validate_lifetime(&blob),
             Err(BlobError::TotalMismatch {
@@ -572,13 +554,8 @@ mod tests {
         );
     }
 
-    /// Block 0 is the product sum wrapped at 16 bits — on the very capture that
-    /// made it look like an unrelated quantity.
-    ///
-    /// This fixture is the third independent reading the relation holds on
-    /// (2026-07-30 and 2026-08-09 are tabulated on [`BLOCK_ZERO_MODULUS`], both
-    /// off by exactly one wrap as well). 5638 against a sum of 71174 is not a
-    /// different counter; it is the same counter, 65536 lighter.
+    /// Block 0 is the product sum wrapped at 16 bits: 5638 against a sum of
+    /// 71174. The other two readings are tabulated on [`BLOCK_ZERO_MODULUS`].
     #[test]
     fn block_zero_is_the_product_sum_wrapped_at_16_bits() {
         assert_eq!(product_sum(&CAPTURE_LIFETIME), 71174);
@@ -603,8 +580,6 @@ mod tests {
         assert_eq!(total_agrees(&[]), None);
     }
 
-    /// The maintenance blob must not be dragged through the total check: its
-    /// six values are not counters, and block 0 is not a total.
     #[test]
     fn product_sum_skips_block_zero() {
         // Sum excludes the total, so it is the sum of the twelve products.
@@ -638,8 +613,7 @@ mod tests {
         );
     }
 
-    /// The regression test for the corruption this validation exists for: with
-    /// both responses 200 bytes long, only the content keeps them apart.
+    /// With both responses 200 bytes long, only the content keeps them apart.
     #[test]
     fn rejects_each_200_byte_capture_as_the_other_mode() {
         assert_eq!(
@@ -674,8 +648,8 @@ mod tests {
         );
     }
 
-    /// The bug this validation exists for: the dongle hands back the previous
-    /// command's maintenance response, which parses into a handful of
+    /// The dongle can hand back the previous command's maintenance response,
+    /// which parses into a handful of
     /// perfectly plausible product counters (1638429 ristretti, ...).
     #[test]
     fn rejects_maintenance_blob_as_lifetime() {
@@ -704,8 +678,8 @@ mod tests {
 
     #[test]
     fn rejects_short_maintenance_blob() {
-        // Anything below the shortest observed response is refused outright:
-        // truncating used to publish zeroes for the kinds it did not cover.
+        // Anything below the shortest observed response is refused outright
+        // (see `maintenance_values`).
         for len in [8, MAINTENANCE_VALUES_LEN, MAINTENANCE_LEN - 1] {
             assert_eq!(
                 maintenance_values(&MAINTENANCE_BLOB[..len]),
@@ -722,9 +696,8 @@ mod tests {
     /// response — the padded 200-byte one, on the other hand, is fine.
     #[test]
     fn rejects_truncated_lifetime_blobs_but_accepts_padded_ones() {
-        // Total *and* the one product that accounts for it: this test is about
-        // lengths, and a fixture carrying a total no product explains would now
-        // be turned away by the block-0 check before any length was examined.
+        // Total and the one product that accounts for it, so the block-0 check
+        // passes and only the lengths are under test.
         let blob = lifetime_blob(&[0x00014E, 0x00014E]);
         assert_eq!(
             validate_lifetime(&blob[..LIFETIME_LEN - 3]),
@@ -740,8 +713,8 @@ mod tests {
             })
         );
 
-        // Not a whole number of blocks any more, and that is exactly what the
-        // hardware sends: the trailing bytes are padding, not a block.
+        // Not a whole number of blocks, which is what the hardware sends: the
+        // trailing bytes are padding, not a block.
         let mut padded = blob.clone();
         padded.extend_from_slice(&[0x00; CAPTURE_LEN - LIFETIME_LEN]);
         assert_eq!(validate_lifetime(&padded), Ok(()));

@@ -3,14 +3,14 @@
 //!
 //! A connectable advertisement (and its scan response) is a sequence of
 //! length-prefixed AD structures — `[len][type][payload; len - 1]` — and the
-//! dongle identifies itself in two of them, which do **not** have to arrive in
+//! dongle identifies itself in two of them, which do not have to arrive in
 //! the same report: the local name in an advertisement and the manufacturer
 //! data in the scan response is the common split. [`parse`] therefore reports
 //! what it found rather than a yes/no, and the caller merges reports and
 //! decides (see `firmware::ble::scan`).
 //!
 //! Nothing here allocates, logs or looks at the radio; it is a walk over one
-//! report's bytes. Malformed input is *terminated on*, never trusted: a zero
+//! report's bytes. Malformed input is never trusted: a zero
 //! length or a structure claiming to run past the end of the report ends the
 //! walk and keeps whatever was found before it.
 

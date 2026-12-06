@@ -3,7 +3,7 @@
 //! Unlike statistics, this needs no command handshake — it is a plain encoded
 //! read: decode with the key ([`crate::decode_read`], which also verifies the
 //! key echo in byte 0), then bytes 1.. are a bitfield of active alerts,
-//! **MSB-first within each byte**: alert `i` lives in byte `(i >> 3) + 1` at
+//! MSB-first within each byte: alert `i` lives in byte `(i >> 3) + 1` at
 //! bit `7 - (i & 7)`. Both reference implementations (Jutta-Proto's
 //! `parse_machine_status`, AlexxIT/Jura's `Device.read_alerts`) extract it
 //! exactly this way.
@@ -126,7 +126,7 @@ pub const BREW_EVENT_BITS: u64 = (1 << 13) | (1 << 31) | (1 << 46);
 ///
 /// The `Info`-typed *alerts* of the same families (bit 34 `cleaning_alert`,
 /// 33 `decalc_alert`, 32 `filter_alert`, 35 `cappu_rinse_alert`,
-/// 41 `cappu_clean_alert`) are deliberately **not** here: they light up when a
+/// 41 `cappu_clean_alert`) are not here: they light up when a
 /// service becomes *due*, so it is their falling edge that follows a completed
 /// routine, and the bits above cover the same events on the rising side.
 pub const CARE_EVENT_BITS: u64 =

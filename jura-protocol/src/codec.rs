@@ -44,7 +44,7 @@ mod tests {
     #[test]
     fn is_involutive_across_long_buffers_and_all_keys() {
         // Long enough that the nibble counter exceeds 255 and exercises the
-        // unmasked `n >> 4` term (a subtle porting hazard).
+        // unmasked `n >> 4` term.
         let original: Vec<u8> = (0..600).map(|i| (i * 7 + 13) as u8).collect();
         for key in 0..=255u8 {
             let mut buf = original.clone();

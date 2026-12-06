@@ -91,9 +91,8 @@ pub struct KeyMismatch {
 /// the last byte of long structured commands (the 5-byte stats query,
 /// start-product), but on the EF562M that clobbers bytes 3-4 of the stats
 /// query — the product-selection mask — and the machine returns 0 for some
-/// counters instead of their real value (verified: `..FF 2A` reads 0x30/0x3F
-/// as 0, `..FF FF` reads everything; see README.md/docs/archive/RESEARCH.md). So this
-/// implementation never does that.
+/// counters instead of their real value (`..FF 2A` reads 0x30/0x3F as 0,
+/// `..FF FF` reads everything; see docs/archive/RESEARCH.md).
 ///
 /// An empty buffer is left alone: there is no command in it to key, and this
 /// crate never panics on a caller's byte slice.

@@ -1,9 +1,7 @@
 //! Brew progress: the live dispensing state of characteristic `5a401527`.
 //!
 //! Like [`crate::status`], this is a plain encoded read: decode with the key
-//! ([`crate::decode_read`], which verifies the key echo in byte 0) — despite
-//! the stale "poll-only" note this crate used to carry on
-//! [`crate::uuids::PROGRESS`], the characteristic *does* echo the key. Decoded
+//! ([`crate::decode_read`], which verifies the key echo in byte 0). Decoded
 //! live on the co-working X300 (EF562M, article 15154) on 2026-08-09, across
 //! three products: Coffee (115 ml), Hotwater Portion (250 ml adjusted down to
 //! 120 ml mid-pour), and Espresso Doppio (90 ml, strength adjusted 4 -> 1
@@ -20,35 +18,31 @@
 //!   beans x 2, so 0x08 = 4 beans, 0x02 = 1 bean); 0xff means not applicable
 //!   (hot water), and so does anything else too large to be a strength — see
 //!   [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`]. The single exception is 0xfe, read
-//!   since 2026-08-13 as "the knob is at its maximum": that is a *hypothesis
-//!   on trial*, and [`KNOB_MAX_MARKER`] is where the evidence for it and the
-//!   test that would kill it are written down. These bytes track the machine's
-//!   rotary strength knob live, mid-brew.
-//!   **Byte 4 is not evidence of a second shot**: on a plain Coffee
+//!   as "the knob is at its maximum": a hypothesis, whose evidence is on
+//!   [`KNOB_MAX_MARKER`]. These bytes track the machine's rotary strength knob
+//!   live, mid-brew.
+//!   Byte 4 is not evidence of a second shot: on a plain Coffee
 //!   (0x03) the capture has bytes 3 and 4 both reading 0x08 for the whole brew,
 //!   so a consumer that sums the two shots must gate byte 4 on
 //!   [`crate::stats::is_double_shot_ef562`] — see [`BrewProgress::strength2`].
 //! - byte 5: current step's dispensed volume, in 5 ml units. Resets to 0 for
 //!   the second shot of a double.
-//! - byte 6: current step's *target* volume, in 5 ml units. Tracks the volume
+//! - byte 6: current step's target volume, in 5 ml units. Tracks the volume
 //!   knob live (observed 48 -> 24 as a user turned 240 ml down to 120 ml
 //!   mid-pour).
 //! - bytes 7-14: step list, 0xff-padded, only partially understood. Byte 14's
-//!   low nibble was seen incrementing 1 -> 2 at a doppio's (0x30) second shot,
-//!   which looked like `(total shots << 4) | current shot` until 2026-08-14:
-//!   a 2 Coffee (0x13), a genuine two-cup product, held 0x11 for the whole
-//!   brew instead of walking 0x21 -> 0x22. So byte 14 counts **grind cycles**,
-//!   not cups — a doppio grinds twice, a pair product grinds once for both
-//!   cups. Byte 11 is not a step *kind* either: it read 0x11 for coffee and
-//!   0x22 for hot water on 2026-08-09, which fit, and then 0x22 for a 2
-//!   Espressi on 2026-08-14, which does not. Exposed raw only via
-//!   [`BrewProgress::steps`].
-//! - byte 15: idle flag, 0x01 idle / 0x00 active. **Caveat**: during a
+//!   low nibble increments 1 -> 2 at a doppio's (0x30) second shot, while a
+//!   2 Coffee (0x13), a two-cup product, holds 0x11 for the whole brew: byte
+//!   14 counts grind cycles, not cups — a doppio grinds twice, a pair product
+//!   grinds once for both cups. Byte 11 is not a step kind either: it read
+//!   0x11 for coffee and 0x22 for hot water, but also 0x22 for a 2 Espressi.
+//!   Exposed raw only via [`BrewProgress::steps`].
+//! - byte 15: idle flag, 0x01 idle / 0x00 active. Caveat: during a
 //!   rinse-prompt (phase 0x70) this flag blinks at ~2 s period in sync with
 //!   the `coffee_ready` alert, with byte 6 (target) staying 0 throughout — so
 //!   [`BrewProgress::active`] is `idle == 0 && target != 0`, never the idle
 //!   flag alone.
-//! - byte 16: whole-product percent, 0..100, decile-rounded, spanning *all*
+//! - byte 16: whole-product percent, 0..100, decile-rounded, spanning all
 //!   steps of a multi-shot product (a doppio's first shot ends at 50%). It
 //!   may never visibly reach 100 before the payload clears, so brew end is
 //!   the terminal phase or the payload clearing, never `percent == 100`.
@@ -61,12 +55,10 @@
 /// strength, in half-bean units. Above this they are read as "not a strength"
 /// exactly like 0xff — with the one exception [`KNOB_MAX_MARKER`] carves out.
 ///
-/// 0xff is *not* the only value these bytes carry that is not a half-bean
+/// 0xff is not the only value these bytes carry that is not a half-bean
 /// count: the 2026-08-09 capture showed only 0x00, 0x02, 0x04, 0x07, 0x08 and
-/// 0xff across three products, and live brews have since produced 0xfe. Rather
-/// than guess what each high value means, a value that cannot be a strength is
-/// not reported as one — every high value, that is, except the one 0xfe that
-/// two brews gave a meaning to.
+/// 0xff across three products, and live brews have also produced 0xfe. A value
+/// that cannot be a strength is not reported as one, except 0xfe.
 ///
 /// 0x18 because the machine's own scale tops out around 12 half-beans a shot
 /// (six beans — the same ceiling
@@ -74,7 +66,7 @@
 /// what we believe: a machine a whole notch beyond our belief still reads
 /// honestly, while a marker never does.
 ///
-/// 0x00 is deliberately *not* excluded: a zeroed strength byte mid-recipe means
+/// 0x00 is not excluded: a zeroed strength byte mid-recipe means
 /// "no beans for this step", which is a fact about the brew and not a missing
 /// reading. In the capture the zeros only appear on idle and terminal payloads,
 /// which a consumer never latches a measurement from anyway.
@@ -83,38 +75,26 @@ pub const MAX_PLAUSIBLE_STRENGTH_HALF_BEANS: u8 = 0x18;
 /// The strength byte read as "the rotary knob is at its maximum", worth
 /// [`KNOB_MAX_HALF_BEANS`].
 ///
-/// **This is a hypothesis on trial, adopted 2026-08-13, not a decoded fact**,
-/// and it is the one place in this byte-faithful module where a byte is given a
-/// meaning no capture proves. Until that date 0xfe read as `None` like every
-/// other value above [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`].
+/// This is a hypothesis, not a decoded fact, and the one place in this
+/// byte-faithful module where a byte is given a meaning no capture proves.
 ///
 /// What supports it: both live sightings of 0xfe on the co-working X300
 /// (EF562M) were maximum-strength brews — a 2 Coffee (0x13) on 2026-08-13 whose
 /// byte 3 held 0xfe for the whole brew, and a 2 Espressi (0x12) the same day,
-/// brewed with the knob deliberately at its top notch, which reported no
-/// strength at all under the old rule. And 0xfe sits exactly one below the
-/// documented 0xff "not applicable" sentinel, which is where a second
-/// deliberate marker would live.
+/// brewed with the knob at its top notch. And 0xfe sits exactly one below the
+/// documented 0xff "not applicable" sentinel, which is where a second marker
+/// would live.
 ///
-/// What does not support it: nothing has ever been watched *walking* a strength
-/// byte up to 0xfe as the knob was turned. Two brews at one knob position is
-/// thin evidence, and a marker that merely happens to accompany the products
-/// those two brews were would fit the same observations.
+/// It survived a falsification test on 2026-08-14: pair products (0x11, 0x12,
+/// 0x13, 0x3F — their byte 4 is discarded by `stats::strength2_is_genuine_ef562`,
+/// so byte 3 is the only strength that reaches a reader) brewed with the knob
+/// at its minimum read [`KNOB_MIN_MARKER_PAIR`] (0x80), not 0xfe, so the two
+/// ends of the knob produce different bytes.
 ///
-/// **The falsification test, run 2026-08-14 — the hypothesis survived.** The
-/// test was: brew a pair product (0x11, 0x12, 0x13, 0x3F — their byte 4 is
-/// discarded by `stats::strength2_is_genuine_ef562`, so byte 3 is the only
-/// strength that reaches a reader) with the knob at its **minimum**; a
-/// minimum-strength pair still reporting [`KNOB_MAX_HALF_BEANS`] would kill it.
-/// A 2 Espressi (0x12) and a 2 Coffee (0x13) were brewed at the bottom notch
-/// and both read [`KNOB_MIN_MARKER_PAIR`] (0x80), not 0xfe. The two ends of the
-/// knob produce different bytes, which is what the hypothesis needed.
-///
-/// **What it did not establish.** 0xfe still means "top of the scale" only by
-/// inference, and [`KNOB_MAX_HALF_BEANS`] is still arithmetic rather than
-/// observation — nothing has been watched walking the byte through the
-/// intermediate notches. The five-notch sweep described on
-/// [`KNOB_MIN_MARKER_PAIR`] is what would finish the job.
+/// What is not established: nothing has been watched walking the byte through
+/// the intermediate notches, so 0xfe means "top of the scale" only by
+/// inference and [`KNOB_MAX_HALF_BEANS`] is arithmetic rather than observation.
+/// The five-notch sweep described on [`KNOB_MIN_MARKER_PAIR`] would settle it.
 pub const KNOB_MAX_MARKER: u8 = 0xfe;
 
 /// What [`KNOB_MAX_MARKER`] is read as, in half-bean units: 10, i.e. 5 beans.
@@ -127,7 +107,7 @@ pub const KNOB_MAX_HALF_BEANS: u8 = 0x0a;
 /// Why [`BrewProgress::parse`] refuses a payload with non-zero bytes past 16.
 ///
 /// `5a401527` serves at least one payload that is not a dispensing state, and
-/// it decodes with a **valid key echo**, so [`crate::decode_read`] cannot catch
+/// it decodes with a valid key echo, so [`crate::decode_read`] cannot catch
 /// it. Read as a brew it is a convincing one — idle flag clear, non-zero
 /// target — which is the whole of [`BrewProgress::active`]'s gate, so a single
 /// one injects a phantom brew of a product that does not exist:
@@ -142,15 +122,13 @@ pub const KNOB_MAX_HALF_BEANS: u8 = 0x0a;
 /// the dongle emits, both times at a transition (a session teardown and the
 /// start of a rinse). Nothing here decodes it; it only has to be refused.
 ///
-/// The discriminator is structural rather than a magic-value match on those
-/// bytes: in 630 dispensing-state reads across both machines, bytes 17-19 are
-/// zero **every** time, and in both alternate payloads they are not. A parser
-/// keyed to `ff 67 73` would be guessing at which bytes are the signature; a
-/// parser keyed to "the trailing bytes this layout does not use are zero" is
-/// reading an invariant that was actually observed.
+/// The discriminator is structural rather than a magic-value match, since which
+/// of those bytes form a signature is unknown: in 630 dispensing-state reads
+/// across both machines, bytes 17-19 are zero every time, and in both
+/// alternate payloads they are not.
 pub const TRAILING_BYTES_MUST_BE_ZERO: () = ();
 
-/// The strength byte read as "the rotary knob is at its **minimum**" on a pair
+/// The strength byte read as "the rotary knob is at its minimum" on a pair
 /// product, and the counterpart to [`KNOB_MAX_MARKER`].
 ///
 /// Pair products do not put a half-bean count in bytes 3 and 4 at all. The
@@ -158,10 +136,10 @@ pub const TRAILING_BYTES_MUST_BE_ZERO: () = ();
 /// knob at its bottom notch and both read `0x80` for the whole brew, where a
 /// single Coffee (0x03) in the same session read a plain `0x05` and the
 /// 2026-08-09 doppio (0x30) read plain counts too. So the high-bit values are
-/// a *pair-product* encoding: `0x80` at the bottom of the scale, 0xfe at the
+/// a pair-product encoding: `0x80` at the bottom of the scale, 0xfe at the
 /// top, and nothing known in between.
 ///
-/// **This is deliberately not decoded into a strength.** Two knob positions is
+/// This is not decoded into a strength. Two knob positions is
 /// not a scale, and the obvious readings disagree with each other — `0x80` is
 /// one bit set and `0xfe` is seven, which is not a five-notch knob; as a plain
 /// range `0x80..=0xfe` does not divide into five either. Reporting "0 beans"
@@ -169,7 +147,7 @@ pub const TRAILING_BYTES_MUST_BE_ZERO: () = ();
 /// `None` like every other implausible one, and is named only so the next
 /// capture recognises it.
 ///
-/// **The experiment that cracks it**: brew a pair product at each of the five
+/// The experiment that would decode it: brew a pair product at each of the five
 /// notches in turn, recording bytes 3 and 4 each time. Five points settle the
 /// encoding, and would also say whether [`KNOB_MAX_MARKER`]'s reading as
 /// [`KNOB_MAX_HALF_BEANS`] is the right one or merely the right end.
@@ -208,7 +186,7 @@ pub const FOLLOW_ON_PRODUCT: u8 = 0x24;
 /// The care programmes' phase frames, as the captures recorded them.
 ///
 /// Reference data rather than a parser: nothing here is matched against a live
-/// payload, because a programme is recognised by its *product* byte
+/// payload, because a programme is recognised by its product byte
 /// ([`PROGRAMME_PRODUCT`], [`FOLLOW_ON_PRODUCT`]) and its steps by the shape of
 /// the sequence, not by a table lookup. The tables are what that shape was read
 /// off, and what a future capture is checked against.
@@ -235,9 +213,9 @@ pub mod care {
     /// 11:46:48, `0x54` 11:46:51, `0x23` 11:49:05, `0x04` 11:49:26, `0x01`
     /// 11:49:39, `0x56` 11:49:42, `0x65` 11:49:44.
     ///
-    /// [`DESCALE_PHASES`] from the soak on, with a 4-minute soak. It was taken
-    /// for a clean, but no counter was read that day and a clean followed it
-    /// ([`super::FOLLOW_ON_PRODUCT`]), so which programme it was is open.
+    /// [`DESCALE_PHASES`] from the soak on, with a 4-minute soak. Which
+    /// programme it was is open: no counter was read that day, and a clean
+    /// followed it ([`super::FOLLOW_ON_PRODUCT`]).
     pub const SHORT_PROGRAMME_PHASES: [u8; 11] = [
         0x54, 0x04, 0x01, 0x02, 0x22, 0x54, 0x23, 0x04, 0x01, 0x56, 0x65,
     ];
@@ -340,7 +318,7 @@ pub struct BrewProgress {
     /// except [`KNOB_MAX_MARKER`], which reads as [`KNOB_MAX_HALF_BEANS`] on
     /// the hypothesis that constant documents. Zero is a value, not an absence.
     pub strength1: Option<u8>,
-    /// Byte 4, same units — the shot-2 strength *as the payload reports it*,
+    /// Byte 4, same units — the shot-2 strength as the payload reports it,
     /// which on a single-shot product is a phantom rather than absent.
     ///
     /// Byte-faithful, like every field here: the 2026-08-09 capture of a plain
@@ -377,7 +355,7 @@ impl BrewProgress {
     /// Needs at least 17 bytes (byte 0's key echo plus bytes 1..=16); shorter
     /// input is `None` rather than a panic. Hardware sends 20 bytes.
     ///
-    /// **Bytes past 16 must be zero when they are present** — see
+    /// Bytes past 16 must be zero when they are present — see
     /// [`TRAILING_BYTES_MUST_BE_ZERO`] for the payload that rule exists to
     /// refuse. They carry nothing this parser reads, but they are what tells
     /// a dispensing state from the other thing this characteristic serves.
@@ -388,12 +366,10 @@ impl BrewProgress {
         if decoded[17..].iter().any(|&b| b != 0) {
             return None;
         }
-        // 0xff is the documented "not applicable", but it is not the only value
-        // these bytes hold that is not a half-bean count — a live 0xfe is what
-        // taught us that (see [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`]), and it is
-        // also the one such value we now read as something: the knob at its
-        // maximum, on the hypothesis [`KNOB_MAX_MARKER`] spells out. Both bytes
-        // go through here, so shot 1 and shot 2 cannot read a byte differently.
+        // Out-of-range values are not strengths (see
+        // `MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`), except 0xfe, the knob at its
+        // maximum (`KNOB_MAX_MARKER`). Both bytes go through here, so shot 1 and
+        // shot 2 cannot read a byte differently.
         let half_bean = |raw: u8| match raw {
             KNOB_MAX_MARKER => Some(KNOB_MAX_HALF_BEANS),
             raw if raw <= MAX_PLAUSIBLE_STRENGTH_HALF_BEANS => Some(raw),
@@ -422,9 +398,9 @@ impl BrewProgress {
         })
     }
 
-    /// Raw step list (decoded bytes 7..14 inclusive), 0xff-padded. Not yet
-    /// decoded beyond byte 14's low nibble incrementing at a doppio's second
-    /// shot; exposed raw for callers who want to track that themselves.
+    /// Raw step list (decoded bytes 7..14 inclusive), 0xff-padded. Not decoded
+    /// beyond byte 14 counting grind cycles (see the module docs); exposed raw
+    /// for callers who want to track that themselves.
     pub fn steps(&self) -> [u8; 8] {
         self.steps
     }
@@ -441,7 +417,7 @@ impl BrewProgress {
 
     /// Whether a brew is actually running.
     ///
-    /// **Not** just `!idle`: during a rinse-prompt (phase 0x70) the idle flag
+    /// Not just `!idle`: during a rinse-prompt (phase 0x70) the idle flag
     /// blinks at ~2 s period while `step_target` stays 0 throughout, so a
     /// target of zero is required too — see the module docs.
     pub fn active(&self) -> bool {
@@ -450,7 +426,7 @@ impl BrewProgress {
 
     /// Whether the payload reports the terminal "finished" phase (0x3e).
     ///
-    /// This, not `percent == 100`, is the correct end-of-brew signal — see
+    /// This, not `percent == 100`, is the end-of-brew signal — see
     /// the module docs on why percent may never visibly reach 100.
     pub fn finished(&self) -> bool {
         self.raw_phase == 0x3e
@@ -467,7 +443,7 @@ impl BrewProgress {
     /// non-zero one would be some other use of these codes.
     ///
     /// [`FOLLOW_ON_PRODUCT`] is also the everyday rinse prompt's product, so
-    /// this alone does not say a programme *started* — see
+    /// this alone does not say a programme started — see
     /// `coffee_core::care::Tracker`, which requires [`PROGRAMME_PRODUCT`] to
     /// enter one.
     pub fn programme(&self) -> bool {
@@ -480,9 +456,8 @@ impl BrewProgress {
     /// Whether this payload is a care programme's last one.
     ///
     /// Either witness suffices: the terminal phase [`care::OVER_PHASE`], or
-    /// byte 2 having ticked to [`PROGRAMME_OVER_PRODUCT`]. Both captures show
-    /// them arriving together, and this costs nothing if a machine ever
-    /// separates them.
+    /// byte 2 having ticked to [`PROGRAMME_OVER_PRODUCT`]. Every capture shows
+    /// them arriving together.
     pub fn programme_over(&self) -> bool {
         self.raw_phase == care::OVER_PHASE || self.product == PROGRAMME_OVER_PRODUCT
     }
@@ -598,8 +573,7 @@ mod tests {
 
     /// Rinse-prompt blink: the idle flag can read 0 here (its "active-looking
     /// half" of the ~2 s blink), but `step_target` stays 0 throughout, so
-    /// `active()` must still be false. This is the test that pins the blink
-    /// caveat down.
+    /// `active()` must still be false.
     #[test]
     fn rinse_prompt_blink_is_never_active() {
         let decoded = [
@@ -615,12 +589,9 @@ mod tests {
     /// The 2026-08-13 field report: a 2 Coffee (0x13, a genuine double) whose
     /// byte 3 read 0xfe for the whole brew while byte 4 read 0x00.
     ///
-    /// Believing 0xfe as a half-bean count put 254 of them — "127 beans" — on
-    /// the ticker, which is why it first read as `None`. Since 2026-08-13 it
-    /// reads as the knob's maximum instead, on the hypothesis
-    /// [`KNOB_MAX_MARKER`] documents; this test is what that hypothesis costs if
-    /// its falsification test ever comes back positive. The zero beside it stays
-    /// a zero either way.
+    /// Read as a half-bean count, 0xfe would be 127 beans; it reads as the
+    /// knob's maximum, on the hypothesis [`KNOB_MAX_MARKER`] documents. The
+    /// zero beside it stays a zero.
     #[test]
     fn the_live_0xfe_marker_reads_as_the_knobs_maximum() {
         let decoded = [
@@ -661,8 +632,8 @@ mod tests {
         }
         for raw in 0x19..=0xff {
             if raw == KNOB_MAX_MARKER {
-                // The one high value with a meaning attached, hypothesis and
-                // all: it reads as the knob's maximum, never as itself.
+                // The one high value with a meaning attached: it reads as the
+                // knob's maximum, never as itself.
                 assert_eq!(strength_of(raw), Some(KNOB_MAX_HALF_BEANS));
                 continue;
             }
@@ -698,8 +669,8 @@ mod tests {
         assert_eq!(BrewProgress::parse(&capture_0809), None);
         assert_eq!(BrewProgress::parse(&capture_0814), None);
 
-        // Without the rule these parse, and parse as a *running brew* — which
-        // is exactly why the rule is in `parse` and not left to the caller.
+        // Without the rule these parse as a running brew, so the rule lives in
+        // `parse` rather than with the caller.
         let brew = BrewProgress::parse(&capture_0814[..17]).unwrap();
         assert!(brew.active());
         assert_eq!(brew.product, 0x50);
@@ -729,8 +700,8 @@ mod tests {
         assert_eq!(p.product, 0x13);
         assert_eq!(p.strength1, None, "0x80 is a marker, not zero beans");
         assert_eq!(p.strength2, None);
-        // The two ends of the knob really do differ, which is what kept
-        // KNOB_MAX_MARKER alive through its falsification test.
+        // The two ends of the knob produce different bytes (see
+        // KNOB_MAX_MARKER).
         assert_ne!(KNOB_MIN_MARKER_PAIR, KNOB_MAX_MARKER);
     }
 
