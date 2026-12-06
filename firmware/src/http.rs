@@ -247,7 +247,7 @@ pub const WORKERS: usize = 3;
 ///
 /// Must be `>= WORKERS` (otherwise the queue cannot decouple anything) and
 /// `<=` the stack's socket pool (`SOCKET_COUNT` in [`crate::net`] provisions
-/// for it); `run_with_socket_queue` documents both as hard requirements.
+/// for it); `run_with_socket_queue` panics when the second does not hold.
 pub const SOCKET_QUEUE: usize = 8;
 
 /// TCP receive buffer, per queued socket. A scrape request is a few hundred
@@ -467,8 +467,8 @@ pub async fn serve(
 
     loop {
         // Nothing is bound yet at this point: `edge-nal-embassy` only records
-        // the address here and creates a socket per `accept()`. It can only
-        // fail on an address family the stack was not built with.
+        // the address here and creates a socket per `accept()`, which is where
+        // an address family the stack was not built with fails.
         let acceptor = match tcp.bind(local).await {
             Ok(acceptor) => acceptor,
             Err(e) => {

@@ -133,8 +133,11 @@ const SESSION_RX_LEN: usize = 256;
 /// payload, [`TOPIC_LEN`] (71) of topic and a header, i.e. under 340 bytes. 768
 /// therefore holds one worst-case publish in flight plus the scratch the next
 /// encode needs — and a real payload is ~150 bytes, so in practice several. The
-/// failure mode of being too small is not corruption but [`Error::NotReady`],
-/// which [`Outcome::Deferred`] handles by waiting for an ACK.
+/// CONNECT packet stays reserved out of the arena for the whole session. Being
+/// too small is never corruption: a nearly full arena returns
+/// [`Error::NotReady`], which [`Outcome::Deferred`] handles by waiting for an
+/// ACK, but an encode that starts and runs out of room fails as
+/// `PubError::Payload` or `Error::Resource`, which drop the event.
 const SESSION_TX_LEN: usize = 768;
 
 /// How long the socket may go without hearing anything before `embassy-net`
@@ -215,8 +218,8 @@ pub const PREFIX_LEN: usize = {
 const TOPIC_LEN: usize = PREFIX_LEN + STATUS_SUFFIX.len();
 
 // `minimq` copies the client id into a `String<64>` and a will topic into a
-// `String<128>`, and both `client_id()` and `will()` *fail* rather than
-// truncate. Neither can, given the store's own limits — asserted here so that
+// `String<128>`, and `Config::client_id()` and `Will::new()` *fail* rather
+// than truncate. Neither can, given the store's own limits — asserted here so that
 // raising a `Key::max_len` cannot quietly turn one of those into a runtime
 // error path that only fires on a board with a long name.
 const _: () = {

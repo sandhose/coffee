@@ -1,7 +1,7 @@
 //! TIMG0 main watchdog (MWDT) wiring and per-task liveness tracking.
 //!
-//! `esp_hal::init()` disables every watchdog on the chip (RWDT, both TIMG
-//! MWDTs), and `esp-backtrace`'s panic handler (with the `panic-handler`
+//! `esp_hal::init()` disables every watchdog on the chip (the RWDT, the super
+//! watchdog and both TIMG MWDTs), and `esp-backtrace`'s panic handler (with the `panic-handler`
 //! feature, no halt feature) just logs and spins forever with interrupts
 //! masked — a panic today bricks the board until someone power-cycles it.
 //! Arming the TIMG0 MWDT turns that into "reboots within

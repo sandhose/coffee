@@ -136,9 +136,9 @@
 //!
 //! # What is *not* observable: auto-repair
 //!
-//! docs/archive/STATS.md asks for a `jura_stats_flash_repairs_total`, and 8.0.1 cannot
-//! provide one. Its `run_with_auto_repair!` macro catches the internal
-//! `Corrupted` error, re-erases the half-erased page and retries the operation;
+//! docs/archive/STATS.md asks for a `jura_stats_flash_repairs_total`, and
+//! `sequential-storage` cannot provide one. Its `run_with_auto_repair!` macro
+//! catches the internal `Corrupted` error, re-erases the half-erased page and retries the operation;
 //! a repair that works is therefore indistinguishable from a plain success at
 //! the API boundary, and the repair entry points (`try_repair`,
 //! `try_general_repair`) are private. What *is* observable is the strictly worse

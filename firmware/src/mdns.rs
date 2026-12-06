@@ -62,8 +62,8 @@
 //! caller. When there is no global address (a LAN with no router
 //! advertisements), [`edge_mdns::host::Host::ipv6`] stays at
 //! [`Ipv6Addr::UNSPECIFIED`], which `edge-mdns` reads as "no AAAA to give":
-//! `AAAA` queries are answered with an empty answer section rather than
-//! stalling the responder.
+//! an `AAAA` query gets no reply at all, the querier times out, and the
+//! responder carries on.
 //!
 //! # Known limitations
 //!
@@ -248,8 +248,8 @@ pub async fn respond_setup(stack: Stack<'static>) {
 /// lease.
 ///
 /// A plain `async fn` rather than a task because `embassy_executor::task`
-/// cannot be generic *and* cannot be instantiated twice from one declaration:
-/// the two wrappers above own the statics, this owns the behaviour.
+/// cannot be generic, and instances of one declaration share one pool and its
+/// statics: the two wrappers above own the statics, this owns the behaviour.
 async fn run(
     stack: Stack<'static>,
     socket_bufs: &'static UdpBuffers<1, PACKET_LEN, PACKET_LEN, PACKET_METADATA>,

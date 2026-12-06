@@ -444,9 +444,8 @@ fn entered_provisioning(reason: Provisioning) {
 const AP_SSID_SUFFIX: &str = "-setup";
 
 /// `esp_radio::wifi::Ssid`'s capacity, and the 802.11 maximum. Spelled out
-/// because `Ssid::new` *truncates* silently at this length, and a truncated
-/// suffix would leave the panel's QR code advertising a network name that is
-/// not the one being broadcast.
+/// because `Ssid::try_from` rejects anything longer, and the `expect` on it
+/// below would then panic.
 const AP_SSID_MAX: usize = 32;
 
 /// The hotspot's WPA2 passphrase, printed on the glass as text and as a QR

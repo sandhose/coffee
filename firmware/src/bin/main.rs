@@ -67,8 +67,8 @@ async fn main(spawner: Spawner) -> ! {
     //
     // READ THIS BEFORE CHANGING THE NUMBER. This one is not free RAM: it is a
     // `static` array in `.bss`, and esp-hal's `stack.x` gives the CPU0 stack
-    // *whatever is left* of RWDATA after `.bss` — with no minimum and no
-    // diagnostic. Every byte added here is a byte taken off the stack, one for
+    // *whatever is left* of RWDATA after `.bss`, checked only against an 8 KiB
+    // link-time minimum by default, far below what `main` needs. Every byte added here is a byte taken off the stack, one for
     // one. The two together are a constant 146.6 KiB on this chip:
     //
     // |  this size | `.bss`  |   stack  |

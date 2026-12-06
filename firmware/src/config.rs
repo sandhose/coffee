@@ -562,9 +562,9 @@ async fn open(partition: FlashPartition, values: &mut Values) -> Option<Store> {
     for key in Key::ALL {
         match map.fetch_item::<&[u8]>(&mut buf.0, &key.id()).await {
             // An empty value is how a cleared key is spelled: the map has no
-            // `remove_item` without `MultiwriteNorFlash`, which esp-storage's
-            // flash does not implement, and the fallback is what "cleared"
-            // means anyway.
+            // `remove_item` without `MultiwriteNorFlash`, which the async
+            // `storage::Flash` adapter does not implement, and the fallback is
+            // what "cleared" means anyway.
             Ok(Some([])) => {
                 debug!("config: {} is cleared in flash", key);
             }
@@ -645,8 +645,8 @@ impl Config {
     /// value.
     ///
     /// Spelled as an empty stored value rather than a removal: `remove_item`
-    /// needs `MultiwriteNorFlash`, which esp-storage's flash does not
-    /// implement. The cost is one more superseded item for the map to collect,
+    /// needs `MultiwriteNorFlash`, which the async `storage::Flash` adapter
+    /// does not implement. The cost is one more superseded item for the map to collect,
     /// which is free at this size.
     pub async fn clear(self, key: Key) -> Result<(), SetError> {
         const EMPTY: &[u8] = &[];
