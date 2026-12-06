@@ -1248,8 +1248,6 @@ pub(crate) struct Response<'a> {
     /// The body, and — whether or not it is written — what `Content-Length`
     /// reports.
     body: &'a str,
-    /// The request was a `HEAD`: send the head and none of the body.
-    head_only: bool,
 }
 
 impl<'a> Response<'a> {
@@ -1263,7 +1261,6 @@ impl<'a> Response<'a> {
             content_type: PLAIN,
             extra_headers: &[],
             body,
-            head_only: false,
         }
     }
 
@@ -1284,12 +1281,6 @@ impl<'a> Response<'a> {
         self.content_type = content_type;
         self
     }
-
-    /// Suppresses the body, for a `HEAD`.
-    pub(crate) const fn head_only(mut self, head_only: bool) -> Self {
-        self.head_only = head_only;
-        self
-    }
 }
 
 /// Writes a complete, minimal HTTP response straight to the socket, bypassing
@@ -1298,7 +1289,7 @@ impl<'a> Response<'a> {
 ///
 /// See the module docs for why that matters and why it is sound. Only for
 /// requests whose body is (or may be) large and unwanted; everything else
-/// should use [`respond`], which comes back here on its own for a `HEAD`.
+/// should use [`respond`].
 ///
 /// Deliberately silent: [`respond`] logs, and this one's callers have already
 /// said why they are refusing.
@@ -1341,14 +1332,10 @@ where
         .write_all(head.as_bytes())
         .await
         .map_err(HttpError::Io)?;
-    // `Content-Length` still describes the body a `GET` would have got, which
-    // is what makes a `HEAD` answer worth anything.
-    if !response.head_only {
-        socket
-            .write_all(response.body.as_bytes())
-            .await
-            .map_err(HttpError::Io)?;
-    }
+    socket
+        .write_all(response.body.as_bytes())
+        .await
+        .map_err(HttpError::Io)?;
     socket.flush().await.map_err(HttpError::Io)?;
 
     Ok(())
@@ -1382,27 +1369,26 @@ where
         response.detail.unwrap_or(""),
     );
 
-    if response.head_only {
-        // Through the unbind path, which sends the `Content-Length` a `GET`
-        // would get and no body.
-        refuse(conn, response).await?;
-    } else {
-        let mut content_length: String<20> = String::new();
-        // Infallible, as above.
-        let _ = write!(content_length, "{}", response.body.len());
+    // A `HEAD` is answered with the headers a `GET` would get, `Content-Length`
+    // included; `edge-http` sends them as given and rejects any body after them.
+    let head = conn.headers()?.method == Method::Head;
 
-        // `heapless::Vec` rather than a slice concatenation: `initiate_response`
-        // wants one contiguous header list, and the only callers with extras have
-        // exactly one.
-        let mut headers: heapless::Vec<(&str, &str), 4> = heapless::Vec::new();
-        // Infallible: three fixed headers plus at most one extra.
-        let _ = headers.push(("Content-Type", response.content_type));
-        let _ = headers.push(("Content-Length", &content_length));
-        let _ = headers.push(("Connection", "Close"));
-        let _ = headers.extend_from_slice(response.extra_headers);
+    let mut content_length: String<20> = String::new();
+    // Infallible, as above.
+    let _ = write!(content_length, "{}", response.body.len());
 
-        conn.initiate_response(status, Some(reason), &headers)
-            .await?;
+    // `heapless::Vec` rather than a slice concatenation: `initiate_response`
+    // wants one contiguous header list, and the only callers with extras have
+    // exactly one.
+    let mut headers: heapless::Vec<(&str, &str), 4> = heapless::Vec::new();
+    // Infallible: three fixed headers plus at most one extra.
+    let _ = headers.push(("Content-Type", response.content_type));
+    let _ = headers.push(("Content-Length", &content_length));
+    let _ = headers.push(("Connection", "Close"));
+    let _ = headers.extend_from_slice(response.extra_headers);
+
+    conn.initiate_response(status, Some(reason), &headers).await?;
+    if !head {
         conn.write_all(response.body.as_bytes()).await?;
     }
 

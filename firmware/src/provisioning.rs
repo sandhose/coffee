@@ -372,16 +372,11 @@ impl Handler for Routes {
             )
         };
 
-        // A `HEAD` is routed exactly like the `GET` it asks about — a portal
-        // sheet probes with one — and answered with that `GET`'s status line
-        // and headers and none of its body. `respond` writes the body unless
-        // told not to, so every response below that a `HEAD` can reach
-        // carries the flag.
-        let head = matches!(method, Method::Head);
-
+        // A `HEAD` is routed exactly like the `GET` it asks about, since a
+        // portal sheet probes with one; `respond` leaves out its body.
         match (path, method) {
             (Some(FORM_PATH), Method::Get | Method::Head) => {
-                serve_form(task_id, conn, self.reason, head).await
+                serve_form(task_id, conn, self.reason).await
             }
             (Some(SAVE_PATH), Method::Post) => save(task_id, conn, self.config, length).await,
             (Some(FORM_PATH), _) => {
@@ -389,8 +384,7 @@ impl Handler for Routes {
                     task_id,
                     conn,
                     Response::new(TAG, 405, "Method Not Allowed", NOT_ALLOWED_BODY)
-                        .with_headers(&[("Allow", "GET, HEAD")])
-                        .head_only(head),
+                        .with_headers(&[("Allow", "GET, HEAD")]),
                 )
                 .await
             }
@@ -402,8 +396,7 @@ impl Handler for Routes {
                     task_id,
                     conn,
                     Response::new(TAG, 405, "Method Not Allowed", NOT_ALLOWED_BODY)
-                        .with_headers(&[("Allow", "POST")])
-                        .head_only(head),
+                        .with_headers(&[("Allow", "POST")]),
                 )
                 .await
             }
@@ -416,8 +409,7 @@ impl Handler for Routes {
                     task_id,
                     conn,
                     Response::new(TAG, 302, "Found", REDIRECT_BODY)
-                        .with_headers(&[("Location", AP_URL)])
-                        .head_only(head),
+                        .with_headers(&[("Location", AP_URL)]),
                 )
                 .await
             }
@@ -428,14 +420,12 @@ impl Handler for Routes {
     }
 }
 
-/// Renders and writes the setup form. `head` suppresses the body, not the
-/// rendering: a `HEAD` is answered with the `Content-Length` the `GET` would
-/// have had, so it has to be rendered all the same.
+/// Renders and writes the setup form. A `HEAD` renders it too, since its
+/// answer carries the `Content-Length` the `GET` would have had.
 async fn serve_form<T, const N: usize>(
     task_id: impl Display + Copy,
     conn: &mut Connection<'_, T, N>,
     reason: Provisioning,
-    head: bool,
 ) -> Result<(), HttpError<T::Error>>
 where
     T: Read + Write + TcpSplit,
@@ -454,7 +444,7 @@ where
         return respond(
             task_id,
             conn,
-            Response::new(TAG, 500, "Internal Server Error", PAGE_TOO_LONG_BODY).head_only(head),
+            Response::new(TAG, 500, "Internal Server Error", PAGE_TOO_LONG_BODY),
         )
         .await;
     }
@@ -462,9 +452,7 @@ where
     respond(
         task_id,
         conn,
-        Response::new(TAG, 200, "OK", &page)
-            .with_content_type(HTML)
-            .head_only(head),
+        Response::new(TAG, 200, "OK", &page).with_content_type(HTML),
     )
     .await
 }
