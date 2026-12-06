@@ -8,7 +8,8 @@
 //! conversion between monotonic uptime and unix time, the brew-tracking state
 //! machine that turns the session's polled samples into something to
 //! render — and into the [`event::BrewEvent`] values the statistics are built
-//! from — and the Wi-Fi provisioning form's string handling.
+//! from — the Wi-Fi provisioning form's string handling, and the router
+//! advertisement check the station's receive path runs on every frame.
 //!
 //! The firmware keeps what cannot move: the statics, the critical sections and
 //! the timers. It converts `embassy_time::Instant` into [`clock::Uptime`] at
@@ -26,6 +27,7 @@ pub mod clock;
 pub mod event;
 pub mod history;
 pub mod label;
+pub mod ra;
 pub mod reader;
 pub mod record;
 pub mod render;

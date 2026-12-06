@@ -42,7 +42,7 @@
 
 use core::cell::RefCell;
 
-use coffee_core::render::{BufWriter, Diagnostics, render_into};
+use coffee_core::render::{BufWriter, Diagnostics, Ipv6, render_into};
 use coffee_core::snapshot::Candidate;
 use critical_section::Mutex;
 use defmt::warn;
@@ -341,6 +341,7 @@ fn diagnostics() -> Diagnostics {
         replay: storage::replay(),
         time_synced: clock::is_synced(),
         clock_last_sync_age_seconds: clock::last_sync_age_secs(),
+        ipv6: ipv6(),
         now: clock::now_uptime(),
         brewing: crate::brew::snapshot().active(),
         last_brew_seconds: crate::brew::last_duration_secs(),
@@ -349,6 +350,18 @@ fn diagnostics() -> Diagnostics {
             coffee_core::care::Programme::Running { kind, step, .. } => Some((kind, step)),
             _ => None,
         },
+    }
+}
+
+/// The `jura_ipv6_*` series' values, from [`crate::net`].
+fn ipv6() -> Ipv6 {
+    let (ra_lifetime_zero, ra_lifetime_nonzero) = crate::net::router_advertisements();
+    let state = crate::net::ipv6_state();
+    Ipv6 {
+        ra_lifetime_zero,
+        ra_lifetime_nonzero,
+        global_address: state.global_address,
+        default_route: state.default_route,
     }
 }
 

@@ -29,6 +29,9 @@
 //! jura_stats_replay_seconds                           gauge, what the boot replay cost
 //! jura_time_synced                                    gauge, 1 = the wall clock has been set
 //! jura_clock_last_sync_age_seconds                    gauge, only once ever synced
+//! jura_ipv6_router_advertisements_total{lifetime="zero"|"nonzero"}  counter, RAs on the station
+//! jura_ipv6_global_address                            gauge, 1 = a SLAAC global address
+//! jura_ipv6_default_route                             gauge, 1 = an IPv6 default route
 //! jura_brews_today                                    gauge, current local day
 //! jura_brews_this_week                                gauge, current ISO week
 //! jura_brew_volume_ml_today                           gauge, measured millilitres today
@@ -120,7 +123,7 @@ use crate::snapshot::{Rejected, Snapshot, Trigger};
 ///
 /// 12 KiB because the alert gauge alone is ~20 always-rendered series at ~85
 /// bytes each on top of the counters: a realistic three-product machine renders
-/// ~8.3 KiB and 24 products ~9.4 KiB, and the stats blob can carry 63 products.
+/// ~10.7 KiB and 24 products ~11.8 KiB, and the stats blob can carry 63 products.
 /// Running out produces a silently incomplete exposition rather than an error,
 /// hence the margin.
 pub const BODY_LEN: usize = 12_288;
@@ -235,6 +238,28 @@ pub struct Replay {
     pub millis: u32,
 }
 
+/// The station interface's IPv6 state, for the `jura_ipv6_*` series.
+///
+/// All four are always rendered: zero advertisements and no address are real
+/// observations on a network without IPv6 routers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Ipv6 {
+    /// `jura_ipv6_router_advertisements_total{lifetime="zero"}`: router
+    /// advertisements with router lifetime 0 received since boot (see
+    /// [`crate::ra`]).
+    pub ra_lifetime_zero: u32,
+    /// `jura_ipv6_router_advertisements_total{lifetime="nonzero"}`.
+    pub ra_lifetime_nonzero: u32,
+    /// `jura_ipv6_global_address`: whether the stack has a global (SLAAC)
+    /// IPv6 address.
+    pub global_address: bool,
+    /// `jura_ipv6_default_route`: whether the stack has an IPv6 default route.
+    /// Without one, hosts on other subnets cannot reach the board over IPv6
+    /// even when it has a global address.
+    pub default_route: bool,
+}
+
 /// Everything on `/metrics` that does not come from the [`Snapshot`].
 ///
 /// The reset reason, the persistent boot count, the allocator's stats, the
@@ -316,6 +341,8 @@ pub struct Diagnostics {
     /// memory after a soft reset keeps the age of the SNTP answer it descends
     /// from, which is the number worth alerting on.
     pub clock_last_sync_age_seconds: Option<u64>,
+    /// The `jura_ipv6_*` series.
+    pub ipv6: Ipv6,
     /// Now, for `jura_ble_last_success_age_seconds`. Uptime rather than
     /// wall-clock time: the age is a difference of two monotonic readings, and
     /// stays right across an SNTP step.
@@ -544,6 +571,45 @@ pub fn render_into(
         );
         let _ = writeln!(out, "jura_clock_last_sync_age_seconds {age}");
     }
+
+    let ipv6 = &diagnostics.ipv6;
+    let _ = out.write_str(
+        "# HELP jura_ipv6_router_advertisements_total IPv6 router advertisements received on the \
+         Wi-Fi station since boot, by router lifetime; lifetime=\"zero\" withdraws the router as \
+         default gateway.\n\
+         # TYPE jura_ipv6_router_advertisements_total counter\n",
+    );
+    let _ = writeln!(
+        out,
+        "jura_ipv6_router_advertisements_total{{lifetime=\"zero\"}} {}",
+        ipv6.ra_lifetime_zero
+    );
+    let _ = writeln!(
+        out,
+        "jura_ipv6_router_advertisements_total{{lifetime=\"nonzero\"}} {}",
+        ipv6.ra_lifetime_nonzero
+    );
+
+    let _ = out.write_str(
+        "# HELP jura_ipv6_global_address Whether the Wi-Fi station has a global IPv6 address.\n\
+         # TYPE jura_ipv6_global_address gauge\n",
+    );
+    let _ = writeln!(
+        out,
+        "jura_ipv6_global_address {}",
+        u8::from(ipv6.global_address)
+    );
+
+    let _ = out.write_str(
+        "# HELP jura_ipv6_default_route Whether the Wi-Fi station has an IPv6 default route; 0 \
+         next to a global address means hosts on other subnets cannot reach it over IPv6.\n\
+         # TYPE jura_ipv6_default_route gauge\n",
+    );
+    let _ = writeln!(
+        out,
+        "jura_ipv6_default_route {}",
+        u8::from(ipv6.default_route)
+    );
 
     // Live brew state, from the machine's progress characteristic (the same
     // signal the brewing screen renders from) rather than from the snapshot,
@@ -1067,6 +1133,12 @@ mod tests {
             }),
             time_synced: true,
             clock_last_sync_age_seconds: Some(1800),
+            ipv6: Ipv6 {
+                ra_lifetime_zero: 1,
+                ra_lifetime_nonzero: 14,
+                global_address: true,
+                default_route: false,
+            },
             now: Uptime::from_secs(3600),
             brewing: true,
             last_brew_seconds: Some(23),
@@ -1207,6 +1279,16 @@ jura_time_synced 1
 # HELP jura_clock_last_sync_age_seconds Seconds since the wall clock was last set from the network.
 # TYPE jura_clock_last_sync_age_seconds gauge
 jura_clock_last_sync_age_seconds 1800
+# HELP jura_ipv6_router_advertisements_total IPv6 router advertisements received on the Wi-Fi station since boot, by router lifetime; lifetime=\"zero\" withdraws the router as default gateway.
+# TYPE jura_ipv6_router_advertisements_total counter
+jura_ipv6_router_advertisements_total{lifetime=\"zero\"} 1
+jura_ipv6_router_advertisements_total{lifetime=\"nonzero\"} 14
+# HELP jura_ipv6_global_address Whether the Wi-Fi station has a global IPv6 address.
+# TYPE jura_ipv6_global_address gauge
+jura_ipv6_global_address 1
+# HELP jura_ipv6_default_route Whether the Wi-Fi station has an IPv6 default route; 0 next to a global address means hosts on other subnets cannot reach it over IPv6.
+# TYPE jura_ipv6_default_route gauge
+jura_ipv6_default_route 0
 # HELP jura_brewing Whether a brew is actively dispensing right now, from the machine's progress characteristic (see the brewing screen).
 # TYPE jura_brewing gauge
 jura_brewing 1
@@ -1361,6 +1443,8 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
             "jura_flash_capacity_bytes 8388608\n",
             "jura_history_health 1\n",
             "jura_time_synced 1\n",
+            "jura_ipv6_router_advertisements_total{lifetime=\"zero\"} 1\n",
+            "jura_ipv6_default_route 0\n",
             "jura_brewing 1\n",
             "jura_last_brew_duration_seconds 23\n",
             "jura_brew_aborted_total 2\n",

@@ -227,6 +227,11 @@ On a LAN with no router advertisements the two IPv6 lines become
 `net: no global IPv6 address (no router advertisements?), IPv4 only` and the
 mDNS line loses its second address; nothing else changes.
 
+A rising `jura_ipv6_router_advertisements_total{lifetime="zero"}` next to
+`jura_ipv6_default_route` 0 means the router has withdrawn itself as the
+board's default gateway, so hosts on other subnets cannot reach it over IPv6;
+the fix is in the router's advertisement settings, not on the board.
+
 The server is `edge-http`'s socket-queue server (`firmware/src/http/server.rs`): eight
 acceptor tasks stand in for the accept backlog smoltcp does not have, and three
 worker tasks serve the queued connections. So a browser's parallel connections
@@ -288,6 +293,9 @@ Useful queries:
   series means the dongle is answering with the *previous* query's blob (see
   docs/archive/RESEARCH.md, "Stats handshake"); `sanity` means the counters moved in a way a
   coffee machine cannot
+- IPv6 router advertisements: `jura_ipv6_router_advertisements_total{lifetime="zero"|"nonzero"}` counts the RAs the station received, by router lifetime
+- IPv6 address: `jura_ipv6_global_address` (0/1, always present) is 1 while the station has a SLAAC global address
+- IPv6 route: `jura_ipv6_default_route` (0/1, always present) is 1 while the station has an IPv6 default route (see [IPv6](#ipv6))
 - Scrape-side liveness: `up{job="jura"} == 0` (ESP off/WiFi down)
 
 Counter semantics do the right thing across machine resets and missed

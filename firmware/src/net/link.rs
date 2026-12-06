@@ -1,8 +1,8 @@
 //! The station link supervisor: [`connection_task`], the switch to the setup
-//! access point, and the RSSI and IPv4 readings taken while the link is up.
+//! access point, and the RSSI, IPv4 and IPv6 readings taken while the link is up.
 
 use core::net::Ipv4Addr;
-use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, Ordering};
 
 use defmt::{info, warn};
 use embassy_futures::select::{Either, select};
@@ -265,6 +265,38 @@ pub fn ip_v4() -> Option<Ipv4Addr> {
     }
 }
 
+/// The station's IPv6 configuration, as [`ipv6_state`] reports it.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct Ipv6State {
+    /// The stack has a global (SLAAC) address.
+    pub global_address: bool,
+    /// The stack has an IPv6 default route, i.e. `config_v6()` has a gateway.
+    pub default_route: bool,
+}
+
+/// [`IPV6`] bit: the stack has a global address.
+const IPV6_ADDRESS: u8 = 1 << 0;
+/// [`IPV6`] bit: the stack has an IPv6 default route.
+const IPV6_ROUTE: u8 = 1 << 1;
+
+/// Last IPv6 reading of the station link, as [`IPV6_ADDRESS`] and [`IPV6_ROUTE`] bits.
+static IPV6: AtomicU8 = AtomicU8::new(0);
+
+/// Whether the station has a global IPv6 address and an IPv6 default route.
+///
+/// Sampled every [`NET_HEARTBEAT_INTERVAL`] alongside [`ip_v4`] and cleared
+/// when the link drops. embassy-net copies smoltcp's default IPv6 route into
+/// `config_v6().gateway` at each SLAAC update, and smoltcp removes that route
+/// on a router advertisement with router lifetime 0, so an address with no
+/// route is what such an advertisement leaves behind.
+pub fn ipv6_state() -> Ipv6State {
+    let bits = IPV6.load(Ordering::Relaxed);
+    Ipv6State {
+        global_address: bits & IPV6_ADDRESS != 0,
+        default_route: bits & IPV6_ROUTE != 0,
+    }
+}
+
 /// Waits for the Wi-Fi link to drop — and, while the setup access point is up, asks for a
 /// reboot as soon as the link has *held* for [`STABLE_LINK`].
 ///
@@ -327,6 +359,12 @@ pub(super) async fn wait_for_disconnect_with_heartbeat(
                 .map_or(IP_NONE, |config| config.address.address().to_bits()),
             Ordering::Relaxed,
         );
+        let ipv6 = match stack.config_v6() {
+            None => 0,
+            Some(config) if config.gateway.is_none() => IPV6_ADDRESS,
+            Some(_) => IPV6_ADDRESS | IPV6_ROUTE,
+        };
+        IPV6.store(ipv6, Ordering::Relaxed);
         match select(
             controller.wait_for_disconnect_async(),
             Timer::after(NET_HEARTBEAT_INTERVAL),
@@ -336,6 +374,7 @@ pub(super) async fn wait_for_disconnect_with_heartbeat(
             Either::First(result) => {
                 RSSI_DBM.store(RSSI_NONE, Ordering::Relaxed);
                 IP_V4.store(IP_NONE, Ordering::Relaxed);
+                IPV6.store(0, Ordering::Relaxed);
                 return result;
             }
             Either::Second(()) => continue,

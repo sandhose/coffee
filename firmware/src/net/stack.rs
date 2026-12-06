@@ -18,6 +18,7 @@ use super::ap::{
 #[cfg(doc)]
 use super::link::start_access_point;
 use super::link::{apply_tx_power, connection_task};
+use super::ra::RaCounting;
 use super::{SOCKET_COUNT, WifiConfig, hostname, station_config};
 use crate::status::{self, SystemStatus};
 
@@ -110,7 +111,9 @@ pub async fn start(
     static RESOURCES: StaticCell<StackResources<SOCKET_COUNT>> = StaticCell::new();
     let resources = RESOURCES.init(StackResources::new());
 
-    let (stack, runner) = embassy_net::new(station, net_config(), resources, seed());
+    // Only the station is wrapped: `jura_ipv6_router_advertisements_total` is about the network
+    // the board lives on, and the setup access point runs no SLAAC.
+    let (stack, runner) = embassy_net::new(RaCounting(station), net_config(), resources, seed());
 
     spawner.spawn(net_task(runner).expect("Failed to spawn embassy-net runner task"));
 
@@ -204,7 +207,7 @@ async fn park_controller(_controller: WifiController<'static>) {
 /// Drives the `embassy-net` stack's packet processing. Must run for as long as the stack is
 /// used.
 #[embassy_executor::task]
-async fn net_task(mut runner: Runner<'static, Interface>) {
+async fn net_task(mut runner: Runner<'static, RaCounting<Interface>>) {
     runner.run().await
 }
 

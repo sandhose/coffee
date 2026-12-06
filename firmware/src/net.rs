@@ -144,6 +144,7 @@ use esp_radio::wifi::{Interface, WifiController};
 mod address;
 mod ap;
 mod link;
+mod ra;
 mod stack;
 
 pub use address::{link_local_address, log_address, wait_for_ip, wait_ipv4};
@@ -153,9 +154,10 @@ pub use ap::{
 };
 #[cfg(doc)]
 use ap::{PROVISIONING, PROVISIONING_AFTER, entered_provisioning, provisioning_config};
+pub use link::{Ipv6State, ip_v4, ipv6_state, rssi_dbm};
 #[cfg(doc)]
 use link::{STABLE_LINK, connection_task, wait_for_disconnect_with_heartbeat};
-pub use link::{ip_v4, rssi_dbm};
+pub use ra::router_advertisements;
 #[cfg(doc)]
 use stack::net_config;
 pub use stack::{Stacks, start};
