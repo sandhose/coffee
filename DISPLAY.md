@@ -466,7 +466,7 @@ wires.
 
 The display (like the history it draws) is always-on — the former
 `display`/`history` feature flags were collapsed in 2026-08-09's
-subtraction round after never once being varied. The 16.8 KiB `BwFrame`,
+subtraction round after never once being varied. The 16.4 KiB `BwFrame`,
 the 32.8 KiB `Gray4Frame` and the brewing stage's 10.3 KiB `PartialFrame`
 are heap-allocated once at task start and kept (steady-state, no
 per-render churn), against the 152 KiB heap.
@@ -857,7 +857,7 @@ all: the band of glass anything moves in is nailed down as consts
 (`x=0, y=64, 480x176`, `y` and `h` multiples of 8 because the landscape
 rotation maps `y` onto the controller's byte-granular RAM axis), one
 10,560-byte `PartialFrame` is allocated over exactly those four numbers at
-task start beside the 16.8 KiB frame, and a tick draws the stage into it
+task start beside the 16.4 KiB frame, and a tick draws the stage into it
 and pushes it with `display_partial_frame`. The window is exactly the
 picture plus its caption and not a row more: the paper above and below
 the composition is outside it, so generous margins cost a tick nothing.
@@ -1047,7 +1047,7 @@ another's is retuned. What is genuinely shared — the band, the theme, the
 widget kit — already is.
 
 Cost: ~90 KiB of flash for the display (1,280 KiB of the 2 MiB slot with
-it on, 1,190 KiB with it off) and the documented 16.8 KiB of heap.
+it on, 1,190 KiB with it off) and the documented 16.4 KiB of heap.
 
 The reader and its screen bring the image to **1,325 KiB of the 2 MiB
 slot (64.7%)**, measured. That is ~45 KiB over the figure recorded above
