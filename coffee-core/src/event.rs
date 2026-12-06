@@ -15,8 +15,7 @@
 //! inference: the counters say `n` brews happened that nothing was watching, so
 //! [`crate::history::History`] credits them at the moment it found out, with no
 //! quantities at all. [`BrewSource`] is what keeps the two apart at every
-//! consumer — the ticker's `approx` flag, the Prometheus `source` label, and
-//! whatever a publisher eventually puts on the wire.
+//! consumer — the ticker's `approx` flag and the Prometheus `source` label.
 //!
 //! Which is also why every quantitative field is an `Option`: `None` is "not
 //! observable for this event", never zero. A synthetic event has no volume
@@ -39,21 +38,11 @@ pub enum BrewSource {
     Synthetic,
 }
 
-impl BrewSource {
-    /// Prometheus `source` label value.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Live => "live",
-            Self::Synthetic => "synthetic",
-        }
-    }
-}
-
 /// One completed brew (or, for a synthetic event, a batch of missed ones).
 ///
-/// `Copy` and small on purpose: these cross task boundaries in the firmware and
-/// are the shape a publisher serialises, so nothing in here owns anything or
-/// borrows from the state machine that produced it.
+/// `Copy` and small on purpose: these cross task boundaries in the firmware, so
+/// nothing in here owns anything or borrows from the state machine that
+/// produced it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct BrewEvent {
@@ -75,10 +64,6 @@ pub struct BrewEvent {
     pub strength: Option<u8>,
     /// Shot 2 strength, same units; `None` for a single-shot product.
     pub strength2: Option<u8>,
-    /// How long the brew took, in whole seconds.
-    pub duration_secs: Option<u16>,
-    /// When it started.
-    pub started: Option<Uptime>,
     /// When it completed — for a synthetic event, when the counter read that
     /// revealed it landed. Uptime rather than wall-clock time because that is
     /// the clock the whole crate is honest in: dating it is
@@ -101,12 +86,12 @@ impl BrewEvent {
     /// it a refresh later.
     pub fn from_done(brew: Brew) -> Option<Self> {
         let Brew::Done {
-            since,
             at,
             product: Some(code),
             volume_ml,
             strength,
             strength2,
+            ..
         } = brew
         else {
             return None;
@@ -118,8 +103,6 @@ impl BrewEvent {
             volume_ml,
             strength,
             strength2,
-            duration_secs: Some(u16::try_from(at.saturating_secs_since(since)).unwrap_or(u16::MAX)),
-            started: Some(since),
             at,
         })
     }
@@ -136,15 +119,8 @@ impl BrewEvent {
             volume_ml: None,
             strength: None,
             strength2: None,
-            duration_secs: None,
-            started: None,
             at,
         }
-    }
-
-    /// Whether this event was watched happening.
-    pub const fn is_live(self) -> bool {
-        matches!(self.source, BrewSource::Live)
     }
 }
 
@@ -173,12 +149,9 @@ mod tests {
                 volume_ml: Some(115),
                 strength: Some(8),
                 strength2: None,
-                duration_secs: Some(31),
-                started: Some(Uptime::from_secs(100)),
                 at: Uptime::from_secs(131),
             }
         );
-        assert!(event.is_live());
     }
 
     /// The states that are not one cup of coffee: an idle machine, a running
@@ -214,33 +187,12 @@ mod tests {
     #[test]
     fn a_synthetic_event_carries_nothing_but_the_count() {
         let event = BrewEvent::synthetic(0x02, 3, Uptime::from_secs(900));
-        assert_eq!(event.source.as_str(), "synthetic");
+        assert_eq!(event.source, BrewSource::Synthetic);
         assert_eq!((event.code, event.count), (0x02, 3));
-        assert!(!event.is_live());
         assert!(
-            event.volume_ml.is_none()
-                && event.strength.is_none()
-                && event.strength2.is_none()
-                && event.duration_secs.is_none()
-                && event.started.is_none(),
+            event.volume_ml.is_none() && event.strength.is_none() && event.strength2.is_none(),
             "a counter delta knows the count and the moment it was read, and \
              nothing else"
         );
-        assert_eq!(BrewSource::Live.as_str(), "live");
-    }
-
-    /// A `Done` whose instants are the other way round (a caller that mixed two
-    /// clocks) reports a zero duration rather than a wrapped eternity.
-    #[test]
-    fn a_backwards_duration_saturates() {
-        let brew = Brew::Done {
-            since: Uptime::from_secs(200),
-            at: Uptime::from_secs(100),
-            product: Some(1),
-            volume_ml: None,
-            strength: None,
-            strength2: None,
-        };
-        assert_eq!(BrewEvent::from_done(brew).unwrap().duration_secs, Some(0));
     }
 }
