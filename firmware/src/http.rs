@@ -162,8 +162,8 @@
 //! - [`WORKERS`] x [`HEADER_BUF_LEN`] of request-header work area, owned by
 //!   [`Server`].
 //! - One [`BODY_LEN`] response body, shared behind a mutex rather than one per
-//!   worker: it saves `(WORKERS - 1) * BODY_LEN` — 24 KiB of `.bss` at three
-//!   workers, against a measured worst-case exposition of ~9.4 KiB.
+//!   worker: it saves `(WORKERS - 1) * BODY_LEN` — 29 KiB of `.bss` at three
+//!   workers, against a measured worst-case exposition of ~13.3 KiB.
 //!
 //! The shared buffer is the reason [`RESPONSE_TIMEOUT`] exists. `WithTimeout`
 //! bounds a single IO operation, not a response: a client that reads a few
@@ -255,7 +255,7 @@ const TX_BUF_LEN: usize = 2048;
 /// The size is `coffee_core::render`'s to choose and not this module's, because
 /// that crate is where it can be measured against a rendered body
 /// (`the_body_fits_the_firmware_buffer`, which prints both figures) — this is
-/// only where the 12 KiB of `.bss`, against 512 KiB of HP SRAM, is spent.
+/// only where the 14.5 KiB of `.bss`, against 512 KiB of HP SRAM, is spent.
 ///
 /// [`metrics::render`]: crate::metrics::render
 const BODY_LEN: usize = coffee_core::render::BODY_LEN;
@@ -310,7 +310,7 @@ const IO_TIMEOUT_MS: u32 = 10_000;
 /// workers. See the module docs for why [`IO_TIMEOUT_MS`] is not enough.
 ///
 /// Ten seconds is the same order as the per-operation timeout and orders of
-/// magnitude more than the healthy case: ~9.4 KiB through a [`TX_BUF_LEN`]
+/// magnitude more than the healthy case: ~13 KiB through a [`TX_BUF_LEN`]
 /// window on a LAN is a handful of round trips. A response that has not
 /// finished by then is not going to.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);

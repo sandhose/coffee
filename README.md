@@ -232,6 +232,20 @@ A rising `jura_ipv6_router_advertisements_total{lifetime="zero"}` next to
 board's default gateway, so hosts on other subnets cannot reach it over IPv6;
 the fix is in the router's advertisement settings, not on the board.
 
+What was negotiated is on `/metrics` too, as info series (value 1, the facts
+in the labels):
+
+```
+jura_wifi_info{ssid="home",bssid="02:11:22:33:44:55",channel="6",mac="40:4c:ca:01:02:03",ipv6_link_local="fe80::424c:caff:fe01:203"} 1
+jura_ipv4_info{address="192.168.1.42",prefix="24",gateway="192.168.1.1",dns="192.168.1.1"} 1
+jura_ipv6_info{address="2001:db8::424c:caff:fe01:203",prefix="64",gateway="fe80::1",dns=""} 1
+```
+
+Each is absent while there is nothing to describe (no association, no DHCP
+lease, no global IPv6 address), and all three go away the moment the link
+drops; a missing gateway or resolver is an empty label value. The DHCP lease
+time is not exposed: `embassy-net` does not surface it.
+
 The server is `edge-http`'s socket-queue server (`firmware/src/http/server.rs`): eight
 acceptor tasks stand in for the accept backlog smoltcp does not have, and three
 worker tasks serve the queued connections. So a browser's parallel connections
@@ -296,6 +310,7 @@ Useful queries:
 - IPv6 router advertisements: `jura_ipv6_router_advertisements_total{lifetime="zero"|"nonzero"}` counts the RAs the station received, by router lifetime
 - IPv6 address: `jura_ipv6_global_address` (0/1, always present) is 1 while the station has a SLAAC global address
 - IPv6 route: `jura_ipv6_default_route` (0/1, always present) is 1 while the station has an IPv6 default route (see [IPv6](#ipv6))
+- Network configuration: `jura_wifi_info{ssid,bssid,channel,mac,ipv6_link_local}`, `jura_ipv4_info{address,prefix,gateway,dns}` and `jura_ipv6_info{address,prefix,gateway,dns}` (always 1, absent while there is nothing to describe) say what the station associated with and negotiated; `count by (bssid, channel) (count_over_time(jura_wifi_info[1d]))` lists the access points it was on that day (see [IPv6](#ipv6))
 - Scrape-side liveness: `up{job="jura"} == 0` (ESP off/WiFi down)
 
 Counter semantics do the right thing across machine resets and missed

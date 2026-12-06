@@ -32,6 +32,9 @@
 //! jura_ipv6_router_advertisements_total{lifetime="zero"|"nonzero"}  counter, RAs on the station
 //! jura_ipv6_global_address                            gauge, 1 = a SLAAC global address
 //! jura_ipv6_default_route                             gauge, 1 = an IPv6 default route
+//! jura_wifi_info{ssid=..,bssid=..,channel=..,mac=..,ipv6_link_local=..}  gauge, always 1, only while associated
+//! jura_ipv4_info{address=..,prefix=..,gateway=..,dns=..}  gauge, always 1, only with a DHCP lease
+//! jura_ipv6_info{address=..,prefix=..,gateway=..,dns=..}  gauge, always 1, only with a global address
 //! jura_brews_today                                    gauge, current local day
 //! jura_brews_this_week                                gauge, current ISO week
 //! jura_brew_volume_ml_today                           gauge, measured millilitres today
@@ -104,6 +107,7 @@
 //! the whole body rather than a checksum of it.
 
 use core::fmt::Write as _;
+use core::net::{Ipv4Addr, Ipv6Addr};
 
 use heapless::String;
 use jura_protocol as jura;
@@ -121,12 +125,13 @@ use crate::snapshot::{Rejected, Snapshot, Trigger};
 /// renders a full machine against it — and a budget asserted against a mirrored
 /// copy only proves the mirror. The firmware's static reads this constant.
 ///
-/// 12 KiB because the alert gauge alone is ~20 always-rendered series at ~85
-/// bytes each on top of the counters: a realistic three-product machine renders
-/// ~10.7 KiB and 24 products ~11.8 KiB, and the stats blob can carry 63 products.
-/// Running out produces a silently incomplete exposition rather than an error,
-/// hence the margin.
-pub const BODY_LEN: usize = 12_288;
+/// 14.5 KiB: the test's worst case (24 products, a care programme running, the
+/// network info series with their longest label values) renders 13,615 bytes,
+/// and the test insists on 1 KiB to spare. A realistic three-product machine
+/// renders ~11.7 KiB. The stats blob can carry 63 products, which this does not
+/// cover. Running out produces a silently incomplete exposition rather than an
+/// error, hence the margin.
+pub const BODY_LEN: usize = 14_848;
 
 /// Capacity of the sanitized product label buffer.
 ///
@@ -260,6 +265,176 @@ pub struct Ipv6 {
     pub default_route: bool,
 }
 
+/// DNS servers an [`IpInfo`] carries: embassy-net keeps at most three per
+/// family.
+pub const MAX_DNS: usize = 3;
+
+/// One address family's negotiated configuration, for `jura_ipv4_info` and
+/// `jura_ipv6_info`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpInfo<A> {
+    /// `address`: the station's own address.
+    pub address: A,
+    /// `prefix`: the on-link prefix length.
+    pub prefix_len: u8,
+    /// `gateway`: the default router, rendered as an empty label value when
+    /// there is none.
+    pub gateway: Option<A>,
+    /// `dns`: the resolvers, comma-separated in the order given; `None`
+    /// entries are skipped.
+    pub dns: [Option<A>; MAX_DNS],
+}
+
+/// The DHCPv4 lease's configuration.
+pub type Ipv4Info = IpInfo<Ipv4Addr>;
+/// The SLAAC configuration: the global address and the advertised router.
+pub type Ipv6Info = IpInfo<Ipv6Addr>;
+
+/// Longest SSID 802.11 allows, in bytes.
+pub const MAX_SSID: usize = 32;
+
+/// The Wi-Fi association, for `jura_wifi_info`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WifiInfo {
+    ssid: [u8; MAX_SSID],
+    ssid_len: u8,
+    /// `bssid`: the access point's MAC.
+    pub bssid: [u8; 6],
+    /// `channel`: the primary channel of the association.
+    pub channel: u8,
+    /// `mac`: the station's own MAC.
+    pub mac: [u8; 6],
+    /// `ipv6_link_local`: the station's link-local address, rendered as an
+    /// empty label value when there is none.
+    pub link_local: Option<Ipv6Addr>,
+}
+
+impl WifiInfo {
+    /// An association record. `ssid` is raw bytes, not necessarily UTF-8, and
+    /// is cut at [`MAX_SSID`].
+    pub fn new(
+        ssid: &[u8],
+        bssid: [u8; 6],
+        channel: u8,
+        mac: [u8; 6],
+        link_local: Option<Ipv6Addr>,
+    ) -> Self {
+        let len = ssid.len().min(MAX_SSID);
+        let mut bytes = [0; MAX_SSID];
+        bytes[..len].copy_from_slice(&ssid[..len]);
+        Self {
+            ssid: bytes,
+            ssid_len: len as u8,
+            bssid,
+            channel,
+            mac,
+            link_local,
+        }
+    }
+
+    /// The SSID's bytes.
+    pub fn ssid(&self) -> &[u8] {
+        &self.ssid[..usize::from(self.ssid_len)]
+    }
+}
+
+/// The station interface's negotiated configuration: the `jura_*_info`
+/// series. Each part is `None`, and its series absent, while there is nothing
+/// to report: no association, no lease, no global IPv6 address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NetInfo {
+    /// `jura_wifi_info`.
+    pub wifi: Option<WifiInfo>,
+    /// `jura_ipv4_info`.
+    pub ipv4: Option<Ipv4Info>,
+    /// `jura_ipv6_info`.
+    pub ipv6: Option<Ipv6Info>,
+}
+
+/// A label value escaped for the exposition format: `\`, `"` and newline
+/// become `\\`, `\"` and `\n`, and bytes that are not UTF-8 become U+FFFD.
+struct LabelValue<'a>(&'a [u8]);
+
+impl core::fmt::Display for LabelValue<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for chunk in self.0.utf8_chunks() {
+            let mut rest = chunk.valid();
+            while let Some(at) = rest.find(['\\', '"', '\n']) {
+                f.write_str(&rest[..at])?;
+                f.write_str(match rest.as_bytes()[at] {
+                    b'\\' => "\\\\",
+                    b'"' => "\\\"",
+                    _ => "\\n",
+                })?;
+                rest = &rest[at + 1..];
+            }
+            f.write_str(rest)?;
+            if !chunk.invalid().is_empty() {
+                f.write_str("\u{fffd}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A MAC address in the colon-separated lower-case form.
+struct Mac([u8; 6]);
+
+impl core::fmt::Display for Mac {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for (i, byte) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(":")?;
+            }
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+/// An optional address, empty when `None`.
+struct OrEmpty<'a, A>(&'a Option<A>);
+
+impl<A: core::fmt::Display> core::fmt::Display for OrEmpty<'_, A> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.0 {
+            Some(address) => address.fmt(f),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A resolver list, comma-separated.
+struct DnsList<'a, A>(&'a [Option<A>; MAX_DNS]);
+
+impl<A: core::fmt::Display> core::fmt::Display for DnsList<'_, A> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for (i, address) in self.0.iter().flatten().enumerate() {
+            if i > 0 {
+                f.write_str(",")?;
+            }
+            address.fmt(f)?;
+        }
+        Ok(())
+    }
+}
+
+/// Writes one `jura_ipv4_info` or `jura_ipv6_info` sample line.
+fn write_ip_info<A: core::fmt::Display>(
+    out: &mut BufWriter<'_>,
+    name: &str,
+    info: &IpInfo<A>,
+) -> core::fmt::Result {
+    writeln!(
+        out,
+        "{name}{{address=\"{}\",prefix=\"{}\",gateway=\"{}\",dns=\"{}\"}} 1",
+        info.address,
+        info.prefix_len,
+        OrEmpty(&info.gateway),
+        DnsList(&info.dns)
+    )
+}
+
 /// Everything on `/metrics` that does not come from the [`Snapshot`].
 ///
 /// The reset reason, the persistent boot count, the allocator's stats, the
@@ -343,6 +518,8 @@ pub struct Diagnostics {
     pub clock_last_sync_age_seconds: Option<u64>,
     /// The `jura_ipv6_*` series.
     pub ipv6: Ipv6,
+    /// `jura_wifi_info`, `jura_ipv4_info` and `jura_ipv6_info`.
+    pub net: NetInfo,
     /// Now, for `jura_ble_last_success_age_seconds`. Uptime rather than
     /// wall-clock time: the age is a difference of two monotonic readings, and
     /// stays right across an SNTP step.
@@ -610,6 +787,45 @@ pub fn render_into(
         "jura_ipv6_default_route {}",
         u8::from(ipv6.default_route)
     );
+
+    // Info series: absent while there is nothing to describe, so a scrape
+    // never shows the addresses of a link that has gone.
+    let net = &diagnostics.net;
+    if let Some(wifi) = &net.wifi {
+        let _ = out.write_str(
+            "# HELP jura_wifi_info The Wi-Fi station's association: SSID, access point BSSID, \
+             channel, the station's MAC and its IPv6 link-local address; always 1, absent while \
+             the link is down.\n\
+             # TYPE jura_wifi_info gauge\n",
+        );
+        let _ = writeln!(
+            out,
+            "jura_wifi_info{{ssid=\"{}\",bssid=\"{}\",channel=\"{}\",mac=\"{}\",\
+             ipv6_link_local=\"{}\"}} 1",
+            LabelValue(wifi.ssid()),
+            Mac(wifi.bssid),
+            wifi.channel,
+            Mac(wifi.mac),
+            OrEmpty(&wifi.link_local)
+        );
+    }
+    if let Some(info) = &net.ipv4 {
+        let _ = out.write_str(
+            "# HELP jura_ipv4_info The Wi-Fi station's DHCPv4 lease: address, prefix length, \
+             gateway and DNS servers (comma-separated); always 1, absent without a lease.\n\
+             # TYPE jura_ipv4_info gauge\n",
+        );
+        let _ = write_ip_info(out, "jura_ipv4_info", info);
+    }
+    if let Some(info) = &net.ipv6 {
+        let _ = out.write_str(
+            "# HELP jura_ipv6_info The Wi-Fi station's SLAAC configuration: global address, \
+             prefix length, default router and DNS servers (comma-separated); always 1, absent \
+             without a global address.\n\
+             # TYPE jura_ipv6_info gauge\n",
+        );
+        let _ = write_ip_info(out, "jura_ipv6_info", info);
+    }
 
     // Live brew state, from the machine's progress characteristic (the same
     // signal the brewing screen renders from) rather than from the snapshot,
@@ -1139,6 +1355,35 @@ mod tests {
                 global_address: true,
                 default_route: false,
             },
+            // The global address without a default route that `ipv6` above
+            // describes.
+            net: NetInfo {
+                wifi: Some(WifiInfo::new(
+                    b"coffee net",
+                    [0x02, 0x11, 0x22, 0x33, 0x44, 0x55],
+                    6,
+                    [0x40, 0x4c, 0xca, 0x01, 0x02, 0x03],
+                    Some(Ipv6Addr::new(
+                        0xfe80, 0, 0, 0, 0x424c, 0xcaff, 0xfe01, 0x0203,
+                    )),
+                )),
+                ipv4: Some(IpInfo {
+                    address: Ipv4Addr::new(192, 168, 1, 42),
+                    prefix_len: 24,
+                    gateway: Some(Ipv4Addr::new(192, 168, 1, 1)),
+                    dns: [
+                        Some(Ipv4Addr::new(192, 168, 1, 1)),
+                        Some(Ipv4Addr::new(9, 9, 9, 9)),
+                        None,
+                    ],
+                }),
+                ipv6: Some(IpInfo {
+                    address: Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0x424c, 0xcaff, 0xfe01, 0x0203),
+                    prefix_len: 64,
+                    gateway: None,
+                    dns: [None; MAX_DNS],
+                }),
+            },
             now: Uptime::from_secs(3600),
             brewing: true,
             last_brew_seconds: Some(23),
@@ -1212,7 +1457,9 @@ mod tests {
         summary: Option<&Summary>,
         diagnostics: &Diagnostics,
     ) -> std::string::String {
-        let mut buf = [0u8; BODY_LEN];
+        // Larger than [`BODY_LEN`], so a body that outgrows it is measured
+        // rather than truncated.
+        let mut buf = std::vec![0u8; 2 * BODY_LEN];
         let mut out = BufWriter::new(&mut buf);
         render_into(&mut out, snapshot, summary, diagnostics);
         assert!(!out.overflowed(), "grow the test buffer");
@@ -1289,6 +1536,15 @@ jura_ipv6_global_address 1
 # HELP jura_ipv6_default_route Whether the Wi-Fi station has an IPv6 default route; 0 next to a global address means hosts on other subnets cannot reach it over IPv6.
 # TYPE jura_ipv6_default_route gauge
 jura_ipv6_default_route 0
+# HELP jura_wifi_info The Wi-Fi station's association: SSID, access point BSSID, channel, the station's MAC and its IPv6 link-local address; always 1, absent while the link is down.
+# TYPE jura_wifi_info gauge
+jura_wifi_info{ssid=\"coffee net\",bssid=\"02:11:22:33:44:55\",channel=\"6\",mac=\"40:4c:ca:01:02:03\",ipv6_link_local=\"fe80::424c:caff:fe01:203\"} 1
+# HELP jura_ipv4_info The Wi-Fi station's DHCPv4 lease: address, prefix length, gateway and DNS servers (comma-separated); always 1, absent without a lease.
+# TYPE jura_ipv4_info gauge
+jura_ipv4_info{address=\"192.168.1.42\",prefix=\"24\",gateway=\"192.168.1.1\",dns=\"192.168.1.1,9.9.9.9\"} 1
+# HELP jura_ipv6_info The Wi-Fi station's SLAAC configuration: global address, prefix length, default router and DNS servers (comma-separated); always 1, absent without a global address.
+# TYPE jura_ipv6_info gauge
+jura_ipv6_info{address=\"2001:db8:0:1:424c:caff:fe01:203\",prefix=\"64\",gateway=\"\",dns=\"\"} 1
 # HELP jura_brewing Whether a brew is actively dispensing right now, from the machine's progress characteristic (see the brewing screen).
 # TYPE jura_brewing gauge
 jura_brewing 1
@@ -1690,13 +1946,111 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
         );
         busy.care = Some([1, 2, 3, 4, 5, 6]);
         busy.alerts = Some((1 << 1) | (1 << 13) | (1 << 63));
-        let body = render(&busy, &diagnostics());
-        std::println!("exposition with 24 products: {} bytes", body.len());
+        let body = render(&busy, &worst_case_diagnostics());
+        std::println!("worst case, 24 products: {} bytes", body.len());
         assert!(
-            body.len() < BODY_LEN,
-            "24 products no longer fit the body buffer: {} bytes",
+            body.len() + 1024 <= BODY_LEN,
+            "the worst case no longer fits the body buffer with 1 KiB to spare: {} bytes",
             body.len()
         );
+    }
+
+    /// [`diagnostics`] with every optional series present and every
+    /// variable-width label at its longest: the longest care programme labels,
+    /// a 32-byte SSID of bytes that are not UTF-8 (each renders as the 3-byte
+    /// U+FFFD, more than the 2 an escaped `"` takes), and IPv6 addresses that
+    /// do not compress.
+    fn worst_case_diagnostics() -> Diagnostics {
+        let long_v6 = Ipv6Addr::new(
+            0x2a01, 0xe0a1, 0xabcd, 0xef01, 0x2345, 0x6789, 0xabcd, 0xef01,
+        );
+        let long_v4 = Ipv4Addr::new(255, 255, 255, 255);
+        Diagnostics {
+            care: Some((Kind::Unknown, Step::TrayAndWater)),
+            net: NetInfo {
+                wifi: Some(WifiInfo::new(
+                    &[0xff; MAX_SSID],
+                    [0xff; 6],
+                    165,
+                    [0xff; 6],
+                    Some(Ipv6Addr::new(
+                        0xfe80, 0, 0, 0, 0xffff, 0xffff, 0xffff, 0xffff,
+                    )),
+                )),
+                ipv4: Some(IpInfo {
+                    address: long_v4,
+                    prefix_len: 32,
+                    gateway: Some(long_v4),
+                    dns: [Some(long_v4); MAX_DNS],
+                }),
+                ipv6: Some(IpInfo {
+                    address: long_v6,
+                    prefix_len: 128,
+                    gateway: Some(long_v6),
+                    dns: [Some(long_v6); MAX_DNS],
+                }),
+            },
+            ..diagnostics()
+        }
+    }
+
+    /// The SSID is whatever the access point's owner typed, so it is escaped
+    /// as the exposition format requires, and bytes that are not UTF-8 cannot
+    /// break the body.
+    #[test]
+    fn the_ssid_is_escaped() {
+        let mut diagnostics = diagnostics();
+        diagnostics.net.wifi = Some(WifiInfo::new(
+            b"a\"b\\c\nd\xffe",
+            [0x02, 0x11, 0x22, 0x33, 0x44, 0x55],
+            1,
+            [0x40, 0x4c, 0xca, 0x01, 0x02, 0x03],
+            None,
+        ));
+        let body = render(&full(), &diagnostics);
+        assert!(
+            body.contains(
+                "jura_wifi_info{ssid=\"a\\\"b\\\\c\\nd\u{fffd}e\",bssid=\"02:11:22:33:44:55\",\
+                 channel=\"1\",mac=\"40:4c:ca:01:02:03\",ipv6_link_local=\"\"} 1\n"
+            ),
+            "{body}"
+        );
+    }
+
+    /// The SSID is cut at 32 bytes, the most 802.11 allows.
+    #[test]
+    fn the_ssid_is_bounded() {
+        let wifi = WifiInfo::new(&[b'x'; 40], [0; 6], 1, [0; 6], None);
+        assert_eq!(wifi.ssid(), &[b'x'; MAX_SSID]);
+    }
+
+    /// No association, no lease and no global address leave their info series
+    /// out entirely, while the IPv6 gauges stay.
+    #[test]
+    fn info_series_are_absent_without_a_configuration() {
+        let mut diagnostics = diagnostics();
+        diagnostics.net = NetInfo::default();
+        let body = render(&full(), &diagnostics);
+        for absent in ["jura_wifi_info", "jura_ipv4_info", "jura_ipv6_info"] {
+            assert!(!body.contains(absent), "{absent} must be absent");
+        }
+        assert!(body.contains("jura_ipv6_global_address 1\n"));
+    }
+
+    /// A lease without a gateway or resolvers keeps every label, empty.
+    #[test]
+    fn missing_ip_facts_render_as_empty_labels() {
+        let mut diagnostics = diagnostics();
+        diagnostics.net.ipv4 = Some(IpInfo {
+            address: Ipv4Addr::new(10, 0, 0, 7),
+            prefix_len: 8,
+            gateway: None,
+            dns: [None, Some(Ipv4Addr::new(10, 0, 0, 1)), None],
+        });
+        let body = render(&full(), &diagnostics);
+        assert!(body.contains(
+            "jura_ipv4_info{address=\"10.0.0.7\",prefix=\"8\",gateway=\"\",dns=\"10.0.0.1\"} 1\n"
+        ));
     }
 
     /// The windows the device cannot vouch for are absent, exactly like the

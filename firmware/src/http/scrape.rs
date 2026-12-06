@@ -22,8 +22,8 @@ where
     T: Read + Write + TcpSplit,
 {
     // Held across the write, so the body is never copied — the alternative is a
-    // `BODY_LEN` buffer per worker, which at three workers is 24 KiB of `.bss`
-    // to serve a ~9.4 KiB exposition.
+    // `BODY_LEN` buffer per worker, which at three workers is 29 KiB more
+    // `.bss` to serve an exposition of at most ~13.3 KiB.
     //
     // What makes that affordable is `RESPONSE_TIMEOUT` below, not
     // `IO_TIMEOUT_MS`: the per-operation timeout is renewed by every byte the

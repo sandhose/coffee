@@ -1,14 +1,18 @@
 //! The station link supervisor: [`connection_task`], the switch to the setup
-//! access point, and the RSSI, IPv4 and IPv6 readings taken while the link is up.
+//! access point, and the RSSI, IPv4, IPv6 and interface configuration readings
+//! taken while the link is up.
 
+use core::cell::RefCell;
 use core::net::Ipv4Addr;
 use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, Ordering};
 
+use coffee_core::render::{IpInfo, MAX_DNS, NetInfo, WifiInfo};
+use critical_section::Mutex;
 use defmt::{info, warn};
 use embassy_futures::select::{Either, select};
-use embassy_net::Stack;
+use embassy_net::{HardwareAddress, Stack};
 use embassy_time::{Duration, Instant, Timer};
-use esp_radio::wifi::sta::DisconnectedInfo;
+use esp_radio::wifi::sta::{ConnectedInfo, DisconnectedInfo};
 use esp_radio::wifi::{WifiController, WifiError};
 
 use super::ap::{
@@ -17,7 +21,7 @@ use super::ap::{
 };
 #[cfg(doc)]
 use super::wait_for_ip;
-use super::{WifiConfig, station_config};
+use super::{WifiConfig, link_local_address, station_config};
 use crate::status::{self, SystemStatus};
 use crate::{ota, wdt};
 
@@ -64,11 +68,12 @@ pub(super) async fn connection_task(
                 // lasts (see `PROVISIONING_AFTER`).
                 failing_since = None;
                 let up_since = Instant::now();
+                let wifi = wifi_info(&connected, &stack);
 
                 // Block here until the link drops, then loop back around to reconnect. See the
                 // `net` module docs for why this stamps the watchdog heartbeat periodically rather
                 // than just once.
-                match hold_link(&controller, &stack).await {
+                match hold_link(&controller, &stack, wifi).await {
                     Ok(info) => {
                         warn!(
                             "net: Wi-Fi disconnected (reason {:?}), reconnecting...",
@@ -297,6 +302,52 @@ pub fn ipv6_state() -> Ipv6State {
     }
 }
 
+/// Last configuration reading of the station link (see [`net_info`]).
+static NET_INFO: Mutex<RefCell<NetInfo>> = Mutex::new(RefCell::new(NetInfo {
+    wifi: None,
+    ipv4: None,
+    ipv6: None,
+}));
+
+/// The station's association and negotiated addresses, for the `jura_*_info`
+/// series.
+///
+/// Sampled every [`NET_HEARTBEAT_INTERVAL`] alongside [`ip_v4`] and reset to
+/// all `None` when the link drops.
+pub fn net_info() -> NetInfo {
+    critical_section::with(|cs| *NET_INFO.borrow_ref(cs))
+}
+
+/// The association facts [`connect_async`](WifiController::connect_async)
+/// returned, with the station's MAC and link-local address beside them.
+///
+/// The SSID is the one the association reports, which esp-radio cuts at the
+/// first byte that is not UTF-8.
+fn wifi_info(connected: &ConnectedInfo, stack: &Stack<'static>) -> WifiInfo {
+    let mac = match stack.hardware_address() {
+        HardwareAddress::Ethernet(mac) => mac.0,
+        // The other variants exist only when smoltcp is built with another medium.
+        #[allow(unreachable_patterns)]
+        _ => [0; 6],
+    };
+    WifiInfo::new(
+        connected.ssid.as_str().as_bytes(),
+        connected.bssid,
+        connected.channel,
+        mac,
+        link_local_address(stack).map(|cidr| cidr.address()),
+    )
+}
+
+/// A resolver list as [`IpInfo::dns`] holds it.
+fn dns<A: Copy>(servers: &[A]) -> [Option<A>; MAX_DNS] {
+    let mut out = [None; MAX_DNS];
+    for (slot, server) in out.iter_mut().zip(servers) {
+        *slot = Some(*server);
+    }
+    out
+}
+
 /// Waits for the Wi-Fi link to drop — and, while the setup access point is up, asks for a
 /// reboot as soon as the link has *held* for [`STABLE_LINK`].
 ///
@@ -310,13 +361,14 @@ pub fn ipv6_state() -> Ipv6State {
 async fn hold_link(
     controller: &WifiController<'static>,
     stack: &Stack<'static>,
+    wifi: WifiInfo,
 ) -> Result<DisconnectedInfo, WifiError> {
     if provisioning().is_none() {
-        return wait_for_disconnect_with_heartbeat(controller, stack).await;
+        return wait_for_disconnect_with_heartbeat(controller, stack, wifi).await;
     }
 
     match select(
-        wait_for_disconnect_with_heartbeat(controller, stack),
+        wait_for_disconnect_with_heartbeat(controller, stack, wifi),
         Timer::after(STABLE_LINK),
     )
     .await
@@ -331,7 +383,7 @@ async fn hold_link(
             ota::request_reset("wifi recovered during provisioning");
             // The reset lands in `ota::RESET_DELAY`; the ordinary wait keeps the watchdog
             // stamped until then.
-            wait_for_disconnect_with_heartbeat(controller, stack).await
+            wait_for_disconnect_with_heartbeat(controller, stack, wifi).await
         }
     }
 }
@@ -342,6 +394,7 @@ async fn hold_link(
 pub(super) async fn wait_for_disconnect_with_heartbeat(
     controller: &WifiController<'static>,
     stack: &Stack<'static>,
+    wifi: WifiInfo,
 ) -> Result<DisconnectedInfo, WifiError> {
     loop {
         wdt::stamp_net();
@@ -350,21 +403,38 @@ pub(super) async fn wait_for_disconnect_with_heartbeat(
         // the "not a station" one) reads as no signal rather than as a stale
         // number.
         RSSI_DBM.store(controller.rssi().unwrap_or(RSSI_NONE), Ordering::Relaxed);
-        // Cheap: `config_v4` copies the stack's current configuration out from
-        // behind its own lock. Up to one heartbeat behind the lease, which is
-        // fresher than anything that reads it.
+        // Cheap: `config_v4` and `config_v6` copy the stack's current
+        // configuration out from behind its own lock. Up to one heartbeat
+        // behind the lease, which is fresher than anything that reads it.
+        let v4 = stack.config_v4();
+        let v6 = stack.config_v6();
         IP_V4.store(
-            stack
-                .config_v4()
+            v4.as_ref()
                 .map_or(IP_NONE, |config| config.address.address().to_bits()),
             Ordering::Relaxed,
         );
-        let ipv6 = match stack.config_v6() {
+        let ipv6 = match &v6 {
             None => 0,
             Some(config) if config.gateway.is_none() => IPV6_ADDRESS,
             Some(_) => IPV6_ADDRESS | IPV6_ROUTE,
         };
         IPV6.store(ipv6, Ordering::Relaxed);
+        let net = NetInfo {
+            wifi: Some(wifi),
+            ipv4: v4.map(|config| IpInfo {
+                address: config.address.address(),
+                prefix_len: config.address.prefix_len(),
+                gateway: config.gateway,
+                dns: dns(&config.dns_servers),
+            }),
+            ipv6: v6.map(|config| IpInfo {
+                address: config.address.address(),
+                prefix_len: config.address.prefix_len(),
+                gateway: config.gateway,
+                dns: dns(&config.dns_servers),
+            }),
+        };
+        critical_section::with(|cs| *NET_INFO.borrow_ref_mut(cs) = net);
         match select(
             controller.wait_for_disconnect_async(),
             Timer::after(NET_HEARTBEAT_INTERVAL),
@@ -375,6 +445,7 @@ pub(super) async fn wait_for_disconnect_with_heartbeat(
                 RSSI_DBM.store(RSSI_NONE, Ordering::Relaxed);
                 IP_V4.store(IP_NONE, Ordering::Relaxed);
                 IPV6.store(0, Ordering::Relaxed);
+                critical_section::with(|cs| *NET_INFO.borrow_ref_mut(cs) = NetInfo::default());
                 return result;
             }
             Either::Second(()) => continue,
