@@ -68,7 +68,7 @@ where
 
 /// Parses a `POST /config` body and stores every value in it.
 ///
-/// Two passes on purpose (see the module docs): the whole body is parsed and
+/// Two passes (see the `http` module docs): the whole body is parsed and
 /// validated first, and only then does anything touch flash, so a bad third
 /// line does not leave the first two applied. Values are never logged.
 pub(super) async fn store_config<T, const N: usize>(
@@ -141,7 +141,7 @@ where
             continue;
         }
 
-        // Split on the *first* `=`: a base64 token or a passphrase may contain
+        // Split on the first `=`: a base64 token or a passphrase may contain
         // more, and the key name never can.
         let Some((name, value)) = line.split_once('=') else {
             return reject_config(task_id, conn, "expected key=value", None).await;
@@ -204,7 +204,7 @@ where
 /// Answers a `POST /config` line that cannot be applied, naming the key.
 ///
 /// `key` is echoed back clamped ([`clamp`]) because it comes off the wire; the
-/// *value* never is, since half of them are secrets.
+/// value never is, since half of them are secrets.
 async fn reject_config<T, const N: usize>(
     task_id: impl Display + Copy,
     conn: &mut Connection<'_, T, N>,
@@ -235,8 +235,8 @@ where
 /// Asks for a plain restart, so stored configuration takes effect.
 ///
 /// Reuses [`crate::ota::request_reset`] rather than calling `software_reset()`
-/// here, for the reason the module docs give for `/update`: the response is
-/// only written after this handler returns. It is the *only* thing this does —
+/// here, for the reason the `http` module docs give for `/update`: the response
+/// is only written after this handler returns. It is the only thing this does —
 /// no otadata, no slot selection — so the board comes back on the image it was
 /// already running. Sharing that path is also what gets a user-requested restart
 /// the same shutdown record an update gets: a reboot somebody asked for is

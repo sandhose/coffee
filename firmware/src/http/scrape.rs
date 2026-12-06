@@ -27,7 +27,8 @@ where
     //
     // What makes that affordable is `RESPONSE_TIMEOUT` below, not
     // `IO_TIMEOUT_MS`: the per-operation timeout is renewed by every byte the
-    // client accepts, so it cannot bound the hold at all (see the module docs).
+    // client accepts, so it cannot bound the hold at all (see the `http`
+    // module docs).
     let mut body = BODY.lock().await;
     let len = metrics::render(body.as_mut_slice());
 

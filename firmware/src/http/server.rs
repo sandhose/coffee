@@ -27,9 +27,7 @@ use crate::ota::Updater;
 /// Read by [`crate::ota::self_test`], which will not confirm a trial boot
 /// without it — an image that cannot serve HTTP cannot be updated again, and
 /// is exactly the kind that has to roll itself back. Set once [`TcpBind::bind`]
-/// has succeeded, i.e. before any request has been served; "somebody has
-/// scraped us" is a different (and much later) signal, and it is the one
-/// [`crate::wdt::stamp_http`] carries.
+/// has succeeded, i.e. before any request has been served.
 static LISTENING: AtomicBool = AtomicBool::new(false);
 
 /// Whether the metrics server has bound its port; see [`LISTENING`].
@@ -45,7 +43,7 @@ pub fn is_listening() -> bool {
 /// `updater` is [`crate::ota::init`]'s handle, used only by `/update`; a `None`
 /// (no OTA slots) simply takes that route off the table.
 ///
-/// The bearer token is read **once, here**, out of [`crate::config`] — it is
+/// The bearer token is read once, here, out of [`crate::config`] — it is
 /// a per-boot fact like every other configured value, and re-reading it per
 /// request would mean a `POST /config` silently re-keying the connection that
 /// issued it.
@@ -71,10 +69,9 @@ pub async fn serve(
     let server = SERVER.take();
     // Unspecified because `embassy-net` has exactly one interface, so there is
     // nothing to pick between — and because an unspecified bind address is
-    // what makes this a dual-stack listener (see the module docs). Spelled
-    // `0.0.0.0` rather than `::` purely because it is the same thing one layer
-    // down and this is the family that matters most; neither commits the
-    // acceptor to one family.
+    // what makes this a dual-stack listener (see the `http` module docs).
+    // `0.0.0.0` and `::` are the same thing one layer down; neither commits
+    // the acceptor to one family.
     let local = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), PORT);
 
     loop {
@@ -107,7 +104,7 @@ pub async fn serve(
         // per-operation timeout: it waits for a connection indefinitely, then
         // hands back an already-wrapped socket. [`Heartbeat`] goes on the
         // outside, where it can see every accept — including the waits that
-        // never produce one, which is the whole point (see the module docs).
+        // never produce one (see the `http` module docs).
         let result = server
             .run_with_socket_queue::<_, _, SOCKET_QUEUE>(
                 Some(IDLE_TIMEOUT_MS),
@@ -138,14 +135,14 @@ pub async fn serve(
 /// An acceptor that calls `stamp` every time it finishes waiting for a
 /// connection — whether one arrived or not.
 ///
-/// This is the whole of the watchdog wiring for HTTP (see the module docs). It
-/// sits *outside* [`WithTimeout`] and passes its socket type straight through,
+/// This is the whole of the watchdog wiring for HTTP (see the `http` module
+/// docs). It sits outside [`WithTimeout`] and passes its socket type straight through,
 /// so it changes nothing about the accepted connections; it only turns
 /// `edge-http`'s acceptor tasks into a periodic checkpoint the feeder can see.
 ///
-/// The tick is a `select` against a *pinned* accept future rather than an
-/// `embassy_time::with_timeout` around it, which matters: `with_timeout` drops
-/// the loser, and `edge-nal-embassy` builds its `TcpSocket` **inside**
+/// The tick is a `select` against a pinned accept future rather than an
+/// `embassy_time::with_timeout` around it: `with_timeout` drops
+/// the loser, and `edge-nal-embassy` builds its `TcpSocket` inside
 /// `accept()`, so dropping the future every [`ACCEPT_HEARTBEAT`] would return
 /// the socket to the pool and reset any connection that happened to be
 /// completing its handshake right then. Keeping one accept future alive across

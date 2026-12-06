@@ -1,24 +1,22 @@
 //! An HTTP/1.1 server exposing [`crate::metrics`], built on [`edge_http`].
 //!
-//! This replaced a hand-rolled server that ran [`WORKERS`] independent
-//! [`embassy_net::tcp::TcpSocket`]s, each looping over
-//! `accept` -> serve one request -> `abort`. That worked, but it conflated two
-//! jobs — *being available to accept* and *serving a request* — in one socket:
-//! while a listener was writing a response its socket was not listening, so a
-//! browser opening the page plus a favicon plus a retried tab could still
-//! outrun the pool and collect RSTs. smoltcp (and therefore `embassy-net`) has
-//! no kernel accept backlog: a SYN that arrives with no socket sitting in
-//! `accept` is refused, not queued.
+//! smoltcp (and therefore `embassy-net`) has no kernel accept backlog: a SYN
+//! that arrives with no socket sitting in `accept` is refused, not queued. A
+//! socket that is writing a response is not listening, so a pool of
+//! [`embassy_net::tcp::TcpSocket`]s that each accept, serve and close would
+//! let a browser opening the page plus a favicon plus a retried tab outrun it
+//! and collect RSTs.
 //!
-//! [`edge_http`]'s [`Server::run_with_socket_queue`] separates the two:
+//! [`edge_http`]'s [`Server::run_with_socket_queue`] separates being available
+//! to accept from serving a request:
 //!
-//! - [`SOCKET_QUEUE`] *acceptor* tasks each sit in `accept()` on [`PORT`],
+//! - [`SOCKET_QUEUE`] acceptor tasks each sit in `accept()` on [`PORT`],
 //!   which is the software accept backlog smoltcp lacks. An acceptor hands the
 //!   accepted socket to a queue and is done with it.
-//! - [`WORKERS`] *worker* tasks pull sockets off that queue and run the
-//!   request/response cycle. A busy worker no longer costs us a listening
-//!   socket, so a burst is absorbed (queued) instead of refused.
-//! - A worker signals *the acceptor that produced the socket* once it is done,
+//! - [`WORKERS`] worker tasks pull sockets off that queue and run the
+//!   request/response cycle. A busy worker does not hold a listening socket,
+//!   so a burst is absorbed (queued) instead of refused.
+//! - A worker signals the acceptor that produced the socket once it is done,
 //!   and only then does that acceptor accept again. That is what caps the
 //!   number of live sockets at [`SOCKET_QUEUE`] rather than
 //!   `SOCKET_QUEUE + WORKERS` — see `SOCKET_COUNT` in [`crate::net`], which
@@ -26,7 +24,7 @@
 //!
 //! Everything runs inside a single [`serve`] task; `run_with_socket_queue`
 //! multiplexes the acceptor and worker futures itself, so there is no task
-//! pool and no per-instance `id` any more.
+//! pool.
 //!
 //! # Routing
 //!
@@ -36,7 +34,7 @@
 //!   `http://coffee.local/` into a browser shows something useful.
 //! - `POST /update` takes a firmware image, `POST /update/revert` asks for the
 //!   previous slot back; see [`serve_update`] and [`crate::ota`]. Registered
-//!   only when an OTA token is configured *and* the device has OTA slots.
+//!   only when an OTA token is configured and the device has OTA slots.
 //! - `GET /config` lists the runtime configuration, `POST /config` stores it
 //!   and `POST /reboot` puts it into effect; see below and [`crate::config`].
 //!   Registered on the same OTA token the update routes use.
@@ -48,10 +46,9 @@
 //!
 //! # `POST /update`
 //!
-//! The upload half of OTA.md's step 3. The engine — pre-checks, sector writes,
-//! read-back verification, otadata — is [`crate::ota`]; what lives here is the
-//! request: the token, the length, and the awkward business of *refusing*
-//! politely.
+//! The engine — pre-checks, sector writes, read-back verification, otadata —
+//! is [`crate::ota`]; what lives here is the request: the token, the length,
+//! and the awkward business of refusing politely.
 //!
 //! ```text
 //! POST /update         body = the espflash `save-image` output
@@ -62,12 +59,12 @@
 //! Auth is mandatory: the token comes from [`crate::config`] (`nvs`, or
 //! `option_env!("OTA_TOKEN")` as the fallback) and with it unset the routes
 //! are not registered at all. An endpoint that hands the LAN arbitrary code
-//! execution has no business existing by default (see docs/archive/TAILNET.md — the
-//! tailnet reaches this port through a subnet router).
+//! execution has no business existing by default (see docs/archive/TAILNET.md —
+//! the tailnet reaches this port through a subnet router).
 //!
 //! ## Why rejections bypass `initiate_response`
 //!
-//! `Connection::initiate_response` **drains what is left of the request body**
+//! `Connection::initiate_response` drains what is left of the request body
 //! through a 64-byte buffer before it writes a single byte of the status line
 //! — so answering `401` to a megabyte upload would read the whole megabyte
 //! first, at 64 bytes a go. Returning `Err` from the handler does not help
@@ -80,9 +77,8 @@
 //! `Ok`. `edge-http`'s `complete()` then sees a connection in neither request
 //! nor response state, does nothing, and closes the socket because
 //! `needs_close()` is true for anything unbound. The client gets a real,
-//! complete HTTP response and the upload is cut off mid-flight — which is
-//! precisely what a rejected upload should look like, and what `curl` reports
-//! as the status it was given.
+//! complete HTTP response and the upload is cut off mid-flight, which `curl`
+//! reports as the status it was given.
 //!
 //! Success takes the ordinary path: by then the body has been read to the last
 //! byte, so the drain inside `initiate_response` finds nothing and returns
@@ -93,12 +89,12 @@
 //! The handler does not reset the board; it asks [`crate::ota::rebooter`] to,
 //! and returns. Resetting inside the handler would cut off the very response
 //! that says the update worked — `edge-http` writes the body, finishes the
-//! response and closes the socket only *after* `handle` returns.
+//! response and closes the socket only after `handle` returns.
 //!
 //! # `/config` and `/reboot`
 //!
 //! The runtime configuration store's HTTP face (CONFIG.md, [`crate::config`]).
-//! All three routes are gated on the *OTA* token rather than a fourth one:
+//! All three routes are gated on the OTA token rather than a fourth one:
 //! whoever can push arbitrary firmware can already set any of these values, so
 //! a separate token would be a second thing to lose rather than a second wall.
 //!
@@ -115,20 +111,19 @@
 //! decides that, so the rule lives with the keys rather than here.
 //!
 //! `POST /config` takes the dumbest format that survives `curl --data-binary`:
-//! one `key=value` per line, split on the *first* `=`, `\r` tolerated, blank
+//! one `key=value` per line, split on the first `=`, `\r` tolerated, blank
 //! lines and `#` comments skipped, and `key=` with nothing after it clearing
-//! the key so the compile-time fallback shows through again. **A value
-//! therefore cannot contain a newline** — nor any other control character,
+//! the key so the compile-time fallback shows through again. A value
+//! therefore cannot contain a newline — nor any other control character,
 //! which [`crate::config::check`] rejects outright. Nothing this configures
-//! (an SSID, a passphrase, a hex token, a DNS label) can, and the alternative
-//! is a JSON parser in `.bss` for the privilege.
+//! (an SSID, a passphrase, a hex token, a DNS label) needs one.
 //!
-//! The whole body is validated before *anything* is written, so a typo in the
+//! The whole body is validated before anything is written, so a typo in the
 //! third line does not leave the first two applied. It is bounded by
 //! [`CONFIG_BODY_MAX`] and requires a `Content-Length`, for the same reason
 //! `/update` does — a body that cannot be sized cannot be refused cheaply.
 //!
-//! Stored values **do not affect the running firmware**; they are read at boot.
+//! Stored values do not affect the running firmware; they are read at boot.
 //! `POST /reboot` is how that is made to happen without a power cycle, and it
 //! goes through the very same [`crate::ota::rebooter`] an `/update` uses — the
 //! reset is signalled and performed out of band so the response drains first.
@@ -144,7 +139,7 @@
 //! server answers on both without a second acceptor, a second buffer pool or a
 //! second `embassy-net` socket slot. The reason is in the two layers under it:
 //!
-//! - `edge-nal-embassy`'s `to_emb_bind_socket` maps *any* unspecified bind
+//! - `edge-nal-embassy`'s `to_emb_bind_socket` maps any unspecified bind
 //!   address — `0.0.0.0` as much as `::` — to an
 //!   `embassy_net::IpListenEndpoint` with `addr: None`, i.e. a port-only
 //!   listen endpoint.
@@ -153,7 +148,7 @@
 //!   both match the same listening socket.
 //!
 //! So the family really is not chosen here at all; what would need a second
-//! listener is binding a *specific* address, which this server has no reason
+//! listener is binding a specific address, which this server has no reason
 //! to do. IPv6 costs nothing beyond the wider `IpAddress` enum smoltcp uses
 //! once `proto-ipv6` is on.
 //!
@@ -171,7 +166,7 @@
 //!   workers, against a measured worst-case exposition of ~9.4 KiB.
 //!
 //! The shared buffer is the reason [`RESPONSE_TIMEOUT`] exists. `WithTimeout`
-//! bounds a *single* IO operation, not a response: a client that reads a few
+//! bounds a single IO operation, not a response: a client that reads a few
 //! bytes every nine seconds keeps every individual `write_all` inside
 //! [`IO_TIMEOUT_MS`] while holding the body lock for as long as it likes, and
 //! the other [`WORKERS`] workers block on that lock. So the whole response
@@ -183,19 +178,19 @@
 //! # Watchdog liveness
 //!
 //! [`crate::wdt::stamp_http`] answers "is the HTTP server alive?", and the
-//! honest signal for that is **the acceptor completing an accept**, not a
-//! request being served. [`Heartbeat`] wraps the acceptor and stamps on every
+//! signal for that is the acceptor completing an accept, not a request being
+//! served. [`Heartbeat`] wraps the acceptor and stamps on every
 //! completed `accept()` — including the ones that time out with no client in
 //! sight, since a server sitting in `accept` with nothing to accept is exactly
 //! as healthy as a busy one.
 //!
-//! This used to be stamped from the request handler instead, which made "nobody
-//! has scraped `/metrics` in `wdt::HTTP_GRACE_SECS`" indistinguishable from
-//! "the server is wedged" — so a Prometheus outage rebooted the board, and
-//! during an OTA trial boot that reboot rolled back a perfectly good image.
+//! A stamp from the request handler would make "nobody has scraped `/metrics`
+//! in `wdt::HTTP_GRACE_SECS`" indistinguishable from "the server is wedged":
+//! a Prometheus outage would reboot the board, and during an OTA trial boot
+//! that reboot would roll back a good image.
 //!
 //! A genuinely wedged server still trips the watchdog, because the stamp
-//! requires the acceptor futures to be polled *and* to reach an accept: if
+//! requires the acceptor futures to be polled and to reach an accept: if
 //! [`serve`] stops being polled, or if all [`SOCKET_QUEUE`] slots are parked
 //! waiting for workers that never finish, nothing stamps and the MWDT fires.
 //!
@@ -228,14 +223,13 @@ pub const PORT: u16 = 80;
 /// Worker tasks running the request/response cycle, i.e. how many requests are
 /// served concurrently.
 ///
-/// Three, as many as the old listener pool had sockets: one for the scraper and
-/// two for whatever a human's browser does alongside it. Each worker future
-/// costs a [`HEADER_BUF_LEN`] work area plus its own `MAX_HEADERS`-entry
-/// header table, so this is the expensive knob; the cheap one is
-/// [`SOCKET_QUEUE`].
+/// Three: one for the scraper and two for whatever a human's browser does
+/// alongside it. Each worker future costs a [`HEADER_BUF_LEN`] work area plus
+/// its own `MAX_HEADERS`-entry header table, so this is the expensive knob;
+/// the cheap one is [`SOCKET_QUEUE`].
 pub const WORKERS: usize = 3;
 
-/// Acceptor tasks, queue depth, **and** the peak number of live TCP sockets —
+/// Acceptor tasks, queue depth, and the peak number of live TCP sockets —
 /// `edge-http` uses one number for all three.
 ///
 /// Eight (the crate's own default) buys the accept backlog smoltcp does not
@@ -305,7 +299,7 @@ const CONFIG_ERROR_LEN: usize = 224;
 /// Per-IO-operation timeout on an accepted socket, via [`WithTimeout`]. Drops a
 /// connection that stops making progress rather than pinning a worker forever.
 ///
-/// Note what this does *not* bound: a client that makes a little progress on
+/// This does not bound a client that makes a little progress on
 /// every operation renews it indefinitely. [`RESPONSE_TIMEOUT`] is the bound
 /// that matters for the shared body buffer.
 ///

@@ -16,8 +16,8 @@ use crate::ota::{self, Reject, Updater};
 /// asks for a reboot into it.
 ///
 /// The order of operations is the whole design; see [`crate::ota`] for it, and
-/// the module docs above for why the failure paths go through [`refuse`] rather
-/// than through [`respond`].
+/// the [`crate::http`] module docs for why the failure paths go through
+/// [`refuse`] rather than through [`respond`].
 pub(super) async fn serve_update<T, const N: usize>(
     task_id: impl Display + Copy,
     conn: &mut Connection<'_, T, N>,

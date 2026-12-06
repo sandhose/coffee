@@ -17,8 +17,8 @@ use super::PLAIN;
 ///
 /// A struct rather than a parameter list because both servers in this firmware
 /// send these — [`crate::provisioning`] serves HTML, and a per-call
-/// `content_type` plus the existing `detail` and `extra_headers` is more
-/// positional arguments than a reader (or clippy) will accept.
+/// `content_type` plus `detail` and `extra_headers` is more positional
+/// arguments than a reader (or clippy) will accept.
 pub(crate) struct Response<'a> {
     /// Which server is answering: the `http[..]`/`setup[..]` log prefix.
     tag: &'a str,
@@ -76,11 +76,11 @@ impl<'a> Response<'a> {
 /// the connection state machine — and therefore bypassing the body drain that
 /// [`Connection::initiate_response`] performs first.
 ///
-/// See the module docs for why that matters and why it is sound. Only for
-/// requests whose body is (or may be) large and unwanted; everything else
-/// should use [`respond`].
+/// See the [`crate::http`] module docs for why that matters and why it is
+/// sound. Only for requests whose body is (or may be) large and unwanted;
+/// everything else should use [`respond`].
 ///
-/// Deliberately silent: [`respond`] logs, and this one's callers have already
+/// Silent: [`respond`] logs, and this one's callers have already
 /// said why they are refusing.
 pub(crate) async fn refuse<T, const N: usize>(
     conn: &mut Connection<'_, T, N>,
@@ -99,8 +99,8 @@ where
     // Infallible for every response either server builds: the longest status
     // line plus the three fixed headers is ~130 bytes with the longest content
     // type, and the one extra header any caller adds is a `Location` of ~30. A
-    // `heapless::String` that did run out would leave a *truncated* head on the
-    // wire, so the headroom is deliberate rather than generous.
+    // `heapless::String` that did run out would leave a truncated head on the
+    // wire, hence the headroom.
     let _ = write!(
         head,
         "HTTP/1.1 {} {}\r\n\
@@ -135,12 +135,12 @@ where
 /// This is also where every short response is logged, once.
 /// [`Response::detail`] is the only thing a caller has to add — a `None` means
 /// the status line and the already-logged request line say everything there is
-/// to say, which is true of the 404s and the 405s. Callers that used to log
-/// their own line alongside this one pass their reason here instead, so one
-/// refused request is one log entry.
+/// to say, which is true of the 404s and the 405s. Callers pass their reason
+/// here rather than logging their own line, so one refused request is one log
+/// entry.
 ///
 /// The level follows the status: an error is a `warn!`, a success is a `debug!`.
-/// A 200 is the *expected* outcome on a box whose whole job is answering
+/// A 200 is the expected outcome on a box whose whole job is answering
 /// `/metrics` every 30 s, and the handlers that have something quantitative to
 /// say (bytes rendered, values stored) log it themselves at `info!`.
 pub(crate) async fn respond<T, const N: usize>(

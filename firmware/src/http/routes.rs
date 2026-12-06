@@ -33,8 +33,8 @@ enum Route {
         updater: Updater,
         revert: bool,
         /// The parsed `Content-Length`, or `None` when the header was absent
-        /// or unparseable — checked *before* the body, which is the entire
-        /// reason it is resolved here.
+        /// or unparseable — checked before the body, which is why it is
+        /// resolved here.
         length: Option<u32>,
         authorized: bool,
     },
@@ -54,7 +54,7 @@ enum Route {
     Unknown,
 }
 
-/// The one and only route table (see the module docs).
+/// The one and only route table (see the `http` module docs).
 pub(super) struct Routes {
     /// The update engine, for `/update`.
     pub(super) updater: Option<Updater>,
@@ -67,9 +67,9 @@ pub(super) struct Routes {
     ///
     /// `None` means none of those routes exists. This one guards remote code
     /// execution and the board's own credentials, so the only safe default is
-    /// for the routes not to exist at all. Note that `ota.sh` uses this *one*
-    /// value for both halves of an update: the token the running image holds
-    /// is the token the *next* update has to present, so changing it over
+    /// for the routes not to exist at all. `ota.sh` uses this one value for
+    /// both halves of an update: the token the running image holds is the
+    /// token the next update has to present, so changing it over
     /// `POST /config` takes effect at the same reboot the rest of the
     /// configuration does.
     pub(super) ota_token: Option<&'static str>,
@@ -89,9 +89,9 @@ impl Handler for Routes {
     where
         T: Read + Write + TcpSplit,
     {
-        // Note what is *not* here: the watchdog stamp. Serving a request proves
-        // a client showed up, not that the server works; [`Heartbeat`] on the
-        // acceptor carries that signal instead (see the module docs).
+        // No watchdog stamp here: serving a request proves a client showed
+        // up, not that the server works; `Heartbeat` on the acceptor carries
+        // that signal (see the `http` module docs).
 
         // Decided up front, and nothing borrowed from `conn` is kept: the
         // response below needs `conn` mutably. That includes the token
@@ -121,9 +121,9 @@ impl Handler for Routes {
                     },
                     _ => Route::Unknown,
                 },
-                // Gated on the *OTA* token alone, and deliberately not on
-                // `self.config`: a device with no `nvs` partition still has a
-                // configuration worth reading, it just cannot be changed.
+                // Gated on the OTA token alone, not on `self.config`: a device
+                // with no `nvs` partition still has a configuration worth
+                // reading, it just cannot be changed.
                 CONFIG_PATH => match self.ota_token {
                     Some(token) => Route::Config {
                         config: self.config,
@@ -149,7 +149,7 @@ impl Handler for Routes {
             // Checked before the method, so an unauthenticated `POST` learns
             // nothing a `GET` would not; and the reason `refuse` exists rather
             // than `respond`: this one may be holding back a megabyte that
-            // must not be drained (see the module docs).
+            // must not be drained (see the `http` module docs).
             (
                 Route::Update {
                     authorized: false, ..
@@ -284,10 +284,10 @@ fn strip_query(target: &str) -> &str {
 
 /// Whether an `Authorization` header carries exactly `Bearer <expected>`.
 ///
-/// The comparison is constant-time in the token's *contents*: it walks every
+/// The comparison is constant-time in the token's contents: it walks every
 /// byte and accumulates differences instead of returning at the first mismatch,
 /// so a timing oracle cannot be used to guess the token one byte at a time. The
-/// token's *length* is not hidden — that is the standard trade, and the tokens
+/// token's length is not hidden — that is the standard trade, and the tokens
 /// this is used with are fixed-length random hex anyway.
 fn bearer_matches(header: Option<&str>, expected: &str) -> bool {
     let Some(offered) = header.and_then(|value| value.strip_prefix("Bearer ")) else {
