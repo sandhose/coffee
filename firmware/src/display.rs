@@ -217,7 +217,7 @@ use coffee_screens::{brewing, care, dashboard, nfc, provisioning, status};
 use epd3in7::{BwFrame, Epd3in7, Gray4Frame, Mode, PartialFrame, RefreshMode, Rotation};
 use esp_hal::Async;
 use esp_hal::gpio::{Input, Output};
-use esp_hal::spi::master::SpiDmaBus;
+use esp_hal::spi::master::SpiDma;
 use jura_protocol::status::{AlertKind, alert_ef562};
 
 use crate::status::SystemStatus;
@@ -229,13 +229,13 @@ mod qr;
 ///
 /// Public because `main` owns the [`static_cell::StaticCell`] it lives in — the
 /// bus outlives this task and will carry the PN532 alongside it (WIRING.md).
-pub type Bus = embassy_sync::mutex::Mutex<NoopRawMutex, SpiDmaBus<'static, Async>>;
+pub type Bus = embassy_sync::mutex::Mutex<NoopRawMutex, SpiDma<'static, Async>>;
 
 /// The panel's slice of that bus: its own CS and its own `Config`, re-applied
 /// per transaction so a second, differently-configured device can share the
 /// pins without either knowing about the other.
 pub type Device =
-    SpiDeviceWithConfig<'static, NoopRawMutex, SpiDmaBus<'static, Async>, Output<'static>>;
+    SpiDeviceWithConfig<'static, NoopRawMutex, SpiDma<'static, Async>, Output<'static>>;
 
 /// The e-paper driver as it is instantiated here.
 pub type Panel = Epd3in7<Device, Input<'static>, Output<'static>, Output<'static>>;

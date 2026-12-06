@@ -60,10 +60,12 @@
 //!   [`Slots::booted`] (the MMU mapping) and the target is the other slot,
 //!   always.
 //! - **`OtaUpdater::activate_next_partition()` is not usable here.** It derives
-//!   the next slot from `current_app_partition()`, and on the blank otadata a
-//!   USB flash leaves behind that is `Factory`, whose `ota_app_number()` is
-//!   `0 - 0x10`: it underflows (a panic in a debug build) and lands back on the
-//!   *booted* slot. [`Update::apply`] selects the target explicitly instead.
+//!   the next slot from `current_app_partition()`. On the blank otadata a USB
+//!   flash leaves behind that is `Factory`, which it maps to `Ota0` — the
+//!   booted slot — and its way around the booted slot then adds 2 to
+//!   `Factory`'s `ota_app_number()`, which is `0 - 0x10`: it underflows (a
+//!   panic in a debug build) and lands back on the *booted* slot.
+//!   [`Update::apply`] selects the target explicitly instead.
 //! - **`set_current_app_partition(Ota1)` from a blank otadata writes sequence
 //!   0.** Its increment arithmetic works out to `(1 + 1 + 2) % 2 == 0` for two
 //!   slots, and sequence 0 makes both the crate's own reader and ESP-IDF's
@@ -725,19 +727,20 @@ fn check_header(image: &[u8]) -> Result<(), Reject> {
 /// is caught here — while the old image is still selected and the client is
 /// still listening — instead of at the next boot.
 ///
-/// esp-hal 1.1.2 has no image-verify helper and neither does
-/// esp-bootloader-esp-idf 0.5.0 (checked), hence the hand-rolled loop. It
-/// yields and feeds the watchdog per chunk for the same reason the write loop
-/// does.
+/// esp-hal 1.2.3 has no image-verify helper. esp-bootloader-esp-idf 0.6.0's
+/// `PartitionEntry::sha256` checks the same appended digest, but in one
+/// synchronous software pass over the whole image with nowhere to yield or feed
+/// the watchdog, hence the hand-rolled loop. It yields and feeds the watchdog
+/// per chunk for the same reason the write loop does.
 ///
 /// The hardware accelerator is used rather than a software SHA-256 because it
 /// is free (the `SHA` peripheral is otherwise unused on this board) and roughly
-/// a second faster over a megabyte. Nothing in `esp-radio` 0.18's sources
-/// touches that peripheral — its WPA crypto is in the blobs' own software — but
-/// that is an absence of evidence rather than a guarantee. If a digest ever
-/// mismatches for no reason while Wi-Fi is (re)associating, this is the first
-/// place to look, and swapping in a software hash is a contained change: the
-/// failure mode is a refused update, never a bad one.
+/// a second faster over a megabyte. Nothing in `esp-radio` 1.0.0-beta.1's
+/// sources touches that peripheral — its WPA crypto is in the blobs' own
+/// software — but that is an absence of evidence rather than a guarantee. If a
+/// digest ever mismatches for no reason while Wi-Fi is (re)associating, this is
+/// the first place to look, and swapping in a software hash is a contained
+/// change: the failure mode is a refused update, never a bad one.
 async fn verify(
     partition: &mut FlashPartition,
     sha: &mut Sha<'static>,
@@ -802,7 +805,7 @@ async fn verify(
 ///
 /// Selecting the slot explicitly rather than through
 /// `OtaUpdater::activate_next_partition()` — and stepping through `Ota0` when
-/// otadata is blank — is the workaround for the two 0.5.0 sequence-arithmetic
+/// otadata is blank — is the workaround for the two 0.6.0 sequence-arithmetic
 /// realities the module docs spell out. The `Ota0` step is well defined in both
 /// the crate and ESP-IDF (sequence 1, then 2), and it is a no-op in the common
 /// case where a slot is already selected.

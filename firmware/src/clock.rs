@@ -53,7 +53,7 @@
 //!
 //! A watchdog reset or the BLE-wedge `software_reset()` must not cost the
 //! device its clock — that would mean minutes of unclocked records after every
-//! recovery. Two facts make that avoidable, both verified in esp-hal 1.1.2:
+//! recovery. Two facts make that avoidable, both verified in esp-hal 1.2.3:
 //!
 //! - RTC-fast memory marked `persistent` is only zeroed on a genuine power-on
 //!   reset (the same mechanism [`crate::metrics`]'s boot counter rides on).

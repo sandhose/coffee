@@ -89,7 +89,7 @@ use embedded_hal::spi::ErrorType as SpiErrorType;
 use embedded_hal_async::digital::Wait;
 use esp_hal::Async;
 use esp_hal::gpio::{Input, Output};
-use esp_hal::spi::master::SpiDmaBus;
+use esp_hal::spi::master::SpiDma;
 use nfc_cards::fingerprint::{self, CardKind, FollowUp};
 use pn532_async::desfire::{self, DesfireReport, Verdict};
 use pn532_async::{FelicaBaud, MAX_UID_LEN, Pn532, Uid};
@@ -157,7 +157,7 @@ const IRQ_TIMEOUT: Duration = Duration::from_secs(2);
 /// panel's 10 MHz MSB-first. That per-transaction re-apply is the entire reason
 /// the bus was mutexed from the first line of display wiring (see `main`).
 pub type Device =
-    SpiDeviceWithConfig<'static, NoopRawMutex, SpiDmaBus<'static, Async>, Output<'static>>;
+    SpiDeviceWithConfig<'static, NoopRawMutex, SpiDma<'static, Async>, Output<'static>>;
 
 /// The PN532 driver as it is instantiated here.
 pub type Reader = Pn532<Device, Irq>;

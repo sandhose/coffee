@@ -1,11 +1,8 @@
 //! Status LED: a WS2812 (NeoPixel) on GPIO8, driven over RMT.
 //!
-//! `esp-hal-smartled` is not usable here: its latest release (0.17.0) pins
-//! `esp-hal ~1.0`, and this workspace is on 1.1.1. WS2812's bit-banged
-//! protocol is simple enough to hand-roll directly on top of
-//! [`esp_hal::rmt`] instead of pulling in a fork or waiting for a compatible
-//! release — see the module-level RMT docs for the general shape of this
-//! (`Channel<Async, Tx>::transmit` is directly awaitable in esp-hal 1.1).
+//! WS2812's bit-banged protocol is hand-rolled directly on top of
+//! [`esp_hal::rmt`] — see the module-level RMT docs for the general shape of
+//! this (`Channel<Async, Tx>::transmit` is directly awaitable in esp-hal 1.2).
 //!
 //! # Design
 //!

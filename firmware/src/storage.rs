@@ -19,7 +19,8 @@
 //!
 //! - [`FlashStorage::new`] **panics if called twice**, so there is exactly one
 //!   instance on the chip and [`init`] is the only place that may create it.
-//!   It also only implements the *synchronous* `embedded-storage` traits.
+//!   Its `embedded-storage` impls (behind esp-storage's `embedded-storage`
+//!   feature) are the *synchronous* traits only.
 //! - [`Flash`] lifts those onto `embedded-storage-async` — which is what
 //!   everything above (`sequential-storage`, [`Partition`]) wants — and
 //!   inserts a `yield_now()` after every write and between every erased
@@ -39,12 +40,10 @@
 //! ## Why [`Flash`] and not `YieldingAsync<BlockingAsync<FlashStorage>>`
 //!
 //! Those two `embassy-embedded-hal` adapters do exactly what [`Flash`] does,
-//! and this module used to be built out of them. They are opaque, though:
-//! neither exposes the value it wraps, so a `MutexGuard` over the sandwich can
-//! only ever reach the *async* `NorFlash` traits. `esp-bootloader-esp-idf`'s
-//! `Ota` — the otadata manipulation the whole OTA feature turns on — is
-//! generic over the **synchronous** `embedded_storage::Storage`, and its
-//! `FlashRegion` wants a `&mut F`. Reproducing the two adapters here (~40 lines
+//! but neither exposes the value it wraps, so a `MutexGuard` over the sandwich
+//! can only ever reach the *async* `NorFlash` traits. `esp-bootloader-esp-idf`'s
+//! `Ota` — the otadata manipulation the whole OTA feature turns on — works on
+//! a `FlashRegion`, which borrows the `&mut FlashStorage` itself. Reproducing the two adapters here (~40 lines
 //! of delegation, byte for byte the same yields) is what makes
 //! [`Slots::with_otadata`] possible without either hand-rolling otadata's
 //! on-flash format or standing up a second, unsynchronised [`FlashStorage`].
@@ -158,7 +157,6 @@ use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::Instant;
-use embedded_storage::ReadStorage as _;
 use embedded_storage_async::nor_flash::{NorFlash as _, ReadNorFlash as _};
 use esp_bootloader_esp_idf::ota::Ota;
 use esp_bootloader_esp_idf::partitions::{
@@ -248,19 +246,19 @@ pub type FlashPartition = Partition<'static, NoopRawMutex, Flash>;
 /// See the module docs for why this is spelled out rather than assembled from
 /// `embassy-embedded-hal`'s `BlockingAsync` + `YieldingAsync`: the sync handle
 /// underneath has to stay reachable ([`Flash::raw`]) for
-/// [`esp_bootloader_esp_idf::ota::Ota`], which is generic over the synchronous
-/// `embedded_storage::Storage`.
+/// [`esp_bootloader_esp_idf::ota::Ota`], whose `FlashRegion` borrows the
+/// `FlashStorage` itself.
 pub struct Flash {
     /// The synchronous handle. Private, and only reachable from this module
-    /// while the shared mutex is held — which is how the sync
-    /// `embedded-storage` traits stay available to
-    /// [`esp_bootloader_esp_idf::ota::Ota`] (see [`Slots::with_otadata`])
+    /// while the shared mutex is held — which is how
+    /// [`esp_bootloader_esp_idf::ota::Ota`] gets its `&mut FlashStorage` (see
+    /// [`Slots::with_otadata`])
     /// without anything outside being able to bypass the async wrappers below.
     raw: FlashStorage<'static>,
     /// Scratch for partition-table reads, guarded by the same mutex as the
     /// flash it is filled from — which is the whole reason it lives in here
     /// rather than in a static of its own. Needs no alignment: the
-    /// `ReadStorage` path the table parser uses always bounces through
+    /// `FlashStorage::read` path the table parser uses always bounces through
     /// esp-storage's hidden 4 KiB `FlashSectorBuffer` anyway.
     table: [u8; TABLE_BUF_LEN],
 }
@@ -327,7 +325,7 @@ static FLASH_CELL: StaticCell<SharedFlash> = StaticCell::new();
 /// Scratch space for the identity records read back from each ring.
 ///
 /// A static (via `StaticCell`) rather than a stack local, deliberately:
-/// esp-storage's `ReadStorage`/`write` paths take a hidden 4 KiB
+/// esp-storage's `read`/`write` paths take a hidden 4 KiB
 /// `FlashSectorBuffer` stack frame that `#[deny(clippy::large_stack_frames)]`
 /// in `main.rs` cannot see, so `main`'s frame has no room to spare. The
 /// `align(4)` is what keeps the `NorFlash` read path off its unaligned
@@ -682,7 +680,7 @@ impl Slots {
     /// i.e. the MMU mapping — **not** `Ota::current_app_partition`, which picks
     /// by highest sequence number and ignores `ota_state`, so after a revert it
     /// names the slot that was rejected (OTA.md's API caveat, verified against
-    /// the 0.5.0 sources).
+    /// the 0.6.0 sources).
     pub fn booted(self) -> Option<Slot> {
         self.booted
     }
@@ -725,7 +723,7 @@ impl Slots {
     /// `f` are `f`'s own business.
     pub async fn with_otadata<R>(
         self,
-        f: impl FnOnce(&mut Ota<'_, FlashStorage<'static>>) -> R,
+        f: impl FnOnce(&mut Ota<'_, 'static>) -> R,
     ) -> Result<R, PartitionsError> {
         let mut flash = self.flash.lock().await;
         // Disjoint fields of the same struct: the parsed table borrows `table`,
@@ -735,7 +733,7 @@ impl Slots {
         let entry = table
             .find_partition(PartitionType::Data(DataPartitionSubType::Ota))?
             .ok_or(PartitionsError::Invalid)?;
-        let mut ota = Ota::new(entry.as_embedded_storage(&mut flash.raw), OTA_APP_SLOTS)?;
+        let mut ota = Ota::new(entry.as_flash_region(&mut flash.raw), OTA_APP_SLOTS)?;
         Ok(f(&mut ota))
     }
 }
@@ -1128,7 +1126,7 @@ fn inspect_partitions<'a>(raw: &'a mut FlashStorage<'static>, buf: &'a mut [u8])
     // actually jumped into. `Ota::current_app_partition()` is NOT the same
     // thing: it picks by highest sequence number and ignores `ota_state`, so
     // after a revert it names the slot that was rejected (verified in
-    // esp-bootloader-esp-idf 0.5.0 — see OTA.md's API caveat).
+    // esp-bootloader-esp-idf 0.6.0 — see OTA.md's API caveat).
     match table.booted_partition() {
         Ok(Some(booted)) => {
             info!(
@@ -1168,7 +1166,7 @@ fn inspect_partitions<'a>(raw: &'a mut FlashStorage<'static>, buf: &'a mut [u8])
     // came from is alive.
     match table.find_partition(PartitionType::Data(DataPartitionSubType::Ota)) {
         Ok(Some(otadata)) => {
-            let region = otadata.as_embedded_storage(raw);
+            let region = otadata.as_flash_region(raw);
             match Ota::new(region, OTA_APP_SLOTS) {
                 // A fresh (or just-erased) otadata has no selected slot at
                 // all, and `current_ota_state` reports that as `InvalidState`

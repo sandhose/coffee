@@ -33,9 +33,9 @@ Two entry points, one exit, and the exit is always a boot.
 
 ### 1. ApSta: yes, but only when there is no link to lose
 
-`esp-radio` 0.18 exposes `wifi::Config::{Station, AccessPoint,
+`esp-radio` 1.0.0-beta.1 exposes `wifi::Config::{Station, AccessPoint,
 AccessPointStation}` and hands out two independent `embassy-net` drivers
-(`Interfaces::{station, access_point}`), so mixed mode is clean at the API
+(`Interface::{station, access_point}`), so mixed mode is clean at the API
 level. What is *not* clean is switching into it: `WifiController::set_config`
 stops and restarts the Wi-Fi driver whenever the **mode** changes, which drops
 any association. So the rule the firmware follows is:

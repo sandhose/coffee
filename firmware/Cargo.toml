@@ -22,9 +22,9 @@ default = []
 sim = []
 
 [dependencies]
-esp-hal = { version = "~1.1.2", features = ["defmt", "esp32c6", "unstable"] }
+esp-hal = { version = "~1.2.3", features = ["defmt", "esp32c6", "unstable"] }
 
-esp-rtos = { version = "0.3.0", features = [
+esp-rtos = { version = "0.4.0", features = [
   "defmt",
   "embassy",
   "esp-alloc",
@@ -33,23 +33,28 @@ esp-rtos = { version = "0.3.0", features = [
 ] }
 
 defmt                  = "1.1.1"
-esp-bootloader-esp-idf = { version = "0.5.0", features = ["defmt", "esp32c6"] }
+esp-bootloader-esp-idf = { version = "0.6.0", features = ["defmt", "esp32c6"] }
 
 # Raw SPI-flash access (`FlashStorage`) for the `storage` module: the partition
 # table parse at boot and, later, the history rings and OTA slot writes. Brings
 # no new transitive deps — esp-sync and esp-rom-sys are already in the lock via
 # esp-hal.
-esp-storage = { version = "0.9.0", features = ["defmt", "esp32c6"] }
+esp-storage = { version = "0.10.0", features = [
+  "defmt",
+  # The `embedded-storage` trait impls on `FlashStorage` and
+  # `NorFlashError` on its error type, which `storage::Flash` is built on.
+  "embedded-storage",
+  "esp32c6",
+] }
 # Already in the tree via esp-hal; promoted to a direct dependency for one
 # type: `flash::partition::Partition`, a range-checked, per-op-locking view onto
 # the one shared `FlashStorage` — one per history ring, one per OTA slot.
 #
 # Its `BlockingAsync` + `YieldingAsync` adapters (sync `embedded-storage` ->
-# async traits, plus a `yield_now()` after every flash op) used to be used here
-# too and are now hand-rolled as `storage::Flash`. Not gratuitously: neither
-# adapter exposes the value it wraps, and `esp-bootloader-esp-idf`'s otadata API
-# is generic over the *synchronous* traits, so the OTA code could not reach the
-# `FlashStorage` through them. See `storage`'s module docs.
+# async traits, plus a `yield_now()` after every flash op) are hand-rolled as
+# `storage::Flash` instead: neither adapter exposes the value it wraps, and
+# `esp-bootloader-esp-idf`'s otadata API borrows the `FlashStorage` itself, so
+# the OTA code could not reach it through them. See `storage`'s module docs.
 #
 # Neither the type nor the feature list is gated; `defmt` only adds `Format` for
 # `partition::Error`.
@@ -62,10 +67,11 @@ esp-storage = { version = "0.9.0", features = ["defmt", "esp32c6"] }
 # dependency on embassy-time, which is already in the tree.
 embassy-embedded-hal = { version = "0.6.0", features = ["defmt", "time"] }
 # The `embedded-storage` trait families themselves, needed in scope to *call*
-# the flash traits (`Storage` for the partition-table reader, and the async
-# `ReadNorFlash`/`NorFlash` for the `Partition` views). Both versions are the
-# ones embassy-embedded-hal 0.6 and esp-storage 0.9 already resolve to, so
-# naming them here cannot fork the tree.
+# the flash traits (the synchronous `ReadNorFlash`/`NorFlash` on the
+# `FlashStorage` that `storage::Flash` wraps, and the async ones for the
+# `Partition` views). Both versions are the ones embassy-embedded-hal 0.6 and
+# esp-storage 0.10 already resolve to, so naming them here cannot fork the
+# tree.
 embedded-storage       = "0.3.1"
 embedded-storage-async = "0.4.1"
 # The ring on top of each `Partition` view: CRC'd, power-fail-tolerant,
@@ -118,21 +124,26 @@ embassy-net = { version = "0.9.1", features = [
   "udp",
 ] }
 embedded-io-async = { version = "0.7.0", features = ["defmt"] }
-esp-alloc = { version = "0.10.0", features = ["defmt"] }
-esp-backtrace = { version = "0.19.0", features = [
+esp-alloc = { version = "0.11.0", features = ["defmt", "esp32c6"] }
+esp-backtrace = { version = "0.20.0", features = [
   "defmt",
   "esp32c6",
   "panic-handler",
 ] }
-esp-println = { version = "0.17.0", features = ["defmt-espflash", "esp32c6"] }
+esp-println = { version = "0.18.0", features = ["defmt-espflash", "esp32c6"] }
 # for more networking protocol support see https://crates.io/crates/edge-net
-# Held back at 0.8: esp-radio's BleConnector implements bt-hci 0.8's
-# Transport trait (still true as of esp-radio 1.0.0-beta.0), and trouble-host
-# 0.7 requires bt-hci 0.9 — upgrade both only once esp-radio moves to 0.9.
-bt-hci = "0.8.0"
+# Must be the line trouble-host 0.8 asks for (^0.10), not the newer 0.11:
+# `ExternalController` is named here and handed to trouble-host. esp-radio's
+# BleConnector implements `bt-hci-transport`'s Transport trait, which bt-hci
+# 0.10 and 0.11 both re-export, so esp-radio does not constrain this line. It
+# also implements bt-hci 0.9's own trait, which keeps a bt-hci 0.9 in the
+# lock beside this one.
+bt-hci = "0.10.1"
 embassy-executor = { version = "0.10.0", features = ["defmt"] }
 embassy-time = { version = "0.5.1", features = ["defmt"] }
-esp-radio = { version = "0.18.0", features = [
+# A pre-release, pinned exactly: 0.18, the last stable line, requires
+# esp-hal ~1.1, and 1.0.0-beta.1 is the first release on esp-hal ~1.2.
+esp-radio = { version = "=1.0.0-beta.1", features = [
   "ble",
   "coex",
   "defmt",
@@ -199,8 +210,7 @@ smoltcp = { version = "0.13.1", default-features = false, features = [
   "socket-tcp",
   "socket-udp",
 ] }
-# Held back at 0.6 together with bt-hci (see above).
-trouble-host = { version = "0.6.0", features = ["defmt", "gatt", "scan"] }
+trouble-host = { version = "0.8.0", features = ["defmt", "gatt", "scan"] }
 
 embassy-futures = "0.1.2"
 

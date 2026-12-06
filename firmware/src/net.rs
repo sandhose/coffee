@@ -1,7 +1,7 @@
 //! Wi-Fi station bring-up and `embassy-net` networking for the coffee-machine firmware.
 //!
 //! This module owns everything needed to get from a freshly-created
-//! [`esp_radio::wifi::WifiController`] / [`esp_radio::wifi::Interfaces`] pair to a running,
+//! [`esp_radio::wifi::WifiController`] and its two [`esp_radio::wifi::Interface`]s to a running,
 //! DHCP-configured [`embassy_net::Stack`]:
 //!
 //! - [`WifiConfig`] holds the SSID/password, taken from [`crate::config`].
@@ -39,22 +39,23 @@
 //! Replace the current Wi-Fi stub:
 //!
 //! ```rust,ignore
-//! let (mut _wifi_controller, _interfaces) =
-//!     esp_radio::wifi::new(peripherals.WIFI, Default::default())
+//! let mut _wifi_controller =
+//!     esp_radio::wifi::WifiController::new(peripherals.WIFI, Default::default())
 //!         .expect("Failed to initialize Wi-Fi controller");
 //! ```
 //!
 //! with:
 //!
 //! ```rust,ignore
-//! let (wifi_controller, wifi_interfaces) =
-//!     esp_radio::wifi::new(peripherals.WIFI, Default::default())
+//! let wifi_controller =
+//!     esp_radio::wifi::WifiController::new(peripherals.WIFI, Default::default())
 //!         .expect("Failed to initialize Wi-Fi controller");
 //!
 //! let stacks = firmware::net::start(
 //!     &spawner,
 //!     wifi_controller,
-//!     wifi_interfaces,
+//!     esp_radio::wifi::Interface::station(),
+//!     esp_radio::wifi::Interface::access_point(),
 //!     firmware::net::WifiConfig::from_config(),
 //!     esp_hal::rng::Rng::new(),
 //! )
@@ -93,7 +94,7 @@
 //!   address and takes the feature. So [`embassy_net::Stack::dns_query`] is available (and
 //!   costs a socket slot, see [`SOCKET_COUNT`]); a future counter-push HTTP client can resolve
 //!   its endpoint by name too.
-//! - Power-save is left at whatever `esp_radio::wifi::new` defaults to
+//! - Power-save is left at whatever `WifiController::new` defaults to
 //!   (`PowerSaveMode::None`). Since this firmware runs Wi-Fi + BLE concurrently (`coex`
 //!   feature), enabling `PowerSaveMode::Minimum` via `controller.set_power_saving(..)` before
 //!   connecting is worth revisiting if BLE needs more airtime.
@@ -119,7 +120,7 @@
 //! A board that cannot join a network is not a board somebody can configure
 //! over `POST /config`, so this module also owns the way *out* of that: a
 //! WPA2 softAP called `<hostname>-setup`, a second `embassy-net` stack over
-//! [`Interfaces::access_point`], and a one-way switch ([`provisioning`]) the
+//! [`Interface::access_point`], and a one-way switch ([`provisioning`]) the
 //! panel, the setup server and the AP-side mDNS responder all read. The whole
 //! design is PROVISIONING.md; what belongs in these docs is the radio part of
 //! it.
@@ -182,18 +183,16 @@ use embassy_sync::watch::{self, Watch};
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::rng::Rng;
 use esp_radio::wifi::ap::AccessPointConfig;
+use esp_radio::wifi::sta::DisconnectedInfo;
 use esp_radio::wifi::sta::StationConfig;
 use esp_radio::wifi::{
-    self, AuthenticationMethod, DisconnectedStationInfo, Interfaces, WifiController, WifiError,
+    self, AuthenticationMethodConfig, Interface, Password, Ssid, WifiController, WifiError,
 };
 use heapless::String as HeaplessString;
 use static_cell::StaticCell;
 
 use crate::status::{self, SystemStatus};
 use crate::{ota, wdt};
-
-extern crate alloc;
-use alloc::string::String;
 
 /// Number of `embassy-net` socket slots to provision.
 ///
@@ -275,23 +274,27 @@ impl WifiConfig {
 
 /// Builds the `esp-radio` station settings for the given credentials.
 ///
-/// Uses [`AuthenticationMethod::None`] (open network) when `password` is empty, and
-/// [`AuthenticationMethod::Wpa2Personal`] otherwise.
+/// Uses [`AuthenticationMethodConfig::Open`] when `password` is empty, and
+/// [`AuthenticationMethodConfig::Wpa2Personal`] otherwise.
 ///
 /// The settings and the [`wifi::Config`] wrapping them are separate functions
 /// because the station appears in two different modes: on its own, and beside
 /// the setup access point (see [`provisioning_config`]).
 fn station_settings(config: &WifiConfig) -> StationConfig {
-    let auth_method = if config.password.is_empty() {
-        AuthenticationMethod::None
+    // Neither conversion can fail: `crate::config` caps `wifi_ssid` at 32 bytes and
+    // `wifi_password` at 64, exactly the lengths `Ssid` and `Password` accept.
+    let ssid = Ssid::try_from(config.ssid).expect("config caps wifi_ssid at 32 bytes");
+    let authentication = if config.password.is_empty() {
+        AuthenticationMethodConfig::Open
     } else {
-        AuthenticationMethod::Wpa2Personal
+        AuthenticationMethodConfig::Wpa2Personal(
+            Password::try_from(config.password).expect("config caps wifi_password at 64 bytes"),
+        )
     };
 
     StationConfig::default()
-        .with_ssid(config.ssid)
-        .with_password(String::from(config.password))
-        .with_auth_method(auth_method)
+        .with_ssid(ssid)
+        .with_authentication(authentication)
 }
 
 /// [`station_settings`] as a whole-radio configuration: station only.
@@ -528,10 +531,11 @@ pub fn ap_ssid() -> HeaplessString<AP_SSID_MAX> {
 
 /// The `esp-radio` settings for the hotspot.
 fn access_point_settings() -> AccessPointConfig {
+    let ssid = Ssid::try_from(ap_ssid().as_str()).expect("ap_ssid is at most 32 bytes");
+    let password = Password::try_from(AP_PASSPHRASE).expect("AP_PASSPHRASE is under 64 bytes");
     AccessPointConfig::default()
-        .with_ssid(ap_ssid().as_str())
-        .with_password(String::from(AP_PASSPHRASE))
-        .with_auth_method(AuthenticationMethod::Wpa2Personal)
+        .with_ssid(ssid)
+        .with_authentication(AuthenticationMethodConfig::Wpa2Personal(password))
         .with_channel(AP_CHANNEL)
         .with_max_connections(AP_MAX_CONNECTIONS)
 }
@@ -651,7 +655,7 @@ fn net_config() -> NetConfig {
 /// module docs for why `config` can be `None` at all, and for the rules the access point comes
 /// up under.
 ///
-/// Call this once, right after `esp_radio::wifi::new(..)`, then await [`wait_for_ip`] on the
+/// Call this once, right after `WifiController::new(..)`, then await [`wait_for_ip`] on the
 /// returned station stack before using it. See the module-level docs for the exact wiring
 /// snippet.
 ///
@@ -666,7 +670,8 @@ fn net_config() -> NetConfig {
 pub async fn start(
     spawner: &Spawner,
     mut controller: WifiController<'static>,
-    interfaces: Interfaces<'static>,
+    station: Interface,
+    access_point: Interface,
     config: Option<WifiConfig>,
     rng: Rng,
 ) -> Stacks {
@@ -678,7 +683,7 @@ pub async fn start(
     static RESOURCES: StaticCell<StackResources<SOCKET_COUNT>> = StaticCell::new();
     let resources = RESOURCES.init(StackResources::new());
 
-    let (stack, runner) = embassy_net::new(interfaces.station, net_config(), resources, seed());
+    let (stack, runner) = embassy_net::new(station, net_config(), resources, seed());
 
     spawner.spawn(net_task(runner).expect("Failed to spawn embassy-net runner task"));
 
@@ -689,12 +694,8 @@ pub async fn start(
     static AP_RESOURCES: StaticCell<StackResources<AP_SOCKET_COUNT>> = StaticCell::new();
     let ap_resources = AP_RESOURCES.init(StackResources::new());
 
-    let (ap_stack, ap_runner) = embassy_net::new(
-        interfaces.access_point,
-        ap_net_config(),
-        ap_resources,
-        seed(),
-    );
+    let (ap_stack, ap_runner) =
+        embassy_net::new(access_point, ap_net_config(), ap_resources, seed());
 
     spawner.spawn(ap_task(ap_runner).expect("Failed to spawn the softAP embassy-net runner task"));
 
@@ -1137,7 +1138,7 @@ pub fn ip_v4() -> Option<Ipv4Addr> {
 async fn hold_link(
     controller: &WifiController<'static>,
     stack: &Stack<'static>,
-) -> Result<DisconnectedStationInfo, WifiError> {
+) -> Result<DisconnectedInfo, WifiError> {
     if provisioning().is_none() {
         return wait_for_disconnect_with_heartbeat(controller, stack).await;
     }
@@ -1172,7 +1173,7 @@ async fn hold_link(
 async fn wait_for_disconnect_with_heartbeat(
     controller: &WifiController<'static>,
     stack: &Stack<'static>,
-) -> Result<DisconnectedStationInfo, WifiError> {
+) -> Result<DisconnectedInfo, WifiError> {
     loop {
         wdt::stamp_net();
         // Free to take here and nowhere else: this is the only place the
@@ -1208,7 +1209,7 @@ async fn wait_for_disconnect_with_heartbeat(
 /// Drives the `embassy-net` stack's packet processing. Must run for as long as the stack is
 /// used.
 #[embassy_executor::task]
-async fn net_task(mut runner: Runner<'static, wifi::Interface<'static>>) {
+async fn net_task(mut runner: Runner<'static, Interface>) {
     runner.run().await
 }
 
@@ -1219,6 +1220,6 @@ async fn net_task(mut runner: Runner<'static, wifi::Interface<'static>>) {
 /// never contend for one slot. It runs from boot even on a board that never provisions: an
 /// interface whose radio is not beaconing hands it nothing to do.
 #[embassy_executor::task]
-async fn ap_task(mut runner: Runner<'static, wifi::Interface<'static>>) {
+async fn ap_task(mut runner: Runner<'static, Interface>) {
     runner.run().await
 }

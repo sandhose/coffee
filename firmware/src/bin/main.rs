@@ -115,9 +115,7 @@ async fn main(spawner: Spawner) -> ! {
     // running (see `firmware::wdt`). The timer stays in that module from here
     // on, so that the OTA writer can feed it synchronously.
     firmware::wdt::arm(timg0.wdt);
-    let sw_interrupt =
-        esp_hal::interrupt::software::SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
-    esp_rtos::start(timg0.timer0, sw_interrupt.software_interrupt0);
+    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
 
     info!("Embassy initialized!");
 
@@ -182,10 +180,10 @@ async fn main(spawner: Spawner) -> ! {
     // that must happen before anything asks what time it is. A true power
     // cycle finds no anchor and simply waits for the network (see
     // `firmware::clock`).
-    firmware::clock::init(esp_hal::rtc_cntl::Rtc::new(peripherals.LPWR));
+    firmware::clock::init(esp_hal::rtc_cntl::Rtc::new(peripherals.RTC_TIMER));
 
-    let (wifi_controller, wifi_interfaces) =
-        esp_radio::wifi::new(peripherals.WIFI, Default::default())
+    let wifi_controller =
+        esp_radio::wifi::WifiController::new(peripherals.WIFI, Default::default())
             .expect("Failed to initialize Wi-Fi controller");
 
     // Two stacks come back: the station's, which everything below uses, and the setup
@@ -194,7 +192,8 @@ async fn main(spawner: Spawner) -> ! {
     let stacks = firmware::net::start(
         &spawner,
         wifi_controller,
-        wifi_interfaces,
+        esp_radio::wifi::Interface::station(),
+        esp_radio::wifi::Interface::access_point(),
         firmware::net::WifiConfig::from_config(),
         esp_hal::rng::Rng::new(),
     )
@@ -283,8 +282,7 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(firmware::sim::run().expect("Failed to spawn the synthetic publisher"));
 
     // -------------------------------------------------------------------
-    // Status LED (WS2812 on GPIO8): a hand-rolled RMT driver, since
-    // esp-hal-smartled does not support esp-hal 1.1 yet (see
+    // Status LED (WS2812 on GPIO8): a hand-rolled RMT driver (see
     // `firmware::led`'s module docs). `firmware::status` is what feeds it;
     // BLE/net code below only ever calls `firmware::status::set`.
     // -------------------------------------------------------------------
@@ -323,24 +321,20 @@ async fn main(spawner: Spawner) -> ! {
     {
         use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
         use embassy_sync::mutex::Mutex;
-        use esp_hal::dma::{DmaRxBuf, DmaTxBuf};
-        use esp_hal::dma_buffers;
         use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
         use esp_hal::spi::master::{Config as SpiConfig, Spi};
         use esp_hal::spi::{BitOrder, Mode as SpiMode};
         use esp_hal::time::Rate;
+        use esp_hal::{dma_rx_buffer, dma_tx_buffer};
         use static_cell::StaticCell;
 
         // The panel is write-only, so the RX half exists only because the
         // buffers come in pairs; 512 bytes is the smallest useful size and is
         // already what the PN532's longest reply will want. 8 KiB of TX is
-        // plenty for a 16.8 KiB frame — `SpiDmaBus::write_async` chunks
+        // plenty for a 16.8 KiB frame — `SpiDma::write_async` chunks
         // anything larger by itself.
-        let (rx_buffer, rx_descriptors, tx_buffer, tx_descriptors) = dma_buffers!(512, 8192);
-        let dma_rx_buf = DmaRxBuf::new(rx_descriptors, rx_buffer)
-            .expect("Failed to build the SPI2 RX DMA buffer");
-        let dma_tx_buf = DmaTxBuf::new(tx_descriptors, tx_buffer)
-            .expect("Failed to build the SPI2 TX DMA buffer");
+        let dma_rx_buf = dma_rx_buffer!(512).expect("Failed to build the SPI2 RX DMA buffer");
+        let dma_tx_buf = dma_tx_buffer!(8192).expect("Failed to build the SPI2 TX DMA buffer");
 
         // Whatever config goes on the bus itself is overwritten by the first
         // device transaction, so the meaningful one is `epd_config` below.

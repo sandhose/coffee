@@ -71,15 +71,12 @@ pub fn start(
     static STACK: StaticCell<BleStack> = StaticCell::new();
     static SINK: StaticCell<AdvSink> = StaticCell::new();
 
-    let stack = STACK.init(trouble_host::new(
-        controller,
-        RESOURCES.init(Resources::new()),
-    ));
+    let stack: &'static BleStack =
+        STACK.init(trouble_host::new(controller, RESOURCES.init(Resources::new())).build());
     // Shared, not owned: the runner task writes it and the scan loop reads it.
     let sink: &'static AdvSink = SINK.init(AdvSink::new());
-    let Host {
-        central, runner, ..
-    } = stack.build();
+    let central = stack.central();
+    let runner = stack.runner();
 
     spawner.spawn(host_runner(runner, sink).expect("Failed to spawn the BLE host runner task"));
 
@@ -103,7 +100,7 @@ const RUNNER_DEATH_GRACE: Duration = Duration::from_secs(5);
 /// Re-entering `run_with_handler` is tempting (it takes `&mut self`, so it
 /// compiles, and its control loop does re-issue an HCI `Reset` on entry), and
 /// it is what a supervised-task pattern would normally do. It is wrong here,
-/// verified against trouble-host 0.6:
+/// verified against trouble-host 0.8.0:
 ///
 /// - Nothing clears host-side state on entry to `run`. `ControlRunner::run`
 ///   starts at the HCI `Reset` and never touches `connections` or `channels`.
@@ -112,7 +109,7 @@ const RUNNER_DEATH_GRACE: Duration = Duration::from_secs(5);
 ///   `DisconnectionComplete` handler. When the runner dies, our `Connection`
 ///   drops, which leaves the slot in `DisconnectRequest`; the restarted
 ///   control loop turns that into `Disconnecting` (its `Disconnect` command
-///   answers `UNKNOWN_CONN_IDENTIFIER` after the `Reset`, which is swallowed)
+///   answers `UNKNOWN_CONN_IDENTIFIER` after the `Reset`, which it swallows)
 ///   and then waits for a `DisconnectionComplete` the reset controller will
 ///   never send.
 /// - `ConnectionManager::connect` only reuses slots that are `Disconnected`

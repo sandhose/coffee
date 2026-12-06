@@ -37,7 +37,7 @@ Ten workspace members:
   (`cargo run -p coffee-preview --bin gallery` → `target/screens/`) and
   asserts the pixels stayed sane, including a committed golden
   (`cargo test -p coffee-preview`). See DISPLAY.md, "Previewing on the host".
-- **`firmware/`** — ESP32-C6 firmware (esp-hal 1.1 no_std + embassy +
+- **`firmware/`** — ESP32-C6 firmware (esp-hal 1.2 no_std + embassy +
   esp-radio + trouble-host, defmt logging). Generated with esp-generate 1.3.0
   (`unstable-hal alloc embassy wifi ble-trouble defmt esp-backtrace`).
 - **`epd-ui/`** — the e-paper widget/theme toolkit the stats display is built
@@ -305,8 +305,8 @@ lost. Consumers should therefore expect the occasional duplicate.
   echoes back unchanged until then). protocol-bt-cpp's *code* was right,
   its README backwards.
 - **ATT MTU: the dongle grants only 23.** The ~200-byte stats blob must be
-  fetched with blob reads (`read_characteristic_long`); a plain read would
-  truncate at 22 bytes.
+  fetched with blob reads, which `read_characteristic` falls back to; a
+  single ATT Read would truncate at 22 bytes.
 - **Manufacturer data did not show up in scan reports** (name matched only),
   even with active scanning — the About characteristic is the practical key
   source on this stack.

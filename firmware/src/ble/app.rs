@@ -61,8 +61,9 @@ const RETRY_INTERVAL_MAX: Duration = Duration::from_secs(120);
 /// [`idle`]). Short enough to leave the grace period most of its margin, and
 /// the only periodic wake left in a round that has nothing to do.
 const WDT_STAMP_INTERVAL: Duration = Duration::from_secs(5);
-/// The ATT MTU exchange inside `GattClient::new` never resolves if the link
-/// dies underneath it, so it gets its own timeout.
+/// The ATT MTU exchange inside `GattClient::new` only gives up on a dead link
+/// after trouble-host's 30 s ATT transaction timeout, so it gets a shorter one
+/// of its own.
 const GATT_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why a round produced no counters.
@@ -125,8 +126,7 @@ pub async fn run(stack: &'static BleStack, mut central: BleCentral, sink: &'stat
     let mut retry = RETRY_INTERVAL;
 
     loop {
-        let (returned, peer) = find_dongle(central, sink).await;
-        central = returned;
+        let peer = find_dongle(&mut central, sink).await;
 
         let outcome = match peer {
             Some(peer) => attempt(stack, &mut central, peer).await,
@@ -184,10 +184,9 @@ async fn idle(delay: Duration) {
 
 /// 1. Scan.
 ///
-/// Takes the central by value and hands it back because `Scanner` does: it
-/// owns the central for the duration of the scan and returns it on
-/// `into_inner`.
-async fn find_dongle(central: BleCentral, sink: &'static AdvSink) -> (BleCentral, Option<Peer>) {
+/// Borrows the central mutably because `Scanner` does, for the duration of
+/// the scan.
+async fn find_dongle(central: &mut BleCentral, sink: &'static AdvSink) -> Option<Peer> {
     status::set(status::SystemStatus::Scanning);
     sink.clear();
     let mut scanner = Scanner::new(central);
@@ -244,7 +243,7 @@ async fn find_dongle(central: BleCentral, sink: &'static AdvSink) -> (BleCentral
     if found.is_none() {
         warn!("[scan] no BlueFrog dongle seen");
     }
-    (scanner.into_inner(), found)
+    found
 }
 
 /// 2-5. Connect, hand the link to the session, and tear it down again.
@@ -263,7 +262,7 @@ async fn attempt(
     // ---------------------------------------------------------------
     status::set(status::SystemStatus::Connecting);
     let addr = peer.addr;
-    let accept_list = [(peer.kind, &addr)];
+    let accept_list = [Address::new(peer.kind, addr)];
     let connect_config = ConnectConfig {
         // trouble's default is 80 ms, which makes the discovery +
         // handshake round trips slow enough to matter against the

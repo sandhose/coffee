@@ -457,7 +457,7 @@ upstream moved, arm a redraw":
 ## Wiring & plumbing
 
 Exactly WIRING.md: shared SPI2 (SCK 6, MOSI 7, MISO 2) as a mutexed
-`SpiDmaBus` in a `StaticCell`, e-paper as `SpiDeviceWithConfig` (mode 0,
+`SpiDma` in a `StaticCell`, e-paper as `SpiDeviceWithConfig` (mode 0,
 MSB-first, 10 MHz, CS 18) — the bus shape the PN532 will join later
 without rework. DC 19, RST 20, BUSY 21. `display::run` is an ordinary
 spawned task taking the constructed device + pins; main.rs only wires.

@@ -147,17 +147,18 @@ const PROGRESS_BUF_LEN: usize = 32;
 /// Whether an error from a GATT call ends the session, or is just this one
 /// request failing.
 ///
-/// **A dead link is not an error here.** Read against trouble-host 0.6:
-/// `GattClient::request` pushes the ATT PDU into the connection's outbound
-/// queue — `Connection::send` returns `()`, and the host's TX runner *drops*
-/// the packet with a warning once the connection is gone — and then awaits a
+/// **A dead link is not an error here.** Read against trouble-host 0.8.0:
+/// `GattClient::request` pushes the ATT PDU into the host's outbound queue —
+/// `Connection::send` returns `()`, and the host's TX runner *drops* the
+/// packet with a warning once the connection is gone — and then awaits a
 /// plain `embassy_sync::Channel` that only `GattClient::task` ever feeds.
 /// Neither has close semantics, so a read or write issued on (or outliving) a
-/// dead link parks forever rather than returning `Disconnected`. That is why
-/// the caller races this session against `client.task()` and its own link
-/// watcher; ending a session is *their* job, and this function never sees the
-/// case. (`GattClient::new`'s MTU exchange has the same shape, which is what
-/// `GATT_SETUP_TIMEOUT` in `main.rs` is for.)
+/// dead link parks until the 30 s ATT transaction timeout rather than
+/// returning `Disconnected`. That is why the caller races this session against
+/// `client.task()` and its own link watcher; ending a session is *their* job,
+/// and this function never sees the case. (`GattClient::new`'s MTU exchange
+/// waits on the same 30 s timeout, which is what `GATT_SETUP_TIMEOUT` in
+/// `app.rs` cuts short.)
 ///
 /// What is left is per-request faults, and every one of them is survivable:
 ///
@@ -171,19 +172,19 @@ const PROGRESS_BUF_LEN: usize = 32;
 ///   two).
 /// - `OutOfMemory` — the packet pool was empty when the request wanted a
 ///   buffer. Transient local pressure, not a dead link.
-/// - `Timeout` — unreachable today (nothing in the GATT path arms a timer),
-///   listed so that wrapping a call in `with_timeout` later lands on the
-///   survivable side by default.
+/// - `Timeout` — the 30 s ATT transaction timeout. trouble-host has already
+///   asked for a disconnect when it returns this, so the session ends through
+///   `client.task()` and the link watcher rather than through this function.
 ///
-/// Everything else is fatal, which is both the old behavior and — since
-/// `BleHostError::Controller(_)` and the link-state variants cannot reach a
-/// GATT client operation at all — a branch that should stay unreachable. If
+/// Everything else is fatal, and — since `BleHostError::Controller(_)` and the
+/// link-state variants cannot reach a GATT client operation at all — a branch
+/// that should stay unreachable. If
 /// one of them ever does turn up, tearing the session down and reconnecting is
 /// the safe answer.
 fn is_fatal<E>(err: &BleHostError<E>) -> bool {
     match err {
-        // Only ever built from an HCI command failure, i.e. inside the host
-        // runner — never on a GATT client path.
+        // Only ever built from controller I/O inside the host runner — never
+        // on a GATT client path.
         BleHostError::Controller(_) => true,
         BleHostError::BleHost(e) => !matches!(
             e,
@@ -1114,12 +1115,11 @@ where
             self.status_if_due().await?;
 
             let mut data = [0u8; STATS_BUF_LEN];
-            // `read_characteristic_long` falls back to blob reads
-            // when the negotiated MTU cannot carry the whole value
-            // in one go.
+            // `read_characteristic` falls back to blob reads when the
+            // negotiated MTU cannot carry the whole value in one go.
             let read = self
                 .client
-                .read_characteristic_long(&self.stats_data, &mut data)
+                .read_characteristic(&self.stats_data, &mut data)
                 .await;
             let n = match read {
                 Ok(n) => n,
