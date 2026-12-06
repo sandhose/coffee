@@ -112,9 +112,14 @@ pub async fn start(
     static RESOURCES: StaticCell<StackResources<SOCKET_COUNT>> = StaticCell::new();
     let resources = RESOURCES.init(StackResources::new());
 
-    // Only the station is wrapped: `jura_ipv6_router_advertisements_total` is about the network
-    // the board lives on, and the setup access point runs no SLAAC.
-    let (stack, runner) = embassy_net::new(RaCounting(station), net_config(), resources, seed());
+    // Only the station counts: `jura_ipv6_router_advertisements_total` is about the network the
+    // board lives on, and the setup access point runs no SLAAC.
+    let (stack, runner) = embassy_net::new(
+        RaCounting::counting(station),
+        net_config(),
+        resources,
+        seed(),
+    );
 
     spawner.spawn(net_task(runner).expect("Failed to spawn embassy-net runner task"));
 
@@ -124,10 +129,14 @@ pub async fn start(
     static AP_RESOURCES: StaticCell<StackResources<AP_SOCKET_COUNT>> = StaticCell::new();
     let ap_resources = AP_RESOURCES.init(StackResources::new());
 
-    let (ap_stack, ap_runner) =
-        embassy_net::new(access_point, ap_net_config(), ap_resources, seed());
+    let (ap_stack, ap_runner) = embassy_net::new(
+        RaCounting::passthrough(access_point),
+        ap_net_config(),
+        ap_resources,
+        seed(),
+    );
 
-    spawner.spawn(ap_task(ap_runner).expect("Failed to spawn the softAP embassy-net runner task"));
+    spawner.spawn(net_task(ap_runner).expect("Failed to spawn the softAP embassy-net runner task"));
 
     match config {
         Some(config) => {
@@ -205,20 +214,13 @@ async fn park_controller(_controller: WifiController<'static>) {
     core::future::pending::<()>().await
 }
 
-/// Drives the `embassy-net` stack's packet processing. Must run for as long as the stack is
+/// Drives an `embassy-net` stack's packet processing. Must run for as long as the stack is
 /// used.
-#[embassy_executor::task]
-async fn net_task(mut runner: Runner<'static, RaCounting<Interface>>) {
-    runner.run().await
-}
-
-/// The same, for the softAP stack.
 ///
-/// A second task rather than a second instance of [`net_task`] because
-/// `embassy_executor::task` allocates a fixed pool per declaration, and the two stacks must
-/// never contend for one slot. It runs from boot even on a board that never provisions: an
-/// interface whose radio is not beaconing hands it nothing to do.
-#[embassy_executor::task]
-async fn ap_task(mut runner: Runner<'static, Interface>) {
+/// One slot per stack, station and softAP, each spawned once at boot. The softAP's runs even on
+/// a board that never provisions: an interface whose radio is not beaconing hands it nothing to
+/// do.
+#[embassy_executor::task(pool_size = 2)]
+async fn net_task(mut runner: Runner<'static, RaCounting<Interface>>) {
     runner.run().await
 }

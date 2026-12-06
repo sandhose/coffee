@@ -21,12 +21,41 @@ pub fn router_advertisements() -> (u32, u32) {
     )
 }
 
-/// A driver that passes everything through to `D` unchanged and counts the
-/// router advertisements among the frames it receives (see [`ra::classify`]).
-pub struct RaCounting<D>(pub D);
+/// A driver that passes everything through to `D` unchanged and, when built
+/// with [`RaCounting::counting`], counts the router advertisements among the
+/// frames it receives (see [`ra::classify`]).
+///
+/// The softAP stack is wrapped too, with [`RaCounting::passthrough`]: both
+/// stacks then share one driver type, so embassy-net's runner and smoltcp's
+/// interface code are linked once rather than once per stack.
+pub struct RaCounting<D> {
+    inner: D,
+    counting: bool,
+}
+
+impl<D> RaCounting<D> {
+    /// Counts the router advertisements `inner` receives.
+    pub fn counting(inner: D) -> Self {
+        Self {
+            inner,
+            counting: true,
+        }
+    }
+
+    /// Counts nothing.
+    pub fn passthrough(inner: D) -> Self {
+        Self {
+            inner,
+            counting: false,
+        }
+    }
+}
 
 /// [`RaCounting`]'s receive token: classifies the frame before the stack reads it.
-pub struct RaCountingRx<T>(T);
+pub struct RaCountingRx<T> {
+    inner: T,
+    counting: bool,
+}
 
 impl<D: Driver> Driver for RaCounting<D> {
     type RxToken<'a>
@@ -39,23 +68,26 @@ impl<D: Driver> Driver for RaCounting<D> {
         Self: 'a;
 
     fn receive(&mut self, cx: &mut Context) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
-        self.0.receive(cx).map(|(rx, tx)| (RaCountingRx(rx), tx))
+        let counting = self.counting;
+        self.inner
+            .receive(cx)
+            .map(|(inner, tx)| (RaCountingRx { inner, counting }, tx))
     }
 
     fn transmit(&mut self, cx: &mut Context) -> Option<Self::TxToken<'_>> {
-        self.0.transmit(cx)
+        self.inner.transmit(cx)
     }
 
     fn link_state(&mut self, cx: &mut Context) -> LinkState {
-        self.0.link_state(cx)
+        self.inner.link_state(cx)
     }
 
     fn capabilities(&self) -> Capabilities {
-        self.0.capabilities()
+        self.inner.capabilities()
     }
 
     fn hardware_address(&self) -> HardwareAddress {
-        self.0.hardware_address()
+        self.inner.hardware_address()
     }
 }
 
@@ -64,7 +96,10 @@ impl<T: RxToken> RxToken for RaCountingRx<T> {
     where
         F: FnOnce(&mut [u8]) -> R,
     {
-        self.0.consume(|frame| {
+        if !self.counting {
+            return self.inner.consume(f);
+        }
+        self.inner.consume(|frame| {
             match ra::classify(frame) {
                 RouterAdvert::NotRouterAdvert => {}
                 RouterAdvert::LifetimeZero => {
