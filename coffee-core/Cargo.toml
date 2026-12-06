@@ -16,3 +16,16 @@ jura-protocol = { workspace = true }
 
 [features]
 defmt = ["dep:defmt", "jura-protocol/defmt"]
+
+[dev-dependencies]
+# `tests/slaac_default_route.rs`, a regression test for the patched smoltcp the
+# firmware links (see vendor/smoltcp/VENDORED.md). `alloc` is for `Loopback`;
+# smoltcp does not compile without at least one socket kind.
+smoltcp = { version = "0.13.1", default-features = false, features = [
+  "alloc",
+  "medium-ethernet",
+  "proto-ipv4",
+  "proto-ipv6",
+  "proto-ipv6-slaac",
+  "socket-udp",
+] }

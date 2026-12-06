@@ -11,6 +11,8 @@ members = [
   "firmware",
   "jura-protocol",
 ]
+# Patched upstream crates (see `[patch.crates-io]`), built as dependencies only.
+exclude  = ["vendor/smoltcp"]
 resolver = "3"
 
 # Every dependency that more than one workspace crate uses is declared once
@@ -39,6 +41,10 @@ nfc-cards          = { path = "drivers/nfc-cards" }
 pn532-async        = { path = "drivers/pn532-async" }
 qrcodegen-no-heap  = "1.8.1"
 u8g2-fonts         = "0.9.1"
+
+# smoltcp 0.13.1 with the SLAAC default-route fix; see vendor/smoltcp/VENDORED.md.
+[patch.crates-io]
+smoltcp = { path = "vendor/smoltcp" }
 
 # Profiles live at the workspace root (cargo ignores them in member manifests).
 [profile.dev]
