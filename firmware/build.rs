@@ -11,25 +11,21 @@ fn main() {
 
 /// The stack the CPU0 stack may never fall below, in bytes.
 ///
-/// `main`'s own frame measures 8–12 KiB (see the note above `main`), and the
-/// interrupt handlers and the executor loop run on this same stack; 48 KiB is
-/// four times that frame and still well under the 82.6 KiB the firmware ran on
-/// for its first year. It is a floor, not a target.
+/// `main`'s own frame measures 8–12 KiB (see the note above `main` in
+/// src/bin/main.rs), and the interrupt handlers and the executor loop run on
+/// this same stack; 48 KiB is four times that frame. It is a floor, not a
+/// target.
 const STACK_FLOOR: u32 = 48 * 1024;
 
 /// Fails the link when the CPU0 stack has been squeezed below [`STACK_FLOOR`].
 ///
 /// esp-hal's `stack.x` places `.stack` last in RWDATA and lets it take whatever
-/// `.bss` did not — so growing a `static` (most sharply, the `heap_allocator!`
-/// sizes in `bsp::init`) silently shortens the stack instead of failing to link. The
-/// failure mode that buys is a stack that overflows into the top of `.bss` at
-/// runtime and corrupts whatever lives there, which in this firmware surfaced
-/// as a fault deep inside the Wi-Fi blob with no visible connection to the
-/// commit that caused it (2026-08-10).
+/// `.bss` did not, so growing a `static` (most sharply, the `heap_allocator!`
+/// sizes in `bsp::init`) silently shortens the stack instead of failing to link.
+/// An overflowing stack then corrupts the top of `.bss` at runtime, which shows
+/// up as faults inside the Wi-Fi blob.
 ///
-/// One `ASSERT` closes that gap: the same mistake now costs a build, not a
-/// board. It has to be linked *after* `linkall.x`, which is what defines the
-/// two symbols, and lives in `OUT_DIR` because nothing else needs to read it.
+/// The script must be linked after `linkall.x`, which defines the two symbols.
 fn stack_floor() {
     let out = std::env::var("OUT_DIR").expect("cargo always sets OUT_DIR for a build script");
     let script = format!(
@@ -48,48 +44,36 @@ for byte. See the table in that file before raising STACK_FLOOR in build.rs.\")\
 
 /// Exports `BUILD_ID`: `git describe --always --dirty`, or `unknown`.
 ///
-/// Read back as `firmware::BUILD_ID` and shown on the display's status screen,
-/// which is the only consumer — so every way this can fail is "say `unknown`
-/// and carry on": a source tarball with no `.git`, a machine with no `git` on
-/// `PATH`, a checkout whose `.git` is a file rather than a directory. None of
-/// them may fail a build, and none of them is worth a warning either.
+/// Read back as `firmware::BUILD_ID` for display only, so every failure (no
+/// `.git`, no `git` on `PATH`, a `.git` file rather than a directory) yields
+/// `unknown` without failing the build or warning.
 ///
-/// The `rerun-if-changed` lines below *replace* cargo's default "re-run this
-/// script when any file in the package changes", which is why `build.rs` names
-/// itself first — nothing else this script emits depends on the crate's
-/// sources. The trade is deliberate but not free: the `-dirty` suffix then
-/// follows commits rather than every uncommitted edit, so an id without it is a
-/// claim about the last checkout change, not about the working tree this second.
+/// The `rerun-if-changed` lines below replace cargo's default of re-running on
+/// any package file change, which is why `build.rs` names itself first. As a
+/// result the `-dirty` suffix reflects the state at the last commit or checkout,
+/// not every uncommitted edit since.
 fn build_identity() {
     println!("cargo:rerun-if-changed=build.rs");
-    // `OTA_TOKEN` is baked by `config.rs`'s `option_env!`, and cargo will not
-    // guess that on its own: without this line an object file built against a
-    // different token is happily reused, and pushing that image leaves the
-    // board answering to a token nobody knows — i.e. the next update has to go
-    // over USB. Naming it here is what lets `ota.sh` just call `cargo build`.
+    // `OTA_TOKEN` is baked by `config.rs`'s `option_env!`, which cargo does not
+    // track: without this, an object built against a different token is reused
+    // and the pushed image answers to a token nobody knows.
     println!("cargo:rerun-if-env-changed=OTA_TOKEN");
 
     // `../.git`, because a build script runs in its own package directory. A
-    // commit moves HEAD *or* the ref HEAD names, so both are watched; a branch
-    // whose loose ref has been packed away leaves `packed-refs` as the only
-    // file that moves.
+    // commit moves HEAD or the ref HEAD names, so both are watched; a branch
+    // whose loose ref has been packed leaves `packed-refs` as the only file
+    // that moves.
     //
-    // Watched **only if they exist**. A `rerun-if-changed` naming a missing
-    // path is not "ignore it until it shows up" — cargo reads it as a stale
-    // item and re-runs the script, and re-declares this crate dirty, on every
-    // single build. This repo has no `packed-refs`, and that one line was
-    // rebuilding the firmware from scratch every time anyone typed `cargo
-    // build` (found 2026-08-10, ~13 s a go). The cost of checking first is
-    // that a file appearing later is not picked up until something else marks
-    // the script dirty; for the two paths here that is not a real loss, since
-    // a commit that packs a loose ref moves `HEAD` too.
+    // Watched only if they exist: cargo treats a missing `rerun-if-changed`
+    // path as stale and re-runs the script, dirtying the crate, on every build.
+    // A file appearing later is missed until something else reruns the script,
+    // but a commit that packs a loose ref moves `HEAD` too.
     for path in ["../.git/HEAD", "../.git/packed-refs"] {
         watch_if_present(path);
     }
     if let Ok(head) = std::fs::read_to_string("../.git/HEAD") {
-        // `ref: refs/heads/main` on a branch, a bare object id when detached —
-        // which is the state a jj-colocated checkout leaves the repo in, and
-        // the one where there is no second file to watch at all.
+        // `ref: refs/heads/main` on a branch, a bare object id when detached
+        // (as a jj-colocated checkout leaves it), with no second file to watch.
         if let Some(reference) = head.trim().strip_prefix("ref: ") {
             watch_if_present(&format!("../.git/{reference}"));
         }
@@ -110,8 +94,8 @@ fn build_identity() {
 
 /// `rerun-if-changed` for a path, but only when it is actually there.
 ///
-/// See the note in [`build_identity`] for why the existence check is the whole
-/// point: cargo treats a watched path that does not exist as permanently stale.
+/// Cargo treats a watched path that does not exist as permanently stale; see
+/// [`build_identity`].
 fn watch_if_present(path: &str) {
     if std::path::Path::new(path).exists() {
         println!("cargo:rerun-if-changed={path}");

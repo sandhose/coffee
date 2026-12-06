@@ -2,30 +2,22 @@
 # espflash invocation, including the `cargo run` runner in
 # `firmware/.cargo/config.toml`.
 
-# The flash size written into the bootloader image header — and *the* reason
-# this file exists rather than passing flags ad hoc. `esp_storage::FlashStorage`
-# derives its capacity by reading that header byte at boot (see its
-# `FlashStorage::new`) and bounds-checks every read/erase/write against it. With
-# espflash's autodetected default landing on a 4 MB header, every access to the
-# `stats` partition at 0x410000 would come back `OutOfBounds` — silently, since
-# nothing else on the device cares about the header. Pinning it here makes the
-# module's own 8 MB and the bootloader's agree by construction, and
-# `jura_flash_capacity_bytes` makes a disagreement visible at a glance.
+# The flash size written into the bootloader image header.
+# `esp_storage::FlashStorage` reads its capacity from that header at boot and
+# bounds-checks every access against it, so with espflash's autodetected 4 MB
+# header every access to the `stats` partition at 0x410000 fails with
+# `OutOfBounds`. `jura_flash_capacity_bytes` exposes the value it read.
 #
-# Spelled "8MB", uppercase, because espflash's `FlashSize` variants carry
-# `#[serde(rename = "8MB")]` and serde renames are exact. This is not a nit:
-# verified on espflash 4.5.0 that a lowercase `"8mb"` makes espflash discard
-# *the whole file* — no warning, no non-zero exit, and the `partition_table`
-# below silently reverts to the built-in single-app table as well (observed:
-# `App/part. size: .../4,128,768` and a 4 MB header byte instead of
-# `.../2,097,152` and an 8 MB one). So after editing this file, always check
-# that `espflash save-image --chip esp32c6 --merge <elf> /tmp/x.bin` still
-# reports a 2,097,152-byte app partition.
+# Must be uppercase "8MB" (an exact serde rename in espflash's `FlashSize`). On
+# espflash 4.5.0 a lowercase value makes espflash silently discard this whole
+# file, `partition_table` included. After editing this file, check that
+# `espflash save-image --chip esp32c6 --merge <elf> /tmp/x.bin` still reports a
+# 2,097,152-byte app partition.
 [flash]
 size = "8MB"
 
 # Use our own table instead of espflash's built-in single-app-partition one.
-# Without this, `ota_1`/`stats` simply do not exist as far as the bootloader
+# Without this, `ota_1`/`stats` do not exist as far as the bootloader
 # (and `PartitionTable::booted_partition()`) are concerned.
 [idf_format_args]
 partition_table = "partitions.csv"

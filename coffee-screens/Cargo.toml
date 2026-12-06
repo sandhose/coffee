@@ -7,17 +7,14 @@ description  = "The e-paper panel's screens: the layout each one draws, and the 
 
 [features]
 default = []
-# One plausible, richly populated view per screen (`fixtures`), for the
-# host-side harness that draws this crate without a machine in the room. Pure
-# code and no extra dependency, and off by default all the same: the firmware
-# image has no use for a fabricated dashboard.
+# One plausible, richly populated view per screen, for the host-side preview
+# harness. The firmware does not enable it.
 fixtures = []
 
 [dependencies]
 # The data every screen draws from: the counter snapshot's summary and detail,
 # the brew tracker, the card reader's published record, civil-time helpers and
-# the label formatting (signal bars, shouted alert names). Pure `core`, which
-# is what keeps this crate `no_std` without dragging in defmt or an allocator.
+# the label formatting (signal bars, shouted alert names).
 coffee-core = { workspace = true }
 # Every date, time, age and number a screen writes onto the glass.
 coffee-l10n = { workspace = true }
@@ -25,10 +22,8 @@ coffee-l10n = { workspace = true }
 # footer and the brewing screen's headline draw from.
 jura-protocol = { workspace = true }
 # The widget kit every screen composes with: cards, gauges, badges, the status
-# bar. `embedded-graphics` and `embedded-iconoir` below are pinned by the
-# workspace table for the reason firmware pins them: a screen and the kit it
-# draws with must resolve to the same `embedded-graphics` types as `epd-ui` was
-# built against.
+# bar. `embedded-graphics` and `embedded-iconoir` below come from the workspace
+# table so they resolve to the same types `epd-ui` uses.
 epd-ui = { workspace = true }
 
 embedded-graphics = { workspace = true }

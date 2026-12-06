@@ -1,20 +1,17 @@
 [target.riscv32imac-unknown-none-elf]
-# `--erase-parts otadata` is load-bearing, not hygiene: a USB flash writes the
-# image into the *first* app partition (ota_0, since the table has no `factory`
-# slot), but leaves otadata alone. If otadata still selects ota_1 from an
-# earlier OTA, the bootloader dutifully boots the old image and `cargo run`
-# appears to do nothing at all. Erasing otadata resets the selection to slot 0.
+# `--erase-parts otadata`: a USB flash writes the image into ota_0 (the table
+# has no `factory` slot) but leaves otadata alone, so if otadata still selects
+# ota_1 from an earlier OTA the bootloader boots the old image. Erasing otadata
+# resets the selection to slot 0.
 #
-# Deliberately *not* `--erase-data-parts undefined`: the `stats` partition's
-# subtype is `undefined` (see ../../partitions.csv), so that flag would erase a
-# year of brew history on every flash. Erase by label only.
+# Not `--erase-data-parts undefined`: the `stats` partition's subtype is
+# `undefined` (see ../../partitions.csv), so that flag would erase the brew
+# history on every flash. Erase by label only.
 #
 # Flash size comes from ../../espflash.toml (espflash searches parent
 # directories for its config). The partition table is passed explicitly
 # because espflash resolves the config file's `partition_table` path relative
-# to the *current working directory*, not the config file — and the runner
-# always executes with CWD under firmware/ (that's the only place this
-# .cargo/config.toml applies), where ../partitions.csv is correct.
+# to the current working directory, which for this runner is under firmware/.
 runner = "espflash flash --monitor --chip esp32c6 --log-format defmt --erase-parts otadata --partition-table ../partitions.csv"
 
 [env]

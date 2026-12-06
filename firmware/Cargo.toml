@@ -38,9 +38,7 @@ smart-leds-trait       = "0.3.2"
 esp-bootloader-esp-idf = { version = "0.6.0", features = ["defmt", "esp32c6"] }
 
 # Raw SPI-flash access (`FlashStorage`) for the `storage` module: the partition
-# table parse at boot and, later, the history rings and OTA slot writes. Brings
-# no new transitive deps — esp-sync and esp-rom-sys are already in the lock via
-# esp-hal.
+# table parse at boot, the history rings and OTA slot writes.
 esp-storage = { version = "0.10.0", features = [
   "defmt",
   # The `embedded-storage` trait impls on `FlashStorage` and
@@ -48,51 +46,28 @@ esp-storage = { version = "0.10.0", features = [
   "embedded-storage",
   "esp32c6",
 ] }
-# Already in the tree via esp-hal; promoted to a direct dependency for one
-# type: `flash::partition::Partition`, a range-checked, per-op-locking view onto
-# the one shared `FlashStorage` — one per history ring, one per OTA slot.
+# For `flash::partition::Partition`, a range-checked, per-op-locking view onto
+# the one shared `FlashStorage`: one per history ring, one per OTA slot. Its
+# `BlockingAsync`/`YieldingAsync` adapters are not used because neither exposes
+# the value it wraps, and the otadata API needs the `FlashStorage` itself (see
+# `storage::Flash`).
 #
-# Its `BlockingAsync` + `YieldingAsync` adapters (sync `embedded-storage` ->
-# async traits, plus a `yield_now()` after every flash op) are hand-rolled as
-# `storage::Flash` instead: neither adapter exposes the value it wraps, and
-# `esp-bootloader-esp-idf`'s otadata API borrows the `FlashStorage` itself, so
-# the OTA code could not reach it through them. See `storage`'s module docs.
-#
-# Neither the type nor the feature list is gated; `defmt` only adds `Format` for
-# `partition::Error`.
-#
-# `time` is what makes `SpiDeviceWithConfig` accept an `Operation::DelayNs`
-# *inside* a transaction, and it is not optional for us: that is how
-# `Pn532::wake_up` holds chip-select low for its 2 ms (see the pn532-async
-# module docs, "Wake-up"). Without it every wake-up returns
-# `SpiDeviceError::DelayNotSupported` and the reader never starts. It costs a
-# dependency on embassy-time, which is already in the tree.
+# `time` makes `SpiDeviceWithConfig` accept an `Operation::DelayNs` inside a
+# transaction, which `Pn532::wake_up` needs to hold chip-select low for 2 ms.
+# Without it every wake-up returns `SpiDeviceError::DelayNotSupported` and the
+# reader never starts.
 embassy-embedded-hal = { version = "0.6.0", features = ["defmt", "time"] }
-# The `embedded-storage` trait families themselves, needed in scope to *call*
-# the flash traits (the synchronous `ReadNorFlash`/`NorFlash` on the
-# `FlashStorage` that `storage::Flash` wraps, and the async ones for the
-# `Partition` views). Both versions are the ones embassy-embedded-hal 0.6 and
-# esp-storage 0.10 already resolve to, so naming them here cannot fork the
-# tree.
+# In scope to call the sync flash traits on `FlashStorage` and the async ones on
+# the `Partition` views. Must match the versions embassy-embedded-hal and
+# esp-storage resolve to, or the trait impls fork.
 embedded-storage       = "0.3.1"
 embedded-storage-async = "0.4.1"
-# The ring on top of each `Partition` view: CRC'd, power-fail-tolerant,
-# wear-levelling FIFO queues (see `storage::rings` and docs/archive/STATS.md's "Storage
-# stack"). Verified at add-time against the 8.0.1 sources:
-#
-# - The defmt integration really is spelled `defmt` (it pins defmt ^1.0.1, i.e.
-#   our 1.1.1 line) and only derives `Format` for the public error/cache types.
-# - `arrayvec`, `heapless`, `heapless-09`, `alloc`, `postcard` and
-#   `shared-ram-ring` are all optional and all off: they exist for the `map`
-#   API's *typed* value helpers (`config` does use the `map` API itself, for
-#   the runtime configuration store — see CONFIG.md — but hands it raw bytes
-#   it has already encoded, never one of those helpers). So this pulls in
-#   exactly one crate and no second `heapless` version.
-# - `embedded-storage-async` 0.4.1 is its only mandatory dependency, and it is
-#   the version already in the lock file.
-# - Only plain `NorFlash` is needed. `MultiwriteNorFlash` is required for
-#   `pop`/`erase_data` alone, and the rings are never popped — they are read by
-#   iteration and recycled by overwrite.
+# The CRC'd, power-fail-tolerant FIFO queue on each `Partition` view (see
+# `storage::rings`), and the `map` API behind the `config` store. Its optional
+# features (`heapless`, `alloc`, `postcard`, ...) only serve the `map` API's
+# typed value helpers, which `config` does not use since it stores pre-encoded
+# bytes; keep them off to avoid a second `heapless`. The rings need only
+# `NorFlash`, not `MultiwriteNorFlash`, because they are never popped.
 sequential-storage = { version = "8.0.1", features = ["defmt"] }
 
 embassy-net = { version = "0.9.1", features = [
@@ -102,14 +77,9 @@ embassy-net = { version = "0.9.1", features = [
   # feature because it costs a fixed 32-byte buffer in `StackResources`.
   "dhcpv4-hostname",
   # `Stack::dns_query`, needed to resolve `pool.ntp.org` for the SNTP client
-  # (see `clock`). A deliberate reversal of an earlier decision — the comment
-  # on `edge-nal-embassy` below used to celebrate that nothing could turn this
-  # on behind our back, and that is still the point: it is on because *we*
-  # asked for it, for one hostname. docs/archive/STATS.md weighs it against hardcoding an
-  # NTP IP and takes the feature. It costs a socket slot (embassy-net adds a
-  # `dns::Socket` to the `SocketSet` when this is on — see `net::SOCKET_COUNT`)
-  # and `MAX_QUERIES` (4) query slots in `StackResources`. It also enables
-  # smoltcp's `proto-dns`/`socket-dns`, which were already on.
+  # (see `clock`). Costs a socket slot (embassy-net adds a `dns::Socket` to the
+  # `SocketSet`; see `net::SOCKET_COUNT`) and `MAX_QUERIES` (4) query slots in
+  # `StackResources`.
   "dns",
   "medium-ethernet",
   # `Stack::join_multicast_group`, which the mDNS responder needs to hear
@@ -133,7 +103,6 @@ esp-backtrace = { version = "0.20.0", features = [
   "panic-handler",
 ] }
 esp-println = { version = "0.18.0", features = ["defmt-espflash", "esp32c6"] }
-# for more networking protocol support see https://crates.io/crates/edge-net
 # Must be the line trouble-host 0.8 asks for (^0.10), not the newer 0.11:
 # `ExternalController` is named here and handed to trouble-host. esp-radio's
 # BleConnector implements `bt-hci-transport`'s Transport trait, which bt-hci
@@ -161,38 +130,30 @@ esp-radio = { version = "=1.0.0-beta.1", features = [
 # once IPv6 is on:
 #
 # - `iface-max-addr-count` (default 2) must hold IPv4 + the SLAAC global +
-#   the link-local address = 3. At 2 the *silent* `let _ = addresses.push(..)`
-#   in smoltcp's `sync_slaac_state` (and in embassy-net's `apply_static_config`
-#   for the link-local one) simply drops the third address, so SLAAC would
-#   appear to do nothing at all.
-# - `iface-max-route-count` (default 2) holds the two default routes, which
-#   fits exactly — but a LAN with two routers sending RAs can fill the table
-#   with `::/0` entries before DHCPv4 finishes, and embassy-net's
-#   `unwrap!(add_default_ipv4_route(..))` *panics* on a full table. 4 makes
-#   that need four simultaneous routers instead of two.
+#   the link-local address = 3. smoltcp's `sync_slaac_state` (and embassy-net's
+#   `apply_static_config`) silently drop an address that does not fit.
+# - `iface-max-route-count` (default 2): a LAN with two routers sending RAs can
+#   fill the table with `::/0` entries before DHCPv4 finishes, and embassy-net's
+#   `unwrap!(add_default_ipv4_route(..))` panics on a full table.
 # - `iface-max-multicast-group-count` (default 4) holds 224.0.0.251 plus one
-#   solicited-node group per IPv6 address = 3 — but a changing global address
-#   transiently needs a fourth slot (the old group lingers in `Leaving` until
-#   its MLD "done" is emitted), which is exactly when the new join must not
-#   fail.
+#   solicited-node group per IPv6 address = 3, plus a transient fourth while a
+#   changing global address's old group lingers in `Leaving` until its MLD
+#   "done" is sent.
 smoltcp = { version = "0.13.1", default-features = false, features = [
   # A default feature, but `default-features = false` drops it: without it the
   # interface silently ignores ICMP echo requests (v4 and v6), i.e. the device
   # doesn't answer pings.
   "auto-icmp-echo-reply",
   "defmt",
-  # DNS table sizes, both of which default to *one* and are both too tight for
-  # `Stack::dns_query`'s use in `clock`:
+  # DNS table sizes for `Stack::dns_query`'s use in `clock`, both default 1:
   #
-  # - `dns-max-result-count` (default 1) bounds the `Vec` `dns_query` returns.
-  #   `pool.ntp.org` answers with four A records on purpose (the pool rotates
-  #   them), and the SNTP task tries the next address when one does not answer
-  #   — at 1 there would be nothing to rotate to.
-  # - `dns-max-server-count` (default 1) bounds the resolver list embassy-net
-  #   installs from the DHCP lease. `DhcpConfig` carries up to 3, and
-  #   `apply_static_config` *warns and truncates* past this, on every lease
-  #   apply. 3 is the real maximum here: SLAAC contributes no resolvers (only
-  #   a static `ConfigV6` could), so the two families cannot exceed it.
+  # - `dns-max-result-count` bounds the `Vec` `dns_query` returns.
+  #   `pool.ntp.org` answers with four A records, and the SNTP task tries the
+  #   next address when one does not answer.
+  # - `dns-max-server-count` bounds the resolver list embassy-net installs
+  #   from the DHCP lease. `DhcpConfig` carries up to 3, and
+  #   `apply_static_config` warns and truncates past this on every lease. SLAAC
+  #   contributes no resolvers, so 3 is the maximum.
   "dns-max-result-count-4",
   "dns-max-server-count-3",
   "iface-max-addr-count-3",
@@ -216,98 +177,64 @@ trouble-host = { version = "0.8.0", features = ["defmt", "gatt", "scan"] }
 
 embassy-futures = "0.1.2"
 
-# SNTP, i.e. the firmware's only source of wall-clock time (see `clock` and
-# docs/archive/STATS.md's "Prerequisite: wall-clock time"). Three crates rather than one
-# because the family versions its runtime adapters separately, and the numbers
-# are *not* aligned — `sntpc-time-embassy` 0.6 is the match for `sntpc` 0.11,
-# not a typo:
+# SNTP, the firmware's only source of wall-clock time (see `clock`). The
+# adapter crates are versioned separately: `sntpc-time-embassy` 0.6 is the match
+# for `sntpc` 0.11.
 #
-# - `sntpc` 0.11: the protocol itself, `no_std` and async-first.
-# - `sntpc-net-embassy` 0.11: the `NtpUdpSocket` impl over
-#   `embassy_net::udp::UdpSocket`. Pins `embassy-net >=0.9, <0.10` — our line.
-#   It also asks embassy-net for `medium-ip`, which is additive (the medium is
-#   picked at runtime from the driver's capabilities, and ours is Ethernet).
-# - `sntpc-time-embassy` 0.6: the `NtpTimestampGenerator` over
-#   `embassy_time::Instant`. Pins `embassy-time >=0.5, <0.6` — also ours.
+# - `sntpc-net-embassy`: the `NtpUdpSocket` impl over embassy-net's
+#   `UdpSocket`. Pins `embassy-net >=0.9, <0.10`.
+# - `sntpc-time-embassy`: the `NtpTimestampGenerator` over
+#   `embassy_time::Instant`. Pins `embassy-time >=0.5, <0.6`.
 #
-# The `ipv6` feature of the socket adapter is **not optional for us**: its
-# `IpEndpoint` -> `SocketAddr` conversion only matches embassy-net's
-# `IpAddress::Ipv6` variant behind that feature, and our dual-stack build has
-# `embassy-net/proto-ipv6` on — so without it the adapter fails to compile on a
-# non-exhaustive match. It only re-enables `embassy-net/proto-ipv6`.
+# The socket adapter's `ipv6` feature is required while `embassy-net/proto-ipv6`
+# is on: without it the adapter fails to compile on a non-exhaustive match over
+# `IpAddress`.
 #
-# `sntpc`'s defmt feature also switches on `chrono/defmt`, which (no `?`) pulls
-# `chrono` itself in with default features off. Nothing in our code path
-# references it, so it costs a compilation unit and no flash.
+# `sntpc`'s defmt feature also pulls in `chrono` (default features off), which
+# nothing here references.
 sntpc              = { version = "0.11.0", features = ["defmt"] }
 sntpc-net-embassy  = { version = "0.11.0", features = ["defmt", "ipv6"] }
 sntpc-time-embassy = "0.6.0"
 
-# The e-paper driver (feature `display`), written against `embedded-hal-async`
-# traits and nothing else, so it knows nothing of esp-hal or embassy and brings
-# no transitive dependency that was not already in the lock. Its `defmt` feature
-# only derives `Format` on the driver's public enums, which is what makes a
-# refresh failure loggable without `Debug2Format`.
-#
-# Not gated on the feature: cargo has no way to make a path dependency
-# conditional on one without also gating every `use` of it, and the crate
-# compiles to nothing when the module that references it is not built.
+# The e-paper driver. Its `defmt` feature derives `Format` on the driver's public
+# enums, so refresh failures log without `Debug2Format`.
 epd3in7 = { workspace = true, features = ["defmt"] }
 
-# The NFC half of the same tree (WIRING.md), joining the panel on SPI2.
+# The NFC reader (WIRING.md), sharing SPI2 with the panel.
 #
-# Neither takes its `defmt` feature, and both for the same reason rather than
-# by oversight. `pn532_async::Error` is generic over the SPI and pin error
-# types, so deriving `Format` on it only helps if *those* derive it too — and
-# the SPI one is `embassy_embedded_hal`'s `SpiDeviceError`, which is behind a
-# feature of a crate whose own defmt story we already pin. Every error this
-# firmware logs from the reader goes through `defmt::Debug2Format`, exactly as
-# the display does for `epd3in7`'s. `nfc-cards` is the same bargain from the
-# other side: nothing here logs one of its enums, only the `&'static str` its
-# `CardKind::name` returns, so `Format` would be dead weight.
+# Neither takes its `defmt` feature: `pn532_async::Error` is generic over the
+# SPI and pin error types, and `Format` on it only helps if those derive it too,
+# so reader errors are logged through `defmt::Debug2Format`. Nothing here logs a
+# `nfc-cards` enum, only `CardKind::name`'s `&'static str`.
 #
 # `pn532-async` needs `alloc` unconditionally (its DESFire client collects into
-# a `Vec`); the binary's `esp_alloc::heap_allocator!` is what satisfies that.
-# `firmware::nfc` does call the `desfire` module, but only for its keyless probe
-# on the first sight of a DESFire card, and only into the log — see that
-# module's "Exploration mode" for the scope and what it costs.
+# a `Vec`), satisfied by the binary's `esp_alloc::heap_allocator!`.
 pn532-async = { workspace = true }
 nfc-cards   = { workspace = true }
-# Needed in scope to *implement* the two GPIO traits `firmware::nfc`'s bounded
-# IRQ line wraps: `Wait` is async, but its `ErrorType` supertrait (and the
-# `Error`/`ErrorKind` vocabulary an error type has to satisfy) is in the
-# synchronous crate. Both are the workspace's pinned versions, i.e. the ones
-# the drivers above were built against.
+# In scope to implement the GPIO traits `firmware::nfc`'s bounded IRQ line
+# wraps: `Wait` is async, but its `ErrorType` supertrait and the
+# `Error`/`ErrorKind` vocabulary are in the synchronous crate.
 embedded-hal       = { workspace = true }
 embedded-hal-async = { workspace = true }
 
 jura-protocol = { workspace = true, features = ["defmt"] }
 # The host-tested half of this firmware: the counter snapshot and its sanity
-# window, the Prometheus exposition, civil-time math, the record codec. Pure
-# `core` on purpose — this crate cannot host-test anything (`[lib] test =
-# false`), so anything with an edge case worth arguing about lives there and is
-# reached through a thin adapter here (see `metrics`).
+# window, the Prometheus exposition, civil-time math, the record codec. This
+# crate cannot run tests (`[lib] test = false`), so logic with edge cases lives
+# there behind a thin adapter here (see `metrics`).
 coffee-core = { workspace = true, features = ["defmt"] }
-# Every string on the glass that is a date, a time, an age or a counter, in
-# en-GB, out of ICU4X against baked single-locale data. It brings the `icu_*`
-# family into the image (~62 KiB of .text, ~6 KiB of .rodata, measured) and no
-# other transitive dependency; `alloc` is the only thing it needs from the
-# firmware, which the binary's `esp_alloc::heap_allocator!` already provides.
+# Dates, times, ages and counters on the glass, in en-GB, from ICU4X with baked
+# single-locale data. The `icu_*` family costs ~62 KiB of .text and ~6 KiB of
+# .rodata. Needs `alloc`.
 coffee-l10n = { workspace = true }
-# The screens themselves: the layout each one draws and the view models that
-# are the whole of what reaches the glass. No `defmt` feature to take — the
-# crate does not depend on it at all, being generic over `D: DrawTarget`
-# rather than over anything this firmware alone knows.
+# The screen layouts and their view models. Has no `defmt` feature.
 coffee-screens = { workspace = true }
 
 # mDNS responder (`coffee.local`) and the `/metrics` HTTP server, both from the
 # edge-net project. `edge-nal` is the trait layer, `edge-nal-embassy` the
-# embassy-net implementation of it; only the pieces our stack actually has are
-# enabled, so pulling these in cannot silently turn on embassy-net's
-# `dns`/`icmp` features behind our back. That is still the rule and still the
-# reason these feature lists are spelled out — but note that `dns` *is* on
-# now: we turned it on ourselves, for `pool.ntp.org` (see `embassy-net` above
-# and `clock`). Deliberately, in one place, is the whole distinction.
+# embassy-net implementation of it. Their feature lists are spelled out so they
+# cannot turn on embassy-net features (`dns`, `icmp`) that are not enabled on
+# `embassy-net` above.
 #
 # edge-http 0.9 and edge-mdns 0.9 both want edge-nal ^0.7 and embassy-sync
 # ^0.8, the lines the rest of the tree resolves to.
@@ -330,11 +257,10 @@ edge-nal-embassy = { version = "0.9.1", default-features = false, features = [
   "medium-ethernet",
   "multicast",
   "proto-ipv4",
-  # Only gates `to_emb_addr`, i.e. converting a `core::net::IpAddr::V6` into
-  # an embassy-net address. The metrics listener binds the unspecified address
-  # and never goes through it (see `http::serve`), but leaving it off would
-  # make any *explicit* v6 address an `UnsupportedProto` error, which is a
-  # trap rather than a saving.
+  # Only gates `to_emb_addr`, converting a `core::net::IpAddr::V6` into an
+  # embassy-net address. The metrics listener binds the unspecified address and
+  # never goes through it (see `http::serve`); without this, any explicit v6
+  # address is an `UnsupportedProto` error.
   "proto-ipv6",
   # `Tcp`/`TcpBuffers`, which the HTTP server's acceptor is built on, are behind
   # their own feature.
@@ -343,21 +269,10 @@ edge-nal-embassy = { version = "0.9.1", default-features = false, features = [
 ] }
 
 # The Wi-Fi provisioning fallback's two servers on the softAP stack (see
-# `provisioning` and PROVISIONING.md). Both are from the same edge-net project
-# as edge-http/edge-mdns above, on their newest line, 0.8, which pins
-# `edge-nal ^0.7`: the trait layer the metrics server and the mDNS responder
-# already share.
-#
-# `default-features = false` + `io` is the pattern the other two use: `io` is
-# each crate's default feature and is what the socket-driven `io::server::run`
-# / `io::run` entry points live behind, so spelling it out is what keeps a
-# future default from arriving unnoticed.
-#
-# What they cost the tree: edge-dhcp brings `edge-raw`, `num_enum` and
-# `rand_core` (none of which the DHCP *server* path uses beyond type
-# definitions — the raw-socket mode is the client's), edge-captive brings
-# `domain`, which edge-mdns already resolves to the same 0.12 line. Neither
-# pulls a second `heapless`.
+# `provisioning` and PROVISIONING.md). The 0.8 line pins `edge-nal ^0.7`, the
+# same as edge-http/edge-mdns. `io` is each crate's default feature and gates
+# the socket-driven `io::server::run` / `io::run` entry points; it is spelled
+# out under `default-features = false` so new defaults stay off.
 edge-dhcp = { version = "0.8.1", default-features = false, features = [
   "defmt",
   "io",
@@ -372,7 +287,6 @@ heapless         = { workspace = true }
 static_cell      = "2.1.1"
 # Only for its `AtomicU32`: `esp_hal::ram(unstable(persistent))` requires
 # `esp_hal::Persistable`, which is implemented for `portable_atomic`'s atomics
-# but not `core::sync::atomic`'s (see `metrics::BOOT_COUNT`). esp-hal already
-# depends on this crate itself, so this just needs to resolve to a
-# semver-compatible version rather than pulling anything new into the tree.
+# but not `core::sync::atomic`'s (see `metrics::BOOT_COUNT`). Keep it
+# semver-compatible with the version esp-hal depends on.
 portable-atomic = { version = "1.14", default-features = false }

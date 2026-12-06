@@ -7,31 +7,23 @@ version      = "0.1.0"
 description  = "Host-side preview harness: every screen of `coffee-screens` rendered to a PNG, at both of the panel's depths"
 
 [dependencies]
-# The screens themselves, with the fixture views switched on — this crate is
-# the reason that feature exists, and the only thing in the workspace that
-# turns it on.
+# The only crate in the workspace that turns on `fixtures`.
 coffee-screens = { workspace = true, features = ["fixtures"] }
 # The same `L10n` the firmware's display task builds, so a date, a clock or an
 # age in a PNG is the one that would have been on the glass.
 coffee-l10n = { workspace = true }
 # The brew phases the brewing fixtures sweep, and the view types they carry.
 coffee-core = { workspace = true }
-# The real framebuffers. Not a stand-in target: the whole value of a preview is
-# that the pixels went through the same rotation, the same 1bpp packing and the
-# same partial-window arithmetic the panel gets, so the only thing this crate
-# adds is a way to look at them.
+# The real framebuffers, so preview pixels go through the same rotation, 1bpp
+# packing and partial-window arithmetic as the panel's.
 epd3in7 = { workspace = true }
-# Only for `ToneColor`: the bound every screen's `draw` carries. Nothing here
-# names a tone or composes a widget.
+# Only for `ToneColor`, the bound every screen's `draw` carries.
 epd-ui = { workspace = true }
 
 embedded-graphics = { workspace = true }
 
-# Headless: no `with-sdl`, so nothing here needs SDL2 installed. All this
-# is used for is `SimulatorDisplay` plus the integer pixel scaling that makes a
-# 480x280 panel legible on a modern screen.
+# Headless: no `with-sdl`, so SDL2 need not be installed. Used for
+# `SimulatorDisplay` and its integer pixel scaling.
 embedded-graphics-simulator = { version = "0.8.0", default-features = false }
-# PNG for the stills, GIF for the animated brew. A dev-pipeline dependency and
-# nothing else — it is not in the firmware's graph and cannot get into it,
-# because `publish = false` and nothing depends on this crate.
+# PNG for the stills, GIF for the animated brew.
 image = { version = "0.25.10", default-features = false, features = ["gif", "png"] }

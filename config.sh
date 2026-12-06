@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 #
 # Read and write the board's runtime configuration over HTTP — CONFIG.md's
-# client, and the sibling of ota.sh. The values it deals in (hostname, Wi-Fi
-# credentials, the bearer token) used to be compiled into the image; they now
-# live on the `nvs` flash partition, which is what makes one OTA image generic
-# across boards.
+# client, and the sibling of ota.sh. The values (hostname, Wi-Fi credentials,
+# the bearer token) live on the `nvs` flash partition, so one OTA image is
+# generic across boards.
 #
 #   OTA_TOKEN=... ./config.sh get
 #   OTA_TOKEN=... ./config.sh set wifi_ssid MyNetwork wifi_password secret
@@ -12,16 +11,13 @@
 #   OTA_TOKEN=... ./config.sh reboot
 #   OTA_TOKEN=... HOST=192.0.2.7 ./config.sh get
 #
-# Stored values take effect on the **next boot** — the firmware reads them once,
-# before Wi-Fi comes up, and never re-reads them. So `set` and then `reboot`.
-#
-# Two ways to lock yourself out, both worth saying out loud:
+# Stored values take effect on the next boot: the firmware reads them once,
+# before Wi-Fi comes up. So `set` and then `reboot`.
 #
 # - Changing `ota_token` changes the token every one of these routes (and
-#   /update) will want *after the reboot*. Write the new one down first.
-# - Changing `wifi_ssid`/`wifi_password` to something wrong costs a USB cable:
-#   there is no AP-mode fallback yet. The compile-time credentials are still
-#   the bootstrap path, not a safety net — flash config wins over them.
+#   /update) will want after the reboot. Write the new one down first.
+# - Wrong `wifi_ssid`/`wifi_password` take the board off the network until it
+#   gives up and opens its setup hotspot (PROVISIONING.md).
 
 set -euo pipefail
 
@@ -90,8 +86,8 @@ set)
     done
 
     # --data-binary, not --data: the latter strips newlines, which are the
-    # entire framing here. @- reads the body from stdin, so curl sets a
-    # Content-Length — which the device requires.
+    # framing here. @- reads the body from stdin, so curl sets the
+    # Content-Length the device requires.
     printf '%s' "$body" | curl_config --data-binary @- "http://$HOST/config"
     echo "config.sh: stored; run './config.sh reboot' to put it into effect"
     ;;
