@@ -675,10 +675,9 @@ mod tests {
 mod tag_tests {
     use alloc::vec;
     use alloc::vec::Vec;
-    use core::pin::pin;
-    use core::task::{Context, Poll, Waker};
 
     use super::{CMD_GET_VERSION, CMD_READ, CMD_READ_CNT, CMD_READ_SIG, Product, read_ndef, scan};
+    use crate::test_util::{block_on, message};
     use crate::{Error, Transceive};
 
     /// The tag NAKed, or the exchange failed below the card.
@@ -792,18 +791,6 @@ mod tag_tests {
         }
     }
 
-    /// Drive a future that never waits; the mock answers synchronously.
-    fn block_on<F: Future>(future: F) -> F::Output {
-        let mut future = pin!(future);
-        match future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        {
-            Poll::Ready(output) => output,
-            Poll::Pending => panic!("the mock transport never pends"),
-        }
-    }
-
     struct Layout {
         total_pages: usize,
         cc_size: u8,
@@ -846,21 +833,6 @@ mod tag_tests {
 
     fn tag(layout: &Layout, tlvs: &[u8]) -> MockTag {
         tag_with_cc(layout, layout.cc_size, tlvs)
-    }
-
-    /// A one-record NDEF message (a Text record) exactly `len` bytes long.
-    fn message(len: usize) -> Vec<u8> {
-        let mut out = Vec::with_capacity(len);
-        if len - 4 <= 255 {
-            out.extend_from_slice(&[0xD1, 0x01, (len - 4) as u8, b'T']);
-        } else {
-            out.extend_from_slice(&[0xC1, 0x01]);
-            out.extend_from_slice(&((len - 7) as u32).to_be_bytes());
-            out.push(b'T');
-        }
-        out.extend_from_slice(&[0x02, b'e', b'n']);
-        out.resize(len, b'a');
-        out
     }
 
     /// An NDEF TLV around `value`, in the 3-byte length form when it must be.

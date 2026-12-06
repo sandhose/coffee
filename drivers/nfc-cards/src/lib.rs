@@ -65,6 +65,9 @@ pub mod ndef;
 pub mod ntag;
 pub mod type_b;
 
+#[cfg(test)]
+mod test_util;
+
 /// Exchange one application-layer request with an activated card.
 ///
 /// This is the whole surface a reader has to provide. `tx` is the request as
@@ -129,9 +132,10 @@ pub enum Error<E> {
     /// The reply was the right length but a field was out of range or
     /// self-inconsistent.
     BadResponse,
-    /// The card returned a protocol-level status byte reporting failure. The
-    /// value is the raw status; its meaning is protocol-specific.
-    CardStatus(u8),
+    /// The card returned a protocol-level status reporting failure. The value
+    /// is the raw status, such as an ISO/IEC 7816-4 status word `SW1 SW2`; its
+    /// meaning is protocol-specific.
+    CardStatus(u16),
     /// The operation is not supported by this card, or not by this crate.
     Unsupported,
 }
