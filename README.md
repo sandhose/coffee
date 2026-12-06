@@ -239,7 +239,11 @@ apart:
   zero-lifetime advertisement: the stack did not install the route the router
   offered ([smoltcp#1191](https://github.com/smoltcp-rs/smoltcp/issues/1191),
   fixed in the patched copy under `vendor/smoltcp`). If it shows up anyway, a
-  reboot restores the route; it is a bug to report.
+  reboot restores the route; it is a bug to report. The exception is right
+  after a Wi-Fi outage longer than the router lifetime: the route expired
+  while the link was down, the board sends no router solicitation when it
+  reassociates, and the route returns with the router's next unsolicited
+  advertisement, a few minutes later.
 
 What was negotiated is on `/metrics` too, as info series (value 1, the facts
 in the labels):

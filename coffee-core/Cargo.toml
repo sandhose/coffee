@@ -18,14 +18,17 @@ jura-protocol = { workspace = true }
 defmt = ["dep:defmt", "jura-protocol/defmt"]
 
 [dev-dependencies]
-# `tests/slaac_default_route.rs`, a regression test for the patched smoltcp the
-# firmware links (see vendor/smoltcp/VENDORED.md). `alloc` is for `Loopback`;
-# smoltcp does not compile without at least one socket kind.
+# `tests/slaac_*.rs`, regression tests for the patched smoltcp the firmware
+# links (see vendor/smoltcp/VENDORED.md). `alloc` is for `Loopback`;
+# smoltcp does not compile without at least one socket kind; the DHCPv4 socket
+# stands in for embassy-net's, whose timer is what `Interface::poll_at`
+# combines with SLAAC's.
 smoltcp = { version = "0.13.1", default-features = false, features = [
   "alloc",
   "medium-ethernet",
   "proto-ipv4",
   "proto-ipv6",
   "proto-ipv6-slaac",
+  "socket-dhcpv4",
   "socket-udp",
 ] }

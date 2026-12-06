@@ -64,8 +64,9 @@ fn dhcp_config() -> DhcpConfig {
 /// interface state, and neither's failure touches the other's addresses or routes. That is
 /// what makes it safe to enable IPv6 unconditionally — a network with no router
 /// advertisements just leaves the board with its link-local address and nothing else, at the
-/// cost of the three router solicitations smoltcp sends on the way (4 s apart, then it gives
-/// up until the link bounces).
+/// cost of the three router solicitations smoltcp sends on the way. They start at the first
+/// poll after the station associates, since the driver hands out no TX token before that, and
+/// run 4 s apart; nothing restarts them when the link comes back after a drop.
 pub(super) fn net_config() -> NetConfig {
     let mut config = NetConfig::dhcpv4(dhcp_config());
     config.ipv6 = ConfigV6::Slaac;

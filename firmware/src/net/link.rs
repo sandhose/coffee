@@ -293,9 +293,10 @@ static IPV6: AtomicU8 = AtomicU8::new(0);
 /// Sampled every [`NET_HEARTBEAT_INTERVAL`] alongside [`ip_v4`] and cleared
 /// when the link drops. embassy-net copies smoltcp's default IPv6 route into
 /// `config_v6().gateway` at each SLAAC update. smoltcp removes that route on a
-/// router advertisement with router lifetime 0; an address with no route and no
-/// such advertisement means the stack failed to install it (smoltcp-rs/smoltcp#1191,
-/// patched in vendor/smoltcp).
+/// router advertisement with router lifetime 0, and when the router lifetime
+/// runs out, which an outage of the link can outlast since no solicitation is
+/// sent on reassociation. An address with no route and neither cause means the
+/// stack failed to install it (smoltcp-rs/smoltcp#1191, patched in vendor/smoltcp).
 pub fn ipv6_state() -> Ipv6State {
     let bits = IPV6.load(Ordering::Relaxed);
     Ipv6State {

@@ -42,7 +42,7 @@ pn532-async        = { path = "drivers/pn532-async" }
 qrcodegen-no-heap  = "1.8.1"
 u8g2-fonts         = "0.9.1"
 
-# smoltcp 0.13.1 with the SLAAC default-route fix; see vendor/smoltcp/VENDORED.md.
+# smoltcp 0.13.1 with SLAAC fixes; see vendor/smoltcp/VENDORED.md.
 [patch.crates-io]
 smoltcp = { path = "vendor/smoltcp" }
 

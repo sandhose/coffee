@@ -127,8 +127,7 @@ esp-radio = { version = "=1.0.0-beta.1", features = [
 # interface's fixed tables, which are compile-time consts selected by feature
 # (`smoltcp/build.rs`) and therefore not something embassy-net can pick for us.
 # The build uses a patched copy in vendor/smoltcp (root `[patch.crates-io]`),
-# which installs the IPv6 default route when DHCPv4's route is already in the
-# table; see vendor/smoltcp/VENDORED.md.
+# which carries SLAAC fixes; see vendor/smoltcp/VENDORED.md.
 #
 # The defaults are sized for a single-stack interface and are all too tight
 # once IPv6 is on:
