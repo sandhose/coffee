@@ -649,9 +649,9 @@ dependencies = [
 
 [[package]]
 name = "edge-http"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e8d05b815a091dc636cc1d62374cf1b96b763117291242882f9741dd4e251ed"
+checksum = "4e09f83017d7bf0751a2e0cdaf89743e55687a94916d38a0c85c580c107307c0"
 dependencies = [
  "base64",
  "defmt 1.1.1",
@@ -666,9 +666,9 @@ dependencies = [
 
 [[package]]
 name = "edge-mdns"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4c32f19b7b4fb455e0bc270bcfe8ca595813ea935a2606447a32fe99b0b1843"
+checksum = "ecb039f13789309d485dced905585dfbd8b902b5d0e46da819cfb69aba7595f4"
 dependencies = [
  "defmt 1.1.1",
  "domain",

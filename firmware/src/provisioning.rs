@@ -14,8 +14,7 @@
 //! - [`serve`] is the form: `GET /` and `POST /save`, and a `302` back to `/`
 //!   for everything else. A `HEAD` is routed as the `GET` it asks about and
 //!   answered with that response's status line and headers and none of its
-//!   body — `edge-http` does not suppress the body for a `HEAD` on its own,
-//!   and a portal sheet does probe with one.
+//!   body (see `crate::http::respond`) — a portal sheet does probe with one.
 //!
 //! All three wait on [`crate::net::provisioning_active`] before they bind
 //! anything. That gate is not a nicety: the softAP stack is *statically*
@@ -375,9 +374,9 @@ impl Handler for Routes {
 
         // A `HEAD` is routed exactly like the `GET` it asks about — a portal
         // sheet probes with one — and answered with that `GET`'s status line
-        // and headers and none of its body. `edge-http` does not suppress the
-        // body itself, so every response below that a `HEAD` can reach carries
-        // the flag.
+        // and headers and none of its body. `respond` writes the body unless
+        // told not to, so every response below that a `HEAD` can reach
+        // carries the flag.
         let head = matches!(method, Method::Head);
 
         match (path, method) {

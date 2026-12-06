@@ -1383,10 +1383,8 @@ where
     );
 
     if response.head_only {
-        // Through the unbind path, not `initiate_response`: `edge-http` sizes
-        // the response body from the `Content-Length` we declare and then
-        // fails `complete()` with `IncompleteBody` if fewer bytes are written,
-        // and writing none of them is the whole point of answering a `HEAD`.
+        // Through the unbind path, which sends the `Content-Length` a `GET`
+        // would get and no body.
         refuse(conn, response).await?;
     } else {
         let mut content_length: String<20> = String::new();

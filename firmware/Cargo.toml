@@ -318,14 +318,13 @@ coffee-screens = { path = "../coffee-screens" }
 # now: we turned it on ourselves, for `pool.ntp.org` (see `embassy-net` above
 # and `clock`). Deliberately, in one place, is the whole distinction.
 #
-# edge-http 0.8 is the line that matches: it wants edge-nal ^0.7 and
-# embassy-sync ^0.8, same as edge-mdns 0.8. (0.7 is on edge-nal ^0.6 /
-# embassy-sync ^0.7 and would fork the tree.)
-edge-mdns = { version = "0.8.0", default-features = false, features = [
+# edge-http 0.9 and edge-mdns 0.9 both want edge-nal ^0.7 and embassy-sync
+# ^0.8, the lines the rest of the tree resolves to.
+edge-mdns = { version = "0.9.0", default-features = false, features = [
   "defmt",
   "io",
 ] }
-edge-http = { version = "0.8.0", default-features = false, features = [
+edge-http = { version = "0.9.0", default-features = false, features = [
   "defmt",
   # `io` is edge-http's default feature and what `io::server::Server` (and its
   # `run_with_socket_queue`) live behind.
@@ -335,7 +334,7 @@ edge-nal = "0.7.0"
 # Only for the `Signal` and mutex kinds `edge-mdns`'s API asks for; must stay on
 # the same 0.8 line the rest of the tree (esp-hal, embassy-net) resolves to.
 embassy-sync = { version = "0.8.0", features = ["defmt"] }
-edge-nal-embassy = { version = "0.9.0", default-features = false, features = [
+edge-nal-embassy = { version = "0.9.1", default-features = false, features = [
   "defmt",
   "medium-ethernet",
   "multicast",
@@ -354,10 +353,9 @@ edge-nal-embassy = { version = "0.9.0", default-features = false, features = [
 
 # The Wi-Fi provisioning fallback's two servers on the softAP stack (see
 # `provisioning` and PROVISIONING.md). Both are from the same edge-net project
-# as edge-http/edge-mdns above and both are on the **0.8** line for the same
-# reason those are: 0.8 pins `edge-nal ^0.7`, and the 0.7.x releases of these
-# two want `edge-nal 0.6`, which would fork the trait layer the metrics server
-# and the mDNS responder already share.
+# as edge-http/edge-mdns above, on their newest line, 0.8, which pins
+# `edge-nal ^0.7`: the trait layer the metrics server and the mDNS responder
+# already share.
 #
 # `default-features = false` + `io` is the pattern the other two use: `io` is
 # each crate's default feature and is what the socket-driven `io::server::run`
@@ -369,11 +367,11 @@ edge-nal-embassy = { version = "0.9.0", default-features = false, features = [
 # definitions — the raw-socket mode is the client's), edge-captive brings
 # `domain`, which edge-mdns already resolves to the same 0.12 line. Neither
 # pulls a second `heapless`.
-edge-dhcp = { version = "0.8.0", default-features = false, features = [
+edge-dhcp = { version = "0.8.1", default-features = false, features = [
   "defmt",
   "io",
 ] }
-edge-captive = { version = "0.8.0", default-features = false, features = [
+edge-captive = { version = "0.8.1", default-features = false, features = [
   "defmt",
   "io",
 ] }
