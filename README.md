@@ -20,7 +20,7 @@ Ten workspace members:
   (`WIFI:` QR payloads, percent-decoding, HTML escaping), all host-testable
   independently of any ESP dependency (`cd coffee-core && cargo test`).
 - **`coffee-l10n/`** — `#![no_std]` + `alloc`: every date, clock, age and
-  counter the panel draws, formatted by ICU4X 2.2 against baked single-locale
+  counter the panel draws, formatted by ICU4X 2.4 against baked single-locale
   (en-GB) CLDR data committed in `coffee-l10n/data/`. ~62 KiB of `.text` in
   the image, no heap allocation at runtime, and host-tested against exact
   strings (`cargo test -p coffee-l10n`). The civil-calendar and CET/CEST math

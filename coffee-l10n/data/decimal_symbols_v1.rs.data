@@ -18,9 +18,9 @@
 #[macro_export]
 macro_rules! __impl_decimal_symbols_v1 {
     ($ provider : ty) => {
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         const _: () = <$provider>::MUST_USE_MAKE_PROVIDER_MACRO;
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         impl $provider {
             const DATA_DECIMAL_SYMBOLS_V1: icu_provider::baked::zerotrie::Data<icu_decimal::provider::DecimalSymbolsV1> = {
                 const TRIE: icu_provider::baked::zerotrie::ZeroTrieSimpleAscii<&'static [u8]> = icu_provider::baked::zerotrie::ZeroTrieSimpleAscii { store: b"\xC2eu\x0Cn\x80-\xC20G\x0301\x80B\x80nd\x80" };
@@ -28,7 +28,7 @@ macro_rules! __impl_decimal_symbols_v1 {
                 unsafe { icu_provider::baked::zerotrie::Data::from_trie_and_values_unchecked(TRIE, VALUES) }
             };
         }
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         impl icu_provider::DataProvider<icu_decimal::provider::DecimalSymbolsV1> for $provider {
             fn load(&self, req: icu_provider::DataRequest) -> Result<icu_provider::DataResponse<icu_decimal::provider::DecimalSymbolsV1>, icu_provider::DataError> {
                 let metadata = icu_provider::DataResponseMetadata::default();
@@ -39,7 +39,7 @@ macro_rules! __impl_decimal_symbols_v1 {
     };
     ($ provider : ty , ITER) => {
         __impl_decimal_symbols_v1!($provider);
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         impl icu_provider::IterableDataProvider<icu_decimal::provider::DecimalSymbolsV1> for $provider {
             fn iter_ids(&self) -> Result<std::collections::BTreeSet<icu_provider::DataIdentifierCow<'static>>, icu_provider::DataError> {
                 Ok(icu_provider::baked::DataStore::iter(&Self::DATA_DECIMAL_SYMBOLS_V1).collect())
@@ -48,7 +48,7 @@ macro_rules! __impl_decimal_symbols_v1 {
     };
     ($ provider : ty , DRY) => {
         __impl_decimal_symbols_v1!($provider);
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         impl icu_provider::DryDataProvider<icu_decimal::provider::DecimalSymbolsV1> for $provider {
             fn dry_load(&self, req: icu_provider::DataRequest) -> Result<icu_provider::DataResponseMetadata, icu_provider::DataError> {
                 icu_provider::DataProvider::<icu_decimal::provider::DecimalSymbolsV1>::load(self, req).map(|r| r.metadata)
@@ -57,13 +57,13 @@ macro_rules! __impl_decimal_symbols_v1 {
     };
     ($ provider : ty , DRY , ITER) => {
         __impl_decimal_symbols_v1!($provider);
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         impl icu_provider::DryDataProvider<icu_decimal::provider::DecimalSymbolsV1> for $provider {
             fn dry_load(&self, req: icu_provider::DataRequest) -> Result<icu_provider::DataResponseMetadata, icu_provider::DataError> {
                 icu_provider::DataProvider::<icu_decimal::provider::DecimalSymbolsV1>::load(self, req).map(|r| r.metadata)
             }
         }
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         impl icu_provider::IterableDataProvider<icu_decimal::provider::DecimalSymbolsV1> for $provider {
             fn iter_ids(&self) -> Result<std::collections::BTreeSet<icu_provider::DataIdentifierCow<'static>>, icu_provider::DataError> {
                 Ok(icu_provider::baked::DataStore::iter(&Self::DATA_DECIMAL_SYMBOLS_V1).collect())

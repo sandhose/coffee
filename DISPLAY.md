@@ -753,7 +753,7 @@ space on the theory that a comma is somebody's decimal separator, and that
 theory lost to the locale actually being read here.
 
 **Every word of prose comes out of CLDR.** The dates, clocks, ages,
-plurals and grouped counters are formatted by ICU4X 2.2 against baked
+plurals and grouped counters are formatted by ICU4X 2.4 against baked
 en-GB data (`coffee-l10n`), not by tables written here. That is not
 internationalisation — there is one panel and one kitchen — it is that the
 tables were wrong in ways nobody had noticed: en-GB abbreviates September

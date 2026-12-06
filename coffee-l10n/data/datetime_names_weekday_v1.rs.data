@@ -18,17 +18,17 @@
 #[macro_export]
 macro_rules! __impl_datetime_names_weekday_v1 {
     ($ provider : ty) => {
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         const _: () = <$provider>::MUST_USE_MAKE_PROVIDER_MACRO;
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         impl $provider {
             const DATA_DATETIME_NAMES_WEEKDAY_V1: icu_provider::baked::zerotrie::Data<icu_datetime::provider::names::DatetimeNamesWeekdayV1> = {
                 const TRIE: icu_provider::baked::zerotrie::ZeroTrieSimpleAscii<&'static [u8]> = icu_provider::baked::zerotrie::ZeroTrieSimpleAscii { store: b"\xC2euJn\xC2\x1E-\x14\xC43456\x03\x06\t\x80s\x80\x81s\x81\x82s\x82\x83s\x83\xC20G\x1701\x1E\xC43456\x03\x06\t\x80s\x80\x81s\x81\x82s\x82\x83s\x83B\x1E\xC43456\x03\x06\t\x80s\x80\x81s\x81\x82s\x82\x83s\x83nd\x1E\xC43456\x03\x06\t\x80s\x80\x81s\x81\x80s\x80\x80s\x80" };
-                const VALUES: &'static [<icu_datetime::provider::names::DatetimeNamesWeekdayV1 as icu_provider::baked::zerotrie::DynamicDataMarker>::DataStruct] = &[icu_datetime::provider::names::LinearNames { names: unsafe { zerovec::vecs::VarZeroVec16::from_bytes_unchecked(b"\x07\0\x03\0\x06\0\t\0\x0C\0\x0F\0\x12\0SunMonTueWedThuFriSat") } }, icu_datetime::provider::names::LinearNames { names: unsafe { zerovec::vecs::VarZeroVec16::from_bytes_unchecked(b"\x07\0\x01\0\x02\0\x03\0\x04\0\x05\0\x06\0SMTWTFS") } }, icu_datetime::provider::names::LinearNames { names: unsafe { zerovec::vecs::VarZeroVec16::from_bytes_unchecked(b"\x07\0\x06\0\x0C\0\x13\0\x1C\0$\0*\0SundayMondayTuesdayWednesdayThursdayFridaySaturday") } }, icu_datetime::provider::names::LinearNames { names: unsafe { zerovec::vecs::VarZeroVec16::from_bytes_unchecked(b"\x07\0\x02\0\x04\0\x06\0\x08\0\n\0\x0C\0SuMoTuWeThFrSa") } }];
+                const VALUES: &'static [<icu_datetime::provider::names::DatetimeNamesWeekdayV1 as icu_provider::baked::zerotrie::DynamicDataMarker>::DataStruct] = &[icu_datetime::provider::names::WeekdayNames { names: unsafe { zerovec::vecs::VarZeroVec16::from_bytes_unchecked(b"\x07\0\x03\0\x06\0\t\0\x0C\0\x0F\0\x12\0SunMonTueWedThuFriSat") } }, icu_datetime::provider::names::WeekdayNames { names: unsafe { zerovec::vecs::VarZeroVec16::from_bytes_unchecked(b"\x07\0\x01\0\x02\0\x03\0\x04\0\x05\0\x06\0SMTWTFS") } }, icu_datetime::provider::names::WeekdayNames { names: unsafe { zerovec::vecs::VarZeroVec16::from_bytes_unchecked(b"\x07\0\x06\0\x0C\0\x13\0\x1C\0$\0*\0SundayMondayTuesdayWednesdayThursdayFridaySaturday") } }, icu_datetime::provider::names::WeekdayNames { names: unsafe { zerovec::vecs::VarZeroVec16::from_bytes_unchecked(b"\x07\0\x02\0\x04\0\x06\0\x08\0\n\0\x0C\0SuMoTuWeThFrSa") } }];
                 unsafe { icu_provider::baked::zerotrie::Data::from_trie_and_values_unchecked(TRIE, VALUES) }
             };
         }
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         impl icu_provider::DataProvider<icu_datetime::provider::names::DatetimeNamesWeekdayV1> for $provider {
             fn load(&self, req: icu_provider::DataRequest) -> Result<icu_provider::DataResponse<icu_datetime::provider::names::DatetimeNamesWeekdayV1>, icu_provider::DataError> {
                 let metadata = icu_provider::DataResponseMetadata::default();
@@ -39,7 +39,7 @@ macro_rules! __impl_datetime_names_weekday_v1 {
     };
     ($ provider : ty , ITER) => {
         __impl_datetime_names_weekday_v1!($provider);
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         impl icu_provider::IterableDataProvider<icu_datetime::provider::names::DatetimeNamesWeekdayV1> for $provider {
             fn iter_ids(&self) -> Result<std::collections::BTreeSet<icu_provider::DataIdentifierCow<'static>>, icu_provider::DataError> {
                 Ok(icu_provider::baked::DataStore::iter(&Self::DATA_DATETIME_NAMES_WEEKDAY_V1).collect())
@@ -48,7 +48,7 @@ macro_rules! __impl_datetime_names_weekday_v1 {
     };
     ($ provider : ty , DRY) => {
         __impl_datetime_names_weekday_v1!($provider);
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         impl icu_provider::DryDataProvider<icu_datetime::provider::names::DatetimeNamesWeekdayV1> for $provider {
             fn dry_load(&self, req: icu_provider::DataRequest) -> Result<icu_provider::DataResponseMetadata, icu_provider::DataError> {
                 icu_provider::DataProvider::<icu_datetime::provider::names::DatetimeNamesWeekdayV1>::load(self, req).map(|r| r.metadata)
@@ -57,13 +57,13 @@ macro_rules! __impl_datetime_names_weekday_v1 {
     };
     ($ provider : ty , DRY , ITER) => {
         __impl_datetime_names_weekday_v1!($provider);
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         impl icu_provider::DryDataProvider<icu_datetime::provider::names::DatetimeNamesWeekdayV1> for $provider {
             fn dry_load(&self, req: icu_provider::DataRequest) -> Result<icu_provider::DataResponseMetadata, icu_provider::DataError> {
                 icu_provider::DataProvider::<icu_datetime::provider::names::DatetimeNamesWeekdayV1>::load(self, req).map(|r| r.metadata)
             }
         }
-        #[clippy::msrv = "1.86"]
+        #[clippy::msrv = "1.88"]
         impl icu_provider::IterableDataProvider<icu_datetime::provider::names::DatetimeNamesWeekdayV1> for $provider {
             fn iter_ids(&self) -> Result<std::collections::BTreeSet<icu_provider::DataIdentifierCow<'static>>, icu_provider::DataError> {
                 Ok(icu_provider::baked::DataStore::iter(&Self::DATA_DATETIME_NAMES_WEEKDAY_V1).collect())

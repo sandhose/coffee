@@ -33,8 +33,9 @@
 //! # Regenerating `data/`
 //!
 //! The baked provider is committed, not built. It is generated from an ICU4X
-//! checkout (the `icu4x-datagen` binary is not published with the `unstable`
-//! feature that `try_new_unstable` needs):
+//! checkout at the tag matching the `icu_*` versions, currently `icu@2.4.0`
+//! (the `icu4x-datagen` binary is not published with the `unstable` feature
+//! that `try_new_unstable` needs):
 //!
 //! ```sh
 //! cargo run --release -p icu4x-datagen --features unstable -- \
@@ -51,12 +52,12 @@
 //!         DatetimeNamesWeekdayV1 \
 //!         DatetimePatternsDateGregorianV1 \
 //!         DatetimePatternsTimeV1 \
+//!         DatetimeRelativeDayShortV1 \
+//!         DatetimeRelativeHourShortV1 \
+//!         DatetimeRelativeMinuteShortV1 \
 //!         DecimalDigitsV1 \
 //!         DecimalSymbolsV1 \
 //!         PluralsCardinalV1 \
-//!         ShortDayRelativeV1 \
-//!         ShortHourRelativeV1 \
-//!         ShortMinuteRelativeV1 \
 //!     --out <this crate>/data
 //! ```
 //!
@@ -181,11 +182,7 @@ impl L10n {
         // `Numeric::Always` keeps `1 day ago` instead of promoting it to
         // `yesterday`: the panel's ages are a measurement beside a clock, and
         // `yesterday` reads as a different kind of claim.
-        //
-        // The options struct is `#[non_exhaustive]`, so it can only be built
-        // through `Default` and then assigned.
-        let mut opts = RelativeTimeFormatterOptions::default();
-        opts.numeric = Numeric::Always;
+        let opts = RelativeTimeFormatterOptions::default().with_numeric(Numeric::Always);
         let rel_min = RelativeTimeFormatter::try_new_short_minute_unstable(p, (&loc).into(), opts)
             .map_err(|_| LoadError)?;
         let rel_hour = RelativeTimeFormatter::try_new_short_hour_unstable(p, (&loc).into(), opts)
