@@ -197,7 +197,9 @@ pub fn counters(decoded: &[u8]) -> impl Iterator<Item = (u8, u32)> + '_ {
     decoded
         .get(..LIFETIME_LEN)
         .unwrap_or(decoded)
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .enumerate()
         .map(|(i, c)| (i as u8, u32::from_be_bytes([0, c[0], c[1], c[2]])))
         .filter(|&(_, v)| v != UNSET && v != UNSET_WIDE)
@@ -304,7 +306,7 @@ pub fn maintenance_values(decoded: &[u8]) -> Result<[u16; MAINTENANCE_KINDS.len(
     let mut values = [0u16; MAINTENANCE_KINDS.len()];
     for (slot, c) in values
         .iter_mut()
-        .zip(decoded[..MAINTENANCE_VALUES_LEN].chunks_exact(2))
+        .zip(decoded[..MAINTENANCE_VALUES_LEN].as_chunks::<2>().0)
     {
         *slot = u16::from_be_bytes([c[0], c[1]]);
     }

@@ -999,7 +999,7 @@ impl<'a> RecordView<'a> {
     pub fn product_deltas(self) -> impl Iterator<Item = ProductDelta> + 'a {
         self.sections()
             .filter(|s| s.tag == tag::PRODUCT_DELTAS)
-            .flat_map(|s| s.payload.chunks_exact(DELTA_ENTRY_LEN))
+            .flat_map(|s| s.payload.as_chunks::<DELTA_ENTRY_LEN>().0.iter())
             .map(|e| ProductDelta::new(e[0], e[1]))
     }
 
@@ -1008,7 +1008,7 @@ impl<'a> RecordView<'a> {
     pub fn absolute_counters(self) -> impl Iterator<Item = ProductCount> + 'a {
         self.sections()
             .filter(|s| s.tag == tag::ABSOLUTE_COUNTERS)
-            .flat_map(|s| s.payload.chunks_exact(COUNTER_ENTRY_LEN))
+            .flat_map(|s| s.payload.as_chunks::<COUNTER_ENTRY_LEN>().0.iter())
             .map(|e| ProductCount::new(e[0], u32::from_le_bytes([e[1], e[2], e[3], e[4]])))
     }
 
@@ -1022,7 +1022,7 @@ impl<'a> RecordView<'a> {
             return None;
         }
         let mut values = [0u16; CARE_KINDS];
-        for (slot, e) in values.iter_mut().zip(payload.chunks_exact(2)) {
+        for (slot, e) in values.iter_mut().zip(payload.as_chunks::<2>().0) {
             *slot = u16::from_le_bytes([e[0], e[1]]);
         }
         Some(values)

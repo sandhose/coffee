@@ -355,7 +355,9 @@ fn decode_utf16_text(bytes: &[u8]) -> Option<String> {
     }
 
     let units = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .skip(usize::from(skip_first))
         .map(|pair| {
             if big_endian {

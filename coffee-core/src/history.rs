@@ -1118,8 +1118,9 @@ impl Detail {
     pub fn peak_hour(&self) -> Option<(u8, u16)> {
         let mut best: Option<(u8, u16)> = None;
         for hour in 0..HOURS_PER_DAY {
-            let sum: u16 = (0..DAYS_PER_WEEK)
-                .map(|d| self.typical[d][hour])
+            let sum: u16 = self.typical
+                .iter()
+                .map(|day| day[hour])
                 .fold(0u16, |a, b| a.saturating_add(b));
             if sum > 0 && best.is_none_or(|(_, b)| sum > b) {
                 best = Some((hour as u8, sum));
