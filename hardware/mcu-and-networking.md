@@ -6,7 +6,7 @@ re-check before committing a BOM.
 
 ## ESP32 variant survey
 
-| Chip | Arch | WiFi | BT | 802.15.4 | Native USB | RMII EMAC | SRAM | esp-hal (1.1.2) | Status |
+| Chip | Arch | WiFi | BT | 802.15.4 | Native USB | RMII EMAC | SRAM | esp-hal (surveyed at 1.1.2) | Status |
 |---|---|---|---|---|---|---|---|---|---|
 | ESP32 (classic) | Xtensa LX6 2×240 MHz | 4 | 4.2 | – | **none** (needs bridge) | **yes** | 520 KB | stable | mature |
 | ESP32-S2 | Xtensa LX7 1×240 | 4 | – | – | OTG FS | – | 320 KB | stable | mature |
@@ -25,8 +25,9 @@ Key facts:
   5.1k CC pulldowns is a complete flash/debug port. No CP2102/CH340 needed.
 - RISC-V chips build on **mainline rustc**; Xtensa (classic/S2/S3) still needs
   the espup rustc fork.
-- esp-hal ecosystem (Aug 2026): esp-hal 1.1.2, `esp-wifi` → **`esp-radio`**
-  (1.0.0-beta.0), `esp-hal-embassy` merged into **`esp-rtos`** (0.3.0). Embassy
+- esp-hal ecosystem (versions in this repo's lock, Dec 2026): esp-hal 1.2.3,
+  `esp-wifi` → **`esp-radio`** (1.0.0-beta.1), `esp-hal-embassy` merged into
+  **`esp-rtos`** (0.4.0). Embassy
   works on everything except P4.
 - **ESP32-C5** would buy 5 GHz WiFi, but Rust support is explicitly
   experimental and modules were out of stock on LCSC (⚠ indicative $14.28).
