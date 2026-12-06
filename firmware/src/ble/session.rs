@@ -157,8 +157,8 @@ const PROGRESS_BUF_LEN: usize = 32;
 /// returning `Disconnected`. That is why the caller races this session against
 /// `client.task()` and its own link watcher; ending a session is *their* job,
 /// and this function never sees the case. (`GattClient::new`'s MTU exchange
-/// waits on the same 30 s timeout, which is what `GATT_SETUP_TIMEOUT` in
-/// `app.rs` cuts short.)
+/// does return `Disconnected` once the link is gone; `GATT_SETUP_TIMEOUT` in
+/// `app.rs` covers a peer that never answers it.)
 ///
 /// What is left is per-request faults, and every one of them is survivable:
 ///

@@ -61,9 +61,10 @@ const RETRY_INTERVAL_MAX: Duration = Duration::from_secs(120);
 /// [`idle`]). Short enough to leave the grace period most of its margin, and
 /// the only periodic wake left in a round that has nothing to do.
 const WDT_STAMP_INTERVAL: Duration = Duration::from_secs(5);
-/// The ATT MTU exchange inside `GattClient::new` only gives up on a dead link
-/// after trouble-host's 30 s ATT transaction timeout, so it gets a shorter one
-/// of its own.
+/// The ATT MTU exchange inside `GattClient::new` returns as soon as the link is
+/// torn down, but a peer that keeps the link up and never answers holds it for
+/// trouble-host's 30 s ATT transaction timeout, so it gets a shorter one of its
+/// own.
 const GATT_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why a round produced no counters.
@@ -299,9 +300,9 @@ async fn attempt(
     info!("[ble] connected to {:?}", conn.peer_address());
 
     // The GATT client exchanges the ATT MTU on construction, asking
-    // for the packet pool's MTU (251 - 4 = 247 by default). The
-    // exchange never resolves if the link dies underneath it, hence
-    // the timeout.
+    // for the packet pool's MTU (251 - 4 = 247 by default). A peer
+    // that keeps the link up and never answers would hold the
+    // exchange for 30 s, hence the shorter timeout.
     let client = match with_timeout(
         GATT_SETUP_TIMEOUT,
         GattClient::<_, _, MAX_SERVICES>::new(stack, &conn),
@@ -345,10 +346,13 @@ async fn attempt(
         }
     };
 
-    // If the dongle drops us mid-handshake, an outstanding ATT request
-    // would never get its response, so watch the link instead of
-    // waiting forever. A persistent session has no overall budget: it
-    // ends when the link, the GATT client or a request does.
+    // An ATT request outstanding on a dropped link waits out the 30 s
+    // ATT transaction timeout, and `client.task()` only ends once the
+    // host has processed the disconnection, so the watcher ends the
+    // session as soon as the link leaves `Connected` — including when
+    // trouble-host itself asked for the disconnect. A persistent
+    // session has no overall budget: it ends when the link, the GATT
+    // client or a request does.
     let link_watch = async {
         while conn.is_connected() {
             Timer::after(Duration::from_millis(200)).await;
