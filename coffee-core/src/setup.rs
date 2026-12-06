@@ -1,5 +1,5 @@
-//! The two pieces of string handling the Wi-Fi provisioning fallback needs,
-//! kept here because this is the crate that can host-test them.
+//! The string handling the Wi-Fi provisioning fallback needs, kept here
+//! because this is the crate that can host-test it.
 //!
 //! PROVISIONING.md is the design; the firmware side of it is
 //! `firmware::provisioning` (the HTTP form, the softAP, the DHCP server) and
@@ -82,10 +82,10 @@ const WIFI_QR_ESCAPES: [char; 5] = ['\\', ';', ':', ',', '"'];
 ///
 /// This is the payload of the panel's first QR code (PROVISIONING.md). iOS and
 /// Android both recognise it from the camera app with no third-party scanner
-/// involved, which is the entire reason the provisioning screen shows a code
-/// rather than a passphrase to type.
+/// involved, which is why the provisioning screen shows a code rather than a
+/// passphrase to type.
 ///
-/// WPA2 only, deliberately: the access point this describes is always
+/// WPA2 only: the access point this describes is always
 /// WPA2-Personal with a compile-time passphrase, so an `nopass` branch would be
 /// a code path no build can reach. `out` is appended to, not cleared, so a
 /// caller can build a payload into a buffer it already owns.
@@ -137,8 +137,7 @@ fn push<const N: usize>(out: &mut String<N>, text: &str) -> Result<(), DecodeErr
 /// alternative is a page that a network called `"><script>` rewrites.
 ///
 /// Both `<`/`>` (text nodes) and `&`/`"`/`'` (attribute values) are covered by
-/// one function on purpose: two escapers is one call site away from the wrong
-/// one being used.
+/// one function, so no call site can pick the wrong escaper.
 ///
 /// # Errors
 ///
@@ -224,7 +223,7 @@ impl<'a> Iterator for Fields<'a> {
 /// Percent-decodes one form field into `out`, turning `+` into a space.
 ///
 /// `out` is cleared first: this is a "give me the value" call, not an append,
-/// and every caller has been a fresh buffer per field.
+/// and every caller uses a fresh buffer per field.
 ///
 /// The `+`-for-space rule is the one thing that makes this *form* decoding
 /// rather than URI decoding — it is a `application/x-www-form-urlencoded`

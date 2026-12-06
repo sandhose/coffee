@@ -10,13 +10,12 @@
 //! render — and into the [`event::BrewEvent`] values the statistics are built
 //! from — and the Wi-Fi provisioning form's string handling.
 //!
-//! The firmware keeps what genuinely cannot move: the statics, the critical
-//! sections and the timers. It converts `embassy_time::Instant` into
-//! [`clock::Uptime`] at that seam and hands the parts of `/metrics` that are
-//! read off the chip in as [`render::Diagnostics`].
+//! The firmware keeps what cannot move: the statics, the critical sections and
+//! the timers. It converts `embassy_time::Instant` into [`clock::Uptime`] at
+//! that seam and hands the parts of `/metrics` that are read off the chip in as
+//! [`render::Diagnostics`].
 //!
-//! Design reference: docs/archive/STATS.md at the repository root. Where this crate makes a
-//! choice docs/archive/STATS.md left open, the doc comment says so.
+//! Design background: docs/archive/STATS.md at the repository root.
 
 #![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]

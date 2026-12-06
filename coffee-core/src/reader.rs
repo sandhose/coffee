@@ -10,45 +10,41 @@
 //! folding scans into it), and the small vocabulary they are built from
 //! ([`Family`], [`Health`], [`Id`]).
 //!
-//! # Why this moved here, and not somewhere else
+//! # Why this lives here
 //!
 //! The same two reasons [`crate::brew::Brew`] and its [`crate::brew::Tracker`]
-//! did:
+//! live here:
 //!
-//! * **[`State::record`]'s ring behaviour is worth testing on its own** —
-//!   move an already-known identifier to the front and bump its count, push a
-//!   genuinely new one on and let the oldest fall off, keep [`State::last`]
-//!   and [`State::scans`] moving on every fold regardless of which of those
-//!   happened. Firmware's `[lib] test = false` means none of that could be
-//!   host-tested from where it used to live; it is exercised in
-//!   `#[cfg(test)]` below instead, the same way `Tracker::observe` is in
-//!   `brew.rs`.
-//! * **The renderer copies the whole thing.** `firmware::display`'s NFC
-//!   screen takes a [`State`] by value on every render specifically so the
-//!   display task never has to wait on the reader task — the same reason
-//!   `Brew` is a flat `Copy` enum rather than something borrowed. A record
-//!   built to be copied whole belongs beside the other one, not next to the
-//!   driver that produces it.
+//! * [`State::record`]'s ring behaviour is worth testing on its own: move an
+//!   already-known identifier to the front and bump its count, push a new one
+//!   on and let the oldest fall off, keep [`State::last`] and
+//!   [`State::scans`] moving on every fold regardless of which of those
+//!   happened. Firmware's `[lib] test = false` means none of that can be
+//!   host-tested there; it is exercised in `#[cfg(test)]` below, the same way
+//!   `Tracker::observe` is in `brew.rs`.
+//! * The renderer copies the whole thing. `coffee_screens::nfc` takes a
+//!   [`State`] by value on every render so the display task never has to wait
+//!   on the reader task, the same reason `Brew` is a flat `Copy` enum rather
+//!   than something borrowed. A record built to be copied whole belongs beside
+//!   the other one, not next to the driver that produces it.
 //!
 //! # The `Uptime` seam
 //!
 //! [`Scan::at`] and [`Seen::at`] are [`Uptime`], not `embassy_time::Instant`,
-//! for the reason this crate is embassy-free at all (see [`crate::clock`]'s
-//! module docs) and for the precedent [`crate::brew`] already set: firmware
-//! converts at the boundary, once, where the poll is stamped, and every
-//! comparison against those fields — the renderer's own "now" included — goes
-//! through the same converter first.
+//! because this crate is embassy-free (see [`crate::clock`]'s module docs):
+//! firmware converts at the boundary, once, where the poll is stamped, and
+//! every comparison against those fields — the renderer's own "now" included —
+//! goes through the same converter first.
 //!
-//! # What stayed behind
+//! # What lives in firmware
 //!
 //! `firmware::nfc::certain`, the judgement that decides whether a fingerprint
 //! names one chip or a family of chips anticollision cannot tell apart, stays
 //! in firmware. It needs `nfc_cards::fingerprint::CardKind`, a driver-crate
 //! type this crate has no reason to know about, and — like
-//! `SystemStatus::label` and `display::status::ota_state` — a judgement about
-//! what a screen should *say* belongs beside the screen that says it, not in
-//! the driver-agnostic record. [`Scan::certain`] is only the `bool` that
-//! judgement produces.
+//! `SystemStatus::label` — a judgement about what a screen should *say*
+//! belongs beside the screen that says it, not in the driver-agnostic record.
+//! [`Scan::certain`] is only the `bool` that judgement produces.
 
 use crate::clock::Uptime;
 
@@ -102,9 +98,8 @@ impl Family {
 ///
 /// Covers all three families: a triple-size NFCID1 (single (4), double (7) or
 /// triple (10) size, per NXP's UM0701-02) is the longest at 10 bytes, a
-/// FeliCa IDm is 8, a Type B PUPI is 4. Also `pn532_async::MAX_UID_LEN`'s
-/// value — firmware asserts the two agree rather than let them drift apart
-/// silently; see `firmware::nfc`.
+/// FeliCa IDm is 8, a Type B PUPI is 4. Must be at least
+/// `pn532_async::MAX_UID_LEN`; `firmware::nfc` asserts it at compile time.
 pub const MAX_ID_LEN: usize = 10;
 
 /// The identifying bytes a poll came back with, stored inline.
@@ -165,7 +160,7 @@ pub struct Scan {
     /// `SEL_RES`, the SAK. Type A only, as [`Scan::atqa`].
     pub sak: Option<u8>,
     /// A human name for what this looks like, or `None` when nothing here
-    /// recognises it. **Inferred, never read off the card** — see
+    /// recognises it. Inferred, never read off the card — see
     /// [`Scan::certain`].
     pub label: Option<&'static str>,
     /// Whether [`Scan::label`] identifies one chip or a set of chips that
@@ -230,7 +225,7 @@ pub const RECENT: usize = 4;
 
 /// Everything the reader knows, as one flat `Copy` record.
 ///
-/// Small on purpose: the display copies the whole thing on every render
+/// Small because the display copies the whole thing on every render
 /// rather than borrowing it, which is what keeps the reader and the panel
 /// from ever having to wait on each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,7 +305,7 @@ impl State {
 /// trait.
 ///
 /// There is nothing to choose between them: "nothing has happened yet" is
-/// both the natural default and the state this module genuinely starts in.
+/// both the natural default and the state this module starts in.
 impl Default for State {
     fn default() -> Self {
         Self::new()
@@ -404,7 +399,7 @@ mod tests {
         );
     }
 
-    /// Once the ring is at capacity, a genuinely new identifier pushes the
+    /// Once the ring is at capacity, a new identifier pushes the
     /// oldest one off the end rather than growing the ring.
     #[test]
     fn the_oldest_falls_off_once_the_ring_is_full() {

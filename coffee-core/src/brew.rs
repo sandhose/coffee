@@ -27,18 +27,16 @@
 //!
 //! # Why the status-bit machine cannot be trusted alone
 //!
-//! Live capture on the co-working X300 (EF562M, 2026-08-09) turned up a trap
-//! that sinks every naive "bit 13 fell, so a brew started" tracker: with a
-//! cleaning alert pending, the machine blinks `coffee_ready` **and** the
-//! PROGRESS idle flag at a ~2 s period to prompt for a rinse. A tracker driven
-//! off the ready bit sees a brew start every two seconds, forever, until
-//! somebody presses the button. PROGRESS-driven tracking is immune for free:
-//! the blink carries phase 0x70 with `step_target == 0`, and
-//! [`BrewProgress::active`] requires a non-zero target. The fallback machine
-//! has to buy the same immunity the hard way, with a latch, a suppression list
-//! and a two-poll hold — see [`Tracker::observe`].
+//! With a cleaning alert pending, the machine blinks `coffee_ready` and the
+//! PROGRESS idle flag at a ~2 s period to prompt for a rinse (EF562M X300,
+//! 2026-08-09 capture). A naive "bit 13 fell, so a brew started" tracker sees
+//! a brew start every two seconds, forever, until somebody presses the button.
+//! PROGRESS-driven tracking is immune: the blink carries phase 0x70 with
+//! `step_target == 0`, and [`BrewProgress::active`] requires a non-zero
+//! target. The fallback machine needs a latch, a suppression list and a
+//! two-poll hold for the same immunity — see [`Tracker::observe`].
 //!
-//! # Things this deliberately never does
+//! # Things this never does
 //!
 //! * **Never gate completion on `percent`.** The payload can clear from 90;
 //!   percent reaching 100 is not guaranteed to be observable.
@@ -110,7 +108,7 @@ const SUPPRESS_BITS: u64 = (1 << 9) | (1 << 11) | (1 << 22) | (1 << 24) | (1 << 
 
 /// What the machine is doing inside a brew, coarse enough to put on glass.
 ///
-/// Deliberately narrower than [`jura_protocol::progress::Phase`]: that type is
+/// Narrower than [`jura_protocol::progress::Phase`]: that type is
 /// byte-faithful and has an `Other(u8)` escape for the ~70 states the machine
 /// XML defines, which is the right shape for a protocol crate and the wrong one
 /// for a renderer. Here every value has a word a person can read.
@@ -123,7 +121,7 @@ pub enum Phase {
     /// what the `heating_up` alert bit reports in fallback mode.
     Heating,
     /// Liquid is coming out. Also where every phase this crate does not
-    /// recognise lands while a brew is genuinely active: an unnamed state
+    /// recognise lands while a brew is active: an unnamed state
     /// mid-dispense is far more likely to be a pouring sub-state than anything
     /// worth inventing a word for.
     Pouring,
@@ -390,7 +388,7 @@ impl Tracker {
     /// Feed one sample: the alert mask, the PROGRESS payload if it could be
     /// read, and when they were taken.
     ///
-    /// Returns `Some` **only when the published state changed** — a different
+    /// Returns `Some` only when the published state changed — a different
     /// variant, a new phase, a moved percent or millilitre count. An idle
     /// machine polled all afternoon returns `None` every time, which is what
     /// lets a caller drive a display refresh straight off the return value.
@@ -532,17 +530,16 @@ impl Tracker {
 
     /// Fold one active sample into the running whole-product volume.
     ///
-    /// The step boundary is `step_dispensed` **dropping**: the machine zeroes it
+    /// The step boundary is `step_dispensed` dropping: the machine zeroes it
     /// at the second shot of a double (docs/archive/RESEARCH.md), so the step
     /// that just ended is banked on that edge — at [`Tracker::step_poured`],
     /// which is what a *finished* step poured rather than what the last sample
     /// of it had seen — and the total is the bank plus the same reading of the
     /// step in progress.
     ///
-    /// Both latches are updated *after* the bank, and that ordering is the whole
-    /// correctness of it: the payload that carries the reset is already the new
-    /// step's, so the target banked with it has to be the old step's last-seen
-    /// one.
+    /// Both latches are updated *after* the bank: the payload that carries the
+    /// reset is already the new step's, so the target banked with it has to be
+    /// the old step's last-seen one.
     fn accumulate(&mut self, payload: &BrewProgress) {
         let step = payload.step_dispensed_ml();
         if step < self.step_ml {
@@ -554,10 +551,8 @@ impl Tracker {
         // 120 ml in the 2026-08-09 capture) and the machine honours the turn, so
         // the recipe that produced the coffee is the last one it reported.
         self.step_target_ml = payload.step_target_ml();
-        // Last word wins, and the knob is why: the strength bytes follow the
-        // rotary knob mid-brew (a doppio was captured going 4 beans -> 1), so
-        // the value that produced the coffee is the last one the payload
-        // reported before it cleared its recipe bytes.
+        // Same rule for the strengths: they follow the rotary knob mid-brew (a
+        // doppio was captured going 4 beans -> 1).
         if payload.strength1.is_some() {
             self.strength = payload.strength1;
         }
@@ -588,13 +583,11 @@ impl Tracker {
     /// Byte 5 counts in 5 ml quanta, rounded down, sampled a couple of times a
     /// second, and the payload that ends a step clears the recipe bytes in the
     /// same read — so the final quantum of a step has an almost zero-width window
-    /// in which to be seen. On 2026-08-13 a 2 Espressi recorded 10 ml a cup
-    /// against a 15 ml recipe for precisely that reason, and a pair product's
-    /// doubling then reported the shortfall twice.
+    /// in which to be seen (a 15 ml 2 Espressi read 10 ml a cup on 2026-08-13).
     ///
     /// # Why `max` and not the target alone
     ///
-    /// One case has dispensed genuinely ahead of the target: a knob turned *below*
+    /// One case has dispensed ahead of the target: a knob turned *below*
     /// what has already poured. The machine stops on the spot, so the cup holds
     /// the dispensed figure and the target is behind it. The greater of the two is
     /// the only reading that survives both that and the missed last quantum.
@@ -624,12 +617,11 @@ impl Tracker {
     /// `strength2` survives only for a product whose byte 4 is proven to be a
     /// real second strength ([`strength2_is_genuine_ef562`], i.e. the doppio and
     /// nothing else). The payload's byte 4 cannot be believed on its own: the
-    /// 2026-08-09 capture of a plain Coffee (0x03) has bytes 3 **and** 4 reading
-    /// 0x08 for the whole brew, so summing them describes a 4-bean coffee as
-    /// "8 beans" — which is the number that reached the glass and the flash
-    /// records. On a doppio the same capture shows byte 4 genuinely following the
-    /// knob across the shot boundary, so the fix has to be a product test rather
-    /// than "ignore byte 4".
+    /// 2026-08-09 capture of a plain Coffee (0x03) has bytes 3 and 4 reading
+    /// 0x08 for the whole brew, so summing them would describe a 4-bean coffee
+    /// as "8 beans". On a doppio the same capture shows byte 4 following the
+    /// knob across the shot boundary, so the filter has to be a product test
+    /// rather than "ignore byte 4".
     ///
     /// The pairs are excluded even though they do brew twice: two cups from one
     /// grind setting is one strength, and their byte 4 has only ever been a
@@ -637,38 +629,32 @@ impl Tracker {
     /// a byte 3 of 0xfe. So a pair reports shot 1, the knob setting that ground
     /// the beans.
     ///
-    /// Discarded *here* rather than at latching time on purpose:
+    /// Discarded here rather than at latching time so that
     /// [`Tracker::begin_measuring`] and [`Tracker::accumulate`] stay a faithful
     /// copy of what the payload said (which is what makes them checkable against
     /// a capture), and the one judgement about what the bytes *mean* is made in
     /// the one place they become a measurement.
     ///
-    /// An unknown product code drops it too. That is deliberate rather than
-    /// conservative-by-default: a code this crate cannot name cannot prove it has
-    /// a second shot, and on the machine actually in front of us the phantom is
-    /// what byte 4 usually is.
+    /// An unknown product code drops it too: a code this crate cannot name
+    /// cannot prove it has a second shot, and on the EF562 the phantom is what
+    /// byte 4 usually is.
     ///
     /// # The pair products' second cup
     ///
     /// A pair ([`cup_count_ef562`]: 0x11, 0x12, 0x13, 0x3F) fills two cups from
-    /// one press, and the payload reports **per-cup** volumes while it does — so
-    /// the whole product is twice what bytes 5 and 6 add up to. On 2026-08-13 the
-    /// co-working X300 poured a 2 Coffee as 2 x 100 ml in 55 s and this function
-    /// recorded 100 ml; the duration is the tell, since a single 115 ml Coffee
-    /// takes 31-39 s in the 2026-08-09 capture and two sequential cycles cannot
-    /// fit in 55 s. Nor were there two cycles to see: one brew event, no abort,
-    /// and no dispensed reset at 1 Hz. The machine agrees with the doubling from
-    /// the other side — block 0's total moved +2 for that single 0x13 event.
+    /// one press, and the payload reports per-cup volumes while it does — so
+    /// the whole product is twice what bytes 5 and 6 add up to. On 2026-08-13 an
+    /// X300 poured a 2 Coffee as 2 x 100 ml in 55 s while the payload's volumes
+    /// came to 100 ml; a single 115 ml Coffee takes 31-39 s in the 2026-08-09
+    /// capture, so two sequential cycles cannot fit in 55 s, and there was one
+    /// brew event, no abort and no dispensed reset at 1 Hz. Block 0's total
+    /// moved +2 for that single 0x13 event.
     ///
-    /// The multiplier is gated on `banked_ml == 0`, and that guard is the whole
-    /// design rather than a detail. What we actually know is "both cups filled in
-    /// one pass, unwitnessed by [`Tracker::accumulate`]"; what we do *not* know is
-    /// whether some other pair, or some other firmware, pours its two cups as two
-    /// banked cycles. In that case the bank already holds both and multiplying
-    /// would double-count — so a nonzero bank wins and no multiplier applies. The
-    /// fix therefore describes the mechanism we observed and stands down the
-    /// moment a real reset contradicts it, instead of asserting a factor of two
-    /// about a machine nobody has watched.
+    /// The multiplier is gated on `banked_ml == 0`. The observed mechanism is
+    /// both cups filled in one pass, unwitnessed by [`Tracker::accumulate`]; a
+    /// pair (or firmware) that pours its two cups as two banked cycles would
+    /// already hold both in the bank, and multiplying would double-count — so a
+    /// nonzero bank wins and no multiplier applies.
     fn measurements(&self, product: Option<u8>) -> (Option<u16>, Option<u8>, Option<u8>) {
         if self.source != Source::Progress {
             return (None, None, None);
@@ -699,8 +685,8 @@ impl Tracker {
                 ProgressPhase::Grinding => Phase::Grinding,
                 ProgressPhase::Heating => Phase::Heating,
                 ProgressPhase::Finished => Phase::Finishing,
-                // Pouring, and anything unnamed while genuinely dispensing.
-                // `Rinsing` cannot honestly arrive here — a rinse leaves the
+                // Pouring, and anything unnamed while dispensing.
+                // `Rinsing` cannot arrive here — a rinse leaves the
                 // target volume at zero, so `BrewProgress::active` never lets
                 // it reach a publish — but if the machine ever pairs that
                 // phase with a real target, "something is coming out of the
@@ -820,8 +806,8 @@ mod tests {
 
     /// The real coffee-pouring capture from `jura_protocol::progress`'s tests
     /// (EF562M, 2026-08-09, Coffee at 115 ml), as a base to mutate. Building
-    /// every fixture through [`BrewProgress::parse`] keeps these tests honest
-    /// against the real parser rather than against a hand-built struct.
+    /// every fixture through [`BrewProgress::parse`] tests against the real
+    /// parser rather than against a hand-built struct.
     const COFFEE_POURING: [u8; 20] = [
         0x2a, 0x3c, 0x03, 0x08, 0x08, 0x09, 0x17, 0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff, 0x11,
         0x00, 0x28, 0x00, 0x00, 0x00,
@@ -870,7 +856,7 @@ mod tests {
     }
 
     /// Sets the idle flag on a payload without touching anything else, for the
-    /// blink trap where the flag toggles under a constant phase.
+    /// rinse-prompt blink, where the flag toggles under a constant phase.
     fn with_idle(bytes: &[u8; 20], idle: bool) -> BrewProgress {
         let mut copy = *bytes;
         copy[15] = u8::from(idle);
@@ -967,8 +953,8 @@ mod tests {
         ));
         assert_eq!(change.started(), Some(started));
 
-        // A 31 s pour, the shortest observed. Percent stops at 90 on purpose:
-        // the payload can clear from there, and completion must not need 100.
+        // A 31 s pour, the shortest observed. Percent stops at 90 because the
+        // payload can clear from there, and completion must not need 100.
         sim.hold(28, 0, Some(&brewing(0x3c, 0x15, 0x17, 90)));
         let elapsed = sim.tracker.state().elapsed_secs(sim.now());
         assert_eq!(elapsed, Some(30));
@@ -1062,13 +1048,12 @@ mod tests {
         assert_eq!(done.strength_half_beans(), Some(16));
     }
 
-    /// The bug the 2026-08-09 capture caught: on a plain Coffee (0x03) the
-    /// payload puts shot 1's strength in byte 4 as well, for every sample of the
-    /// brew, and summing the two reported a 4-bean coffee as eight beans (and
-    /// "5.5 beans" once the knob moved mid-brew).
+    /// From the 2026-08-09 capture: on a plain Coffee (0x03) the payload puts
+    /// shot 1's strength in byte 4 as well, for every sample of the brew, so
+    /// summing the two would report a 4-bean coffee as eight beans.
     ///
     /// The fixture is the capture's own shape — bytes 3 and 4 both 0x08
-    /// throughout — so this fails again the moment the phantom is believed.
+    /// throughout — so this fails if the phantom is believed.
     #[test]
     fn the_phantom_second_shot_of_a_single_is_dropped() {
         let mut sim = Sim::new();
@@ -1097,7 +1082,7 @@ mod tests {
     }
 
     /// A product code this crate cannot name gets the same treatment: it cannot
-    /// prove it has a second shot, and on the machine in front of us byte 4 is
+    /// prove it has a second shot, and on the EF562 byte 4 is
     /// usually the phantom, so the sum stays shot 1's alone.
     #[test]
     fn an_unnamed_product_keeps_only_its_first_shot() {
@@ -1119,8 +1104,8 @@ mod tests {
     /// The doppio as the capture recorded it: the knob moved from 4 beans to 1
     /// during the first shot (byte 3 going 0x07 → 0x02 while byte 4 held 0x08),
     /// and the second shot's payload reported 0x02 in both bytes. Last word wins
-    /// per shot, so the brew used 2 + 2 half-beans — the *one* place two shots
-    /// are genuinely summed.
+    /// per shot, so the brew used 2 + 2 half-beans — the one product whose two
+    /// shots are summed.
     #[test]
     fn a_doppios_two_shots_are_both_real_and_add_up() {
         let mut sim = Sim::new();
@@ -1159,20 +1144,17 @@ mod tests {
         assert_eq!(done.strength_half_beans(), Some(4));
     }
 
-    /// The 2026-08-13 field report exactly as the machine gave it: a 2 Coffee
-    /// (0x13) pouring 2 x 100 ml in one pass, byte 3 stuck at 0xfe for the whole
-    /// brew and byte 4 at a flat 0x00, dispensed climbing to 20 (100 ml) with no
-    /// reset anywhere. It produced a ticker line of "127 beans" over half the
-    /// volume that came out.
+    /// The 2026-08-13 2 Coffee (0x13) as the machine reported it: 2 x 100 ml in
+    /// one pass, byte 3 at 0xfe for the whole brew and byte 4 at a flat 0x00,
+    /// dispensed climbing to 20 (100 ml) with no reset anywhere.
     ///
-    /// Both halves of the answer are here. The volume is 200: per-cup figures,
-    /// two cups ([`Tracker::measurements`]). The strength is 10 half-beans —
-    /// five beans, the top of the knob — because 0xfe is read as the knob's
-    /// maximum since 2026-08-13 ([`jura_protocol::progress::KNOB_MAX_MARKER`],
-    /// which also records the test that would take that reading away again).
-    /// Byte 4's zero contributes nothing: it is not believed on a pair
-    /// ([`strength2_is_genuine_ef562`]), and a zero on a product whose byte 4 is
-    /// a phantom is not a reading of "no beans at all".
+    /// The volume is 200: per-cup figures, two cups
+    /// ([`Tracker::measurements`]). The strength is 10 half-beans — five beans,
+    /// the top of the knob — because 0xfe is read as the knob's maximum
+    /// ([`jura_protocol::progress::KNOB_MAX_MARKER`]). Byte 4's zero
+    /// contributes nothing: it is not believed on a pair
+    /// ([`strength2_is_genuine_ef562`]), and a zero on a product whose byte 4
+    /// is a phantom is not a reading of "no beans at all".
     #[test]
     fn the_live_2_coffee_reads_its_volume_and_its_maximum_strength() {
         let mut sim = Sim::new();
@@ -1252,11 +1234,11 @@ mod tests {
         assert_eq!(done.strength_half_beans(), Some(8));
     }
 
-    /// The case nobody has watched, and the reason the multiplier is guarded on
-    /// an empty bank: a pair that pours its two cups as two *banked* cycles. Then
+    /// An unobserved case, and the reason the multiplier is guarded on an empty
+    /// bank: a pair that pours its two cups as two *banked* cycles. Then
     /// [`Tracker::accumulate`] has already summed them, and doubling on top would
-    /// report four cups. A nonzero bank wins, so the fix stands down the moment a
-    /// real dispensed reset contradicts the one-pass mechanism it was written for.
+    /// report four cups. A nonzero bank wins, so a dispensed reset turns the
+    /// doubling off.
     #[test]
     fn a_pair_that_banks_a_cycle_is_not_doubled() {
         let mut sim = Sim::new();
@@ -1388,11 +1370,9 @@ mod tests {
         ));
     }
 
-    /// The 2026-08-13 2 Espressi, which is where the 5 ml quantum was actually
-    /// caught: a 15 ml-a-cup recipe whose last sample read 10 ml, doubled for the
-    /// pair into 20 ml on a ticker line that should have said 30. The recipe rule
-    /// and the pair doubling compose — the per-cup figure gets honest, and the
-    /// ×2 is untouched.
+    /// The 2026-08-13 2 Espressi: a 15 ml-a-cup recipe whose last sample read
+    /// 10 ml. The recipe rule and the pair doubling compose — 15 ml a cup,
+    /// doubled to 30.
     #[test]
     fn a_pair_one_quantum_short_a_cup_doubles_its_recipe() {
         let mut sim = Sim::new();
@@ -1450,8 +1430,8 @@ mod tests {
 
     /// An abort carries no measurements at all, because it is not a product: the
     /// 45 ml that did come out belong to no cup anybody drank, and publishing
-    /// them would put a brew in the statistics that never finished. Note that
-    /// this is also the case the recipe rule must not touch: the aborted brew had
+    /// them would put a brew in the statistics that never finished. This is
+    /// also the case the recipe rule must not touch: the aborted brew had
     /// a 115 ml target and it goes nowhere near
     /// [`Tracker::measurements`] — [`Brew::Idle`] carries no volume field to fill
     /// in.
@@ -1517,7 +1497,7 @@ mod tests {
         ));
     }
 
-    /// The trap: with a cleaning alert pending, `coffee_ready` and the PROGRESS
+    /// With a cleaning alert pending, `coffee_ready` and the PROGRESS
     /// idle flag both blink at ~2 s while phase 0x70 sits there with a zero
     /// target. Twenty polls of it must leave the tracker exactly where it
     /// started.
@@ -1816,7 +1796,7 @@ mod tests {
         ));
     }
 
-    /// An unnamed phase byte while a brew is genuinely running reads as
+    /// An unnamed phase byte while a brew is running reads as
     /// pouring rather than as an unknown: `active` has already vouched for it.
     #[test]
     fn an_unknown_phase_mid_brew_reads_as_pouring() {

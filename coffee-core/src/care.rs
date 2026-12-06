@@ -17,13 +17,13 @@
 //! Three captures, all of the co-working X300 (EF562M), are the whole evidence
 //! base, and all are in `docs/captures`:
 //!
-//! * `bluefrog-care-20261013-110201.jsonl`, a **descale** from its first
+//! * `bluefrog-care-20261013-110201.jsonl`, a descale from its first
 //!   phase, with the maintenance counters read every minute. Phases `0x51`
 //!   `0x04` `0x01` `0x53` `0x22` while the operator loads it, the soak at
 //!   `0x54` (11:07:01 to 11:40:12), `0x04` `0x01` `0x02` `0x22`, the operator
 //!   wait at `0x54`, the rinse from `0x23`, and `0x65` at 11:44:36. The
 //!   descaling counter ticks during the rinse. The machine then raises
-//!   `cleaning_alert` and runs a **clean** under [`FOLLOW_ON_PRODUCT`] until
+//!   `cleaning_alert` and runs a clean under [`FOLLOW_ON_PRODUCT`] until
 //!   11:55:26, during which the cleaning counter ticks.
 //! * `bluefrog-clean-20260921-113145.jsonl`, a descale joined mid-soak: the
 //!   same frame from the soak on, and no clean after it (the cleaning wear
@@ -40,8 +40,8 @@
 //!
 //! # Why the alert bits cannot name the programme
 //!
-//! `program_mode` (bit 29) is never set — the 2026-09-21 capture was written
-//! partly to catch it and it never came. `decalc_alert` (33) had been standing
+//! `program_mode` (bit 29) is never set, in the 2026-09-21 capture or any
+//! other. `decalc_alert` (33) had been standing
 //! for three days before that descale and was *not* set while the programme
 //! ran: inside a programme the bitfield reports the programme's own prompts and
 //! drops the standing service alerts. `cleaning_alert` (34) rose seconds *after*
@@ -70,9 +70,9 @@ const CLEANING_BIT: u64 = 1 << 34;
 ///
 /// Six hours is well past any plausible gap between the machine asking and a
 /// person acting — on 2026-09-21 the alert had stood since 2026-09-18 and the
-/// hint is worthless at that age, which is the case this bound exists to
-/// exclude. Its real job is the narrow one: an alert seen clear *and then* the
-/// programme starting within the same morning.
+/// hint is worthless at that age, so this bound excludes it. What it keeps is
+/// the narrow case: an alert seen clear *and then* the programme starting
+/// within the same morning.
 pub const ALERT_HINT_SECS: u64 = 6 * 60 * 60;
 
 /// How long a finished programme stays on [`Programme::Done`] before falling
@@ -532,7 +532,7 @@ impl Tracker {
                     kind = Kind::Descaling;
                 }
             }
-            // Only the closing rinse block follows the operator wait; both
+            // Only the closing rinse block follows the operator wait; all three
             // captures open it with care::RINSE_PHASE, and any other working
             // phase here means the machine has moved on without our having a
             // name for what it moved to.
@@ -1085,8 +1085,8 @@ mod tests {
         BrewProgress::parse(bytes).expect("the captured payload parses")
     }
 
-    /// A programme payload with the given phase byte, the shape both captures
-    /// hold for every sample: product 0x25 and every other byte zero.
+    /// A programme payload with the given phase byte, the shape every capture
+    /// holds for every programme sample: product 0x25 and every other byte zero.
     fn phase(raw: u8) -> BrewProgress {
         let mut bytes = [0u8; 20];
         bytes[0] = 0x2a;

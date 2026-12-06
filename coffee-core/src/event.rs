@@ -3,8 +3,8 @@
 //! Everything upstream of this module speaks in *levels*: the machine's
 //! lifetime counters, sampled every few minutes, and the PROGRESS payload,
 //! sampled every second. [`BrewEvent`] is the first thing in the crate that is
-//! a **fact about one cup of coffee** — what it was, when it finished, how much
-//! came out — and it is deliberately the same value whether that fact was
+//! a fact about one cup of coffee — what it was, when it finished, how much
+//! came out — and it is the same value whether that fact was
 //! watched happening or inferred afterwards from a counter that had moved.
 //!
 //! # Two provenances, one type
@@ -40,7 +40,7 @@ pub enum BrewSource {
 
 /// One completed brew (or, for a synthetic event, a batch of missed ones).
 ///
-/// `Copy` and small on purpose: these cross task boundaries in the firmware, so
+/// `Copy` and small because these cross task boundaries in the firmware, so
 /// nothing in here owns anything or borrows from the state machine that
 /// produced it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

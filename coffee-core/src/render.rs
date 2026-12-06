@@ -49,14 +49,13 @@
 //!
 //! The six series above the machine block come from
 //! [`crate::history::Summary`], not from the machine: they are the device's own
-//! windowing of the same counters Prometheus windows server-side. That
-//! duplication is the point — it is a free cross-check of the date math against
-//! a system that has no bugs of ours in it (docs/archive/STATS.md, "Display & dashboard").
-//! They follow the same honesty rules as everything else: a window the device
-//! cannot vouch for is **absent**, never zero, and
+//! windowing of the same counters Prometheus windows server-side, which makes
+//! them a cross-check of the date math against a system that has no bugs of
+//! ours in it. They follow the same honesty rules as everything else: a window
+//! the device cannot vouch for is absent, never zero, and
 //! `jura_history_gap_hours_today` is what says the counts next to it are lower
-//! bounds. The year heatmap deliberately does **not** go here — 8784 cells
-//! against an 8 KiB body buffer, whose failure mode is silent truncation.
+//! bounds. The year heatmap does not go here — 8784 cells against a
+//! [`BODY_LEN`] body buffer, whose failure mode is silent truncation.
 //!
 //! The boot/allocator/storage/clock block is device diagnostics rather than
 //! anything about the coffee machine, so unlike the machine-derived series
@@ -65,8 +64,7 @@
 //! before the clock has ever been set and is therefore absent until it has.
 //! They do not come from the snapshot either — the firmware reads them off the
 //! chip and passes them in as [`Diagnostics`], which is what makes the whole
-//! exposition a pure function of its arguments (docs/archive/STATS.md, "The coffee-core
-//! crate").
+//! exposition a pure function of its arguments.
 //!
 //! Machine identity lives only on `jura_machine_info` (the info-metric
 //! pattern): slicing any series above by machine is a PromQL join, e.g.
@@ -122,10 +120,9 @@ use crate::snapshot::{Rejected, Snapshot, Trigger};
 ///
 /// 12 KiB because the alert gauge alone is ~20 always-rendered series at ~85
 /// bytes each on top of the counters: a realistic three-product machine renders
-/// ~8.3 KiB and 24 products ~9.4 KiB, so the 8 KiB this used to be no longer
-/// held even a real machine, let alone the 63 products the stats blob can carry.
-/// The failure mode of running out is a silently incomplete exposition rather
-/// than an error, which is why the margin is bought deliberately.
+/// ~8.3 KiB and 24 products ~9.4 KiB, and the stats blob can carry 63 products.
+/// Running out produces a silently incomplete exposition rather than an error,
+/// hence the margin.
 pub const BODY_LEN: usize = 12_288;
 
 /// Capacity of the sanitized product label buffer.
@@ -148,11 +145,11 @@ pub const UNKNOWN_PRODUCT: &str = "unknown";
 /// onto these; this crate owns the label vocabulary because the exposition
 /// format is its contract, and it does no flash I/O to produce it.
 ///
-/// **On repairs.** docs/archive/STATS.md asks for a `jura_stats_flash_repairs_total`, and
-/// sequential-storage 8.0.1 does not make one possible: its `run_with_auto_repair!`
-/// catches the internal `Corrupted` error, re-erases the half-erased page and
-/// retries, so a *successful* repair is indistinguishable from a plain success
-/// at the API boundary. What is observable is the failure past that point —
+/// There is no repair counter because sequential-storage 8.0.2 does not make
+/// one possible: its `run_with_auto_repair!` catches the internal `Corrupted`
+/// error, re-erases the half-erased page and retries, so a *successful* repair
+/// is indistinguishable from a plain success at the API boundary. What is
+/// observable is the failure past that point —
 /// [`PushFailure::Corrupted`] means the library repaired and still could not
 /// proceed, which is the strictly worse event and the one worth alerting on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,8 +216,8 @@ impl PushFailure {
 ///
 /// Its own type because the three series stand or fall together: a build with
 /// no usable rings never replays anything, and rendering a zero there would
-/// claim an empty history rather than an absent one (docs/archive/STATS.md's "absent is not
-/// zero", applied to the device's own diagnostics).
+/// claim an empty history rather than an absent one ("absent is not zero",
+/// applied to the device's own diagnostics).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Replay {
@@ -240,11 +237,10 @@ pub struct Replay {
 
 /// Everything on `/metrics` that does not come from the [`Snapshot`].
 ///
-/// These are the impurities the rendering used to reach out and fetch for
-/// itself — the reset reason, the persistent boot count, the allocator's stats,
-/// the flash/history diagnostics and the current time. Passing them in is what
+/// The reset reason, the persistent boot count, the allocator's stats, the
+/// flash/history diagnostics and the current time. Passing them in is what
 /// makes [`render_into`] a pure function of its arguments, and therefore
-/// golden-testable (docs/archive/STATS.md, "The coffee-core crate").
+/// golden-testable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Diagnostics {
     /// `jura_reset_info{reason=..}`: why the board most recently came up, as a
@@ -270,7 +266,7 @@ pub struct Diagnostics {
     /// when the selected image was rejected, which is the interesting case:
     /// state 3 next to a [`Diagnostics::ota_slot`] of 0 means "ota_1 was turned
     /// down, ota_0 is carrying the board". So the value worth alerting on is a
-    /// **3 that stays 3** — a trial boot marks itself invalid and only its
+    /// 3 that stays 3 — a trial boot marks itself invalid and only its
     /// self-test clears it, so a board sitting there either could not prove
     /// itself or was reverted on purpose.
     pub ota_state: u8,
@@ -308,15 +304,15 @@ pub struct Diagnostics {
     pub replay: Option<Replay>,
     /// `jura_time_synced`: whether the firmware has a wall clock at all, i.e.
     /// whether SNTP has landed (or a still-valid RTC anchor survived a soft
-    /// reset). Everything hour- and day-keyed in docs/archive/STATS.md waits on this, so a
-    /// board stuck at 0 explains a blank heatmap on its own.
+    /// reset). Everything hour- and day-keyed waits on this, so a board stuck at
+    /// 0 explains a blank heatmap on its own.
     pub time_synced: bool,
     /// `jura_clock_last_sync_age_seconds`: seconds since the wall clock was
     /// last set *from the network*, or `None` when it never has been.
     ///
     /// `None` renders as an absent series rather than a zero, for the usual
-    /// reason: a zero here would read as "just synced". Note this is not
-    /// simply the age of the current anchor — an anchor restored from RTC
+    /// reason: a zero here would read as "just synced". This is not simply
+    /// the age of the current anchor — an anchor restored from RTC
     /// memory after a soft reset keeps the age of the SNTP answer it descends
     /// from, which is the number worth alerting on.
     pub clock_last_sync_age_seconds: Option<u64>,
@@ -345,11 +341,11 @@ pub struct Diagnostics {
     /// flat `jura_brews_total` that was nobody making coffee from one that was
     /// somebody cancelling three.
     ///
-    /// Note what it deliberately does *not* count: a brew in flight when the
-    /// BLE link dropped. That one may well have finished perfectly while nobody
-    /// was watching, and the machine's own counters will say so a refresh later
-    /// (`jura_brew_events_total{source="synthetic"}`), so counting it here would
-    /// invent a failure out of a reconnect.
+    /// It does not count a brew in flight when the BLE link dropped. That one
+    /// may well have finished perfectly while nobody was watching, and the
+    /// machine's own counters will say so a refresh later
+    /// (`jura_brew_events_total{source="synthetic"}`), so counting it here
+    /// would invent a failure out of a reconnect.
     pub brew_aborts: u32,
     /// `jura_care_programme`: the care programme the machine is running right
     /// now and which step it is in, or `None` when it is running none.
@@ -596,7 +592,7 @@ pub fn render_into(
     );
     let _ = writeln!(out, "jura_brew_aborted_total {}", diagnostics.brew_aborts);
 
-    // The device's own windowing of the counters. Cheap on purpose: a handful
+    // The device's own windowing of the counters. Cheap: a handful
     // of scalars out of a ~200-byte `Summary`, no heatmap (see the module
     // docs). Each window is absent rather than zero when the device cannot
     // vouch for it — before the clock is set there is no "today" to report,
@@ -1527,7 +1523,7 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
     /// A truncated body must still parse, which means it must end on a newline
     /// and lose the incomplete line rather than half of it.
     ///
-    /// Note what truncation is *not*: a prefix. Writes are all-or-nothing, so
+    /// Truncation is not a prefix. Writes are all-or-nothing, so
     /// once one fragment has been turned away a later, shorter one can still
     /// fit — the body loses whole lines out of the middle rather than only off
     /// the end. Every line it does contain is a real line, which is all a
@@ -1561,11 +1557,9 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
         assert_eq!(out.finish(), whole.len());
     }
 
-    /// The body has to fit `firmware::http::BODY_LEN`, and the failure mode of
-    /// not fitting is a *silently* truncated exposition. The derived history
-    /// series are the newest thing competing for that budget, so their cost is
-    /// measured here rather than hoped for — the numbers this prints are what
-    /// `BODY_LEN`'s comment quotes.
+    /// The body has to fit [`BODY_LEN`], and the failure mode of not fitting is
+    /// a *silently* truncated exposition. The history block's cost is measured
+    /// here too; the numbers this prints are what `BODY_LEN`'s comment quotes.
     #[test]
     fn the_body_fits_the_firmware_buffer() {
         let with = render(&full(), &diagnostics());
@@ -1577,10 +1571,7 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
             with.len()
         );
         // Most of that is HELP text, which is worth its bytes on an endpoint
-        // nobody has a schema for; the samples themselves are ~330 B. The
-        // ceiling went from 1280 to 2304 with the live/synthetic provenance
-        // series, whose three HELP lines are long because what they distinguish
-        // is the whole point of them, and to 2432 with today's volume gauge.
+        // nobody has a schema for; the samples themselves are ~330 B.
         assert!(
             with.len() - without.len() < 2432,
             "the history block costs {} bytes",
@@ -1592,9 +1583,8 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
             with.len() - without.len()
         );
 
-        // The fixture only sets three products; the real machine sets ~20 and
-        // the blob has room for 63. That is the case the buffer actually has
-        // to survive, so it is the case the test measures.
+        // The fixture only sets three products; the EF562 sets ~20, so this
+        // measures 24.
         let counters: std::vec::Vec<(u8, u32)> = core::iter::once((0u8, 20_000u32))
             .chain((1..=24u8).map(|code| (code, 1000 + u32::from(code))))
             .collect();

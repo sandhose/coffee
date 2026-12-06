@@ -2,15 +2,14 @@
 //!
 //! [`History`] is pure. It has no clock, no flash and no tasks: the firmware's
 //! `history` task awaits a publish or an hour tick, calls one method here, and
-//! pushes whatever records come back. Every edge case docs/archive/STATS.md argues about —
-//! outages, reboots, epoch breaks, both DST days, an unset clock, out-of-order
-//! replay — is therefore a host test that runs in milliseconds instead of an
-//! assertion in markdown.
+//! pushes whatever records come back. Every edge case — outages, reboots, epoch
+//! breaks, both DST days, an unset clock, out-of-order replay — is therefore a
+//! host test that runs in milliseconds.
 //!
 //! # The one idea
 //!
 //! The machine keeps the ground truth (absolute lifetime counters); this module
-//! only ever remembers **what those counters were at known instants**. Every
+//! only ever remembers what those counters were at known instants. Every
 //! window is a difference of two baselines, which is what makes the whole thing
 //! self-healing: a missed hour widens an interval instead of losing brews, and
 //! no record can double-count.
@@ -21,13 +20,13 @@
 //! [`History::on_brew`] credits a brew the session watched happening — an
 //! instant good to about a second, with a volume and a strength — and remembers
 //! it; [`History::on_publish`] then subtracts what it remembers from the counter
-//! delta and credits only the **remainder**, as the approximate, quantity-less
-//! *synthetic* events the whole module used to be built out of. The counters
+//! delta and credits only the remainder, as approximate, quantity-less
+//! *synthetic* events. The counters
 //! keep the last word on how many brews there were (they are absolute, so
 //! nothing can go missing), and the live path supplies the precision they never
 //! had.
 //!
-//! # Honesty rules (binding, from docs/archive/STATS.md)
+//! # Honesty rules
 //!
 //! * **Absent is not zero.** A day slot the rolling year has not written this
 //!   epoch reads as "no data" ([`Detail::daily`] returns `None`), never as 0.
@@ -40,9 +39,8 @@
 //!   [`MAX_OBSERVATION_GAP_SECS`] between the newest record on flash and the
 //!   first publish of the new boot is continuous coverage
 //!   ([`History::restored_coverage`], fed by [`History::on_shutdown`]).
-//!   Hatching an hour the device spent forty seconds of it restarting is its own
-//!   kind of lie, and on a device that takes three OTA updates a day it is three
-//!   hatched hours a day.
+//!   Otherwise every OTA update would hatch an hour the device spent only forty
+//!   seconds of restarting.
 //! * **Cross-boundary deltas land in the later bucket.** Counters are read
 //!   every few minutes, so a delta spans an interval; it is credited to the
 //!   bucket containing the *end* of that interval — exclusively, see
@@ -55,13 +53,13 @@
 //! * **An implausible delta is refused, not clamped.** Past
 //!   [`MAX_PLAUSIBLE_BUCKET_BREWS`] the bucket is marked unknown and
 //!   [`Summary::epoch_uncertain`] is set — "epoch reset, no reliable count"
-//!   rather than a fabricated spike (docs/archive/STATS.md, "Failure model": the machine
-//!   swapped *back* is the case naive clamping gets wrong). The rule is not
+//!   rather than a fabricated spike (a machine swapped *back* in is the case
+//!   clamping gets wrong). The rule is not
 //!   the total's alone: every *single* counter, product or maintenance, is
 //!   held to [`MAX_PLAUSIBLE_COUNTER_DELTA`] as well, because a corrupt
 //!   per-product counter next to a sane total would otherwise fabricate
 //!   ticker entries and a window breakdown out of one misparse. A refused
-//!   counter is refused **alone** — the total is the ground truth for the
+//!   counter is refused alone — the total is the ground truth for the
 //!   brew count and is not thrown away with it — and counted in
 //!   [`Detail::implausible_deltas`].
 //! * **A clock that steps backwards observed nothing.** Two readings on
@@ -87,18 +85,18 @@
 //!
 //! # UTC in, local at read time
 //!
-//! The year heatmap is keyed by **UTC** hour, exactly as docs/archive/STATS.md
-//! specifies, so that stored history reinterprets correctly if the DST rule
-//! ever changes; the local projection happens in the renderer. Everything a
-//! *person* names — today, this week, a streak, the typical week — is keyed by
-//! **local** date instead, because those windows have no meaning in UTC. That
-//! split is the reason [`Detail`] carries two epoch-tag arrays.
+//! The year heatmap is keyed by UTC hour so that stored history reinterprets
+//! correctly if the DST rule ever changes; the local projection happens in the
+//! renderer. Everything a *person* names — today, this week, a streak, the
+//! typical week — is keyed by local date instead, because those windows have
+//! no meaning in UTC. That split is the reason [`Detail`] carries two
+//! epoch-tag arrays.
 //!
-//! # What this module deliberately does not do
+//! # What this module does not do
 //!
 //! It never touches flash. [`History::on_publish`] and [`History::on_boundary`]
 //! *return* the records that should be written; whether anyone writes them is
-//! the caller's business (docs/archive/STATS.md's step 4 discards them, step 5 pushes them).
+//! the caller's business.
 
 use heapless::Vec;
 
@@ -130,7 +128,7 @@ pub const DAYS_PER_WEEK: usize = 7;
 
 /// How many weeks back [`Detail::weekday_profile`] looks.
 ///
-/// Deliberately not the whole rolling year the daily totals cover. "A typical
+/// Not the whole rolling year the daily totals cover. "A typical
 /// Tuesday" is a claim about the kitchen's rhythm *now*, and a Tuesday from ten
 /// months ago is not evidence for it. Eight weeks is long enough that every
 /// weekday has several samples behind it and short enough that a changed
@@ -151,7 +149,7 @@ pub const RECENT_DAYS: usize = 8;
 
 /// Product slots the *recent-window* aggregates carry.
 ///
-/// A deviation from [`MAX_PRODUCTS`], and a deliberate one: records on flash are
+/// Fewer than [`MAX_PRODUCTS`]: records on flash are
 /// sized for all 63 blocks because they outlive the firmware, but these windows
 /// are RAM garnish and 63 slots in 34 windows would cost ~2.8 KiB more than the
 /// budget. The observed machine sets ~20. Overflow is *counted*
@@ -195,9 +193,9 @@ pub const MAX_REPLAY_ANCHORS: usize = 8;
 /// in the other two, so some buffering is unavoidable whatever order the rings
 /// are read in. Bounded because a device that never syncs would otherwise ask
 /// for a week of records in RAM; what does not fit is counted as unclocked
-/// rather than dropped silently (docs/archive/STATS.md: "counted, shown as *unclocked recent
-/// data*"). Thirty-two of them is a day and a bit of hourly records from a boot
-/// that spent the whole time without a network, at ~512 bytes.
+/// rather than dropped silently. Thirty-two of them is a day and a bit of
+/// hourly records from a boot that spent the whole time without a network, at
+/// ~512 bytes.
 pub const MAX_PENDING_REPLAY: usize = 32;
 
 /// Records replay remembers for duplicate suppression.
@@ -213,8 +211,8 @@ pub const REPLAY_MEMO: usize = 32;
 
 /// Seconds between two [`Flags::BOOT`] baseline records.
 ///
-/// docs/archive/STATS.md's rate limit: OTA development reboots the device dozens of times a
-/// day, and a full baseline record is the most expensive thing this design
+/// OTA development reboots the device dozens of times a day, and a full
+/// baseline record is the most expensive thing this design
 /// writes. The limit holds *across* reboots because the newest BOOT record seen
 /// during replay is what it is measured from.
 pub const BOOT_RECORD_INTERVAL_SECS: i64 = 3600;
@@ -228,7 +226,7 @@ pub const BOOT_RECORD_INTERVAL_SECS: i64 = 3600;
 /// so nothing renders it as a precise hour.
 pub const MAX_OBSERVATION_GAP_SECS: i64 = 900;
 
-/// How far the wall clock may step **backwards** between two readings before
+/// How far the wall clock may step backwards between two readings before
 /// the interval between them stops being observed time.
 ///
 /// SNTP corrects by a second or two routinely, and hatching an hour every time
@@ -243,7 +241,7 @@ pub const MAX_CLOCK_BACKSTEP_SECS: i64 = 2;
 
 /// How far before a delta's timestamp its bucket is looked up.
 ///
-/// The unit of the whole design is an **interval**, never an instant: a reading
+/// The unit of the whole design is an interval, never an instant: a reading
 /// at `T` describes `(previous reading, T]`, and an hourly record stamped at the
 /// tick `T` describes the hour that just ended, `[T − 1 h, T)`. Reading that
 /// interval's end as exclusive is what makes the two agree — see
@@ -257,13 +255,11 @@ pub const CREDIT_EPSILON_SECS: i64 = 1;
 /// Which maintenance kinds this build turns into ticker events, in
 /// `jura_protocol::stats::MAINTENANCE_KINDS` order.
 ///
-/// A deviation from "every care counter that moves", and a deliberate one. The
-/// two rinses are machine-initiated and move constantly — the EF562M capture
-/// shows 2718 `coffee_rinse`es against 5638 brews — so emitting them would
-/// evict real coffees from an eight-entry "last few coffees" ticker several
-/// times a day. What is left is exactly the maintenance a *person* performs,
-/// which is what docs/archive/STATS.md asks the ticker to be able to show ("descale/clean can
-/// appear in the ticker").
+/// Not every care counter that moves: the two rinses are machine-initiated and
+/// move constantly — the EF562M capture shows 2718 `coffee_rinse`es against
+/// 5638 brews — so emitting them would evict real coffees from an eight-entry
+/// "last few coffees" ticker several times a day. What is left is exactly the
+/// maintenance a *person* performs.
 ///
 /// This is an emission policy, not a format decision: all six codes stay
 /// reserved and decodable (see [`crate::record::CARE_CODE_BASE`]), so flipping
@@ -277,14 +273,12 @@ pub const CARE_KIND_IS_EVENT: [bool; CARE_KINDS] = [
     true,  // cappuccino_clean
 ];
 
-/// The instant that stands for a delta interval **ending** at `stamp`.
+/// The instant that stands for a delta interval ending at `stamp`.
 ///
-/// The one rule both the live path and replay bucket by, and the reason they
-/// cannot drift apart again: a publish at `s ∈ (T − 1 h, T]` and the hourly
-/// record stamped `T` that carries it both resolve into the hour
-/// `[T − 1 h, T)`, so replaying the very records aggregation emitted rebuilds
-/// the same heatmap (docs/archive/STATS.md: "credited to the bucket containing the later
-/// record's timestamp", with the interval's end read as exclusive).
+/// The one rule both the live path and replay bucket by, so they cannot drift
+/// apart: a publish at `s ∈ (T − 1 h, T]` and the hourly record stamped `T`
+/// that carries it both resolve into the hour `[T − 1 h, T)`, so replaying the
+/// very records aggregation emitted rebuilds the same heatmap.
 ///
 /// The exclusivity is only observable when a timestamp lands exactly on a bucket
 /// edge, and there it is the honest answer: a tick at midnight closes the day
@@ -296,12 +290,12 @@ pub const fn credit_instant(stamp: i64) -> i64 {
 /// Brews above which a single bucket is refused as implausible.
 ///
 /// A machine that brews continuously manages roughly one cup a minute, so 120
-/// in one hour is already twice anything real. This is docs/archive/STATS.md's plausibility
+/// in one hour is already twice anything real. This is the plausibility
 /// ceiling: the guard that catches a machine swapped *back* in, whose returning
 /// lifetime counter would otherwise dump years of coffee into one afternoon.
 pub const MAX_PLAUSIBLE_BUCKET_BREWS: u32 = 120;
 
-/// Movement above which a **single** counter's delta is refused as implausible.
+/// Movement above which a single counter's delta is refused as implausible.
 ///
 /// [`MAX_PLAUSIBLE_BUCKET_BREWS`] is the ceiling on a whole bucket; this is the
 /// same ceiling read per counter, and it is what makes "refused, not clamped" a
@@ -428,8 +422,8 @@ impl<const N: usize> CounterSet<N> {
 
     /// The stored count for `code`, or `None` if this set has never seen it.
     ///
-    /// `None` is load-bearing: a product with no baseline yet must not be
-    /// differenced against zero.
+    /// A product with no baseline yet is `None` so that it is never differenced
+    /// against zero.
     pub fn get(&self, code: u8) -> Option<u32> {
         self.iter().find(|&(c, _)| c == code).map(|(_, v)| v)
     }
@@ -570,8 +564,7 @@ impl<const N: usize> Default for DeltaSet<N> {
 ///
 /// Uptime is always available; unix time only once SNTP (or a restored RTC
 /// anchor) has landed. Carrying both rather than one is what lets the same code
-/// path serve the pre-sync case — see docs/archive/STATS.md, "Records before first sync are
-/// kept, not dropped".
+/// path serve the pre-sync case, whose records are kept, not dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Now {
@@ -621,15 +614,14 @@ pub struct TickerEntry {
     pub at_unix: Option<i64>,
     /// Uptime at which it was seen, always known.
     pub uptime: Uptime,
-    /// Product code (or, later, a care code — see
-    /// [`crate::record::CARE_CODE_BASE`]).
+    /// Product code, or a care code (see [`crate::record::CARE_CODE_BASE`]).
     pub code: u8,
     /// Cups. Above 1 the entry is a catch-up, not a single brew.
     pub delta: u8,
     /// Whether the timestamp is fuzzy. True for a catch-up entry, and true for
     /// every brew this device did not watch happen — see
     /// [`History::on_publish`] on why a reconciled brew's instant is an
-    /// approximation now that a watched one's is not. Renderers show "~14:32",
+    /// approximation. Renderers show "~14:32",
     /// not "14:32".
     pub approx: bool,
     /// Millilitres the brew dispensed, or `None` when nothing measured it: a
@@ -637,7 +629,7 @@ pub struct TickerEntry {
     /// Never zero for a brew that happened.
     pub volume_ml: Option<u16>,
     /// Ground coffee the brew used, in half-bean units (value = beans × 2) and
-    /// **summed across the product's shots**, or [`STRENGTH_UNKNOWN`] when
+    /// summed across the product's shots, or [`STRENGTH_UNKNOWN`] when
     /// nothing measured it. Read it through [`TickerEntry::strength`], which is
     /// the only thing that should ever see the sentinel.
     ///
@@ -738,8 +730,7 @@ pub struct DayWindow {
     /// The local day this baseline was taken at the start of, as a day count
     /// since 1970-01-01 (see [`crate::time::local_day_number`]).
     ///
-    /// Deliberately **not** [`credit_instant`]-shifted, and the difference is
-    /// not an oversight: a baseline is an *anchor*, an absolute reading at one
+    /// Not [`credit_instant`]-shifted: a baseline is an *anchor*, an absolute reading at one
     /// instant, where a delta is an interval. A window of days is a difference
     /// of two of these, so tagging each with the day it opens is what makes
     /// `day(d+1).total − day(d).total` read as "day `d`". Both the live path
@@ -823,10 +814,8 @@ impl WeekdayStat {
     /// Brews on an average such day, or `None` while [`WeekdayStat::days`] is
     /// zero.
     ///
-    /// The `None` is the whole point of the type. A renderer that drew an
-    /// unsampled weekday as `0` would be claiming a measured quiet day where
-    /// there is only an absence of measurement — docs/archive/STATS.md's central
-    /// rule, and the one this crate exists to keep.
+    /// A renderer that drew an unsampled weekday as `0` would be claiming a
+    /// measured quiet day where there is only an absence of measurement.
     #[must_use]
     pub const fn average(self) -> Option<u16> {
         if self.days == 0 {
@@ -850,21 +839,21 @@ impl WeekdayStat {
 
 /// Everything a display or dashboard can ask about, built incrementally.
 ///
-/// Lives behind an async mutex in the firmware (docs/archive/STATS.md's ownership table):
-/// far too big to clone out of a critical section, so `render` gets the small
-/// [`Summary`] instead and only the display task ever looks in here.
+/// Lives behind an async mutex in the firmware: far too big to clone out of a
+/// critical section, so `render` gets the small [`Summary`] instead and only
+/// the display task ever looks in here.
 ///
-/// Deliberately not `Copy`: at ~16 KiB an implicit copy is a stack overflow,
+/// Not `Copy`: at ~16 KiB an implicit copy is a stack overflow,
 /// and there is exactly one of these on the device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detail {
-    /// Brews per **UTC** hour, saturating at 255, keyed by day-of-year.
+    /// Brews per UTC hour, saturating at 255, keyed by day-of-year.
     heatmap: [[u8; HOURS_PER_DAY]; HEATMAP_DAYS],
-    /// One bit per heatmap cell; set = the interval behind the cell **was**
-    /// fully observed, so its count is a measurement rather than a lower bound.
+    /// One bit per heatmap cell; set = the interval behind the cell was fully
+    /// observed, so its count is a measurement rather than a lower bound.
     ///
-    /// Stored the positive way round on purpose, even though every reader wants
-    /// the negation ([`Detail::is_gap`]): it makes the zero value of the whole
+    /// Stored the positive way round, even though every reader wants the
+    /// negation ([`Detail::is_gap`]): it makes the zero value of the whole
     /// aggregate mean "nothing is known", which is both the honest default and
     /// what puts these ~17 KiB in `.bss` rather than `.data` — no flash image,
     /// no boot-time memcpy.
@@ -872,7 +861,7 @@ pub struct Detail {
     /// UTC year each heatmap row was last written for, so January does not
     /// render last year's December as live data.
     heat_epoch: [u16; HEATMAP_DAYS],
-    /// Brews per **local** day, keyed by local day-of-year.
+    /// Brews per local day, keyed by local day-of-year.
     daily: [u16; HEATMAP_DAYS],
     /// Local year each [`Detail::daily`] slot was last written for.
     daily_epoch: [u16; HEATMAP_DAYS],
@@ -1009,13 +998,11 @@ impl Detail {
     /// Distinct ISO weeks the rolling-year daily totals hold data for — how
     /// much evidence is behind [`Detail::typical`].
     ///
-    /// Derived from [`Detail::daily`] rather than tallied as the weeks go by,
-    /// and that is what makes it survive a reboot. A tally can only be
-    /// incremented where a week is observed to turn over, which is a local
-    /// midnight tick — and replay sees no midnights, only records, arriving in
-    /// no order. So a stored count came back as 1 after every boot, however many
-    /// weeks the rings held, and there is no flash record to rebuild it from
-    /// short of adding one. The daily totals *are* rebuilt by replay, so
+    /// Derived from [`Detail::daily`] rather than tallied as the weeks go by, so
+    /// that it survives a reboot. A tally can only be incremented where a week
+    /// is observed to turn over, which is a local midnight tick; replay sees no
+    /// midnights, only records arriving in no order, and no flash record
+    /// carries a week count. The daily totals *are* rebuilt by replay, so
     /// counting weeks off them costs no state and cannot drift from what the
     /// heatmap and the weekday profile were built out of.
     ///
@@ -1075,15 +1062,15 @@ impl Detail {
     /// The typical week: one [`WeekdayStat`] per local weekday, Monday first,
     /// over the [`TYPICAL_WINDOW_DAYS`] complete local days ending *yesterday*.
     ///
-    /// Built from [`Detail::daily`] rather than from [`Detail::typical`], and
-    /// the difference is the honesty of the divisor. `typical` is a running sum
+    /// Built from [`Detail::daily`] rather than from [`Detail::typical`] because
+    /// of the divisor. `typical` is a running sum
     /// over [`Detail::weeks_seen`] weeks, so dividing it by that count spreads
     /// this week's Monday over a Friday that has not happened yet, understating
     /// every weekday still ahead of today — worst on a Monday morning, when six
     /// sevenths of the chart is a week short. Walking the daily totals instead
     /// means each column is divided by the number of days that actually fed it.
     ///
-    /// **Today is deliberately excluded.** It is a partial day: averaging a
+    /// Today is excluded. It is a partial day: averaging a
     /// Friday morning into "a typical Friday" would drag that column down all
     /// morning and let it climb back all afternoon, so the chart would move
     /// while nothing about the kitchen changed. Today has the display's whole
@@ -1091,7 +1078,7 @@ impl Detail {
     ///
     /// Days with no data are skipped rather than counted as zero, so a weekday
     /// the board has never watched comes back with `days == 0` and no average at
-    /// all. Note that a day the board *did* watch and on which nobody brewed is
+    /// all. A day the board *did* watch and on which nobody brewed is
     /// [`Detail::daily`] `== Some(0)` — the midnight boundary writes that
     /// measured zero — so quiet days do pull an average down, as they should.
     pub fn weekday_profile(&self, now_unix: i64) -> [WeekdayStat; DAYS_PER_WEEK] {
@@ -1217,11 +1204,11 @@ impl Detail {
     /// old day's counts are gone and its hours are unknown again.
     ///
     /// Returns whether the row now belongs to `slot`'s epoch, i.e. whether the
-    /// caller may write to it. Rows only ever roll **forward**: a row already
+    /// caller may write to it. Rows only ever roll forward: a row already
     /// written for a later year is left alone, so a stale record — a CRC-valid
     /// item a half-erased page kept from the ring's previous cycle, or a clock
     /// that stepped backwards — cannot wipe a live day and put year-old counts
-    /// in its place (docs/archive/STATS.md, "Failure model").
+    /// in its place.
     fn touch_heat_row(&mut self, slot: time::DaySlot) -> bool {
         let index = slot.index as usize;
         if self.heat_epoch[index] == slot.epoch {
@@ -1324,9 +1311,8 @@ fn daily_slot(local_day: i64) -> (usize, u16) {
 /// section.
 ///
 /// `metrics::render` is a plain `fn` called from the HTTP handler, so whatever
-/// it reads has to come out from behind a `critical_section::Mutex` — which
-/// rules out the 17 KiB [`Detail`] and is the entire reason this type exists
-/// (docs/archive/STATS.md, "Ownership / communication topology").
+/// it reads has to come out from behind a `critical_section::Mutex`, which
+/// rules out the 17 KiB [`Detail`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Summary {
@@ -1386,10 +1372,9 @@ pub struct Summary {
     /// Summed on demand out of [`Detail::recent_hours`] plus the hour in
     /// progress rather than kept in a per-day array: 366 days of `u32` is 1.4
     /// KiB the aggregate's budget does not have, and the 26-window ring covers
-    /// any local day. Two consequences, both the module's existing honesty model
-    /// rather than new ones — hours the device never observed are simply not in
-    /// the ring, and a reconciled brew measured nothing, so the figure is a
-    /// **lower bound** on what the machine poured today. `Some(0)` is therefore
+    /// any local day. Hours the device never observed are not in the ring, and
+    /// a reconciled brew measured nothing, so the figure is a lower bound on
+    /// what the machine poured today. `Some(0)` is therefore
     /// "nothing measured today", which is a different claim from `None`.
     pub volume_today_ml: Option<u32>,
 }
@@ -1466,9 +1451,6 @@ struct PendingAnchor {
 /// Owned, because a state machine cannot hand back references into itself. The
 /// borrowed [`Record`] values the firmware encodes are produced on demand by
 /// [`Batch::records`].
-///
-/// docs/archive/STATS.md's step 4 builds these and throws them away — that is the point: the
-/// shape is settled before any flash is touched, so step 5 is pure wiring.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Batch {
     hourly: Option<PendingHourly>,
@@ -1566,8 +1548,8 @@ impl Batch {
 /// What the hour bucket has accumulated since the last hourly record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Bucket {
-    /// Whether anything was published into it. docs/archive/STATS.md's invariant: an hourly
-    /// record is written only when there is genuinely fresh data, so a
+    /// Whether anything was published into it. An hourly record is written
+    /// only when there is fresh data, so a
     /// quiet-but-connected hour writes a real zero-delta record and an hour
     /// with the bridge down writes nothing at all.
     fresh: bool,
@@ -1717,7 +1699,7 @@ struct BootAnchor {
 
 /// A record replay could not date yet, reduced to what the aggregates need.
 ///
-/// Deliberately not the record: a baseline's counter list is up to 63 entries,
+/// Not the record itself: a baseline's counter list is up to 63 entries,
 /// and holding [`MAX_PENDING_REPLAY`] of those would cost more RAM than the
 /// whole aggregate. What survives here is what a *dated* record would have
 /// contributed — brews for the buckets, one entry for the ticker.
@@ -1798,7 +1780,7 @@ impl ReplayKey {
 impl History {
     /// A history that knows nothing.
     ///
-    /// `const` on purpose: the firmware const-initialises this into `.bss`
+    /// `const` because the firmware const-initialises this into `.bss`
     /// rather than building ~17 KiB on a task's stack. Set the boot id with
     /// [`History::set_boot_id`] once it is known.
     pub const fn new() -> Self {
@@ -1847,7 +1829,7 @@ impl History {
     /// Folds one brew in at the instant it happened.
     ///
     /// This is the primary counting path: a brew [`crate::brew::Tracker`]
-    /// watched from its first grind to the terminal payload is a **measurement**
+    /// watched from its first grind to the terminal payload is a measurement
     /// — its instant is good to about a second, and it carries the volume and
     /// strength no counter delta can — so it is credited here and now, rather
     /// than waiting for a refresh to notice a number moved.
@@ -1858,7 +1840,7 @@ impl History {
     /// method therefore has an inverse in that one.
     ///
     /// Expects a [`BrewSource::Live`] event; a synthetic one is credited
-    /// (honestly, as an approximation) but not queued for reconciliation,
+    /// (as an approximation) but not queued for reconciliation,
     /// because it *is* the reconciliation.
     ///
     /// Returns the records that should be written. Nothing here writes them.
@@ -1920,8 +1902,8 @@ impl History {
                 at_unix,
                 uptime: event.at,
                 stamp: stamp_at(at_unix, event.at),
-                // The last counter reading plus the brews credited since it —
-                // an estimate, and a deliberate one. `live_total` alone would
+                // The last counter reading plus the brews credited since it,
+                // an estimate. `live_total` alone would
                 // stamp every brew of a busy five minutes with the same total,
                 // and a replay's duplicate suppression keys on `(time, total)`:
                 // two cups in one minute would come back as one.
@@ -2005,13 +1987,12 @@ impl History {
     ///
     /// # Reconciliation
     ///
-    /// The counters are still the ground truth for the *count* — they are
-    /// absolute, so no brew can be lost — but they are no longer the only
-    /// witness. Each product's delta is first offset by the brews
-    /// [`History::on_brew`] already credited and the counter read can vouch for
-    /// (see [`History::mature_unreconciled`]); only the remainder is credited,
-    /// as **synthetic** events flagged approximate at the publish instant, which
-    /// is exactly what this method used to do with the whole delta.
+    /// The counters are the ground truth for the *count* — they are absolute, so
+    /// no brew can be lost — but not the only witness. Each product's delta is
+    /// first offset by the brews [`History::on_brew`] already credited and the
+    /// counter read can vouch for (see [`History::mature_unreconciled`]); only
+    /// the remainder is credited, as synthetic events flagged approximate at the
+    /// publish instant.
     ///
     /// The remainder can also come out negative, and that is a real signal
     /// rather than an arithmetic accident: a brew this device watched whose
@@ -2170,10 +2151,8 @@ impl History {
             }
             if live > delta {
                 // The machine counted fewer of this product than were watched
-                // being made. Refusing to go negative is not papering over it —
-                // the brews stay credited exactly once, because they were
-                // observed — but a counter that disagrees with a measurement is
-                // worth a number of its own.
+                // being made. The brews stay credited exactly once, because they
+                // were observed, and the disagreement gets a number of its own.
                 self.detail.live_excess = self.detail.live_excess.saturating_add(live - delta);
             }
             let synthetic = delta.saturating_sub(live);
@@ -2227,14 +2206,13 @@ impl History {
     /// Called on every UTC hour mark once the clock is set, and every 3600 s of
     /// uptime before that — the same code path, a different stamp.
     ///
-    /// docs/archive/STATS.md's step-4 shape returns `Option<Record>`; a midnight tick
-    /// genuinely produces two records (the hour's delta and the day's
+    /// A midnight tick produces two records (the hour's delta and the day's
     /// baseline), so this returns the same [`Batch`] [`History::on_publish`]
-    /// does rather than forcing the caller to call twice.
+    /// does.
     pub fn on_boundary(&mut self, now: Now, snapshot: &Snapshot) -> Batch {
         let mut batch = Batch::new();
 
-        // Only genuinely fresh data produces an hourly record. That is what
+        // Only fresh data produces an hourly record. That is what
         // keeps "nobody brewed for 8 h" (zero-delta records) distinguishable
         // from "the bridge was down for 8 h" (no records) from the ring alone.
         if self.bucket.fresh {
@@ -2271,8 +2249,7 @@ impl History {
         };
 
         // The daily boundary, classified from a tick that was *scheduled* in
-        // UTC — never the other way round (docs/archive/STATS.md, "Schedule in UTC,
-        // always"). A late tick still counts, which is why the test is
+        // UTC — never the other way round. A late tick still counts, which is why the test is
         // "local hour-of-day is 0" rather than "exactly 00:00:00".
         if time::is_local_midnight(unix) {
             batch.baseline = Some(self.baseline_record(now, snapshot, Flags::NONE));
@@ -2301,7 +2278,7 @@ impl History {
     /// Folds a decoded record back into the aggregates.
     ///
     /// The ring is a parameter because hourly and event records are
-    /// byte-identical by design: what tells them apart is where they were
+    /// byte-identical: what tells them apart is where they were
     /// stored, not what they contain.
     ///
     /// Replay must tolerate out-of-order, duplicate and stale records: a
@@ -2352,10 +2329,9 @@ impl History {
     /// sync), so its brews are counted as [`Detail::unclocked_brews`] and its
     /// ticker entries keep an unknown time rather than a fabricated one.
     ///
-    /// The live baseline is seeded **never from zero** (docs/archive/STATS.md, "The history
-    /// task", step 2): a zero baseline turns the first publish after boot into
-    /// one fabricated event per product, each the size of the machine's
-    /// lifetime.
+    /// The live baseline is never seeded from zero: a zero baseline turns the
+    /// first publish after boot into one fabricated event per product, each the
+    /// size of the machine's lifetime.
     pub fn finish_replay(&mut self, now: Now, snapshot: &Snapshot) {
         for entry in core::mem::take(&mut self.pending) {
             match entry.ring {
@@ -2380,8 +2356,7 @@ impl History {
     ///
     /// The rings are a hard monotonic lower bound on "now" and — unlike the
     /// network — they are available at boot, so this is what the firmware feeds
-    /// its clock as a floor below which a sync answer is refused (docs/archive/STATS.md,
-    /// "Prerequisite: wall-clock time").
+    /// its clock as a floor below which a sync answer is refused.
     pub fn newest_record_unix_minute(&self) -> Option<u32> {
         let unix = self.newest_record_unix?;
         u32::try_from(unix / 60).ok()
@@ -2396,7 +2371,7 @@ impl History {
     ///    what lets the next replay date every record written before this
     ///    moment.
     /// 2. A [`Flags::BOOT`] baseline, rate-limited to one per
-    ///    [`BOOT_RECORD_INTERVAL_SECS`] **across reboots**: the limit is
+    ///    [`BOOT_RECORD_INTERVAL_SECS`] across reboots: the limit is
     ///    measured from the newest BOOT record replay found in the ring, so a
     ///    development session that reboots twenty times in an hour writes one.
     ///
@@ -2444,7 +2419,7 @@ impl History {
         batch
     }
 
-    /// The record to write when this boot is about to end **on purpose** — an
+    /// The record to write when this boot is about to end intentionally — an
     /// OTA update, a commanded restart.
     ///
     /// One tiny baseline-ring record, stamped now and carrying nothing but the
@@ -2467,7 +2442,7 @@ impl History {
     /// Nothing else on flash needs restating: whatever the counters were, a
     /// baseline or an hourly record already said so.
     ///
-    /// Deliberately **not** a [`Flags::BOOT`] record: it is not a boot, and it
+    /// Not a [`Flags::BOOT`] record: it is not a boot, and it
     /// must not spend that record's once-an-hour budget.
     ///
     /// Mutates nothing, so calling it twice (a shutdown path that runs then gets
@@ -2511,7 +2486,7 @@ impl History {
             uptime_minutes,
             unix_minute,
         };
-        // One anchor per boot, and the one with the **highest uptime** wins:
+        // One anchor per boot, and the one with the highest uptime wins:
         // [`History::dated`] refuses any stamp past its anchor's own uptime, so
         // a higher anchor dates strictly more of that boot's records. Replay
         // sees records in no order — a half-erased page can hand back the ring
@@ -2644,7 +2619,7 @@ impl History {
                     self.detail.mark_gap_at(unix);
                 }
                 // What the once-an-hour rate limit on the next boot record is
-                // measured from — the whole reason the limit survives a reboot.
+                // measured from, which is how the limit survives a reboot.
                 if prefix.flags.contains(Flags::BOOT) {
                     self.last_boot_unix = Some(self.last_boot_unix.map_or(unix, |l| l.max(unix)));
                 }
@@ -2711,15 +2686,14 @@ impl History {
 
     /// Credits one hourly record's brews to the hour it covers.
     ///
-    /// A record stamped at the tick `T` describes the hour that just **ended**,
-    /// not the one starting at `T` — the live path put those brews in
-    /// `[T − 1 h, T)` as they arrived, so replay has to find them there too (see
-    /// [`credit_instant`]; this is the deviation the step-6 review flagged).
+    /// A record stamped at the tick `T` describes the hour that just ended, not
+    /// the one starting at `T` — the live path put those brews in `[T − 1 h, T)`
+    /// as they arrived, so replay has to find them there too (see
+    /// [`credit_instant`]).
     ///
     /// An hourly record vouches for the hour it covers: it was written because
-    /// there was genuinely fresh data in it (docs/archive/STATS.md's invariant about
-    /// zero-delta records), so the cell stops being a gap unless the record
-    /// itself is flagged `APPROX`.
+    /// there was fresh data in it, so the cell stops being a gap unless the
+    /// record itself is flagged `APPROX`.
     fn credit_hour(&mut self, stamp: i64, brews: u32, approx: bool) {
         let at = credit_instant(stamp);
         if brews > MAX_PLAUSIBLE_BUCKET_BREWS {
@@ -2824,7 +2798,7 @@ impl History {
     /// Millilitres measured on local day `day`, out of the hour windows that
     /// opened in it plus the hour still in progress.
     ///
-    /// Stateless by design — see [`Summary::volume_today_ml`] for why there is no
+    /// Stateless — see [`Summary::volume_today_ml`] for why there is no
     /// per-day array to read this out of. Windows are classified by the local day
     /// their *start* falls in, matching what [`HourWindow::start_unix`] means; an
     /// undated window (collected before the clock was set) counts towards no day
@@ -2889,15 +2863,12 @@ impl History {
     /// # Why a reboot is not an outage
     ///
     /// Every boot re-seeds ([`History::seeded`] starts false and RAM starts
-    /// empty), and a seed used to mark its hour a gap unconditionally. On a
-    /// device that takes an OTA update three times a day that is three hatched
-    /// hours a day, forever, for three ~40 s outages — the display then hedges
-    /// ("~23 cups", "15 h observed") on the strength of holes the model already
-    /// calls continuous everywhere else: [`MAX_OBSERVATION_GAP_SECS`] is exactly
-    /// the statement that one reading vouches for the quarter hour before it.
-    /// Applying that same tolerance here is not a loosening of the honesty rules
-    /// (history.rs's "a gap is not a quiet hour"); refusing to apply it is a
-    /// *different* lie, one that hatches time somebody did watch.
+    /// empty). A seed that hatched its hour unconditionally would hatch an hour
+    /// for every ~40 s OTA restart, and the display would hedge ("~23 cups",
+    /// "15 h observed") on holes the model calls continuous everywhere else:
+    /// [`MAX_OBSERVATION_GAP_SECS`] is exactly the statement that one reading
+    /// vouches for the quarter hour before it, and this applies the same
+    /// tolerance across a reboot.
     ///
     /// The bound is [`History::newest_record_unix`] — the newest instant any
     /// replayed record was stamped with, which is the only thing this boot knows
@@ -2905,17 +2876,16 @@ impl History {
     /// verbatim, backstep included, so a clock that came back disagreeing is
     /// treated here exactly as it is between two publishes.
     ///
-    /// The run is taken back to the **start of the hour** that record was
-    /// written in, not merely to the record's own instant, and that is the whole
-    /// point: [`History::cover`] only clears a cell once the run reaches the
+    /// The run is taken back to the start of the hour that record was written
+    /// in, not merely to the record's own instant, because [`History::cover`]
+    /// only clears a cell once the run reaches the
     /// cell's start, so a run beginning mid-hour would leave the reboot's hour
     /// hatched for the rest of the day and change nothing. The claim it makes is
     /// the one the pre-reboot session was making when it wrote that record — a
     /// session publishing every 300 s had covered that hour — and its blast
     /// radius is a single hour, the one the reboot happened in. It can overstate
     /// that hour only when the previous session *itself* began inside it and then
-    /// rebooted; the alternative understates every reboot hour, which is the
-    /// error actually on the glass.
+    /// rebooted; the alternative understates every reboot hour.
     fn restored_coverage(&self, unix: i64) -> Option<i64> {
         let newest = self.newest_record_unix?;
         let step = unix.saturating_sub(newest);
@@ -3016,12 +2986,12 @@ impl History {
     /// Appends one ticker entry and its event record, from a counter movement.
     ///
     /// `approx` is the caller's, because the two callers mean different things
-    /// by it. A **care** movement is fuzzy exactly when it caught up more than
-    /// one operation or the interval was widened — the old rule, and still the
-    /// right one, since maintenance has no live path to be more precise than.
-    /// A **brew** reconciled out of a counter is fuzzy always: now that a
-    /// watched brew is dated to the second, a brew located only to "somewhere in
-    /// the last refresh interval" must not render as though it were.
+    /// by it. A care movement is fuzzy exactly when it caught up more than one
+    /// operation or the interval was widened, since maintenance has no live
+    /// path to be more precise than. A brew reconciled out of a counter is
+    /// fuzzy always: since a watched brew is dated to the second, a brew
+    /// located only to "somewhere in the last refresh interval" must not render
+    /// as though it were.
     fn push_event(
         &mut self,
         now: Now,
@@ -3145,8 +3115,7 @@ impl History {
     ///   numbers belong to another machine — so the counters are stored and
     ///   nothing is concluded from the difference.
     /// * On the first publish of a session there is no interval anybody watched,
-    ///   so no **event** is emitted (docs/archive/STATS.md: "no events at all from the first
-    ///   publish of a session"). The state does follow the counter there: a
+    ///   so no event is emitted. The state does follow the counter there: a
     ///   descale performed while the bridge was down is real, and "cups since
     ///   the last descale" would otherwise measure from the wrong place until
     ///   the next one — months, for a descale.
@@ -3204,8 +3173,8 @@ impl History {
             }
             // Unwrap-free: `i` indexes an array of exactly CARE_KINDS entries.
             if let Some(code) = care_code(i) {
-                // The old rule, kept: maintenance is fuzzy when it caught up
-                // more than one operation or the interval was widened. Unlike a
+                // Maintenance is fuzzy when it caught up more than one
+                // operation or the interval was widened. Unlike a
                 // brew, it has no live path to be more precise than, so a single
                 // descale inside one refresh interval is as exact as this device
                 // will ever know it.
@@ -3254,7 +3223,7 @@ impl History {
     ///
     /// A sliding window of the last [`REPLAY_MEMO`] records rather than a set of
     /// all of them: see that constant for why a window is the right shape, and
-    /// what it deliberately does not catch.
+    /// what it does not catch.
     fn replay_duplicate(&mut self, ring: Ring, prefix: &Prefix) -> bool {
         let key = ReplayKey {
             time: prefix.time,
@@ -3564,11 +3533,11 @@ mod tests {
             self.advance(until - self.now);
         }
 
-        /// An SNTP resync that moves the wall clock `secs` **backwards**.
+        /// An SNTP resync that moves the wall clock `secs` backwards.
         ///
-        /// Uptime is monotonic and does not move with it — that is the whole
-        /// shape of the event: the same instant, a different opinion about
-        /// what time it is. No hour tick fires, because the boundaries the
+        /// Uptime is monotonic and does not move with it: the same instant, a
+        /// different opinion about what time it is. No hour tick fires,
+        /// because the boundaries the
         /// firmware scheduled were the old clock's.
         fn step_clock_back(&mut self, secs: i64) {
             self.boot_unix -= secs;
@@ -3579,7 +3548,7 @@ mod tests {
         /// in the order the firmware's boot does it — every record off flash,
         /// then `finish_replay`, then whatever the BLE loop manages to read.
         ///
-        /// The snapshot starts empty on purpose. That is the real boot order —
+        /// The snapshot starts empty. That is the real boot order —
         /// flash replay finishes long before the machine is connected to — and it
         /// is what makes the first publish of the new session a *seed*.
         fn reboot(&self, at: i64) -> Self {
@@ -3651,29 +3620,21 @@ mod tests {
     // Budget
     // -----------------------------------------------------------------------
 
-    /// docs/archive/STATS.md budgets ~18 KiB for the RAM aggregates. This is the tripwire
-    /// for that budget creeping: a wider window or a fatter entry has to be a
-    /// decision, not an accident.
+    /// The RAM aggregates are budgeted at ~18 KiB. This is the tripwire for that
+    /// budget creeping: a wider window or a fatter entry has to be a decision,
+    /// not an accident.
     #[test]
     fn the_aggregate_stays_inside_its_budget() {
         let detail = core::mem::size_of::<Detail>();
         let history = core::mem::size_of::<History>();
         let summary = core::mem::size_of::<Summary>();
 
-        // 16_808 before the per-counter plausibility ceiling and the event
-        // overflow counter; those are two more u32 tallies, deliberately. Down
-        // to 16_792 with the removal of `Records::busiest_day` (a dead,
-        // write-only `Option<(i64, u16)>`). Back to 16_808 for the five tallies
-        // the live-first split needs (live/synthetic brews, total volume,
-        // `live_excess`, the reconciliation ring's overflow) — sixteen bytes for
-        // twenty, because `TickerEntry`'s volume and `HourWindow`'s both fit in
-        // padding those types already had. Unmoved by the ticker's strength for
-        // the same reason — see the entry's own ceiling below.
+        // `TickerEntry`'s volume and strength and `HourWindow`'s volume sit in
+        // padding those types already had; see the entry's own ceiling below.
         assert_eq!(detail, 16_808, "Detail grew; is that deliberate?");
 
         // [`TICKER_LEN`] of these are inside that `Detail`, so a byte here is
-        // eight there and the layout is load-bearing rather than incidental:
-        // `Option<i64>` (16) + `Uptime` (8) fill two words and leave an
+        // eight there: `Option<i64>` (16) + `Uptime` (8) fill two words and leave an
         // eight-byte tail, in which `Option<u16>` (4) + `code` + `delta` +
         // `approx` + `strength_half_beans` (4) fit exactly. That last byte was
         // the only one left, which is why the strength is a sentinel `u8`
@@ -3689,28 +3650,18 @@ mod tests {
         // records — all of it fixed-size and all of it dead once
         // `finish_replay` has run. Kept in the same struct rather than handed
         // in per call because the firmware has exactly one of these, in `.bss`.
-        // 18_240 before `weeks_seen` became derived, which retired the `u16`
-        // tally and the `Option<(i32, u8)>` last-week marker beside it. Then
-        // 18_224 -> 18_384 for the live-first split: `Detail`'s sixteen bytes of
-        // tallies plus the reconciliation ring and its alignment. That ring is
-        // why [`Unreconciled`] stores whole seconds rather than an `Uptime` —
-        // sixteen of the wider entry would have put this over the budget below
-        // on its own, and the comparison it exists for is only accurate to the
-        // several seconds a statistics handshake takes anyway.
+        // The reconciliation ring is why [`Unreconciled`] stores whole seconds
+        // rather than an `Uptime`: sixteen of the wider entry would put this
+        // over the budget below on its own, and the comparison it exists for is
+        // only accurate to the several seconds a statistics handshake takes.
         assert_eq!(history, 18_384, "History grew; is that deliberate?");
         assert!(history <= 18 * 1024, "over docs/archive/STATS.md's ~18 KiB budget");
 
         // The Summary crosses a critical section on every republish and is
         // cloned out of one on every scrape, so it is the size that actually
-        // costs interrupt latency. Down from 160 with the removal of five
-        // write-only fields (`yesterday`, `machine_total`, `busiest_day`,
-        // `unclocked_brews`, `care_counts` — nothing outside this module's own
-        // tests ever read them). Up to 128 for the four the `/metrics` block
-        // renders: live and synthetic brews, total volume, `live_excess`. Then
-        // 136 for `volume_today_ml`, which is an `Option<u32>` in a struct with
-        // no four-byte hole left to hide one in — and still a third of the
-        // ceiling, which is what buys the dashboard a figure that would
-        // otherwise have cost `Detail` a 1.4 KiB per-day array.
+        // costs interrupt latency. `volume_today_ml` costs a full eight bytes
+        // here (no four-byte hole left), against the 1.4 KiB per-day array the
+        // same figure would cost in `Detail`.
         assert_eq!(summary, 136);
         assert!(summary <= 200, "docs/archive/STATS.md sizes the Summary at ~200 B");
 
@@ -4221,7 +4172,7 @@ mod tests {
         assert_eq!(volumes, std::vec![Some(115), Some(45), None, None]);
 
         // The hour's window carries the same lower bound; the hourly *record*
-        // deliberately does not, so this is the one thing here a reboot loses.
+        // does not, so this is the one thing here a reboot loses.
         bridge.advance(utc_at(2026, 2, 2, 0, 0) - bridge.now);
         let window = *bridge.history.detail().recent_hours().last().unwrap();
         assert_eq!((window.brews, window.volume_ml), (4, 160));
@@ -4287,10 +4238,10 @@ mod tests {
     /// A doppio at the top of the machine's scale still sums to a number, and a
     /// nonsense pair cannot make a measurement read as "unknown".
     ///
-    /// Unreachable from a real payload since the parser stopped believing
-    /// implausible strength bytes (`jura_protocol::progress`), which is exactly
-    /// why the clamp lives here: the ticker slot and the flash record beside it
-    /// must hold the *same* number, and 0xFF in either would be an absence.
+    /// Unreachable from a real payload, since the parser rejects implausible
+    /// strength bytes (`jura_protocol::progress`). The clamp lives here because
+    /// the ticker slot and the flash record beside it must hold the *same*
+    /// number, and 0xFF in either would be an absence.
     #[test]
     fn a_saturating_strength_total_stays_a_measurement() {
         let mut bridge = Bridge::new(utc_at(2026, 2, 1, 23, 0));
@@ -4522,9 +4473,8 @@ mod tests {
         );
     }
 
-    /// The invariant docs/archive/STATS.md calls the design's best accident: from the ring
-    /// alone, "nobody brewed for three hours" and "the bridge was down for
-    /// three hours" must be different things.
+    /// From the ring alone, "nobody brewed for three hours" and "the bridge was
+    /// down for three hours" must be different things.
     #[test]
     fn a_quiet_hour_and_a_missing_hour_are_different() {
         let midnight = utc_at(2026, 2, 1, 23, 0);
@@ -4706,7 +4656,7 @@ mod tests {
             "a 25-hour day has 25 hours in it"
         );
         assert_eq!(summary.gap_hours_today, 1);
-        // Both land in the same *local* cell, which is the point.
+        // Both land in the same *local* cell.
         assert_eq!(bridge.history.detail().typical(6, 2), 2);
         // ... while the UTC heatmap keeps them apart, which is why records
         // store UTC.
@@ -4976,7 +4926,7 @@ mod tests {
                 // window grows across the calendar weekend.
                 0 => assert_eq!(summary.this_week, Some(2)),
                 1 => assert_eq!(summary.this_week, Some(4)),
-                // Monday restarts it, which is the whole point of ISO weeks.
+                // Monday restarts it.
                 _ => {
                     assert_eq!(summary.this_week, Some(2));
                 }
@@ -5067,10 +5017,9 @@ mod tests {
         assert!(profile.iter().all(|stat| usize::from(stat.days) == TYPICAL_WEEKS));
     }
 
-    /// A weekday nobody has watched yet has no average at all. This is the rule
-    /// the whole chart hangs off during its first fortnight in a kitchen: five
-    /// unknown columns beside two real ones, and not seven bars of which five
-    /// are lies.
+    /// A weekday nobody has watched yet has no average at all. During the
+    /// chart's first fortnight in a kitchen that means five unknown columns
+    /// beside two real ones, not seven bars of which five are wrong.
     #[test]
     fn an_unwatched_weekday_has_no_average() {
         let mut detail = Detail::new();
@@ -5475,14 +5424,12 @@ mod tests {
         counted
     }
 
-    /// The invariant the whole bucket convention exists for: aggregating live
-    /// and replaying the very records that aggregation emitted must produce the
-    /// same heatmap and the same daily totals.
+    /// Aggregating live and replaying the very records that aggregation emitted
+    /// must produce the same heatmap and the same daily totals.
     ///
-    /// This is the test that locks it. Each half looks perfectly self-consistent
-    /// on its own — which is exactly how the two of them came to disagree by an
-    /// hour (a record is stamped at the tick `T` that closed it and describes
-    /// `[T − 1 h, T)`, while the live path credited each publish as it arrived),
+    /// Each half can look self-consistent on its own while the two disagree by
+    /// an hour (a record is stamped at the tick `T` that closed it and describes
+    /// `[T − 1 h, T)`, while the live path credits each publish as it arrives),
     /// and the disagreement is invisible until the device reboots and the
     /// heatmap shifts sideways.
     #[test]
@@ -5566,7 +5513,7 @@ mod tests {
         // on both sides — not in the hour its record was stamped in.
         assert_eq!(bridge.cell(utc_at(2026, 2, 2, 21, 0)), Some(3));
 
-        // The gap bitmap is deliberately *not* compared here, and cannot be: the
+        // The gap bitmap is *not* compared here, and cannot be: the
         // record closing 20:00 was written at 21:00, before anyone could know
         // the link had gone at 20:30, and no later record can retroactively
         // hatch that hour. Replay is allowed to be more optimistic about
@@ -5588,11 +5535,10 @@ mod tests {
     /// [`Detail::weeks_seen`] has to come back after a reboot, and a reboot
     /// leaves nothing but the rings.
     ///
-    /// This is the shape of the bug it was: a tally incremented once per local
-    /// midnight is unreconstructable by definition, because replay sees records
-    /// and not midnights — so however many weeks the rings held, the count came
-    /// back as one and every consumer of it read a fortnight of evidence as a
-    /// day's worth.
+    /// A tally incremented once per local midnight cannot be reconstructed,
+    /// because replay sees records and not midnights: however many weeks the
+    /// rings held, the count would come back as one, and every consumer would
+    /// read a fortnight of evidence as a day's worth.
     #[test]
     fn weeks_seen_survives_a_replay_of_the_records() {
         // Monday 2026-02-02 00:00 local, then a fortnight and a day of one
@@ -5621,7 +5567,7 @@ mod tests {
     }
 
     /// The same exclusive end, one boundary up: a record stamped at local
-    /// midnight covers the day that **ended** there, and the cup it carries must
+    /// midnight covers the day that ended there, and the cup it carries must
     /// stay on that day after a reboot.
     ///
     /// The day boundary is where getting this wrong is visible to a person: a
@@ -5684,7 +5630,7 @@ mod tests {
     /// iteration start and hand back stale duplicates.
     ///
     /// The records are stamped at the hour tick that closed them and describe
-    /// the hour that just **ended** ([`credit_instant`]), so each lands one cell
+    /// the hour that just ended ([`credit_instant`]), so each lands one cell
     /// to the left of its stamp — where the live path had already put those
     /// brews as they arrived.
     #[test]
@@ -5897,9 +5843,9 @@ mod tests {
         })
     }
 
-    /// docs/archive/STATS.md's "Records before first sync are kept, not dropped": a week of
-    /// Wi-Fi downtime must not mean a blank heatmap, so the records written
-    /// without a clock are dated retroactively by the one anchor record.
+    /// Records before the first sync are kept, not dropped: a week of Wi-Fi
+    /// downtime must not mean a blank heatmap, so the records written without a
+    /// clock are dated retroactively by the one anchor record.
     #[test]
     fn an_anchor_dates_the_records_written_before_the_first_sync() {
         // The sync landed 180 minutes into that boot, at 09:00 UTC — so uptime
@@ -6244,10 +6190,9 @@ mod tests {
         );
     }
 
-    /// The bug three OTA updates a day made obvious: every boot re-seeds, and a
-    /// seed used to mark its hour a gap unconditionally, so a ~40 s reboot cost a
-    /// whole hour of coverage and the dashboard hedged ("~23 cups", "15 h
-    /// observed") for the rest of the day.
+    /// Every boot re-seeds, and a ~40 s reboot must not cost a whole hour of
+    /// coverage (the dashboard would hedge "~23 cups", "15 h observed" for the
+    /// rest of the day).
     ///
     /// End to end, in the order the firmware does it: a session that has been
     /// watching, a graceful shutdown record, a reboot that replays it, and then
@@ -6287,7 +6232,7 @@ mod tests {
 
     /// The other side of the same rule: a hole wider than the observation window
     /// is an outage, whether or not a reboot is in the middle of it, and an
-    /// outage hatches the hour it lands in exactly as it always did.
+    /// outage hatches the hour it lands in.
     #[test]
     fn a_long_outage_across_a_reboot_still_hatches_its_hour() {
         let start = utc_at(2026, 3, 10, 9, 0);
@@ -6310,8 +6255,8 @@ mod tests {
         assert!(next.gap(down_at + 1800));
     }
 
-    /// The window itself, since the whole argument rests on it being the module's
-    /// own tolerance rather than a new one.
+    /// The window itself, which is the module's own observation tolerance
+    /// rather than a new one.
     #[test]
     fn restored_coverage_holds_the_observation_window() {
         let newest = utc_at(2026, 3, 10, 11, 20);

@@ -5,7 +5,7 @@
 //! owns the `critical_section::Mutex<RefCell<Snapshot>>` and converts its
 //! `embassy_time::Instant`s into [`Uptime`] at that boundary, so everything with
 //! a decision in it — above all [`Snapshot::publish`]'s accept/reject — is
-//! host-testable (docs/archive/STATS.md, "The coffee-core crate").
+//! host-testable.
 
 use heapless::Vec;
 use jura_protocol as jura;
@@ -37,10 +37,10 @@ pub const MAX_CONSECUTIVE_REJECTS: u32 = 3;
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Rejected {
     /// The decoded blob does not have the shape of the query that was sent —
-    /// typically the other query's response arriving one command late. Named
-    /// `length` on the wire for continuity: the check used to be a length
-    /// comparison, before the machine turned out to answer both queries with
-    /// the same fixed-size buffer (see `jura::stats::classify`).
+    /// typically the other query's response arriving one command late.
+    /// Labelled `length` on the wire although the check is on shape: the
+    /// machine answers both queries with the same fixed-size buffer (see
+    /// `jura::stats::classify`).
     Length = 0,
     /// The command characteristic never reported completion in time.
     Timeout = 1,
@@ -109,7 +109,7 @@ pub struct MachineId {
     /// Serial number.
     pub serial: u16,
     /// The dongle's BLE (MAC) address, in the wire (little-endian) byte order
-    /// as `main.rs` reads it off `BdAddr`. [`crate::render::render_into`]
+    /// as `firmware::ble` reads it off `BdAddr`. [`crate::render::render_into`]
     /// reverses it back to the conventional big-endian display order when
     /// formatting.
     pub addr: [u8; 6],
@@ -354,9 +354,9 @@ impl Verdict {
 
 /// How a published snapshot relates to the one before it.
 ///
-/// docs/archive/STATS.md's seam between `publish` and the history task: aggregation needs to
-/// know not just *that* the counters moved but whether the movement is a
-/// difference at all.
+/// The seam between `publish` and the history task: aggregation needs to know
+/// not just *that* the counters moved but whether the movement is a difference
+/// at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Accepted {
@@ -365,7 +365,7 @@ pub enum Accepted {
     Normal,
     /// The counters discontinued — the machine was swapped, or reset. Totals
     /// before and after are not comparable, so a consumer re-baselines
-    /// silently and emits **no** per-product events: differencing across the
+    /// silently and emits no per-product events: differencing across the
     /// break would fabricate ~20 ticker entries with underflowed deltas.
     Discontinuity,
 }
@@ -387,7 +387,7 @@ pub struct Anomaly {
 
 /// Checks a candidate snapshot against what is already published.
 ///
-/// Defence in depth behind the length validation in
+/// Defence in depth behind the shape check in
 /// [`jura_protocol::stats`]: a blob of the right *shape* that still decodes to
 /// the wrong thing (a future firmware revision reordering blocks, a partial
 /// read that happens to land on a block boundary) shows up here, because
@@ -707,9 +707,8 @@ mod tests {
         assert_eq!(snapshot.rejected[Rejected::Sanity as usize], 3);
     }
 
-    /// The seam docs/archive/STATS.md's step 7 turns on: a consumer downstream of the
-    /// snapshot gets three answers, not two, and the third one is the escape
-    /// hatch firing. Nothing else in this crate may produce a
+    /// A consumer downstream of the snapshot gets three answers, not two, and
+    /// the third one is the escape hatch firing. Nothing else in this crate may produce a
     /// [`Accepted::Discontinuity`], because nothing else is a machine swap.
     #[test]
     fn the_verdict_tells_a_swap_from_an_ordinary_publish() {

@@ -49,17 +49,17 @@
 //! * **2** — adds `0x07` (brew detail: volume and strength on an event record).
 //!   Version 1 records decode unchanged under this build: the new data lives in
 //!   a new *optional* section, so a v1 event simply has no volume, which is the
-//!   same answer as a v2 event whose volume was never observable. That is the
-//!   whole point of rule 3 above, and it is why bumping [`VERSION`] is a
-//!   statement about what this build *writes*, not a filter on what it reads.
+//!   same answer as a v2 event whose volume was never observable. Under rule 3
+//!   above, bumping [`VERSION`] is a statement about what this build *writes*,
+//!   not a filter on what it reads.
 //!
 //! # Robustness
 //!
 //! [`RecordView::decode`] validates the whole section chain before returning,
 //! so iteration cannot fail halfway and no accessor can panic on a truncated or
 //! corrupt record. Replay feeds this arbitrary bytes: a half-erased flash page
-//! can hand back CRC-valid items from a previous ring cycle (docs/archive/STATS.md, "Failure
-//! model"), and a decoder that panics there takes the whole device down.
+//! can hand back CRC-valid items from a previous ring cycle, and a decoder that
+//! panics there takes the whole device down.
 
 use crate::clock::Uptime;
 
@@ -79,9 +79,8 @@ pub const CARE_KINDS: usize = 6;
 /// Product slots a record can carry: the stats blob has 64 blocks and block 0
 /// is the machine total (which lives in the prefix), leaving 63.
 ///
-/// The machine this was developed against only sets ~20 of them, but that is an
-/// observation, not a bound — buffers are sized for all 63 (docs/archive/STATS.md,
-/// "Partition layout").
+/// The EF562 only sets ~20 of them, but that is an observation, not a bound —
+/// buffers are sized for all 63.
 pub const MAX_PRODUCTS: usize = 63;
 
 /// Block 0 of the stats blob: the machine's own total counter. It is carried in
@@ -92,7 +91,7 @@ pub const TOTAL_CODE: u8 = 0x00;
 ///
 /// EF562 product codes top out at 0x3F, so the top half of the code space is
 /// free. Reserving it means descale/clean entries join the event ticker without
-/// a format change (docs/archive/STATS.md, "Record formats").
+/// a format change.
 ///
 /// # The mapping
 ///
@@ -156,10 +155,9 @@ pub const DELTA_ENTRY_LEN: usize = 2;
 /// Absolute-counter entries that fit in one section: the length byte caps a
 /// payload at 255, and 51 × 5 = 255 exactly.
 ///
-/// Resolves a tension in docs/archive/STATS.md, which specifies a `u8` section length *and*
-/// worst-case sizing for 63 products (63 × 5 = 315 > 255). The counters section
-/// is therefore allowed to **repeat**, and a decoder concatenates the entries of
-/// every `0x02` section it sees — see [`RecordView::absolute_counters`].
+/// One `u8`-length section cannot hold 63 products (63 × 5 = 315 > 255), so the
+/// counters section may repeat, and a decoder concatenates the entries of every
+/// `0x02` section it sees — see [`RecordView::absolute_counters`].
 pub const COUNTERS_PER_SECTION: usize = 255 / COUNTER_ENTRY_LEN;
 
 /// Number of counter sections needed for `n` entries.
@@ -173,8 +171,7 @@ pub const HOURLY_MAX_LEN: usize = PREFIX_LEN + SECTION_HEADER_LEN + MAX_PRODUCTS
 /// Worst-case encoded length of a baseline record: 63 absolute counters plus
 /// every optional section at once.
 ///
-/// This is the number the `#[repr(align(4))]` record buffers are sized from —
-/// docs/archive/STATS.md's "~360 B worst" estimate.
+/// This is the number the `#[repr(align(4))]` record buffers are sized from.
 pub const BASELINE_MAX_LEN: usize = PREFIX_LEN
     + counter_sections(MAX_PRODUCTS) * SECTION_HEADER_LEN
     + MAX_PRODUCTS * COUNTER_ENTRY_LEN
@@ -342,7 +339,7 @@ impl ProductCount {
 
 /// Which ring a record belongs in. The ring, not the record, is what tells an
 /// hourly-delta record from an event record on the way back in — their byte
-/// shapes are deliberately identical.
+/// shapes are identical.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Ring {
@@ -573,8 +570,8 @@ impl Prefix {
 ///
 /// The delta section is written even when nothing moved, as an empty section.
 /// That is the difference between "connected, nobody brewed" and "no
-/// per-product information", and docs/archive/STATS.md makes distinguishing quiet hours from
-/// outages a binding invariant.
+/// per-product information", which keeps quiet hours distinguishable from
+/// outages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HourlyDelta<'a> {
     /// The record prefix.
@@ -746,7 +743,7 @@ pub struct Event {
     /// Millilitres the whole product dispensed, if it was measured.
     pub volume_ml: Option<u16>,
     /// Ground coffee in half-bean units (value = beans × 2), if it applied and
-    /// was measured — **summed across the brew's shots**, so a doppio at 4 beans
+    /// was measured — summed across the brew's shots, so a doppio at 4 beans
     /// a shot stores 16.
     ///
     /// One byte for the whole brew rather than one per shot: the total is what
@@ -834,9 +831,9 @@ fn write_deltas(
 
 /// Any record this crate writes, tagged with the ring it belongs in.
 ///
-/// The shape the future `History` state machine hands back from `on_publish` /
-/// `on_boundary`: a list of these, which the firmware's I/O shell encodes and
-/// pushes without knowing what any of them mean.
+/// What [`crate::history::Batch::records`] yields for each `History` call, and
+/// what the firmware's I/O shell encodes and pushes without knowing what any of
+/// them mean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Record<'a> {
     /// An hourly-ring record.
@@ -985,8 +982,8 @@ impl<'a> RecordView<'a> {
 
     /// Whether the record carries an absolute-counters section — the one
     /// structural hint that distinguishes a baseline record from an hourly or
-    /// event one. (Hourly and event records are byte-identical in shape by
-    /// design; the ring they came from is what tells them apart.)
+    /// event one. (Hourly and event records are byte-identical in shape; the
+    /// ring they came from is what tells them apart.)
     pub fn has_absolute_counters(self) -> bool {
         self.sections().any(|s| s.tag == tag::ABSOLUTE_COUNTERS)
     }
@@ -1392,7 +1389,7 @@ mod tests {
         assert_eq!(&GOLDEN_EVENT_V1[1..], &GOLDEN_EVENT[1..]);
     }
 
-    /// The anchor record is the one where TIME_VALID is clear on purpose: its
+    /// The anchor record always has TIME_VALID clear: its
     /// prefix stamp is uptime, and the section carries the unix minute.
     #[test]
     fn round_trips_anchor() {
@@ -1498,7 +1495,7 @@ mod tests {
 
         assert_eq!(MAX_LEN, BASELINE_MAX_LEN);
         const { assert!(MAX_LEN >= HOURLY_MAX_LEN && MAX_LEN >= EVENT_MAX_LEN) };
-        // Typical sizes, for the flash-capacity arithmetic in docs/archive/STATS.md.
+        // Typical sizes, for flash-capacity arithmetic.
         assert_eq!(GOLDEN_HOURLY.len(), 18);
         assert_eq!(GOLDEN_EVENT.len(), 16);
     }

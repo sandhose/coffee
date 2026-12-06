@@ -6,7 +6,7 @@
 //! (chrono-Compatible-Date-Algorithms), proleptic Gregorian, exact for the
 //! whole i64 range we care about.
 //!
-//! Two rules from docs/archive/STATS.md shape this API:
+//! Two rules shape this API:
 //!
 //! * **Schedule in UTC, always.** Wakeups fire on UTC hour marks
 //!   ([`next_utc_hour_boundary`]); local time is only ever used to *classify* a
@@ -24,7 +24,7 @@ pub const SECS_PER_MINUTE: i64 = 60;
 /// Seconds in an hour — also the scheduling grid (see [`next_utc_hour_boundary`]).
 pub const SECS_PER_HOUR: i64 = 3600;
 /// Seconds in a UTC day. Local days are 23, 24 or 25 hours long; this constant
-/// is deliberately only about UTC.
+/// is only about UTC.
 pub const SECS_PER_DAY: i64 = 86_400;
 
 /// Central European Time offset, in whole hours.
@@ -61,7 +61,7 @@ pub(crate) const fn mod_floor(a: i64, b: i64) -> i64 {
 /// makes [`last_sunday`] a three-liner).
 pub const fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     // Shift the year so it starts in March: then the leap day is last and the
-    // month-length pattern is a straight line, which is the whole trick.
+    // month-length pattern is a straight line.
     let y = if month <= 2 {
         year as i64 - 1
     } else {
@@ -106,7 +106,7 @@ pub const fn days_in_year(year: i32) -> u16 {
     if is_leap_year(year) { 366 } else { 365 }
 }
 
-/// Day of year, **1-based**: 1 for January 1st, 365 or 366 for December 31st.
+/// Day of year, 1-based: 1 for January 1st, 365 or 366 for December 31st.
 pub const fn day_of_year(year: i32, month: u8, day: u8) -> u16 {
     (days_from_civil(year, month, day) - days_from_civil(year, 1, 1) + 1) as u16
 }
@@ -178,7 +178,7 @@ pub const fn last_sunday(year: i32, month: u8) -> u8 {
 /// The UTC instant at which EU summer time starts (`month = 3`) or ends
 /// (`month = 10`) in `year`.
 ///
-/// Directive 2000/84/EC puts both changeovers at 01:00 **UTC** on the last
+/// Directive 2000/84/EC puts both changeovers at 01:00 UTC on the last
 /// Sunday of the month — not at a local hour, which is what makes this rule
 /// expressible without a tzdb.
 pub const fn eu_transition(year: i32, month: u8) -> i64 {
@@ -188,9 +188,9 @@ pub const fn eu_transition(year: i32, month: u8) -> i64 {
 /// Offset from UTC of the machine's local time, in whole hours: 1 (CET) or 2
 /// (CEST).
 ///
-/// The whole DST rule, no tzdb. Hardcoding Europe/Zurich-style Central
-/// European time is deliberate: the machine and the display are in one room,
-/// and a wrong-by-one-hour heatmap column is worse than an unconfigurable one.
+/// The whole DST rule, no tzdb. Hardcoded to Europe/Zurich-style Central
+/// European time because the machine and the display are in one room, and a
+/// wrong-by-one-hour heatmap column is worse than an unconfigurable one.
 pub const fn local_offset_hours(unix: i64) -> i64 {
     // The transition dates are in March and October, so deriving the year from
     // the UTC date is safe: no changeover sits near a year boundary.
@@ -290,12 +290,12 @@ pub const fn local_hour_of_day(unix: i64) -> u8 {
 /// Whether `unix` falls in the local midnight hour, i.e. whether an hour tick
 /// at this instant is the daily boundary.
 ///
-/// Deliberately "hour-of-day is 0" rather than "time-of-day is exactly
-/// 00:00:00": the caller is an hour tick that may fire a few hundred
-/// milliseconds — or, after a flash-mutex wait, a few seconds — late, and a
-/// late tick must still write the daily baseline. Because CET/CEST offsets are
-/// whole hours, local midnight is always some UTC hour mark, so no daily
-/// boundary is ever missed by scheduling in UTC.
+/// "Hour-of-day is 0", not "time-of-day is exactly 00:00:00": the caller is an
+/// hour tick that may fire a few hundred milliseconds — or, after a flash-mutex
+/// wait, a few seconds — late, and a late tick must still write the daily
+/// baseline. Because CET/CEST offsets are whole hours, local midnight is always
+/// some UTC hour mark, so no daily boundary is ever missed by scheduling in
+/// UTC.
 pub const fn is_local_midnight(unix: i64) -> bool {
     local_hour_of_day(unix) == 0
 }
@@ -339,7 +339,7 @@ pub const fn local_day_start(unix: i64) -> i64 {
 
 /// Position of a day in the rolling year heatmap.
 ///
-/// The heatmap is `HEATMAP_DAYS × 24` cells keyed by **UTC** hour (local
+/// The heatmap is `HEATMAP_DAYS × 24` cells keyed by UTC hour (local
 /// projection happens at render time), and it rolls: a later year overwrites
 /// the same slot. `epoch` is what keeps January from rendering last year's
 /// December as live data — see [`slot_is_live`].
@@ -352,12 +352,10 @@ pub struct DaySlot {
     pub epoch: u16,
 }
 
-/// Heatmap slot of a unix timestamp, from its **UTC** date.
+/// Heatmap slot of a unix timestamp, from its UTC date.
 ///
-/// docs/archive/STATS.md writes the index as `day_of_year % 366`; this uses the 0-based
-/// day-of-year, which makes the modulo the identity and avoids the collision a
-/// 1-based `% 366` would create between January 1st (1) and a leap year's
-/// December 31st (366 % 366 = 0).
+/// The index is the 0-based day-of-year: a 1-based `% 366` would collide
+/// January 1st (1) with a leap year's December 31st (366 % 366 = 0).
 pub const fn heatmap_slot(unix: i64) -> DaySlot {
     let (year, month, day) = civil_from_days(div_floor(unix, SECS_PER_DAY));
     DaySlot {
@@ -393,20 +391,16 @@ pub const fn unix_from_civil(
 
 // -- chart captions ----------------------------------------------------------
 //
-// The last strings left in this module. Everything the panel renders *as
-// language* — the clock, the date line, the ages, the grouped counters — moved
-// to `coffee-l10n`, which formats them from CLDR data for en-GB rather than
-// from tables written here. What stays is the civil-time math those renderings
-// are built on, plus the two items below, which are chart geometry keyed by
-// position and not prose.
+// Chart geometry keyed by position, not prose. Everything the panel renders as
+// language (the clock, the date line, the ages, the grouped counters) is
+// formatted by `coffee-l10n` from CLDR data.
 
 /// Monday-first weekday initials — the captions of a seven-slot week chart.
 ///
-/// Two `T`s and two `S`s, which is the convention a calendar uses and which
-/// works precisely because the reader counts positions, not letters. That is
-/// also why these are hardcoded rather than read out of CLDR's narrow weekday
-/// names: the column under the letter is what gives it meaning, so this is
-/// styling for a chart, not a translation of anything.
+/// Two `T`s and two `S`s, the calendar convention: the reader counts
+/// positions, not letters. Not taken from CLDR's narrow weekday names because
+/// the column under the letter is what gives it meaning, so this is chart
+/// styling, not a translation.
 pub const WEEKDAY_INITIALS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
 
 /// Local weekday as a 0 = Monday index — what
@@ -729,8 +723,7 @@ mod tests {
         assert!(is_local_midnight(local_day_start(noon)));
 
         // Spring forward (23 h) and fall back (25 h): the naive
-        // "now minus seconds-into-the-local-day" is an hour out on both, which
-        // is the whole reason this helper exists.
+        // "now minus seconds-into-the-local-day" is an hour out on both.
         let spring_afternoon = at(2025, 3, 30, 13); // 15:00 CEST
         assert_eq!(local(spring_afternoon).hour, 15);
         assert_eq!(local_day_start(spring_afternoon), at(2025, 3, 29, 23));
@@ -816,8 +809,8 @@ mod tests {
         assert_eq!(heatmap_slot(at(2024, 2, 29, 12)).index, 59);
 
         // Slots are keyed by UTC date, not local: 23:00 UTC on the 14th is
-        // already the 15th locally, and the heatmap deliberately keeps the UTC
-        // day (local projection happens at render time).
+        // already the 15th locally, and the heatmap keeps the UTC day (local
+        // projection happens at render time).
         assert_eq!(heatmap_slot(at(2026, 1, 14, 23)).index, 13);
     }
 
