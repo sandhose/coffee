@@ -63,10 +63,17 @@
 //!   will not stop or reset the RTC timer"), and on the C6 the read is a
 //!   register read out of the always-on LP domain — `Rtc::new` writes nothing.
 //!
-//! So [`resync`] stamps `(unix, rtc_seconds_since_power_up)` into RTC-fast
-//! memory, and [`init`] reads it back and re-dates it through the *current*
-//! RTC counter. That is what closes the gap `Instant` leaves open: the
-//! monotonic clock restarted, the RTC counter did not.
+//! So [`resync`] stamps `(unix, rtc_counter)` into RTC-fast memory, and
+//! [`init`] reads it back and re-dates it through the *current* RTC counter.
+//! That is what closes the gap `Instant` leaves open: the monotonic clock
+//! restarted, the RTC counter did not.
+//!
+//! The counter is stored in ticks, not seconds. [`Rtc::time_since_power_up`]
+//! converts ticks with a slow clock period that esp-hal measures again at
+//! every boot, so seconds stamped by one boot and read by another disagree by
+//! the whole time since power-up times the calibration difference: 0.17% over
+//! 20 days of power is 48 minutes. A difference of ticks, converted with the
+//! current period, is only off by the elapsed time times that difference.
 //!
 //! Whether the counter really does survive on this board is docs/archive/STATS.md's
 //! measurement 5, and this module is how it answers: a soft reset that finds a
@@ -143,12 +150,14 @@ static RTC: Mutex<RefCell<Option<Rtc<'static>>>> = Mutex::new(RefCell::new(None)
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static ANCHOR_UNIX: AtomicU32 = AtomicU32::new(0);
 
-/// Seconds on the RTC counter at the moment [`ANCHOR_UNIX`] was taken.
+/// The RTC counter at the moment [`ANCHOR_UNIX`] was taken, in units of
+/// [`TICKS_PER_UNIT`] slow clock ticks (see [`rtc_units`]).
 ///
-/// Whole seconds, so a restored clock can be up to a second off; see the
-/// module docs for why that is fine. Runs to 136 years of continuous power.
+/// It wraps after about a year of continuous power at the C6's ~136 kHz slow
+/// clock; [`restore`] takes the difference with wrapping arithmetic, so only
+/// an anchor more than half that old is lost.
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
-static ANCHOR_RTC_SECS: AtomicU32 = AtomicU32::new(0);
+static ANCHOR_RTC_UNITS: AtomicU32 = AtomicU32::new(0);
 
 /// Validity tag for the two statics above. `persistent` means "not zeroed on a
 /// software reset", *not* "initialised": on the first boot after a flash the
@@ -159,8 +168,20 @@ static ANCHOR_MAGIC: AtomicU32 = AtomicU32::new(0);
 
 /// The value [`ANCHOR_MAGIC`] holds once the anchor pair is known good.
 /// Distinct from the boot counter's and the ring identity's magic words so a
-/// hexdump of RTC memory says which one it is looking at.
-const ANCHOR_MAGIC_VALUE: u32 = 0xC0FF_EE7C;
+/// hexdump of RTC memory says which one it is looking at, and from 0xC0FFEE7C,
+/// which marks an anchor whose counter was stored in seconds.
+const ANCHOR_MAGIC_VALUE: u32 = 0xC0FF_EE7D;
+
+/// Slow clock ticks per unit of [`ANCHOR_RTC_UNITS`]: 7.5 ms at ~136 kHz.
+const TICKS_PER_UNIT: u64 = 1024;
+
+/// `LP_AON_STORE1`: the slow clock period esp-hal measures during clock
+/// initialisation and converts LP timer ticks with, in microseconds with 19
+/// fractional bits (ESP-IDF's `RTC_SLOW_CLK_CAL_REG`).
+const SLOW_CLOCK_PERIOD_REG: *const u32 = 0x600B_1004 as *const u32;
+
+/// The fractional bits of the value in [`SLOW_CLOCK_PERIOD_REG`].
+const PERIOD_FRACTION_BITS: u32 = 19;
 
 /// Earliest wall-clock time this firmware will believe: 2026-01-01 UTC.
 ///
@@ -269,22 +290,29 @@ fn restore(rtc: &Rtc<'static>) -> Option<ClockAnchor> {
     }
 
     let synced_at = ANCHOR_UNIX.load(Ordering::Relaxed);
-    let rtc_at_sync = ANCHOR_RTC_SECS.load(Ordering::Relaxed);
-    let rtc_now = rtc_seconds(rtc);
+    let rtc_at_sync = ANCHOR_RTC_UNITS.load(Ordering::Relaxed);
+    let Some(rtc_now) = rtc_units(rtc) else {
+        error!("clock: the slow clock is not calibrated, the anchor is unusable");
+        return None;
+    };
 
     // The counter runs from the last *power-up*, so it can only have grown
-    // since the anchor was stamped. If it has not, the counter was reset
-    // underneath us while RTC memory survived — which is exactly the fact
-    // docs/archive/STATS.md's measurement 5 is after, so say so loudly instead of dating
-    // anything by it.
-    let Some(elapsed) = rtc_now.checked_sub(rtc_at_sync) else {
+    // since the anchor was stamped. A difference past half the wrapping range
+    // means it has not: the counter was reset underneath us while RTC memory
+    // survived, which is exactly the fact docs/archive/STATS.md's measurement 5
+    // is after, so say so loudly instead of dating anything by it.
+    let units = rtc_now.wrapping_sub(rtc_at_sync);
+    if units > u32::MAX / 2 {
         error!(
-            "clock: RTC counter went backwards ({=u32} s -> {=u32} s), the anchor is unusable \
+            "clock: RTC counter went backwards ({=u32} -> {=u32} units), the anchor is unusable \
              (does this chip reset the LP timer on a software reset?)",
             rtc_at_sync, rtc_now
         );
         return None;
-    };
+    }
+    let elapsed_us = (u64::from(units) * TICKS_PER_UNIT * u64::from(slow_clock_period()))
+        >> PERIOD_FRACTION_BITS;
+    let elapsed = u32::try_from(elapsed_us / 1_000_000).unwrap_or(u32::MAX);
 
     let unix_now = i64::from(synced_at) + i64::from(elapsed);
     if !plausible(unix_now) {
@@ -315,13 +343,26 @@ fn restore(rtc: &Rtc<'static>) -> Option<ClockAnchor> {
     Some(ClockAnchor::new(unix_now, now_uptime()))
 }
 
-/// Whole seconds on the RTC counter since the last power-up.
-fn rtc_seconds(rtc: &Rtc<'static>) -> u32 {
-    // Saturating rather than wrapping: 136 years of continuous power is not a
-    // case worth handling, but a wrapped value would date the anchor to a
-    // wrong instant rather than to none at all.
-    let secs = rtc.time_since_power_up().as_secs();
-    u32::try_from(secs).unwrap_or(u32::MAX)
+/// The slow clock period this boot's [`Rtc::time_since_power_up`] converts
+/// ticks with; see [`SLOW_CLOCK_PERIOD_REG`].
+fn slow_clock_period() -> u32 {
+    // SAFETY: an aligned read of an always-on LP register, with no side effects.
+    unsafe { SLOW_CLOCK_PERIOD_REG.read_volatile() }
+}
+
+/// The RTC counter since the last power-up, in [`TICKS_PER_UNIT`] ticks and
+/// wrapping, or `None` if the slow clock has no calibration.
+///
+/// esp-hal only exposes the counter as a duration, so the ticks are recovered
+/// by dividing by the same period it multiplied by.
+fn rtc_units(rtc: &Rtc<'static>) -> Option<u32> {
+    let period = u64::from(slow_clock_period());
+    if period == 0 {
+        return None;
+    }
+    let us = rtc.time_since_power_up().as_micros();
+    let ticks = (u128::from(us) << PERIOD_FRACTION_BITS) / u128::from(period);
+    Some((ticks / u128::from(TICKS_PER_UNIT)) as u32)
 }
 
 /// Applies a wall-clock reading taken at `at`, returning whether it was
@@ -390,18 +431,18 @@ fn stamp_rtc_anchor(unix: u32) {
     ANCHOR_MAGIC.store(0, Ordering::Relaxed);
     compiler_fence(Ordering::Release);
 
-    let rtc_now = critical_section::with(|cs| RTC.borrow_ref(cs).as_ref().map(rtc_seconds));
+    let rtc_now = critical_section::with(|cs| RTC.borrow_ref(cs).as_ref().and_then(rtc_units));
     let Some(rtc_now) = rtc_now else {
-        // `init` was never called. Nothing is broken — the clock is set, it
-        // just will not survive the next reset. The pair stays marked invalid,
-        // which is the honest state: `unix` was never paired with a counter
-        // reading.
-        warn!("clock: no RTC handle, this sync will not survive a reset");
+        // `init` was never called, or the slow clock has no calibration.
+        // Nothing is broken — the clock is set, it just will not survive the
+        // next reset. The pair stays marked invalid, which is the honest
+        // state: `unix` was never paired with a counter reading.
+        warn!("clock: no RTC counter reading, this sync will not survive a reset");
         return;
     };
 
     ANCHOR_UNIX.store(unix, Ordering::Relaxed);
-    ANCHOR_RTC_SECS.store(rtc_now, Ordering::Relaxed);
+    ANCHOR_RTC_UNITS.store(rtc_now, Ordering::Relaxed);
     ANCHOR_MAGIC.store(ANCHOR_MAGIC_VALUE, Ordering::Release);
 }
 
