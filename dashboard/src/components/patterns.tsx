@@ -89,7 +89,7 @@ function ProductMix({ mix }: { mix: PatternsData["mix"] }) {
           </span>
           <span className="h-2.5 rounded-r-[4px]" style={{ width: `${Math.max(1, (m.n / max) * 100)}%`, background: seriesColor(m.code) }} />
           <span className="w-20 text-right text-xs tabular-nums text-muted-foreground">
-            {fmt.format(m.n)} · {Math.round((m.n / total) * 100)}%
+            {fmt.format(m.n)} · {m.n / total < 0.005 ? "<1" : Math.round((m.n / total) * 100)}%
           </span>
         </li>
       ))}

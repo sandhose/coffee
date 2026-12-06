@@ -54,14 +54,14 @@ export function Tiles({ overview }: { overview: Overview }) {
       <Tile label="All time" value={fmt.format(tiles.all)} detail={overview.firstDate ? `since ${formatDate(overview.firstDate)}` : undefined} />
       <Tile
         label="Last brew"
-        value={lastBrew ? <span className="text-xl sm:text-2xl">{lastBrew.name}</span> : "None"}
+        value={lastBrew ? <span className="text-xl lg:text-lg xl:text-xl">{lastBrew.name}</span> : "None"}
         detail={lastBrew ? `${formatRelative(lastBrew.ts, now)} · ${formatWhen(lastBrew.ts, now)}` : undefined}
       />
       <Tile
         label="Machine"
         value={
           machine ? (
-            <span className="flex items-center gap-2 text-xl sm:text-2xl">
+            <span className="flex items-center gap-2 text-xl lg:text-lg xl:text-xl">
               <span aria-hidden className="size-2.5 shrink-0 self-center rounded-full" style={{ background: STATUS_COLOR[machine.status] }} />
               {STATUS_LABEL[machine.status]}
             </span>
