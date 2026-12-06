@@ -90,25 +90,26 @@ pub fn init() -> Board {
     // Second heap region, for coex. Unlike the reclaimed region above it is a
     // `static` in `.bss`, and esp-hal's `stack.x` gives the CPU0 stack whatever
     // RWDATA is left after `.bss`, so every byte added here comes off the
-    // stack. The two together are a constant 146.6 KiB on this chip:
+    // stack. The two together are a constant 156.8 KiB with the current
+    // `.bss` (measured from the release ELF's `.bss` and `_stack_start` -
+    // `_stack_end`):
     //
-    // |  this size | `.bss`  |   stack  |
-    // |------------|---------|----------|
-    // |     64 KiB | 240 KiB | 82.6 KiB |
-    // |     88 KiB | 264 KiB | 58.6 KiB |  <- here
-    // |     96 KiB | 272 KiB | 50.6 KiB |
-    // |    128 KiB | 304 KiB | 18.6 KiB |  overflows
+    // |  this size | `.bss`    |   stack  |
+    // |------------|-----------|----------|
+    // |     64 KiB | 229.6 KiB | 92.8 KiB |
+    // |     88 KiB | 253.6 KiB | 68.8 KiB |
+    // |     96 KiB | 261.6 KiB | 60.8 KiB |  <- here, 12.8 KiB above the floor
+    // |    112 KiB | 277.6 KiB | 44.8 KiB |  under `STACK_FLOOR`, fails to link
     //
     // An 18.6 KiB stack overflows into `.bss` under `main`'s 8–12 KiB frame,
     // surfacing as a `Store/AMO access fault` inside the Wi-Fi blob's
     // `cnx_auth_done`; esp-hal's stack-guard watchpoint misses it because a
     // frame that large steps over the 4-byte guard word. `build.rs` fails the
-    // link below its `STACK_FLOOR`.
+    // link below its `STACK_FLOOR` of 48 KiB.
     //
-    // Steady-state use is ~122 KiB, 32.8 KiB of it the display's 4-gray buffer,
-    // so 64 + 88 = 152 KiB leaves ~30 KiB free; 96 KiB would give ~38 KiB free
-    // at the cost of 8 KiB of stack.
-    esp_alloc::heap_allocator!(size: 88 * 1024);
+    // Steady-state use measured on the board is 131–134 KiB, 32.8 KiB of it the
+    // display's 4-gray buffer, so 64 + 96 = 160 KiB leaves about 26–29 KiB free.
+    esp_alloc::heap_allocator!(size: 96 * 1024);
 
     Board {
         timg0: p.TIMG0,
