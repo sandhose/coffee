@@ -17,19 +17,23 @@
 //!   behind once the connection value is dropped.
 //! - One connection carries one request at a time, and is reused for the
 //!   next request of the same drain while the server keeps it open. It is
-//!   closed once the backlog is drained, so the TCP socket and any TLS buffers
-//!   are held only while there is something to send.
+//!   closed once the backlog is drained.
+//! - Every buffer comes from the caller ([`NetBuffers`], carved from the
+//!   buffer the pusher borrows from `/metrics`), so a connection holds memory
+//!   only while it is open.
 //! - `flush` sends everything written so far (for TLS: the pending record).
+//! - [`Connector::ready`] says whether a connection could be attempted at all
+//!   right now; the pusher waits in a visible state while it cannot.
 
 use core::net::IpAddr;
 
+use coffee_core::push::delivery::State;
 use coffee_core::push::endpoint::Scheme;
 use defmt::{Format, debug};
 use embassy_net::dns::DnsQueryType;
 use embassy_net::tcp::TcpSocket;
 use embassy_net::{IpAddress, Stack};
 use embassy_time::{Duration, with_timeout};
-use static_cell::ConstStaticCell;
 
 /// A byte stream to the backend.
 #[allow(
@@ -42,6 +46,40 @@ pub trait Connection: embedded_io_async::Read + embedded_io_async::Write {
     async fn close(self);
 }
 
+/// The buffers one connection may use.
+pub struct NetBuffers<'a> {
+    /// TCP receive window.
+    pub tcp_rx: &'a mut [u8],
+    /// TCP send buffer.
+    pub tcp_tx: &'a mut [u8],
+    /// TLS inbound records; unused by plain TCP.
+    pub tls_in: &'a mut [u8],
+    /// TLS outbound records; unused by plain TCP.
+    pub tls_out: &'a mut [u8],
+}
+
+/// Why no connection can be attempted right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Format)]
+pub enum NotReady {
+    /// The wall clock is unknown.
+    Clock,
+    /// The RNG has no entropy source.
+    Entropy,
+    /// Free heap is under what a handshake needs.
+    LowMemory,
+}
+
+impl NotReady {
+    /// The pusher state shown while waiting.
+    pub const fn state(self) -> State {
+        match self {
+            Self::Clock => State::NoClock,
+            Self::Entropy => State::NoEntropy,
+            Self::LowMemory => State::LowMemory,
+        }
+    }
+}
+
 /// Why a connection could not be opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Format)]
 pub enum ConnectError {
@@ -50,7 +88,7 @@ pub enum ConnectError {
     /// The TCP connection was refused, timed out or had no route.
     Tcp,
     /// The TLS handshake failed.
-    Tls,
+    Tls(coffee_core::push::tls::TlsError),
 }
 
 /// Opens connections to the backend.
@@ -59,29 +97,29 @@ pub enum ConnectError {
     reason = "single-threaded executor; nothing needs the futures to be Send"
 )]
 pub trait Connector {
-    /// The stream `connect` returns; it may borrow the connector's buffers.
-    type Conn<'a>: Connection
-    where
-        Self: 'a;
+    /// The stream `connect` returns, borrowing the buffers it was given.
+    type Conn<'a>: Connection;
 
     /// The URL scheme this connector serves.
     fn scheme(&self) -> Scheme;
 
+    /// Whether a connection can be attempted now.
+    fn ready(&self) -> Result<(), NotReady> {
+        Ok(())
+    }
+
     /// Connects to `host` (a DNS name or an IP literal) on `port`.
     async fn connect<'a>(
-        &'a mut self,
+        &mut self,
         host: &str,
         port: u16,
+        buffers: NetBuffers<'a>,
     ) -> Result<Self::Conn<'a>, ConnectError>;
 }
 
-/// TCP receive window. The response is parsed as it arrives, so the window
-/// only bounds throughput, which a few hundred bytes per request do not need.
-const TCP_RX: usize = 512;
-
-/// TCP send buffer. A request is a few hundred bytes of head and up to
-/// [`coffee_core::push::delivery::WORST_BODY`] of body, written in pieces.
-const TCP_TX: usize = 512;
+/// How long a TCP connect may take. The pusher holds the scratch buffer
+/// meanwhile, so an unreachable backend must not keep scrapes out for long.
+const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Silence after which smoltcp itself gives up on the connection.
 const TCP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -89,40 +127,37 @@ const TCP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long [`TcpConn::close`] waits for the FIN to go out.
 const FIN_WAIT: Duration = Duration::from_secs(2);
 
-static RX: ConstStaticCell<[u8; TCP_RX]> = ConstStaticCell::new([0; TCP_RX]);
-static TX: ConstStaticCell<[u8; TCP_TX]> = ConstStaticCell::new([0; TCP_TX]);
-
-/// Plain TCP over embassy-net, with one socket's buffers.
+/// Plain TCP over embassy-net.
 pub struct TcpConnector {
     stack: Stack<'static>,
-    rx: &'static mut [u8; TCP_RX],
-    tx: &'static mut [u8; TCP_TX],
 }
 
 impl TcpConnector {
-    /// The connector. Call once: the buffers are a single static pair.
+    /// The connector.
     pub fn new(stack: Stack<'static>) -> Self {
-        Self {
-            stack,
-            rx: RX.take(),
-            tx: TX.take(),
-        }
+        Self { stack }
     }
 
-    /// Resolves `host` and opens a TCP socket to it. A TLS connector runs its
-    /// handshake over this socket.
+    /// Resolves `host` and opens a TCP socket to it over `rx` and `tx`. A TLS
+    /// connector runs its handshake over this socket.
     pub async fn open<'a>(
-        &'a mut self,
+        &self,
         host: &str,
         port: u16,
+        rx: &'a mut [u8],
+        tx: &'a mut [u8],
     ) -> Result<TcpSocket<'a>, ConnectError> {
         let address = resolve(self.stack, host).await?;
-        let mut socket = TcpSocket::new(self.stack, &mut self.rx[..], &mut self.tx[..]);
+        let mut socket = TcpSocket::new(self.stack, rx, tx);
         socket.set_timeout(Some(TCP_TIMEOUT));
-        socket.connect((address, port)).await.map_err(|e| {
-            debug!("push: tcp connect failed: {}", e);
-            ConnectError::Tcp
-        })?;
+        match with_timeout(TCP_CONNECT_TIMEOUT, socket.connect((address, port))).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                debug!("push: tcp connect failed: {}", e);
+                return Err(ConnectError::Tcp);
+            }
+            Err(_) => return Err(ConnectError::Tcp),
+        }
         Ok(socket)
     }
 }
@@ -184,7 +219,15 @@ impl Connector for TcpConnector {
         Scheme::Http
     }
 
-    async fn connect<'a>(&'a mut self, host: &str, port: u16) -> Result<TcpConn<'a>, ConnectError> {
-        Ok(TcpConn(self.open(host, port).await?))
+    async fn connect<'a>(
+        &mut self,
+        host: &str,
+        port: u16,
+        buffers: NetBuffers<'a>,
+    ) -> Result<TcpConn<'a>, ConnectError> {
+        Ok(TcpConn(
+            self.open(host, port, buffers.tcp_rx, buffers.tcp_tx)
+                .await?,
+        ))
     }
 }

@@ -29,6 +29,7 @@ pub mod nfc;
 pub mod ota;
 pub mod provisioning;
 pub mod push;
+pub mod scratch;
 #[cfg(feature = "sim")]
 pub mod sim;
 pub mod status;

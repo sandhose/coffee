@@ -16,6 +16,9 @@
 //! - [`delivery`]: the state machine that walks the Events ring in order,
 //!   builds batches, and steps past what the backend acked or refused.
 //! - [`metrics`]: the `jura_push_*` series.
+//! - [`arena`]: how one drain divides the buffer it borrows from `/metrics`.
+//! - [`ticket`]: the one-ticket rule of the TLS session store.
+//! - [`tls`]: the TLS connector's figures.
 //!
 //! # Ordering and dedupe
 //!
@@ -33,6 +36,7 @@
 //! neither monotonic nor unique (the boot counter restarts after a power loss),
 //! so nothing here orders two records by their prefix.
 
+pub mod arena;
 pub mod delivery;
 pub mod endpoint;
 pub mod http;
@@ -40,6 +44,8 @@ pub mod json;
 pub mod ledger;
 pub mod metrics;
 pub mod signal;
+pub mod ticket;
+pub mod tls;
 
 use crate::history::{History, Precision};
 use crate::record::{BrewTiming, Flags, Prefix, RecordView, VERSION};

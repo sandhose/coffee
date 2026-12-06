@@ -10,6 +10,7 @@
 use core::fmt::Write as _;
 
 use super::delivery::{Result, State, Stats};
+use super::tls::TlsStats;
 use crate::clock::Uptime;
 use crate::render::BufWriter;
 
@@ -73,6 +74,41 @@ pub fn render(out: &mut BufWriter<'_>, stats: &Stats, now: Uptime) {
             now.saturating_secs_since(at)
         );
     }
+
+    if let Some(tls) = &stats.tls {
+        render_tls(out, tls);
+    }
+}
+
+fn render_tls(out: &mut BufWriter<'_>, tls: &TlsStats) {
+    let _ = out.write_str(
+        "# HELP jura_push_tls_handshakes_total Completed TLS handshakes.\n\
+         # TYPE jura_push_tls_handshakes_total counter\n",
+    );
+    let _ = writeln!(
+        out,
+        "jura_push_tls_handshakes_total{{kind=\"full\"}} {}\n\
+         jura_push_tls_handshakes_total{{kind=\"resumed\"}} {}",
+        tls.full, tls.resumed
+    );
+    if let Some(ms) = tls.last_handshake_ms {
+        let _ = out.write_str("# TYPE jura_push_tls_handshake_ms gauge\n");
+        let _ = writeln!(out, "jura_push_tls_handshake_ms {ms}");
+    }
+    if let Some(error) = tls.last_error {
+        let _ = out.write_str(
+            "# HELP jura_push_tls_error The last TLS connection's failure.\n\
+             # TYPE jura_push_tls_error gauge\n",
+        );
+        let _ = writeln!(out, "jura_push_tls_error{{class=\"{}\"}} 1", error.label());
+    }
+    if let Some(free) = tls.heap_free_min {
+        let _ = out.write_str(
+            "# HELP jura_push_tls_heap_free_min_bytes Lowest free heap while TLS ran.\n\
+             # TYPE jura_push_tls_heap_free_min_bytes gauge\n",
+        );
+        let _ = writeln!(out, "jura_push_tls_heap_free_min_bytes {free}");
+    }
 }
 
 /// The longest rendering: every series present, every counter at its widest.
@@ -86,6 +122,7 @@ pub fn worst_case() -> Stats {
         backlog: u32::MAX,
         last_success: Some(Uptime::ZERO),
         signals_dropped: u32::MAX,
+        tls: Some(TlsStats::worst_case()),
     }
 }
 
@@ -147,6 +184,52 @@ mod tests {
              # TYPE jura_push_last_success_age_seconds gauge\n\
              jura_push_last_success_age_seconds 30\n"
         );
+    }
+
+    #[test]
+    fn tls_series_render_for_an_https_endpoint() {
+        let mut stats = Stats::new(State::LowMemory);
+        stats.tls = Some(TlsStats {
+            full: 2,
+            resumed: 7,
+            last_handshake_ms: Some(133),
+            last_error: Some(crate::push::tls::TlsError::Cert),
+            heap_free_min: Some(12_345),
+        });
+        let body = rendered(&stats, Uptime::ZERO);
+        assert!(
+            body.contains("jura_push_state{state=\"low_memory\"} 1\n"),
+            "{body}"
+        );
+        assert!(
+            body.ends_with(
+                "# HELP jura_push_tls_handshakes_total Completed TLS handshakes.\n\
+             # TYPE jura_push_tls_handshakes_total counter\n\
+             jura_push_tls_handshakes_total{kind=\"full\"} 2\n\
+             jura_push_tls_handshakes_total{kind=\"resumed\"} 7\n\
+             # TYPE jura_push_tls_handshake_ms gauge\n\
+             jura_push_tls_handshake_ms 133\n\
+             # HELP jura_push_tls_error The last TLS connection's failure.\n\
+             # TYPE jura_push_tls_error gauge\n\
+             jura_push_tls_error{class=\"cert\"} 1\n\
+             # HELP jura_push_tls_heap_free_min_bytes Lowest free heap while TLS ran.\n\
+             # TYPE jura_push_tls_heap_free_min_bytes gauge\n\
+             jura_push_tls_heap_free_min_bytes 12345\n"
+            ),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn a_fresh_tls_connector_renders_only_its_counters() {
+        let mut stats = Stats::new(State::Idle);
+        stats.tls = Some(TlsStats::default());
+        let body = rendered(&stats, Uptime::ZERO);
+        assert!(
+            body.ends_with("jura_push_tls_handshakes_total{kind=\"resumed\"} 0\n"),
+            "{body}"
+        );
+        assert!(!body.contains("jura_push_tls_error"));
     }
 
     #[test]

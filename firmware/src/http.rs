@@ -161,9 +161,12 @@
 //!   the [`TcpBuffers`] pool `edge-nal-embassy` allocates sockets from.
 //! - [`WORKERS`] x [`HEADER_BUF_LEN`] of request-header work area, owned by
 //!   [`Server`].
-//! - One [`BODY_LEN`] response body, shared behind a mutex rather than one per
-//!   worker: it saves `(WORKERS - 1) * BODY_LEN` — 33 KiB of `.bss` at three
-//!   workers, against a measured worst-case exposition of ~13.5 KiB.
+//! - One response body ([`crate::scratch::BODY_LEN`]), shared behind a mutex
+//!   rather than one per worker: it saves `(WORKERS - 1) * BODY_LEN`, 33 KiB
+//!   of `.bss` at three workers, against a measured worst-case exposition of
+//!   ~15.5 KiB. It is [`crate::scratch`]'s buffer, which the pusher borrows
+//!   between scrapes; a scrape that cannot have it within
+//!   [`crate::scratch::SCRAPE_WAIT`] is answered `503` with a `Retry-After`.
 //!
 //! The shared buffer is the reason [`RESPONSE_TIMEOUT`] exists. `WithTimeout`
 //! bounds a single IO operation, not a response: a client that reads a few
@@ -200,8 +203,6 @@
 //! [`TcpBuffers`]: edge_nal_embassy::TcpBuffers
 //! [`Server`]: edge_http::io::server::Server
 
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::mutex::Mutex;
 use embassy_time::Duration;
 
 use crate::config;
@@ -249,16 +250,6 @@ const RX_BUF_LEN: usize = 1024;
 /// TCP transmit buffer, per queued socket. Smaller than a full response is
 /// fine: writes block until the window frees up.
 const TX_BUF_LEN: usize = 2048;
-/// Rendered response body, shared by all workers (see the module docs).
-/// [`metrics::render`] truncates and warns rather than overflowing it.
-///
-/// The size is `coffee_core::render`'s to choose and not this module's, because
-/// that crate is where it can be measured against a rendered body
-/// (`the_body_fits_the_firmware_buffer`, which prints both figures) — this is
-/// only where the 16.5 KiB of `.bss`, against 512 KiB of HP SRAM, is spent.
-///
-/// [`metrics::render`]: crate::metrics::render
-const BODY_LEN: usize = coffee_core::render::BODY_LEN;
 /// Per-worker work area `edge-http` parses the request head into. The whole
 /// header block must fit; 2 KiB (the crate default) holds a chatty browser's
 /// request with room to spare.
@@ -306,8 +297,8 @@ const CONFIG_ERROR_LEN: usize = 224;
 /// [`WithTimeout`]: edge_nal::WithTimeout
 const IO_TIMEOUT_MS: u32 = 10_000;
 /// Deadline on the whole `/metrics` response phase — status line plus body —
-/// and therefore on how long one client can hold [`BODY`] against the other
-/// workers. See the module docs for why [`IO_TIMEOUT_MS`] is not enough.
+/// and therefore on how long one client can hold the body buffer against the
+/// other workers and the pusher. See the module docs for why [`IO_TIMEOUT_MS`] is not enough.
 ///
 /// Ten seconds is the same order as the per-operation timeout and orders of
 /// magnitude more than the healthy case: ~13 KiB through a [`TX_BUF_LEN`]
@@ -360,10 +351,4 @@ const CONFIG_TRUNCATED_BODY: &str = "the body ended before Content-Length\n";
 const CONFIG_NOT_UTF8_BODY: &str = "the body is not valid UTF-8\n";
 const CONFIG_TOO_MANY_BODY: &str = "too many key=value lines in one request\n";
 const CONFIG_STORAGE_BODY: &str = "the config partition could not be written\n";
-
-/// The one response body, shared by all [`WORKERS`] workers.
-///
-/// A [`CriticalSectionRawMutex`] because this is a `static` and therefore has
-/// to be `Sync`; it is only ever contended between tasks on the one executor,
-/// so the cost is a disabled-interrupt window around the lock bookkeeping.
-static BODY: Mutex<CriticalSectionRawMutex, [u8; BODY_LEN]> = Mutex::new([0; BODY_LEN]);
+const BUSY_BODY: &str = "the body buffer is lent to the pusher; retry shortly\n";

@@ -35,13 +35,16 @@ use heapless::Vec;
 
 use super::json::Ack;
 use super::signal::SignalItem;
+use super::tls::TlsStats;
 use super::{EventItem, Identity};
 use crate::clock::Uptime;
 use crate::record::RecordView;
 
 /// Events per request. With [`BATCH_SIGNALS`] the worst-case body is
-/// [`WORST_BODY`] bytes.
-pub const BATCH_EVENTS: usize = 6;
+/// [`WORST_BODY`] bytes. Bounded by the request region of the borrowed buffer
+/// ([`super::arena::REQUEST_LEN`]), well under the backend's 256 events and
+/// 64 KiB; each batch costs one pass over the Events ring.
+pub const BATCH_EVENTS: usize = 30;
 
 /// Signals per request.
 pub const BATCH_SIGNALS: usize = 4;
@@ -50,8 +53,8 @@ pub const BATCH_SIGNALS: usize = 4;
 pub const CURSOR_MACHINES: usize = 4;
 
 /// The longest body [`super::json::render_batch`] can produce for one batch;
-/// the firmware's request buffer is sized from it.
-pub const WORST_BODY: usize = 1384;
+/// [`super::arena`] sizes the request region from it.
+pub const WORST_BODY: usize = 4984;
 
 /// First retry delay.
 pub const BACKOFF_BASE_SECS: u32 = 5;
@@ -84,11 +87,17 @@ pub enum State {
     Refused,
     /// Events are waiting but no machine serial is known for them.
     NoMachine,
+    /// Waiting for the wall clock, without which no certificate validates.
+    NoClock,
+    /// Waiting for the hardware RNG's entropy source.
+    NoEntropy,
+    /// Too little free heap to start a TLS handshake.
+    LowMemory,
 }
 
 impl State {
     /// Every state, in label order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::Disabled,
         Self::BadEndpoint,
         Self::NoConnector,
@@ -98,6 +107,9 @@ impl State {
         Self::Backoff,
         Self::Refused,
         Self::NoMachine,
+        Self::NoClock,
+        Self::NoEntropy,
+        Self::LowMemory,
     ];
 
     /// The `state` label value.
@@ -112,6 +124,9 @@ impl State {
             Self::Backoff => "backoff",
             Self::Refused => "refused",
             Self::NoMachine => "no_machine",
+            Self::NoClock => "no_clock",
+            Self::NoEntropy => "no_entropy",
+            Self::LowMemory => "low_memory",
         }
     }
 }
@@ -194,6 +209,8 @@ pub struct Stats {
     pub last_success: Option<Uptime>,
     /// Signals lost to a full queue.
     pub signals_dropped: u32,
+    /// The TLS connector's figures, for an `https://` endpoint.
+    pub tls: Option<TlsStats>,
 }
 
 impl Stats {
@@ -208,6 +225,7 @@ impl Stats {
             backlog: 0,
             last_success: None,
             signals_dropped: 0,
+            tls: None,
         }
     }
 }
@@ -285,14 +303,15 @@ pub struct ScanOutcome {
     pub matched: bool,
 }
 
-/// One pass over the Events ring, oldest record first.
+/// One pass over the Events ring, oldest record first, filling a
+/// caller-owned [`ScanOutcome`].
 #[derive(Debug)]
-pub struct Scan {
+pub struct Scan<'a> {
     marks: Vec<Identity, CURSOR_MACHINES>,
-    outcome: ScanOutcome,
+    outcome: &'a mut ScanOutcome,
 }
 
-impl Scan {
+impl Scan<'_> {
     /// Feeds the next record.
     pub fn offer(&mut self, view: RecordView<'_>) {
         let Some(item) = EventItem::from_view(view) else {
@@ -303,7 +322,7 @@ impl Scan {
 
     /// Feeds the next record, already converted.
     pub fn offer_item(&mut self, item: EventItem) {
-        let outcome = &mut self.outcome;
+        let outcome = &mut *self.outcome;
         if self.marks.contains(&item.identity()) {
             outcome.candidates.clear();
             outcome.pending = 0;
@@ -312,11 +331,6 @@ impl Scan {
         }
         outcome.pending = outcome.pending.saturating_add(1);
         let _ = outcome.candidates.push(item);
-    }
-
-    /// Ends the pass.
-    pub fn finish(self) -> ScanOutcome {
-        self.outcome
     }
 }
 
@@ -403,14 +417,17 @@ impl Delivery {
         }
     }
 
-    /// Starts a pass over the Events ring, or `None` while the position is
-    /// unknown.
-    pub fn scan(&self) -> Option<Scan> {
+    /// Starts a pass over the Events ring that fills `outcome`, or `None`
+    /// while the position is unknown. Clears `outcome` either way.
+    pub fn scan<'a>(&self, outcome: &'a mut ScanOutcome) -> Option<Scan<'a>> {
+        outcome.candidates.clear();
+        outcome.pending = 0;
+        outcome.matched = false;
         match &self.position {
             Position::Unknown => None,
             Position::After(marks) => Some(Scan {
                 marks: marks.clone(),
-                outcome: ScanOutcome::default(),
+                outcome,
             }),
         }
     }
@@ -430,6 +447,22 @@ impl Delivery {
         live_machine: Option<u16>,
     ) -> Batch {
         let mut batch = Batch::default();
+        self.prepare_into(&mut batch, scan, machine_of, signals, live_machine);
+        batch
+    }
+
+    /// [`Delivery::prepare`], writing into `batch` in place.
+    pub fn prepare_into(
+        &mut self,
+        batch: &mut Batch,
+        scan: Option<&ScanOutcome>,
+        machine_of: impl Fn(&EventItem) -> Option<u16>,
+        signals: impl Iterator<Item = SignalItem>,
+        live_machine: Option<u16>,
+    ) {
+        batch.machine = None;
+        batch.events.clear();
+        batch.signals.clear();
         if let Some(scan) = scan {
             self.stats.backlog = scan.pending;
             let mut blocked = false;
@@ -456,7 +489,6 @@ impl Delivery {
                 let _ = batch.signals.push(signal);
             }
         }
-        batch
     }
 
     /// Records how a request for `batch` ended: `Ok` with the parsed `2xx`
@@ -555,11 +587,12 @@ mod tests {
         }
 
         fn scan(&self, delivery: &Delivery) -> Option<ScanOutcome> {
-            let mut scan = delivery.scan()?;
+            let mut outcome = ScanOutcome::default();
+            let mut scan = delivery.scan(&mut outcome)?;
             for bytes in &self.0 {
                 scan.offer(RecordView::decode(bytes).unwrap());
             }
-            Some(scan.finish())
+            Some(outcome)
         }
     }
 
@@ -676,7 +709,7 @@ mod tests {
         let ring = ring_of(3 * BATCH_EVENTS as u32);
         let mut backend = Backend::default();
         let mut delivery = Delivery::new();
-        assert!(delivery.scan().is_none());
+        assert!(delivery.scan(&mut ScanOutcome::default()).is_none());
         start(&mut delivery, &backend, &[MACHINE]);
         assert_eq!(
             drain(&mut delivery, &ring, &mut backend, &one_machine),
@@ -940,7 +973,7 @@ mod tests {
         assert_eq!(delivery.cursor_needed([MACHINE].into_iter()), Some(MACHINE));
         assert_eq!(delivery.cursor_read(MACHINE, Ok(None), Uptime::ZERO, 0), 0);
         assert_eq!(delivery.cursor_needed([MACHINE].into_iter()), None);
-        assert!(delivery.scan().is_some());
+        assert!(delivery.scan(&mut ScanOutcome::default()).is_some());
     }
 
     #[test]
@@ -948,7 +981,7 @@ mod tests {
         let ring = ring_of(2);
         let mut delivery = Delivery::new();
         assert_eq!(delivery.cursor_needed(core::iter::empty()), None);
-        assert!(delivery.scan().is_none());
+        assert!(delivery.scan(&mut ScanOutcome::default()).is_none());
         let mut queue = SignalQueue::<8>::new();
         queue.push(Uptime::from_secs(1), SignalKind::Alert { bit: 1, on: true });
         let batch = delivery.prepare(
@@ -1086,6 +1119,56 @@ mod tests {
     }
 
     #[test]
+    fn a_reused_outcome_and_batch_start_empty() {
+        let ring = ring_of(BATCH_EVENTS as u32 + 3);
+        let mut delivery = Delivery::new();
+        start(&mut delivery, &Backend::default(), &[MACHINE]);
+
+        let mut outcome = ScanOutcome::default();
+        let mut batch = Batch::default();
+        for _ in 0..2 {
+            let mut scan = delivery.scan(&mut outcome).unwrap();
+            for bytes in &ring.0 {
+                scan.offer(RecordView::decode(bytes).unwrap());
+            }
+            assert_eq!(outcome.candidates.len(), BATCH_EVENTS);
+            assert_eq!(outcome.pending, BATCH_EVENTS as u32 + 3);
+            delivery.prepare_into(
+                &mut batch,
+                Some(&outcome),
+                one_machine,
+                core::iter::empty(),
+                Some(MACHINE),
+            );
+            assert_eq!(batch.events.len(), BATCH_EVENTS);
+        }
+
+        delivery.settle(&batch, Ok(Ack::default()), Uptime::from_secs(3), 0);
+        let mut scan = delivery.scan(&mut outcome).unwrap();
+        for bytes in &ring.0 {
+            scan.offer(RecordView::decode(bytes).unwrap());
+        }
+        assert_eq!((outcome.candidates.len(), outcome.pending), (3, 3));
+        assert!(outcome.matched);
+        delivery.prepare_into(
+            &mut batch,
+            Some(&outcome),
+            one_machine,
+            core::iter::empty(),
+            Some(MACHINE),
+        );
+        assert_eq!(batch.events.len(), 3);
+        assert_eq!(batch.events[0].total, 1000 + BATCH_EVENTS as u32);
+    }
+
+    #[test]
+    fn every_state_has_a_distinct_label() {
+        let labels: BTreeSet<&str> = State::ALL.iter().map(|s| s.label()).collect();
+        assert_eq!(labels.len(), State::ALL.len());
+        assert!(labels.contains("no_clock") && labels.contains("low_memory"));
+    }
+
+    #[test]
     fn the_worst_case_batch_fits_the_request_buffer() {
         let event = EventItem {
             boot: u16::MAX,
@@ -1108,7 +1191,7 @@ mod tests {
         };
         let events = [event; BATCH_EVENTS];
         let signals = [signal; BATCH_SIGNALS];
-        let mut buf = [0u8; 4096];
+        let mut buf = [0u8; 8192];
         let len = render_batch(&mut buf, Some(u16::MAX), &events, &signals).unwrap();
         assert_eq!(len, WORST_BODY);
     }

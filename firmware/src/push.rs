@@ -31,12 +31,17 @@
 //!
 //! # Memory
 //!
-//! No heap. About 6 KiB of `.bss`, which comes off the CPU0 stack (see the
-//! table in `bsp::init`): the request buffer ([`REQUEST_LEN`]: head plus the
-//! worst-case body), the response parser (384 B), the TCP socket's two 512 B
-//! buffers, the signal queue ([`SIGNAL_QUEUE`] entries) and the task's future
-//! (about 2 KiB), which holds the batch in flight and either a ring pass or
-//! its outcome.
+//! A drain session borrows [`crate::scratch`]'s buffer, the one `/metrics`
+//! renders into, and divides it as [`coffee_core::push::arena`] says: the
+//! batch in flight, the ring pass and the response parser ([`Work`]), the TCP
+//! socket's buffers, the TLS record buffers and the request. It is taken when
+//! the session starts and released when it ends, so the pusher holds it
+//! neither while idle nor while backing off. A scrape that arrives meanwhile
+//! is let in between two requests (see [`crate::scratch`]).
+//!
+//! What stays static is small: the signal queue ([`SIGNAL_QUEUE`] entries),
+//! the ledger, the statistics and the task's future, which holds the delivery
+//! state and the session's futures but no buffer.
 //!
 //! # Watchdog, OTA and the network
 //!
@@ -54,13 +59,14 @@ pub mod connector;
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
-use coffee_core::push::delivery::{Batch, Delivery, Result as Outcome, ScanOutcome, State, Stats};
+use coffee_core::push::arena::{self, HEAD_LEN, Work};
+use coffee_core::push::delivery::{Delivery, Result as Outcome, ScanOutcome, State, Stats};
 use coffee_core::push::endpoint::Endpoint;
 use coffee_core::push::http::{self, Request, ResponseParser};
 use coffee_core::push::json::{self, Ack};
 use coffee_core::push::ledger::Ledger;
 use coffee_core::push::signal::{AlertEdges, SignalItem, SignalKind, SignalQueue};
-use coffee_core::push::{Identity, delivery::BATCH_SIGNALS, delivery::WORST_BODY};
+use coffee_core::push::{Identity, delivery::BATCH_SIGNALS};
 use coffee_core::record::{Record, RecordView, Ring};
 use coffee_core::render::BufWriter;
 use critical_section::Mutex as CsMutex;
@@ -71,22 +77,15 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, with_timeout};
 use esp_hal::rng::Rng;
-use static_cell::ConstStaticCell;
 
-use self::connector::{Connection, Connector, TcpConnector};
+use self::connector::{Connection, Connector, NetBuffers, TcpConnector};
+use crate::scratch::{self, Placed};
 use crate::status::SystemStatus;
 use crate::storage::Rings;
 use crate::{clock, config, history, metrics};
 
 /// Signals held while they wait to be sent.
 pub const SIGNAL_QUEUE: usize = 12;
-
-/// Room for the request head: request line, `Host`, the bearer token (at most
-/// 64 bytes, see [`config::Key::max_len`]) and the two content headers.
-const HEAD_LEN: usize = 320;
-
-/// The request buffer: head, then body. The response is read through it too.
-pub const REQUEST_LEN: usize = HEAD_LEN + WORST_BODY;
 
 /// DNS, TCP connect and (with TLS) the handshake.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -103,6 +102,10 @@ const RESCAN_INTERVAL: Duration = Duration::from_secs(600);
 
 /// How often an offline pusher checks for an IPv4 lease.
 const OFFLINE_POLL: Duration = Duration::from_secs(5);
+
+/// How long the pusher waits before looking again when its connector is not
+/// ready (no clock, no entropy, low memory).
+const NOT_READY_SECS: u32 = 30;
 
 /// Raised when there may be something new to send.
 static NUDGE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -128,17 +131,6 @@ static RUN: AtomicU32 = AtomicU32::new(0);
 
 /// What `/metrics` shows.
 static STATS: CsMutex<RefCell<Stats>> = CsMutex::new(RefCell::new(Stats::new(State::Disabled)));
-
-/// The request buffer and the response parser.
-struct Buffers {
-    request: [u8; REQUEST_LEN],
-    parser: ResponseParser,
-}
-
-static BUFFERS: ConstStaticCell<Buffers> = ConstStaticCell::new(Buffers {
-    request: [0; REQUEST_LEN],
-    parser: ResponseParser::new(),
-});
 
 /// Feeds one record of the boot replay to the ledger. Call from the replay
 /// closure, in ring order.
@@ -241,23 +233,22 @@ pub async fn run(stack: Stack<'static>, rings: Option<Rings>) {
         "push: pushing to {}:{}{}",
         endpoint.host, endpoint.port, endpoint.prefix
     );
-    let buffers = BUFFERS.take();
     let mut pusher = Pusher {
         delivery: Delivery::new(),
-        batch: Batch::default(),
         endpoint,
         token,
         rings,
         rng: Rng::new(),
     };
-    pusher.run(stack, &mut connector, buffers).await;
+    pusher.run(stack, &mut connector).await;
 }
 
 /// What a drain session ended with.
 enum End {
     /// Nothing left to send.
     Drained,
-    /// Start another session at once (the server closed the connection).
+    /// Start another session at once: the server closed the connection, or a
+    /// scrape is waiting for the buffer.
     Again,
     /// Wait this long before the next attempt.
     Wait(u32),
@@ -265,17 +256,15 @@ enum End {
 
 /// One request to make.
 #[derive(Clone, Copy)]
-enum Work {
+enum Job {
     /// `GET /v1/cursor` for this machine.
     Cursor(u16),
-    /// `POST /v1/events` with [`Pusher::batch`].
+    /// `POST /v1/events` with the batch in [`Work::batch`].
     Batch,
 }
 
 struct Pusher {
     delivery: Delivery,
-    /// The batch in flight, which [`Work::Batch`] refers to.
-    batch: Batch,
     endpoint: Endpoint<'static>,
     token: &'static str,
     rings: Option<Rings>,
@@ -283,12 +272,7 @@ struct Pusher {
 }
 
 impl Pusher {
-    async fn run<C: Connector>(
-        &mut self,
-        stack: Stack<'static>,
-        connector: &mut C,
-        buffers: &mut Buffers,
-    ) -> ! {
+    async fn run<C: Connector>(&mut self, stack: Stack<'static>, connector: &mut C) -> ! {
         loop {
             if stack.config_v4().is_none() {
                 self.delivery.set_state(State::Offline);
@@ -299,7 +283,7 @@ impl Pusher {
             }
             self.delivery.set_state(State::Sending);
             publish(&self.delivery);
-            let end = self.session(connector, buffers).await;
+            let end = self.session(connector).await;
             match end {
                 End::Drained => {
                     if self.delivery.stats().state == State::Sending {
@@ -318,58 +302,74 @@ impl Pusher {
     }
 
     /// Sends request after request over one connection until there is
-    /// nothing left, the connection ends, or a failure asks for a wait.
-    async fn session<C: Connector>(&mut self, connector: &mut C, buffers: &mut Buffers) -> End {
-        let Some(mut work) = self.next_work().await else {
+    /// nothing left, the connection ends, a scrape wants the buffer, or a
+    /// failure asks for a wait. Holds the scratch buffer throughout.
+    async fn session<C: Connector>(&mut self, connector: &mut C) -> End {
+        let mut lent = scratch::for_push().await;
+        let Some(regions) = arena::carve(&mut lent.0) else {
+            unreachable!("the scratch buffer is BODY_LEN long");
+        };
+        let Ok(mut work) = Placed::new(regions.work, Work::default()) else {
+            unreachable!("the work region is 8-aligned and WORK_LEN long");
+        };
+        let request = regions.request;
+
+        let Some(mut job) = self.next_job(&mut work).await else {
             return End::Drained;
         };
-        let connecting = connector.connect(self.endpoint.host, self.endpoint.port);
+        if let Err(not_ready) = connector.ready() {
+            info!("push: not connecting yet: {}", not_ready);
+            self.delivery.set_state(not_ready.state());
+            return End::Wait(NOT_READY_SECS);
+        }
+        let buffers = NetBuffers {
+            tcp_rx: regions.tcp_rx,
+            tcp_tx: regions.tcp_tx,
+            tls_in: regions.tls_in,
+            tls_out: regions.tls_out,
+        };
+        let connecting = connector.connect(self.endpoint.host, self.endpoint.port, buffers);
         let mut conn = match with_timeout(CONNECT_TIMEOUT, connecting).await {
             Ok(Ok(conn)) => conn,
             Ok(Err(e)) => {
                 warn!("push: cannot connect: {}", e);
-                return End::Wait(self.failed(work, Outcome::NetworkError));
+                return End::Wait(self.failed(job, &work, Outcome::NetworkError));
             }
             Err(_) => {
                 warn!("push: connect timed out");
-                return End::Wait(self.failed(work, Outcome::NetworkError));
+                return End::Wait(self.failed(job, &work, Outcome::NetworkError));
             }
         };
         loop {
-            let Some(request) = self.render(work, &mut buffers.request) else {
-                return End::Wait(self.failed(work, Outcome::ProtocolError));
+            let Some(rendered) = self.render(job, &work, request) else {
+                return End::Wait(self.failed(job, &work, Outcome::ProtocolError));
             };
-            buffers.parser = ResponseParser::new();
+            work.parser = ResponseParser::new();
             let exchanged = with_timeout(
                 EXCHANGE_TIMEOUT,
-                exchange(
-                    &mut conn,
-                    &mut buffers.request,
-                    request,
-                    &mut buffers.parser,
-                ),
+                exchange(&mut conn, request, rendered, &mut work.parser),
             )
             .await;
             let reusable = match exchanged {
                 Ok(Ok(reusable)) => reusable,
-                Ok(Err(outcome)) => return End::Wait(self.failed(work, outcome)),
+                Ok(Err(outcome)) => return End::Wait(self.failed(job, &work, outcome)),
                 Err(_) => {
                     warn!("push: request timed out");
-                    return End::Wait(self.failed(work, Outcome::NetworkError));
+                    return End::Wait(self.failed(job, &work, Outcome::NetworkError));
                 }
             };
-            let wait = self.answered(work, &buffers.parser);
+            let wait = self.answered(job, &work);
             publish(&self.delivery);
             if wait > 0 {
                 let _ = with_timeout(CLOSE_TIMEOUT, conn.close()).await;
                 return End::Wait(wait);
             }
-            if !reusable {
+            if !reusable || scratch::scrape_waiting() {
                 let _ = with_timeout(CLOSE_TIMEOUT, conn.close()).await;
                 return End::Again;
             }
-            match self.next_work().await {
-                Some(next) => work = next,
+            match self.next_job(&mut work).await {
+                Some(next) => job = next,
                 None => {
                     let _ = with_timeout(CLOSE_TIMEOUT, conn.close()).await;
                     return End::Drained;
@@ -380,7 +380,7 @@ impl Pusher {
 
     /// The next request: a cursor read while the position is unknown, else
     /// the next batch, or `None` when there is nothing to send.
-    async fn next_work(&mut self) -> Option<Work> {
+    async fn next_job(&mut self, work: &mut Work) -> Option<Job> {
         let live = metrics::snapshot().machine.map(|m| m.serial);
         let mut machines: heapless::Vec<u16, 9> =
             critical_section::with(|cs| LEDGER.borrow_ref(cs).machines().collect());
@@ -390,10 +390,10 @@ impl Pusher {
             let _ = machines.push(live);
         }
         if let Some(machine) = self.delivery.cursor_needed(machines.iter().copied()) {
-            return Some(Work::Cursor(machine));
+            return Some(Job::Cursor(machine));
         }
 
-        let mut scan = self.read_ring().await;
+        let scanned = self.read_ring(&mut work.scan).await;
 
         let run = RUN.load(Ordering::Relaxed);
         let boot = metrics::boot_count() as u16;
@@ -408,17 +408,18 @@ impl Pusher {
         });
 
         let delivery = &mut self.delivery;
-        let batch = &mut self.batch;
+        let Work { batch, scan, .. } = work;
         history::with_detail(|history| {
-            if let Some(scan) = scan.as_mut() {
+            if scanned {
                 for candidate in scan.candidates.iter_mut() {
                     candidate.date(history);
                 }
             }
             critical_section::with(|cs| {
                 let ledger = LEDGER.borrow_ref(cs);
-                *batch = delivery.prepare(
-                    scan.as_ref(),
+                delivery.prepare_into(
+                    batch,
+                    scanned.then_some(&*scan),
                     |event| {
                         ledger
                             .machine_for(event.at.map(|(unix, _)| unix), |prefix| {
@@ -432,31 +433,34 @@ impl Pusher {
             });
         })
         .await;
-        (!self.batch.is_empty()).then_some(Work::Batch)
+        (!work.batch.is_empty()).then_some(Job::Batch)
     }
 
-    /// Reads the Events ring from the position, when there is one to read
-    /// from. Its own future, so that the task's memory never holds the pass
-    /// and its outcome at once.
-    async fn read_ring(&mut self) -> Option<ScanOutcome> {
-        let rings = self.rings?;
-        let mut pass = self.delivery.scan()?;
+    /// Reads the Events ring from the position into `outcome`, when there is
+    /// a position and a ring to read from; returns whether it did.
+    async fn read_ring(&mut self, outcome: &mut ScanOutcome) -> bool {
+        let Some(rings) = self.rings else {
+            return false;
+        };
+        let Some(mut pass) = self.delivery.scan(outcome) else {
+            return false;
+        };
         if rings.read_events(|view| pass.offer(view)).await {
-            Some(pass.finish())
+            true
         } else {
             warn!("push: the events ring could not be read");
-            None
+            false
         }
     }
 
-    /// Renders `work` into `buf`: the head at the front, the body from
+    /// Renders `job` into `buf`: the head at the front, the body from
     /// [`HEAD_LEN`]. `None` if it does not fit, which the sizes rule out.
-    fn render(&self, work: Work, buf: &mut [u8; REQUEST_LEN]) -> Option<Rendered> {
+    fn render(&self, job: Job, work: &Work, buf: &mut [u8]) -> Option<Rendered> {
         let (head, body) = buf.split_at_mut(HEAD_LEN);
-        let (request, body_len) = match work {
-            Work::Cursor(machine) => (Request::Cursor { machine }, 0),
-            Work::Batch => {
-                let batch = &self.batch;
+        let (request, body_len) = match job {
+            Job::Cursor(machine) => (Request::Cursor { machine }, 0),
+            Job::Batch => {
+                let batch = &work.batch;
                 let len =
                     json::render_batch(body, batch.machine, &batch.events, &batch.signals).ok()?;
                 (
@@ -472,16 +476,16 @@ impl Pusher {
     }
 
     /// Settles a request that got no usable answer; returns the wait.
-    fn failed(&mut self, work: Work, outcome: Outcome) -> u32 {
+    fn failed(&mut self, job: Job, work: &Work, outcome: Outcome) -> u32 {
         let now = clock::now_uptime();
         let random = self.rng.random();
-        let wait = match work {
-            Work::Cursor(machine) => self
+        let wait = match job {
+            Job::Cursor(machine) => self
                 .delivery
                 .cursor_read(machine, Err(outcome), now, random),
-            Work::Batch => {
+            Job::Batch => {
                 self.delivery
-                    .settle(&self.batch, Err(outcome), now, random)
+                    .settle(&work.batch, Err(outcome), now, random)
                     .wait_secs
             }
         };
@@ -490,7 +494,8 @@ impl Pusher {
     }
 
     /// Settles a request from its parsed response; returns the wait.
-    fn answered(&mut self, work: Work, parser: &ResponseParser) -> u32 {
+    fn answered(&mut self, job: Job, work: &Work) -> u32 {
+        let parser = &work.parser;
         let status = parser.status();
         let outcome = Outcome::of_status(status);
         if outcome != Outcome::Ok {
@@ -498,8 +503,8 @@ impl Pusher {
         }
         let now = clock::now_uptime();
         let random = self.rng.random();
-        match work {
-            Work::Cursor(machine) => {
+        match job {
+            Job::Cursor(machine) => {
                 let answer: core::result::Result<Option<Identity>, Outcome> = match outcome {
                     Outcome::Ok => json::parse_cursor(parser.body()).ok_or(Outcome::ProtocolError),
                     other => Err(other),
@@ -517,7 +522,7 @@ impl Pusher {
                 }
                 self.delivery.cursor_read(machine, answer, now, random)
             }
-            Work::Batch => {
+            Job::Batch => {
                 let answer: core::result::Result<Ack, Outcome> = match outcome {
                     // A 2xx means stored whatever its body says.
                     Outcome::Ok => Ok(json::parse_ack(parser.body()).unwrap_or_else(|| {
@@ -526,7 +531,7 @@ impl Pusher {
                     })),
                     other => Err(other),
                 };
-                let settled = self.delivery.settle(&self.batch, answer, now, random);
+                let settled = self.delivery.settle(&work.batch, answer, now, random);
                 if let Some(seq) = settled.signals_through {
                     critical_section::with(|cs| SIGNALS.borrow_ref_mut(cs).settle_through(seq));
                 }
@@ -547,7 +552,7 @@ struct Rendered {
 /// Returns whether the connection may carry another request.
 async fn exchange<S: Connection>(
     stream: &mut S,
-    buf: &mut [u8; REQUEST_LEN],
+    buf: &mut [u8],
     request: Rendered,
     parser: &mut ResponseParser,
 ) -> core::result::Result<bool, Outcome> {
