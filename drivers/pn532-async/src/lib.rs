@@ -432,6 +432,12 @@ where
     ///
     /// The prefix byte and the frame go out in one transaction so chip-select
     /// stays asserted across them.
+    #[expect(
+        clippy::large_stack_frames,
+        reason = "the figure is the size of the async state machine, which the \
+        caller's task holds in its statically allocated pool, not on the \
+        stack; the SPI transaction future dominates it."
+    )]
     async fn write_frame(
         &mut self,
         cmd: Command,
@@ -529,6 +535,11 @@ where
     /// `expected`, copying its parameters into `out`.
     ///
     /// Returns how many parameter bytes were written.
+    #[expect(
+        clippy::large_stack_frames,
+        reason = "the lint sums every MIR local of the function, temporaries \
+        included and without overlap; the largest single local is 24 bytes."
+    )]
     fn parse_response(
         &self,
         expected: Command,
@@ -887,6 +898,11 @@ where
     /// everything live across the `.await` above, and the crate's
     /// `large_stack_frames` budget is tight against a 253-byte response
     /// buffer already.
+    #[expect(
+        clippy::large_stack_frames,
+        reason = "the lint sums every MIR local of the function, temporaries \
+        included and without overlap; the largest single local is 24 bytes."
+    )]
     fn parse_felica_target(
         payload: &[u8],
     ) -> Result<Option<FelicaTarget>, Error<SPI::Error, IRQ::Error>> {

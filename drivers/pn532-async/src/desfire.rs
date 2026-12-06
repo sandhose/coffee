@@ -273,7 +273,7 @@ impl VersionInfo {
 }
 
 /// One file's settings, and whatever the probe managed to read from it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FileReport {
     /// The file number.
     pub file_no: u8,
@@ -298,6 +298,26 @@ pub struct FileReport {
     /// Whether the captured [`data`](Self::data) was cut short at the probe's
     /// internal per-file cap.
     pub data_truncated: bool,
+}
+
+// Not derived: the derived `Debug` for this many fields exceeds
+// `clippy::large_stack_frames`, and a lint level on the struct does not apply
+// to derive output.
+impl core::fmt::Debug for FileReport {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FileReport")
+            .field("file_no", &self.file_no)
+            .field("file_type", &self.file_type)
+            .field("comm_mode", &self.comm_mode)
+            .field("read", &self.read)
+            .field("write", &self.write)
+            .field("read_write", &self.read_write)
+            .field("change", &self.change)
+            .field("free_readable", &self.free_readable)
+            .field("data", &self.data)
+            .field("data_truncated", &self.data_truncated)
+            .finish()
+    }
 }
 
 /// One application, and its files.
@@ -562,7 +582,9 @@ where
     )
     .await?;
     let aids: Vec<[u8; 3]> = if status == STATUS_OK {
-        data.chunks_exact(3)
+        data.as_chunks::<3>()
+            .0
+            .iter()
             .take(MAX_APPS)
             .map(|c| [c[0], c[1], c[2]])
             .collect()
