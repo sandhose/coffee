@@ -205,7 +205,8 @@ pub enum State {
     /// runner erases otadata (see `firmware/.cargo/config.toml`), and the
     /// bootloader then simply boots the first app partition.
     NoSelection = 6,
-    /// otadata could not be read, or there are no OTA slots at all.
+    /// otadata could not be read or holds an entry that fails its CRC or
+    /// state check, or there are no OTA slots at all.
     Unreadable = 7,
 }
 
@@ -416,10 +417,12 @@ async fn check_trial_boot(slots: Slots) {
                 .ok()
                 .and_then(Slot::from_subtype);
             // `InvalidState` here is not an error but a fact: otadata selects
-            // nothing, which is what every USB flash leaves behind.
+            // nothing, which is what every USB flash leaves behind. Any other
+            // error is an entry that fails its CRC or state check.
             let state = match ota.current_ota_state() {
                 Ok(state) => State::from_image_state(state),
-                Err(_) => State::NoSelection,
+                Err(PartitionsError::InvalidState) => State::NoSelection,
+                Err(_) => State::Unreadable,
             };
 
             let unconfirmed = matches!(state, State::New | State::PendingVerify);
