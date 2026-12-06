@@ -238,6 +238,21 @@ impl Product {
             Self::Unknown => "unknown NTAG/Ultralight variant",
         }
     }
+
+    /// Bytes of user memory from page 4, per the chip's datasheet; `None` for
+    /// [`Unknown`](Self::Unknown). A Type 2 Tag data area never extends past
+    /// it: the pages after it hold lock bytes, configuration and passwords.
+    #[must_use]
+    pub const fn user_memory(&self) -> Option<usize> {
+        match self {
+            Self::Ntag213 | Self::MifareUltralightC => Some(144),
+            Self::Ntag215 => Some(504),
+            Self::Ntag216 => Some(888),
+            Self::UltralightEv1_128 => Some(128),
+            Self::UltralightEv1_80 | Self::MifareUltralight => Some(48),
+            Self::Unknown => None,
+        }
+    }
 }
 
 // -- page reads, signature, counter --------------------------------------------
@@ -420,6 +435,14 @@ impl DataArea {
 pub async fn read_ndef<T: Transceive>(
     t: &mut T,
 ) -> Result<Option<crate::ndef::Message>, Error<T::Error>> {
+    Ok(read_ndef_tlv(t).await?.map(|(message, _)| message))
+}
+
+/// [`read_ndef`], also returning where the NDEF TLV's value ends, as an offset
+/// into the data area.
+async fn read_ndef_tlv<T: Transceive>(
+    t: &mut T,
+) -> Result<Option<(crate::ndef::Message, usize)>, Error<T::Error>> {
     let cc = read_pages(t, CC_PAGE).await?;
     if cc[0] != CC_NDEF_MAGIC {
         return Ok(None);
@@ -457,7 +480,7 @@ pub async fn read_ndef<T: Transceive>(
     }
     area.fetch(t, end).await?;
     crate::ndef::decode(&area.bytes[start..end])
-        .map(Some)
+        .map(|message| Some((message, end)))
         .map_err(|_| Error::BadResponse)
 }
 
@@ -469,57 +492,69 @@ pub async fn read_ndef<T: Transceive>(
 /// types): [`ndef`](Self::ndef) holds a [`crate::ndef::Message`], which owns
 /// `Vec`-backed data; see [`crate::ndef::Record`] for why that disqualifies a
 /// type from that derive.
-pub struct Scan {
-    /// The `GET_VERSION` reply, if the chip supports the command.
+pub struct Scan<E> {
+    /// The `GET_VERSION` reply, if the chip answered it.
     pub version: Option<Version>,
     /// The chip family, from [`Version::product`] — [`Product::Unknown`] if
     /// [`version`](Self::version) is `None`, since there is then nothing to
     /// classify.
     pub product: Product,
-    /// The originality signature, if the chip supports [`CMD_READ_SIG`].
+    /// The originality signature, if the chip answered [`CMD_READ_SIG`].
     pub signature: Option<[u8; 32]>,
-    /// The NFC counter (number `0x02`), if the chip supports [`CMD_READ_CNT`].
+    /// The NFC counter (number `0x02`), if the chip answered [`CMD_READ_CNT`].
     pub counter: Option<u32>,
-    /// The decoded NDEF message, if the tag carries one.
-    pub ndef: Option<crate::ndef::Message>,
+    /// What [`read_ndef`] returned, with one more check once the chip is
+    /// identified: an NDEF TLV that ends beyond the chip's
+    /// [`user_memory`](Product::user_memory) is [`Error::BadResponse`].
+    pub ndef: Result<Option<crate::ndef::Message>, Error<E>>,
 }
 
 /// Read everything this module knows how to read, for display.
 ///
 /// This is the module's primary entry point. Every part is best-effort: a
-/// feature the chip lacks, or any failed exchange, contributes `None` rather
-/// than aborting, so `scan` always returns `Ok` with whatever it managed to
-/// gather.
+/// feature the chip lacks, or any failed exchange, shows up in its own field
+/// and does not stop the others.
 ///
-/// Command order matters, because a NAK halts the tag. Many Ultralight/NTAG
-/// clones (and some genuine chips for features they omit) answer an unsupported
-/// command — commonly [`read_signature`] or [`read_counter`] — with a NAK, and
-/// per the Type 2 Tag state machine a NAK drops the PICC into HALT, where it
-/// ignores every further command until it is reselected. Nothing at this layer
-/// can reselect (that is the reader's job, below [`Transceive`]). So
-/// [`get_version`] and the plain-`READ`-based [`read_ndef`] run first, and the
-/// ones most likely to NAK ([`read_signature`], [`read_counter`]) run last,
-/// where a halt they trigger can no longer take out anything else. Each is
-/// also wrapped so its own failure stays local. The exception is the original
-/// Ultralight and Ultralight C, which predate `GET_VERSION`: its failure halts
-/// them before [`read_ndef`] runs, so their `ndef` comes back `None`.
-pub async fn scan<T: Transceive>(t: &mut T) -> Result<Scan, Error<T::Error>> {
+/// Command order matters, because a NAK halts the tag: per the Type 2 Tag
+/// state machine the PICC then ignores every command until it is reselected,
+/// and nothing at this layer can reselect (that is the reader's job, below
+/// [`Transceive`]). So the commands run from most to least widely supported:
+///
+/// 1. [`read_ndef`], which uses only `READ`, the one command every Type 2 Tag
+///    answers, including the original Ultralight and Ultralight C.
+/// 2. [`get_version`], which those two predate and NAK.
+/// 3. [`read_signature`] and [`read_counter`], which some chips and many
+///    clones NAK (the NTAG21x counter answers only when enabled in its
+///    configuration). They are skipped when `GET_VERSION` failed, as the tag
+///    is then halted.
+///
+/// The NDEF read comes before the chip is identified, so it is bounded only by
+/// the Capability Container and the TLVs; the check against the chip's user
+/// memory happens afterwards (see [`Scan::ndef`]). A read that NAKs halts the
+/// tag, and every later field comes back empty.
+pub async fn scan<T: Transceive>(t: &mut T) -> Scan<T::Error> {
+    let ndef = read_ndef_tlv(t).await;
     let version = get_version(t).await.ok();
     let product = version.as_ref().map_or(Product::Unknown, Version::product);
-    // Plain READ, ahead of the reads likely to NAK and halt the card. Tolerate
-    // its failure too, so one stubborn tag never fails the whole scan.
-    let ndef = read_ndef(t).await.unwrap_or(None);
-    // Most likely to NAK on clones; kept last for that reason.
-    let signature = read_signature(t).await.ok();
-    let counter = read_counter(t, 0x02).await.ok();
+    let (signature, counter) = if version.is_some() {
+        let signature = read_signature(t).await.ok();
+        (signature, read_counter(t, 0x02).await.ok())
+    } else {
+        (None, None)
+    };
 
-    Ok(Scan {
+    let ndef = ndef.and_then(|found| match (found, product.user_memory()) {
+        (Some((_, end)), Some(user_memory)) if end > user_memory => Err(Error::BadResponse),
+        (found, _) => Ok(found.map(|(message, _)| message)),
+    });
+
+    Scan {
         version,
         product,
         signature,
         counter,
         ndef,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -643,7 +678,7 @@ mod tag_tests {
     use core::pin::pin;
     use core::task::{Context, Poll, Waker};
 
-    use super::{CMD_GET_VERSION, CMD_READ, CMD_READ_CNT, CMD_READ_SIG, read_ndef};
+    use super::{CMD_GET_VERSION, CMD_READ, CMD_READ_CNT, CMD_READ_SIG, Product, read_ndef, scan};
     use crate::{Error, Transceive};
 
     /// The tag NAKed, or the exchange failed below the card.
@@ -1009,5 +1044,73 @@ mod tag_tests {
         let mut tag = tag(&ULTRALIGHT, &with_terminator(ndef_tlv(&msg)));
         assert_eq!(text_len(&mut tag), 33);
         assert!(tag.log.iter().all(|cmd| cmd[0] == CMD_READ));
+    }
+
+    fn commands(tag: &MockTag) -> Vec<u8> {
+        tag.log.iter().map(|cmd| cmd[0]).collect()
+    }
+
+    #[test]
+    fn scan_reads_everything_from_an_ntag213() {
+        let mut tag = tag(&NTAG213, &with_terminator(ndef_tlv(&message(30))));
+        tag.signature = true;
+        tag.counter = true;
+        let scan = block_on(scan(&mut tag));
+        assert_eq!(scan.product, Product::Ntag213);
+        assert_eq!(scan.signature, Some([0x5A; 32]));
+        assert_eq!(scan.counter, Some(7));
+        let message = scan.ndef.expect("read succeeds").expect("a message");
+        assert_eq!(message.records.len(), 1);
+        let reads = tag.read_starts().len();
+        assert_eq!(
+            commands(&tag)[reads..],
+            [CMD_GET_VERSION, CMD_READ_SIG, CMD_READ_CNT]
+        );
+    }
+
+    #[test]
+    fn scan_reads_the_message_of_a_tag_without_get_version() {
+        let mut tag = tag(&ULTRALIGHT, &with_terminator(ndef_tlv(&message(40))));
+        let scan = block_on(scan(&mut tag));
+        assert!(scan.version.is_none());
+        assert_eq!(scan.product, Product::Unknown);
+        assert!(scan.ndef.expect("read succeeds").is_some());
+        // The NAKed GET_VERSION halts the tag; nothing is sent after it.
+        assert_eq!(commands(&tag).last(), Some(&CMD_GET_VERSION));
+        assert_eq!((scan.signature, scan.counter), (None, None));
+    }
+
+    #[test]
+    fn scan_keeps_the_rest_when_the_counter_naks() {
+        let mut tag = tag(&NTAG215, &with_terminator(ndef_tlv(&message(300))));
+        tag.signature = true;
+        let scan = block_on(scan(&mut tag));
+        assert_eq!(scan.product, Product::Ntag215);
+        assert!(scan.signature.is_some());
+        assert_eq!(scan.counter, None);
+        assert!(scan.ndef.expect("read succeeds").is_some());
+    }
+
+    #[test]
+    fn scan_rejects_a_message_reaching_past_the_chips_user_memory() {
+        // CC and TLV both overstate an NTAG213: the value runs from byte 2 to
+        // byte 152, into the lock and configuration pages after byte 144.
+        let mut tag = tag_with_cc(&NTAG213, 0x6D, &ndef_tlv(&message(150)));
+        assert!(block_on(read_ndef(&mut tag)).expect("decodes").is_some());
+
+        let mut tag = tag_with_cc(&NTAG213, 0x6D, &ndef_tlv(&message(150)));
+        let scan = block_on(scan(&mut tag));
+        assert_eq!(scan.product, Product::Ntag213);
+        assert_eq!(scan.ndef, Err(Error::BadResponse));
+    }
+
+    #[test]
+    fn scan_reports_a_transport_error_mid_message() {
+        let mut tag = tag(&NTAG216, &with_terminator(ndef_tlv(&message(600))));
+        tag.exchanges_left = Some(10);
+        let scan = block_on(scan(&mut tag));
+        assert_eq!(scan.ndef, Err(Error::Transport(Nak)));
+        assert!(scan.version.is_none());
+        assert_eq!(commands(&tag).last(), Some(&CMD_GET_VERSION));
     }
 }
