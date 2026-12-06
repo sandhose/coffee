@@ -156,7 +156,7 @@ not beaconing.
   and an overflow closes the connection silently), a 2 KiB body cap and a
   required `Content-Length`. The body cap is sized so that *any* submission
   whose decoded fields could still pass `config::check` reaches the parser —
-  the six fields at their limits are 1031 B once every byte is percent-encoded
+  the four fields at their limits are 622 B once every byte is percent-encoded
   — because a 413 is an error the sender cannot comply with. `HEAD` is routed
   like the `GET` it asks about and answered with that response's head and none
   of its body. It reuses `http::Heartbeat` — the acceptor wrapper that stamps
@@ -190,13 +190,6 @@ One field per key, all writing the same store `POST /config` writes (CONFIG.md):
 | `wifi_password` | never (`(set)`/`(unset)` hint only) | `clear()` — i.e. *open network*, said so beside the field |
 | `hostname` | yes | unchanged |
 | `ota_token` | never (hint only) | unchanged |
-| `mqtt_broker` | yes, as `host:port` | unchanged |
-| `mqtt_topic` | yes (the default is shown beside it) | unchanged |
-
-The broker is prefilled with the port filled in even when only a host was
-stored, because that is what the board will actually connect to — and it
-round-trips through `config::check` unchanged, so showing it cannot turn a save
-into a different setting.
 
 Validation is `config::check`'s, so the page and `POST /config` can never
 disagree about what a hostname is. The body is decoded and validated in full

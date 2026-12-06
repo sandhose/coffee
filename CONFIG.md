@@ -1,7 +1,7 @@
 # Runtime configuration
 
-Six per-board strings — the hostname, the Wi-Fi credentials, the HTTP bearer
-token and where to publish brew events — live on flash instead of in the binary,
+Four per-board strings — the hostname, the Wi-Fi credentials and the HTTP
+bearer token — live on flash instead of in the binary,
 so one OTA image is generic across boards. Implemented in `firmware/src/config.rs`, exposed by
 `firmware/src/http.rs`, driven by `config.sh`.
 
@@ -79,7 +79,8 @@ A map keeps the *last* value written for a key and collects superseded ones
 page by page, which is exactly the shape of "four settings, occasionally
 changed". The cache is deliberately absent: the rings pay ~1.1 KiB of `.bss`
 for theirs because a push happens hourly forever, whereas a scan here is four
-pages holding four live items — a handful of reads, four times, once per boot.
+pages holding at most six live items (the four keys and the two reserved ids,
+see "Not versioned" below) — a handful of reads, four times, once per boot.
 
 **Clearing a key is an empty stored value, not a removal.** `map::remove_item`
 requires the async `MultiwriteNorFlash`, which `storage::Flash` does not implement
@@ -129,7 +130,7 @@ An item is one key byte plus up to 64 value bytes plus the map's header,
 word-aligned: ~80 bytes, so ~48 per 4 KiB page and roughly 190 writes before
 all four pages have been recycled once. At 100k erase cycles that is millions
 of `POST /config` calls. Nothing here rations writes, and `FullStorage` should
-be unreachable — four live items cannot fill 16 KiB. It is still handled and
+be unreachable — six live items cannot fill 16 KiB. It is still handled and
 logged, because a range full of garbage that happens to CRC as live items is
 the one way to get there and the log line would be the only clue.
 
@@ -141,8 +142,6 @@ the one way to get there and the log line would be the only clue.
 | `wifi_ssid` | 32 | no | none — unset until provisioned |
 | `wifi_password` | 64 | yes | none — unset until provisioned |
 | `ota_token` | 64 | yes | `option_env!("OTA_TOKEN")`, else unset |
-| `mqtt_broker` | 64 | no | none — **unset switches MQTT off** |
-| `mqtt_topic` | 64 | no | none — means `coffee/<hostname>` |
 
 `ota_token` is the only key with a build-time fallback left, and the only
 `option_env!` in the firmware. The Wi-Fi credentials deliberately have none:
@@ -162,32 +161,11 @@ The limits are not arbitrary:
   included).
 - **64 for `ota_token`**, comfortably past the 32 hex characters `ota.sh`
   suggests generating.
-- **64 for `mqtt_broker`**, which holds a fully qualified name and `:65535` with
-  room to spare. It is `host` or `host:port`, port 1883 when unspelled, and it
-  is validated on write with the same parser the publisher later resolves with —
-  so "stored successfully" cannot mean "fails silently at 3 a.m.". A DNS name or
-  an IPv4 literal; a **bare IPv6 literal is refused**, because its colons are
-  ambiguous with the port separator (`firmware::config::parse_broker` has the
-  argument).
-- **64 for `mqtt_topic`**, which is a *prefix* rather than a whole topic — it
-  bounds the firmware's topic buffer, not anything in MQTT (whose own limit is
-  64 KiB). Validated as a prefix: no `+` or `#` (those are subscription
-  wildcards) and no empty topic level, which is one rule covering a leading `/`,
-  a trailing `/` and a `//`. A trailing slash is the one somebody will actually
-  type, and `coffee/kitchen/` would publish to `coffee/kitchen//brew` — a
-  different topic that looks identical in a log line.
 
 No value may contain a control character. The wire format is `key=value` lines,
 so a newline would silently become two settings; the rest are refused because
 nothing legitimate needs them and a terminal escape in a value that
 `GET /config` echoes back is not a trade worth making.
-
-**MQTT is off unless asked for.** `mqtt_broker` unset means the publisher task
-logs one line and returns: no socket, no reconnect loop, no subscription. That
-is the whole opt-in, and it is why the key has no fallback. `mqtt_topic` unset
-is different — it is a *default*, `coffee/<hostname>`, built at boot rather than
-stored, so renaming a board moves its topics with it. See `firmware::mqtt` for
-the topics themselves (`<prefix>/brew` and a retained `<prefix>/status`).
 
 **An open Wi-Fi network needs nothing special.** `wifi_password` unset — never
 stored, or cleared with `wifi_password=` — reads back as unset, and
@@ -213,7 +191,7 @@ values. A separate token would be a second thing to lose, not a second wall.
 partition view comes from) and the Wi-Fi bring-up (its first consumer), still
 ahead of both radios like every other flash user at boot. It:
 
-1. fills one `Values` — 396 bytes of `.bss`, one fixed slot per key — with the
+1. fills one `Values` — 264 bytes of `.bss`, one fixed slot per key — with the
    compile-time fallbacks;
 2. overrides, per key, whatever the map holds;
 3. publishes the result through a `OnceLock<&'static Values>`, which is what
@@ -289,8 +267,6 @@ hostname = coffee (baked in)
 wifi_ssid = Guapitos Inc. (flash)
 wifi_password = (set) (flash)
 ota_token = (set) (baked in)
-mqtt_broker = mqtt.lan:1883 (flash)
-mqtt_topic = (unset)
 ```
 
 `(flash)` versus `(baked in)` is the question the endpoint exists to answer:
@@ -322,7 +298,7 @@ OTA_TOKEN=... ./config.sh set hostname ""             # clear it
   (send the same body again) is the same either way.
 
 **Format limitation: a value cannot contain a newline.** That is the price of
-not putting a JSON parser in `.bss` for six strings, none of which can contain
+not putting a JSON parser in `.bss` for four strings, none of which can contain
 one.
 
 ### `POST /reboot`
@@ -386,9 +362,8 @@ that nothing about the store changes for it:
   not mean "leave it alone".
 - Every field but `wifi_password` is skipped when empty rather than cleared.
   Clearing a token from a page that never showed it would be a way to lock a
-  board out of OTA by accident, and the same argument covers the MQTT pair: a
-  portal page is not where publishing gets switched off. `POST /config` is where
-  a key is deliberately cleared.
+  board out of OTA by accident. `POST /config` is where a key is deliberately
+  cleared.
 - Secrets are never prefilled. The form prints `(set)`/`(unset)`, which is
   `describe()`'s rule applied one layer out.
 
@@ -404,8 +379,16 @@ that does and does not buy.
   discriminants are append-only, an unknown key is never fetched, and an
   unreadable value falls back. There is no schema version because there is no
   schema.
+
+  Ids 4 and 5 are reserved. Boards configured by earlier firmware can hold an
+  item under each, from the broker settings that firmware had. Nothing fetches
+  them, the map's garbage collection carries them forward like any other live
+  item (it migrates the newest item of every key it finds, known or not),
+  `GET /config` does not list them, and `POST /config` refuses their old names
+  as unknown keys, so they cannot be cleared either. They cost two item slots.
+  A new key must take id 6 or later, or it would inherit one of those values.
 - **Not JSON.** See above.
 - **Not hot-reloading.** See "Boot and merge semantics".
-- **Not a general settings store.** Six keys, all of them facts about *this
+- **Not a general settings store.** Four keys, all of them facts about *this
   board on this network*. Tuning knobs (scan intervals, refresh cadences,
   thresholds) stay in code where they can be reasoned about and reviewed.

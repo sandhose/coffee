@@ -55,7 +55,7 @@ Zone rules that make one layout work:
 | Vending machine | 4.26″ | WiFi or Ethernet | USB-C | yes | **GM65 scanner on UART header** |
 
 Note the C6 bonus nobody else has: the coffee firmware needs **BLE + WiFi
-simultaneously** (Jura BLE link + MQTT) — the C6 does coex on one chip.
+simultaneously** (Jura BLE link + Wi-Fi for `/metrics` and OTA) — the C6 does coex on one chip.
 That alone rules out RP2350 for the coffee node.
 
 ## Rejected / deferred alternatives (see the other notes for details)
