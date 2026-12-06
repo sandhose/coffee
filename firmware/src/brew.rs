@@ -4,7 +4,7 @@
 //! [`coffee_core::brew::Tracker`] is the edge detector — host-tested, pure,
 //! clocked through [`coffee_core::clock::Uptime`] — and everything here is the
 //! seam that cannot leave the target: the shared statics, the critical
-//! section around the tracker, the `Instant` <-> `Uptime` conversion (shared
+//! section around the tracker, the `Instant` -> `Uptime` conversion (shared
 //! with [`crate::metrics`] and [`crate::clock`], not duplicated), and the
 //! logging of a transition worth a human's attention.
 //!
@@ -409,11 +409,4 @@ pub fn last_duration_secs() -> Option<u32> {
         0 => None,
         secs => Some(secs),
     }
-}
-
-/// The inverse of [`crate::clock::uptime`]: an [`embassy_time::Instant`] from
-/// a [`coffee_core::clock::Uptime`], for a caller that has a [`Brew`]'s
-/// stored instant and needs to compare it against [`Instant::now`].
-pub fn at(u: Uptime) -> Instant {
-    Instant::from_millis(u.as_millis())
 }

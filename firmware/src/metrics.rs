@@ -234,11 +234,6 @@ pub fn snapshot() -> Snapshot {
     critical_section::with(|cs| SNAPSHOT.borrow_ref(cs).clone())
 }
 
-/// Accepted publishes since boot (see [`GENERATION`]).
-pub fn generation() -> u32 {
-    GENERATION.load(Ordering::Relaxed)
-}
-
 /// The persistent boot counter's current value, for the `boot_id` field of the
 /// history's records.
 pub fn boot_count() -> u32 {

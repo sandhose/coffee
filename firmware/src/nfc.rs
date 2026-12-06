@@ -258,15 +258,16 @@ impl Wait for Irq {
 
 // -- the reader's record ------------------------------------------------------
 
-/// [`Family`], [`Health`], [`Id`], [`Scan`], [`Seen`] and [`State`] — what a
-/// poll found, the recently-seen ring built from it, and the flat record the
-/// display copies whole — now live in `coffee_core::reader`, the same move
+/// [`Family`], [`Health`], [`Id`], [`Scan`] and [`State`] (with the `Seen`
+/// entries it holds) — what a poll found, the recently-seen ring built from it,
+/// and the flat record the display copies whole — now live in
+/// `coffee_core::reader`, the same move
 /// `crate::brew` made for the brew-tracking state machine: it is the crate
 /// that can host-test [`State::record`]'s ring behaviour, and it carries the
 /// `Uptime` seam this file converts through in [`poll`] below. Re-exported
 /// here so every call site in this crate keeps compiling against
 /// `crate::nfc::*` without knowing the record moved.
-pub use coffee_core::reader::{Family, Health, Id, MAX_ID_LEN, Scan, Seen, State};
+pub use coffee_core::reader::{Family, Health, Id, MAX_ID_LEN, Scan, State};
 
 // `Id` is sized by `MAX_ID_LEN`, chosen to match `pn532_async::MAX_UID_LEN`
 // (see that constant's doc comment). A future bump of either must not let the
