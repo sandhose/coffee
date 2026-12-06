@@ -404,11 +404,12 @@ held anywhere near an SPI transfer; render works from the copy.
 
 ## Refresh policy (docs/archive/STATS.md's plan, concretised)
 
-The task selects on `PUBLISHED.changed()`, `nfc::receiver()`, the clock
-receiver, the button queue and a deadline timer. That is five futures
-against an `embassy_futures` that stops at four, so the first two share
-an arm — they are the pair that share a verb, both meaning "something
-upstream moved, arm a redraw":
+The task selects on six watches (`PUBLISHED.changed()`, `nfc::receiver()`,
+the provisioning, brew, care and status receivers), the clock receiver, the
+button queue and a deadline timer. That is nine futures against an
+`embassy_futures` whose fixed-arity `select`s stop at six, so the six watches
+share one arm — they all mean "something upstream moved, arm a redraw" — and
+the outer `select4` takes that arm, the clock, the button and the deadline:
 
 - **Publish debounce**: a publish arms a redraw ~5 s out while a
   `Mode::Bw` screen is up — in practice only the brewing screen, since
@@ -467,9 +468,9 @@ The display (like the history it draws) is always-on — the former
 subtraction round after never once being varied. The 16.8 KiB `BwFrame`,
 the 32.8 KiB `Gray4Frame` and the brewing stage's 10.3 KiB `PartialFrame`
 are heap-allocated once at task start and kept (steady-state, no
-per-render churn), against the 160 KiB heap.
+per-render churn), against the 152 KiB heap.
 
-That heap is 160 KiB and not 128 because of the `Gray4Frame`: the
+That heap is 152 KiB (64 + 88) and not 128 because of the `Gray4Frame`: the
 pre-4-gray firmware measured ~89 KiB of steady-state use, and 32.8 KiB
 more would have left ~6 KiB free. Raising it is not free, though —
 `main.rs` explains why at the `heap_allocator!` calls, and `build.rs`
