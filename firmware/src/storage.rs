@@ -17,11 +17,10 @@
 //!
 //! Every layer is load-bearing:
 //!
-//! - [`FlashStorage::new`] **panics if called twice**, so there is exactly one
-//!   instance on the chip and [`init`] is the only place that may create it.
-//!   Its `embedded-storage` impls (behind esp-storage's `embedded-storage`
-//!   feature) are the *synchronous* traits only.
-//! - [`Flash`] lifts those onto `embedded-storage-async` — which is what
+//! - [`FlashStorage::new`] consumes the `FLASH` peripheral, so there is exactly
+//!   one instance on the chip and [`init`] is the only place that may create
+//!   it. Its flash operations are synchronous only.
+//! - [`Flash`] lifts them onto `embedded-storage-async` — which is what
 //!   everything above (`sequential-storage`, [`Partition`]) wants — and
 //!   inserts a `yield_now()` after every write and between every erased
 //!   sector. Without those yields a multi-sector operation would be one
@@ -263,35 +262,32 @@ pub struct Flash {
     table: [u8; TABLE_BUF_LEN],
 }
 
-impl embedded_storage::nor_flash::ErrorType for Flash {
+impl embedded_storage_async::nor_flash::ErrorType for Flash {
     type Error = FlashStorageError;
 }
 
 impl embedded_storage_async::nor_flash::ReadNorFlash for Flash {
-    const READ_SIZE: usize =
-        <FlashStorage<'static> as embedded_storage::nor_flash::ReadNorFlash>::READ_SIZE;
+    const READ_SIZE: usize = FlashStorage::READ_SIZE;
 
     async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
         // No yield: a read is a single ROM call with no erase behind it, and
         // the callers that issue thousands in a row (the boot replay, the
         // OTA read-back) yield between them themselves — which is also where
         // they feed the watchdog.
-        embedded_storage::nor_flash::ReadNorFlash::read(&mut self.raw, offset, bytes)
+        self.raw.read_nor(offset, bytes)
     }
 
     fn capacity(&self) -> usize {
-        embedded_storage::nor_flash::ReadNorFlash::capacity(&self.raw)
+        self.raw.capacity()
     }
 }
 
 impl embedded_storage_async::nor_flash::NorFlash for Flash {
-    const WRITE_SIZE: usize =
-        <FlashStorage<'static> as embedded_storage::nor_flash::NorFlash>::WRITE_SIZE;
-    const ERASE_SIZE: usize =
-        <FlashStorage<'static> as embedded_storage::nor_flash::NorFlash>::ERASE_SIZE;
+    const WRITE_SIZE: usize = FlashStorage::WRITE_SIZE;
+    const ERASE_SIZE: usize = FlashStorage::ERASE_SIZE;
 
     async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
-        embedded_storage::nor_flash::NorFlash::write(&mut self.raw, offset, bytes)?;
+        self.raw.write_nor(offset, bytes)?;
         yield_now().await;
         Ok(())
     }
@@ -305,7 +301,7 @@ impl embedded_storage_async::nor_flash::NorFlash for Flash {
         let mut at = from;
         while at < to {
             let end = (at + SECTOR_SIZE).min(to);
-            embedded_storage::nor_flash::NorFlash::erase(&mut self.raw, at, end)?;
+            self.raw.erase(at, end)?;
             yield_now().await;
             at = end;
         }
@@ -756,10 +752,9 @@ pub struct Handles {
 /// identity, and returns the ring views and the OTA slot handle — either of
 /// which may be absent.
 ///
-/// **Call exactly once**, early in `main` and before the radios come up:
-/// [`FlashStorage::new`] panics on a second call, and the first-boot ring erase
-/// below spends seconds in interrupt-off ROM windows, which is free while
-/// nothing is transmitting.
+/// Call early in `main` and before the radios come up: it consumes the `FLASH`
+/// peripheral, and the first-boot ring erase below spends seconds in
+/// interrupt-off ROM windows, which is free while nothing is transmitting.
 ///
 /// [`Handles::rings`] is `None` — rather than a panic — for every layout
 /// disagreement: no partition named [`STATS_LABEL`], one that sits somewhere
