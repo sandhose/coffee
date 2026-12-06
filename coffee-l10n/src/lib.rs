@@ -1,16 +1,15 @@
 //! Every human-readable date, time, age and number the panel draws.
 //!
 //! One locale, en-GB, formatted by ICU4X against the baked data in `data/`.
-//! The point is not multilingualism — there is exactly one panel and it hangs
-//! in one kitchen — it is that CLDR knows things a hand-rolled table does not:
-//! that en-GB abbreviates September as `Sept` and no other month with four
-//! letters, that its short relative-time unit is `hr` and not `h`, that its
-//! group separator is a comma, and that `1 day` and `2 days` are a plural rule
-//! rather than an `if`. The tables this replaced got two of those wrong.
+//! ICU4X is here for what CLDR knows that a hand-rolled table does not: that
+//! en-GB abbreviates September as `Sept` and no other month with four letters,
+//! that its short relative-time unit is `hr` and not `h`, that its group
+//! separator is a comma, and that `1 day` and `2 days` are a plural rule rather
+//! than an `if`.
 //!
 //! # What stays in [`coffee_core::time`]
 //!
-//! All of it except the strings. ICU4X deliberately ships no timezone
+//! All of it except the strings. ICU4X ships no timezone
 //! transition rules, so the CET/CEST engine, the civil-calendar conversions,
 //! the ISO week numbers and every bucketing rule remain there and remain
 //! host-tested there. This crate takes unix seconds, asks that engine for the
@@ -21,12 +20,12 @@
 //! Measured on `riscv32imac-unknown-none-elf`, release, fat LTO: about 62 KiB
 //! of `.text` and 6 KiB of `.rodata`, no heap allocation at construction *or*
 //! at formatting time, and 1.8 KiB for the [`L10n`] value itself. Two things
-//! keep it there and both are load-bearing:
+//! keep it there:
 //!
 //! * every sink is `&mut dyn core::fmt::Write`, never a generic `W: Write` —
 //!   the panel writes into `heapless::String`s of six different capacities and
 //!   a generic sink monomorphises the whole formatting stack once per width
-//!   (+20 KiB, measured);
+//!   (+20 KiB);
 //! * `default-features = false` on every `icu_*` dependency, which is what
 //!   turns off `compiled_data`.
 //!
@@ -61,7 +60,7 @@
 //!     --out <this crate>/data
 //! ```
 //!
-//! Every flag earns its place. `--no-internal-fallback` drops the locale
+//! `--no-internal-fallback` drops the locale
 //! fallback machinery, which a single-locale build can never reach;
 //! `--deduplication none` keeps each marker self-contained (with one locale
 //! there is nothing to deduplicate against, and the flag stops datagen from
@@ -71,10 +70,9 @@
 //! name `icu_datetime::…` rather than a rolled-up `icu::…` facade we do not
 //! depend on.
 //!
-//! Changing the locale here is not a one-line change: the exact-output tests
-//! in `tests/` are written against en-GB and are what would catch it. That is
-//! the point of them — [`L10n::new`] fails loudly if the data does not carry
-//! the locale the code asks for, and the tests fail loudly if it carries a
+//! Changing the locale is not a one-line change: the exact-output tests in
+//! `tests/` are written against en-GB. [`L10n::new`] fails if the data does not
+//! carry the locale the code asks for, and the tests fail if it carries a
 //! different one.
 
 #![no_std]
@@ -115,7 +113,7 @@ mod baked {
 
 /// Construction failed because `data/` does not carry what the code asked for.
 ///
-/// Deliberately opaque and deliberately not `Display`: on the device this is
+/// Opaque and not `Display`: on the device this is
 /// unreachable in a correctly built image (the tests construct an [`L10n`] on
 /// every run), so the only thing a caller can usefully do with it is refuse to
 /// boot the screen.
@@ -131,7 +129,7 @@ pub const AGE_MAX_LEN: usize = 12;
 /// The longest string [`L10n::write_date_line`] can produce: `Wed 25 Sept`.
 ///
 /// Eleven, not ten: en-GB's abbreviation for September is `Sept`, alone among
-/// the twelve. The hand-rolled table this replaced said `SEP`.
+/// the twelve.
 pub const DATE_LINE_MAX_LEN: usize = 11;
 
 /// Exactly what [`L10n::write_clock_hhmm`] always writes: `14:32`.
@@ -232,8 +230,7 @@ impl L10n {
     pub fn write_date_line(&self, w: &mut dyn Write, unix: i64) {
         let civil = time::local(unix);
         let Ok(d) = Date::try_new_gregorian(civil.year, civil.month, civil.day) else {
-            // Unreachable for any `Civil` the time module produces; writing
-            // nothing beats writing `???`, which is what the table did.
+            // Unreachable for any `Civil` the time module produces.
             return;
         };
         let _ = self.date.format(&d).write_to(w);
@@ -298,11 +295,10 @@ impl L10n {
 /// A [`Write`] sink that ASCII-uppercases everything on its way through.
 ///
 /// The panel's caption face draws the band's date line and the chart labels in
-/// small caps, which is what keeps them from reading as body text — a style
-/// choice that predates ICU4X and outlives it. CLDR gives sentence case
-/// (`Sun 9 Aug`), so the case is applied here rather than asked for.
+/// small caps, which keeps them from reading as body text. CLDR gives sentence
+/// case (`Sun 9 Aug`), so the case is applied here rather than asked for.
 ///
-/// ASCII-only on purpose: en-GB's month names, weekday names, digits and
+/// ASCII-only: en-GB's month names, weekday names, digits and
 /// separators are all ASCII, and a locale where they are not would want a real
 /// case mapping (and the data for it) rather than this.
 pub struct Upper<'w> {

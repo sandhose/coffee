@@ -1,11 +1,8 @@
 //! Exact-output tests for the en-GB panel strings.
 //!
-//! Exact, not shape-checking, on purpose. `data/` is generated code committed
-//! into the tree, and the failure mode nobody would otherwise notice is a
-//! regeneration that quietly picks up a different locale — `en-US` renders the
-//! same calls as `Sun, Aug 9` and `8/9`, which is still a plausible-looking
-//! date line. These assertions are what makes that a test failure rather than a
-//! surprise on the glass.
+//! Exact rather than shape-checking: `data/` is generated code committed into
+//! the tree, and a regeneration that picks up a different locale still renders
+//! plausible strings (`en-US` gives `Sun, Aug 9` and `8/9` for the same calls).
 
 use core::fmt::Write as _;
 
