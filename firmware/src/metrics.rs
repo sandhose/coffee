@@ -343,6 +343,7 @@ fn diagnostics() -> Diagnostics {
         clock_last_sync_age_seconds: clock::last_sync_age_secs(),
         ipv6: ipv6(),
         net: crate::net::net_info(),
+        wifi_rssi_dbm: crate::net::rssi_dbm(),
         now: clock::now_uptime(),
         brewing: crate::brew::snapshot().active(),
         last_brew_seconds: crate::brew::last_duration_secs(),

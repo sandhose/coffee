@@ -216,9 +216,9 @@ const NET_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 /// Sentinel for "no reading": the link is down, or the controller refused.
 ///
 /// A sentinel rather than an `Option` in a mutex because the only writer is
-/// [`wait_for_disconnect_with_heartbeat`] and the only reader is the display
-/// task — one `i32` of shared state does not need a lock, and `i32::MIN` is
-/// not a dBm figure any radio will ever report.
+/// [`wait_for_disconnect_with_heartbeat`] and the readers (the display task and
+/// the `/metrics` render) only load it — one `i32` of shared state does not need
+/// a lock, and `i32::MIN` is not a dBm figure any radio will ever report.
 const RSSI_NONE: i32 = i32::MIN;
 
 /// Last RSSI reading of the station link, in dBm (see [`rssi_dbm`]).
@@ -229,7 +229,8 @@ static RSSI_DBM: AtomicI32 = AtomicI32::new(RSSI_NONE);
 /// Sampled every [`NET_HEARTBEAT_INTERVAL`] from the connection manager, which
 /// is the one task holding the [`WifiController`] — `esp_radio` only exposes
 /// the figure through it, and it is the reason this reading exists at all
-/// rather than the display inventing bars from "the link is up".
+/// rather than the display inventing bars from "the link is up". Also exposed
+/// as `jura_wifi_rssi_dbm` (see `crate::metrics`).
 ///
 /// Up to one heartbeat stale, which is far fresher than the panel that reads
 /// it (see `crate::display`'s refresh policy).

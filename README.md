@@ -320,6 +320,7 @@ Useful queries:
 - IPv6 address: `jura_ipv6_global_address` (0/1, always present) is 1 while the station has a SLAAC global address
 - IPv6 route: `jura_ipv6_default_route` (0/1, always present) is 1 while the station has an IPv6 default route; `jura_ipv6_global_address == 1 and jura_ipv6_default_route == 0` is a board other subnets cannot reach over IPv6, and the `lifetime="zero"` count says whether the router withdrew itself or the stack failed to install the route (see [IPv6](#ipv6))
 - Network configuration: `jura_wifi_info{ssid,bssid,channel,mac,ipv6_link_local}`, `jura_ipv4_info{address,prefix,gateway,dns}` and `jura_ipv6_info{address,prefix,gateway,dns}` (always 1, absent while there is nothing to describe) say what the station associated with and negotiated; `count by (bssid, channel) (count_over_time(jura_wifi_info[1d]))` lists the access points it was on that day (see [IPv6](#ipv6))
+- Wi-Fi signal: `jura_wifi_rssi_dbm` is the station link's RSSI in dBm, sampled every 5 s and absent while the link is down; `min_over_time(jura_wifi_rssi_dbm[1d])` shows how weak the link got that day
 - Scrape-side liveness: `up{job="jura"} == 0` (ESP off/WiFi down)
 
 Counter semantics do the right thing across machine resets and missed

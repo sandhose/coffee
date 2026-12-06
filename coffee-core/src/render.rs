@@ -33,6 +33,7 @@
 //! jura_ipv6_global_address                            gauge, 1 = a SLAAC global address
 //! jura_ipv6_default_route                             gauge, 1 = an IPv6 default route
 //! jura_wifi_info{ssid=..,bssid=..,channel=..,mac=..,ipv6_link_local=..}  gauge, always 1, only while associated
+//! jura_wifi_rssi_dbm                                  gauge, signal strength, only while associated
 //! jura_ipv4_info{address=..,prefix=..,gateway=..,dns=..}  gauge, always 1, only with a DHCP lease
 //! jura_ipv6_info{address=..,prefix=..,gateway=..,dns=..}  gauge, always 1, only with a global address
 //! jura_brews_today                                    gauge, current local day
@@ -126,9 +127,9 @@ use crate::snapshot::{Rejected, Snapshot, Trigger};
 /// copy only proves the mirror. The firmware's static reads this constant.
 ///
 /// 14.5 KiB: the test's worst case (24 products, a care programme running, the
-/// network info series with their longest label values) renders 13,680 bytes,
+/// network info series with their longest label values) renders 13,823 bytes,
 /// and the test insists on 1 KiB to spare. A realistic three-product machine
-/// renders ~11.7 KiB. The stats blob can carry 63 products, which this does not
+/// renders ~11.9 KiB. The stats blob can carry 63 products, which this does not
 /// cover. Running out produces a silently incomplete exposition rather than an
 /// error, hence the margin.
 pub const BODY_LEN: usize = 14_848;
@@ -520,6 +521,9 @@ pub struct Diagnostics {
     pub ipv6: Ipv6,
     /// `jura_wifi_info`, `jura_ipv4_info` and `jura_ipv6_info`.
     pub net: NetInfo,
+    /// `jura_wifi_rssi_dbm`: the station link's signal strength in dBm, or
+    /// `None`, and the series absent, while the link is down.
+    pub wifi_rssi_dbm: Option<i32>,
     /// Now, for `jura_ble_last_success_age_seconds`. Uptime rather than
     /// wall-clock time: the age is a difference of two monotonic readings, and
     /// stays right across an SNTP step.
@@ -809,6 +813,13 @@ pub fn render_into(
             Mac(wifi.mac),
             OrEmpty(&wifi.link_local)
         );
+    }
+    if let Some(dbm) = diagnostics.wifi_rssi_dbm {
+        let _ = out.write_str(
+            "# HELP jura_wifi_rssi_dbm Wi-Fi signal strength in dBm; absent while the link is down.\n\
+             # TYPE jura_wifi_rssi_dbm gauge\n",
+        );
+        let _ = writeln!(out, "jura_wifi_rssi_dbm {dbm}");
     }
     if let Some(info) = &net.ipv4 {
         let _ = out.write_str(
@@ -1385,6 +1396,7 @@ mod tests {
                     dns: [None; MAX_DNS],
                 }),
             },
+            wifi_rssi_dbm: Some(-61),
             now: Uptime::from_secs(3600),
             brewing: true,
             last_brew_seconds: Some(23),
@@ -1540,6 +1552,9 @@ jura_ipv6_default_route 0
 # HELP jura_wifi_info The Wi-Fi station's association: SSID, access point BSSID, channel, the station's MAC and its IPv6 link-local address; always 1, absent while the link is down.
 # TYPE jura_wifi_info gauge
 jura_wifi_info{ssid=\"coffee net\",bssid=\"02:11:22:33:44:55\",channel=\"6\",mac=\"40:4c:ca:01:02:03\",ipv6_link_local=\"fe80::424c:caff:fe01:203\"} 1
+# HELP jura_wifi_rssi_dbm Wi-Fi signal strength in dBm; absent while the link is down.
+# TYPE jura_wifi_rssi_dbm gauge
+jura_wifi_rssi_dbm -61
 # HELP jura_ipv4_info The Wi-Fi station's DHCPv4 lease: address, prefix length, gateway and DNS servers (comma-separated); always 1, absent without a lease.
 # TYPE jura_ipv4_info gauge
 jura_ipv4_info{address=\"192.168.1.42\",prefix=\"24\",gateway=\"192.168.1.1\",dns=\"192.168.1.1,9.9.9.9\"} 1
@@ -1991,6 +2006,8 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
                     dns: [Some(long_v6); MAX_DNS],
                 }),
             },
+            // A weak link's three digits and sign.
+            wifi_rssi_dbm: Some(-100),
             ..diagnostics()
         }
     }
@@ -2031,8 +2048,14 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
     fn info_series_are_absent_without_a_configuration() {
         let mut diagnostics = diagnostics();
         diagnostics.net = NetInfo::default();
+        diagnostics.wifi_rssi_dbm = None;
         let body = render(&full(), &diagnostics);
-        for absent in ["jura_wifi_info", "jura_ipv4_info", "jura_ipv6_info"] {
+        for absent in [
+            "jura_wifi_info",
+            "jura_wifi_rssi_dbm",
+            "jura_ipv4_info",
+            "jura_ipv6_info",
+        ] {
             assert!(!body.contains(absent), "{absent} must be absent");
         }
         assert!(body.contains("jura_ipv6_global_address 1\n"));
