@@ -127,8 +127,9 @@ use crate::snapshot::{Rejected, Snapshot, Trigger};
 /// copy only proves the mirror. The firmware's static reads this constant.
 ///
 /// 16.5 KiB: the test's worst case (24 products, a care programme running, the
-/// network info series with their longest label values) renders 13,862 bytes,
-/// and the test insists on 1 KiB to spare. A realistic three-product machine
+/// network info series with their longest label values, and the pusher's
+/// `jura_push_*` series at their widest) renders 14,937 bytes, and the test
+/// insists on 1 KiB to spare. A realistic three-product machine
 /// renders ~11.9 KiB. The most the stats blob can describe, 63 products with
 /// every alert bit set, renders 16,622 bytes. Running out produces a silently
 /// incomplete exposition rather than an error, hence the margin.
@@ -1963,11 +1964,24 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
         busy.care = Some([1, 2, 3, 4, 5, 6]);
         busy.alerts = Some((1 << 1) | (1 << 13) | (1 << 63));
         let body = render(&busy, &worst_case_diagnostics());
-        std::println!("worst case, 24 products: {} bytes", body.len());
+        // The firmware appends the pusher's series to the same buffer.
+        let mut push = [0u8; 2048];
+        let mut out = BufWriter::new(&mut push);
+        crate::push::metrics::render(
+            &mut out,
+            &crate::push::metrics::worst_case(),
+            Uptime::from_secs(u64::from(u32::MAX)),
+        );
+        assert!(!out.overflowed());
+        let push = out.finish();
+        std::println!(
+            "worst case, 24 products: {} bytes, {push} of them the pusher's",
+            body.len() + push
+        );
+        let body_len = body.len() + push;
         assert!(
-            body.len() + 1024 <= BODY_LEN,
-            "the worst case no longer fits the body buffer with 1 KiB to spare: {} bytes",
-            body.len()
+            body_len + 1024 <= BODY_LEN,
+            "the worst case no longer fits the body buffer with 1 KiB to spare: {body_len} bytes"
         );
 
         // Everything the stats blob can describe: printed for `BODY_LEN`'s

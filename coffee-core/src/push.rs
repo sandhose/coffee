@@ -33,9 +33,12 @@
 //! neither monotonic nor unique (the boot counter restarts after a power loss),
 //! so nothing here orders two records by their prefix.
 
+pub mod delivery;
 pub mod endpoint;
 pub mod http;
 pub mod json;
+pub mod ledger;
+pub mod metrics;
 pub mod signal;
 
 use crate::history::{History, Precision};

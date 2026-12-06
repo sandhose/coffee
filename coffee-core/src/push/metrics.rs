@@ -1,0 +1,161 @@
+//! The `jura_push_*` series on `/metrics`.
+//!
+//! `dropped` items are events and signals in batches a `4xx` refused plus
+//! signals the full queue let go.
+//!
+//! While the pusher is disabled (nothing provisioned) only `jura_push_state`
+//! is rendered: the counters would be a block of zeroes on every board that
+//! does not push.
+
+use core::fmt::Write as _;
+
+use super::delivery::{Result, State, Stats};
+use crate::clock::Uptime;
+use crate::render::BufWriter;
+
+/// Appends the series for `stats` to `out`; `now` dates the last success.
+pub fn render(out: &mut BufWriter<'_>, stats: &Stats, now: Uptime) {
+    let _ = out.write_str(
+        "# HELP jura_push_state Pusher state; always 1.\n\
+         # TYPE jura_push_state gauge\n",
+    );
+    let _ = writeln!(
+        out,
+        "jura_push_state{{state=\"{}\"}} 1",
+        stats.state.label()
+    );
+    if stats.state == State::Disabled {
+        return;
+    }
+
+    let _ = out.write_str(
+        "# HELP jura_push_items_total Events and signals by outcome.\n\
+         # TYPE jura_push_items_total counter\n",
+    );
+    for (label, value) in [
+        ("inserted", stats.inserted),
+        ("duplicate", stats.duplicates),
+        (
+            "dropped",
+            stats.dropped.saturating_add(stats.signals_dropped),
+        ),
+    ] {
+        let _ = writeln!(out, "jura_push_items_total{{result=\"{label}\"}} {value}");
+    }
+
+    let _ = out.write_str(
+        "# HELP jura_push_requests_total Requests by outcome.\n\
+         # TYPE jura_push_requests_total counter\n",
+    );
+    for result in Result::ALL {
+        let _ = writeln!(
+            out,
+            "jura_push_requests_total{{result=\"{}\"}} {}",
+            result.label(),
+            stats.requests[result.index()]
+        );
+    }
+
+    let _ = out.write_str(
+        "# HELP jura_push_backlog Ring records not yet sent.\n\
+         # TYPE jura_push_backlog gauge\n",
+    );
+    let _ = writeln!(out, "jura_push_backlog {}", stats.backlog);
+
+    if let Some(at) = stats.last_success {
+        let _ = out.write_str(
+            "# HELP jura_push_last_success_age_seconds Seconds since the last 2xx.\n\
+             # TYPE jura_push_last_success_age_seconds gauge\n",
+        );
+        let _ = writeln!(
+            out,
+            "jura_push_last_success_age_seconds {}",
+            now.saturating_secs_since(at)
+        );
+    }
+}
+
+/// The longest rendering: every series present, every counter at its widest.
+pub fn worst_case() -> Stats {
+    Stats {
+        state: State::NoConnector,
+        inserted: u32::MAX,
+        duplicates: u32::MAX,
+        dropped: u32::MAX,
+        requests: [u32::MAX; Result::ALL.len()],
+        backlog: u32::MAX,
+        last_success: Some(Uptime::ZERO),
+        signals_dropped: u32::MAX,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rendered(stats: &Stats, now: Uptime) -> std::string::String {
+        let mut buf = [0u8; 4096];
+        let mut out = BufWriter::new(&mut buf);
+        render(&mut out, stats, now);
+        assert!(!out.overflowed());
+        let len = out.finish();
+        std::string::String::from_utf8(buf[..len].to_vec()).unwrap()
+    }
+
+    #[test]
+    fn a_disabled_pusher_renders_its_state_only() {
+        assert_eq!(
+            rendered(&Stats::new(State::Disabled), Uptime::ZERO),
+            "# HELP jura_push_state Pusher state; always 1.\n\
+             # TYPE jura_push_state gauge\n\
+             jura_push_state{state=\"disabled\"} 1\n"
+        );
+    }
+
+    #[test]
+    fn golden_body() {
+        let mut stats = Stats::new(State::Idle);
+        stats.inserted = 40;
+        stats.duplicates = 3;
+        stats.dropped = 1;
+        stats.signals_dropped = 2;
+        stats.requests = [6, 1, 0, 2, 5, 0];
+        stats.backlog = 0;
+        stats.last_success = Some(Uptime::from_secs(100));
+        assert_eq!(
+            rendered(&stats, Uptime::from_secs(130)),
+            "# HELP jura_push_state Pusher state; always 1.\n\
+             # TYPE jura_push_state gauge\n\
+             jura_push_state{state=\"idle\"} 1\n\
+             # HELP jura_push_items_total Events and signals by outcome.\n\
+             # TYPE jura_push_items_total counter\n\
+             jura_push_items_total{result=\"inserted\"} 40\n\
+             jura_push_items_total{result=\"duplicate\"} 3\n\
+             jura_push_items_total{result=\"dropped\"} 3\n\
+             # HELP jura_push_requests_total Requests by outcome.\n\
+             # TYPE jura_push_requests_total counter\n\
+             jura_push_requests_total{result=\"ok\"} 6\n\
+             jura_push_requests_total{result=\"dropped\"} 1\n\
+             jura_push_requests_total{result=\"refused\"} 0\n\
+             jura_push_requests_total{result=\"server_error\"} 2\n\
+             jura_push_requests_total{result=\"network_error\"} 5\n\
+             jura_push_requests_total{result=\"protocol_error\"} 0\n\
+             # HELP jura_push_backlog Ring records not yet sent.\n\
+             # TYPE jura_push_backlog gauge\n\
+             jura_push_backlog 0\n\
+             # HELP jura_push_last_success_age_seconds Seconds since the last 2xx.\n\
+             # TYPE jura_push_last_success_age_seconds gauge\n\
+             jura_push_last_success_age_seconds 30\n"
+        );
+    }
+
+    #[test]
+    fn the_worst_case_is_the_longest_state() {
+        let longest = State::ALL.iter().map(|s| s.label().len()).max().unwrap();
+        assert_eq!(worst_case().state.label().len(), longest);
+        std::println!(
+            "push metrics, worst case: {} bytes",
+            rendered(&worst_case(), Uptime::from_secs(u64::from(u32::MAX))).len()
+        );
+    }
+}
