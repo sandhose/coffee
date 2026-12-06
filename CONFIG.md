@@ -26,8 +26,8 @@ Three things followed from that, and all three were annoying in the same way:
   present, so getting it wrong meant a USB cable (`ota.sh` still says this;
   it is still true, it is just no longer the only way to change the token).
 - **`option_env!` is not wired to `cargo:rerun-if-env-changed`.** Cargo happily
-  reuses an object file built with a different token, which is why `ota.sh`
-  `touch`es a source file before building. That trap does not go away, but it
+  reuses an object file built with a different token, which is why
+  `firmware/build.rs` emits `cargo:rerun-if-env-changed=OTA_TOKEN`. That trap
   now only bites the bootstrap path.
 
 The values are unchanged in kind — they are still per-board facts, not tuning
@@ -65,7 +65,7 @@ guesses.
 
 ## The format
 
-`sequential_storage::map` (8.0.1, already a dependency for the history rings)
+`sequential_storage::map` (8.0.2, already a dependency for the history rings)
 over the whole range:
 
 | | |
@@ -82,7 +82,8 @@ for theirs because a push happens hourly forever, whereas a scan here is four
 pages holding four live items — a handful of reads, four times, once per boot.
 
 **Clearing a key is an empty stored value, not a removal.** `map::remove_item`
-requires `MultiwriteNorFlash`, which esp-storage's flash does not implement.
+requires the async `MultiwriteNorFlash`, which `storage::Flash` does not implement
+(esp-storage implements only the synchronous trait of that name).
 An empty value reads back as "no value", so whatever fallback the key has shows
 through again (for the credentials there is none, so cleared means unset) —
 which is what clearing means anyway. The cost is one more
@@ -212,7 +213,7 @@ values. A separate token would be a second thing to lose, not a second wall.
 partition view comes from) and the Wi-Fi bring-up (its first consumer), still
 ahead of both radios like every other flash user at boot. It:
 
-1. fills one `Values` — 264 bytes of `.bss`, one fixed slot per key — with the
+1. fills one `Values` — 396 bytes of `.bss`, one fixed slot per key — with the
    compile-time fallbacks;
 2. overrides, per key, whatever the map holds;
 3. publishes the result through a `OnceLock<&'static Values>`, which is what
