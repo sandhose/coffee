@@ -2,7 +2,7 @@
 //!
 //! # Coordinate systems
 //!
-//! The panel is natively **portrait**: 280 pixels wide (X, source direction)
+//! The panel is natively portrait: 280 pixels wide (X, source direction)
 //! by 480 tall (Y, gate direction). Every buffer here stores pixels in that
 //! native layout, row-major, with X packed into bytes MSB-first.
 //!
@@ -15,9 +15,9 @@
 //!
 //! The full-screen buffers are 16.8 KiB and 32.8 KiB. Constructing them on the
 //! stack would blow a typical embedded stack, so every frame type owns a boxed
-//! buffer that is allocated and filled *on the heap* — `BwFrame::new()` never
-//! materialises the buffer in a stack frame. Do **not** wrap these in another
-//! `Box`; they are already indirect and cheap to move.
+//! buffer that is allocated and filled on the heap — `BwFrame::new()` never
+//! materialises the buffer in a stack frame. They are already indirect and
+//! cheap to move, so there is no need to wrap them in another `Box`.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -84,8 +84,8 @@ impl Rotation {
 
 /// Allocate a `[u8; N]` directly on the heap, pre-filled with `fill`.
 ///
-/// Goes through `Vec` so the array never exists in a stack frame — the whole
-/// point for the 33 KiB grayscale buffer.
+/// Goes through `Vec` so the array never exists in a stack frame, which the
+/// 33 KiB grayscale buffer would overflow.
 fn boxed_array<const N: usize>(fill: u8) -> Box<[u8; N]> {
     let slice: Box<[u8]> = vec![fill; N].into_boxed_slice();
     // `vec!` allocated exactly `N` bytes, so the conversion is a pointer cast.
@@ -122,8 +122,7 @@ fn get_bit(buf: &[u8], line_bytes: usize, x: usize, y: usize) -> bool {
 /// row-major buffer, packed four pixels per byte MSB-first.
 ///
 /// Shared between [`Gray4Frame`]'s `DrawTarget` write path and its
-/// [`pixel`](Gray4Frame::pixel) read path so the packing math lives in
-/// exactly one place.
+/// [`pixel`](Gray4Frame::pixel) read path.
 #[inline]
 fn gray4_location(line_bytes: usize, x: usize, y: usize) -> (usize, usize) {
     let index = y * line_bytes + x / 4;
@@ -142,7 +141,7 @@ const BW_WHITE_BYTE: u8 = 0xFF;
 ///
 /// # Colour mapping
 ///
-/// In panel RAM a **set bit is white** and a **cleared bit is black**. In
+/// In panel RAM a set bit is white and a cleared bit is black. In
 /// `embedded-graphics` terms:
 ///
 /// - [`BinaryColor::On`] means *black ink* (bit cleared)
@@ -400,7 +399,7 @@ pub enum WindowError {
     /// The native X origin or native width is not a multiple of 8.
     ///
     /// RAM X addressing on the SSD1677 is byte-granular, so partial windows
-    /// must start and end on a byte boundary in the *native* X direction.
+    /// must start and end on a byte boundary in the native X direction.
     Misaligned,
     /// The window does not fit inside the 280x480 native panel.
     OutOfBounds,
@@ -410,7 +409,7 @@ pub enum WindowError {
 ///
 /// Same colour mapping as [`BwFrame`]: [`BinaryColor::On`] is black ink.
 ///
-/// The window is stored in **native portrait** coordinates, because that is
+/// The window is stored in native portrait coordinates, because that is
 /// what the controller wants, but you can construct it from landscape
 /// coordinates with [`PartialFrame::new_landscape`] and then draw into it in
 /// landscape too.
@@ -424,7 +423,7 @@ pub struct PartialFrame {
 }
 
 impl PartialFrame {
-    /// Create a window from **native portrait** coordinates.
+    /// Create a window from native portrait coordinates.
     ///
     /// `x` and `w` must be multiples of 8, and the window must fit inside
     /// 280x480. The drawing rotation starts at [`Rotation::Rotate0`].
@@ -450,7 +449,7 @@ impl PartialFrame {
         })
     }
 
-    /// Create a window from **landscape** coordinates, i.e. the coordinate
+    /// Create a window from landscape coordinates, i.e. the coordinate
     /// space you get with [`Rotation::Rotate90`] (480 wide by 280 tall).
     ///
     /// The returned frame draws in landscape: it is `w` x `h` pixels with its
@@ -462,8 +461,8 @@ impl PartialFrame {
     /// native_y = x             native_h = w
     /// ```
     ///
-    /// Because the byte-alignment constraint applies to the *native* X axis,
-    /// this means **`y` and `h` must both be multiples of 8** (`x` and `w` are
+    /// Because the byte-alignment constraint applies to the native X axis,
+    /// this means `y` and `h` must both be multiples of 8 (`x` and `w` are
     /// unconstrained).
     pub fn new_landscape(x: u16, y: u16, w: u16, h: u16) -> Result<Self, WindowError> {
         if w == 0 || h == 0 {
@@ -590,10 +589,9 @@ impl DrawTarget for PartialFrame {
 // Tests
 // ---------------------------------------------------------------------------
 
-// This crate's first unit tests. They run on the host: `cargo test -p
-// epd3in7` from the workspace root (the `riscv32imc` target pin in
-// `firmware/.cargo/config.toml` only applies when cargo is invoked from
-// inside `firmware/`).
+// These run on the host: `cargo test -p epd3in7` from the workspace root (the
+// `riscv32imac` target pin in `firmware/.cargo/config.toml` only applies when
+// cargo is invoked from inside `firmware/`).
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,22 +3,21 @@
 //! This crate sits one layer above a reader driver such as
 //! [`pn532-async`](https://crates.io/crates/pn532-async). It knows nothing
 //! about SPI, IRQ lines, or a particular controller's command set: everything
-//! it does is expressed against the [`Transceive`] trait, one method that sends
-//! an application-layer request to an *already activated* card and hands back
-//! the reply. Any reader that can activate an ISO/IEC 14443 target and exchange
+//! it does is expressed against the [`Transceive`] trait, whose one required
+//! method sends an application-layer request to an already activated card and
+//! hands back the reply. Any reader that can activate an ISO/IEC 14443 target and exchange
 //! framed application data can implement it in a few lines, and then every
 //! protocol module here works over that reader unchanged.
 //!
-//! # Why a local trait rather than an ecosystem one
+//! # Where the trait lives
 //!
 //! There is no widely adopted async NFC trait in the Rust ecosystem the way
 //! there is for buses ([`embedded-hal-async`](https://crates.io/crates/embedded-hal-async)).
 //! The libnfc-based crates need `std` and a native library; the NDEF crates are
-//! either GPL or not `no_std`. So the abstraction is defined here, deliberately
-//! tiny, and left for the reader crate — or the binary wiring the two together
-//! — to satisfy. Keeping [`Transceive`] in *this* crate (rather than in the
-//! reader) is what stops a dependency cycle: the reader need not know this crate
-//! exists.
+//! either GPL or not `no_std`. So the abstraction is defined here, kept tiny,
+//! and left for the reader crate — or the binary wiring the two together — to
+//! satisfy. Defining [`Transceive`] in this crate rather than in the reader
+//! avoids a dependency cycle: the reader need not know this crate exists.
 //!
 //! # What "activated" means
 //!
@@ -72,7 +71,7 @@ pub mod type_b;
 /// the card's protocol expects it — for a PN532 that is the payload of an
 /// `InDataExchange`, i.e. everything after the target number — and the reply,
 /// including any card-level status byte, lands in `rx`. The implementor is
-/// responsible only for the *transport*: it validates the reader's own status
+/// responsible only for the transport: it validates the reader's own status
 /// (RF errors, framing) and surfaces those as [`Self::Error`], while leaving
 /// every card-level status byte in `rx` for the protocol modules to interpret.
 ///
@@ -88,14 +87,14 @@ pub mod type_b;
     warns about is not a concern — the same choice embedded-hal-async makes."
 )]
 pub trait Transceive {
-    /// Whatever the underlying reader reports when the *transport* fails.
+    /// Whatever the underlying reader reports when the transport fails.
     type Error;
 
     /// Send `tx` to the activated card and copy its reply into `rx`.
     async fn transceive(&mut self, tx: &[u8], rx: &mut [u8]) -> Result<usize, Self::Error>;
 
-    /// Send `tx` to the card with **no reader-side command interpretation**,
-    /// as raw bytes over the air.
+    /// Send `tx` to the card with no reader-side command interpretation, as
+    /// raw bytes over the air.
     ///
     /// Most protocols want [`transceive`](Self::transceive), where the reader
     /// helps with framing (and, for some readers, MIFARE command semantics).
@@ -109,7 +108,7 @@ pub trait Transceive {
     /// The default implementation just forwards to
     /// [`transceive`](Self::transceive): a reader whose normal path does not
     /// reinterpret opcodes needs no separate raw path, and gets correct
-    /// behaviour for free. A reader that *does* reinterpret (a PN532) should
+    /// behaviour for free. A reader that does reinterpret (a PN532) should
     /// override this with its pass-through transport (`InCommunicateThru`).
     async fn transceive_raw(&mut self, tx: &[u8], rx: &mut [u8]) -> Result<usize, Self::Error> {
         self.transceive(tx, rx).await

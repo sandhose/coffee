@@ -3,8 +3,8 @@
 //!
 //! # Scope: identification only
 //!
-//! This module answers *"what applications does this card carry, and does it
-//! carry an NDEF message?"* — nothing more. [`discover`] enumerates
+//! This module answers "what applications does this card carry, and does it
+//! carry an NDEF message?" — nothing more. [`discover`] enumerates
 //! [`KNOWN_AIDS`] by `SELECT`ing each one and recording which come back
 //! `9000`, and walks the payment-system directory's own FCI to list the AIDs
 //! it advertises. Both of those are exactly what a POS terminal does in the
@@ -13,13 +13,12 @@
 //! a directory of AIDs is a public, unauthenticated directory lookup, not an
 //! access to account data.
 //!
-//! **This module deliberately does not implement `GET PROCESSING OPTIONS`,
-//! `READ RECORD`, or any other EMV transaction command.** Those are the
-//! commands that would actually extract a PAN, expiry date, cardholder name
-//! or track-equivalent data from a payment application, and doing so without
-//! the cardholder's informed transaction consent is both out of scope for
-//! this crate and privacy-sensitive regardless of how easy the hardware makes
-//! it. If a future module ever adds that capability, it must not live here.
+//! This module does not implement `GET PROCESSING OPTIONS`, `READ RECORD`, or
+//! any other EMV transaction command. Those are the commands that would
+//! extract a PAN, expiry date, cardholder name or track-equivalent data from a
+//! payment application, and doing so without the cardholder's informed
+//! transaction consent is out of scope for this crate and privacy-sensitive.
+//! That capability does not belong in this module.
 //!
 //! Reading the [`read_type4_ndef`] message is the one exception to "directory
 //! only", and it is not a financial read: the NDEF Type 4 application is a
@@ -63,10 +62,9 @@ const INS_GET_RESPONSE: u8 = 0xC0;
 /// return the FCI template (`P2 = 0x00`).
 const SELECT_BY_NAME: [u8; 2] = [0x04, 0x00];
 /// `SELECT` parameter (P1/P2): select an EF by its 2-byte file identifier
-/// under the current DF (`P1 = 0x00`), return the FCI template (`P2 = 0x0C`
-/// per ISO/IEC 7816-4 asks for no response data beyond status — but real Type
-/// 4 Tag cards still answer `9000` with no data either way, which this module
-/// treats as success regardless).
+/// under the current DF (`P1 = 0x00`), with no response data beyond the status
+/// (`P2 = 0x0C` per ISO/IEC 7816-4). Type 4 Tag cards answer `9000` with no
+/// data, which this module treats as success.
 const SELECT_BY_FILE_ID: [u8; 2] = [0x00, 0x0C];
 
 /// Build a short `SELECT` command APDU: `00 A4 <p1> <p2> Lc <data> 00`.
@@ -141,7 +139,7 @@ fn parse_response(bytes: &[u8]) -> Option<ApduResponse<'_>> {
 /// Status word: complete success, no further processing needed.
 const SW_OK: u16 = 0x9000;
 /// Status word high byte: "`SW2` more bytes are waiting; fetch them with
-/// `GET RESPONSE`". The low byte (`SW2`) is not a fixed value — it *is* the
+/// `GET RESPONSE`". The low byte (`SW2`) is not a fixed value — it is the
 /// byte count, checked in [`send_apdu`] by masking rather than by comparing
 /// the whole `u16`.
 const SW1_RESPONSE_BYTES_AVAILABLE: u8 = 0x61;
@@ -162,7 +160,7 @@ const MAX_APDU_RETRIES: usize = 4;
 ///   to fetch them.
 /// - `6C xx`: the `Le` in `command` was wrong for this file; reissue the
 ///   exact same command with `Le` replaced by `xx` (per ISO/IEC 7816-4, this
-///   is *not* cumulative with `61xx` — it is a corrected resend of the
+///   is not cumulative with `61xx` — it is a corrected resend of the
 ///   original command, not a `GET RESPONSE`).
 ///
 /// Every other status, including `9000`, is returned as-is on the first or
@@ -171,12 +169,9 @@ const MAX_APDU_RETRIES: usize = 4;
 /// surfaces whatever the last reply was rather than an error, since every
 /// status byte examined so far was a valid card answer.
 ///
-/// This is the only `async fn` in the APDU layer that talks to the card, and
-/// its body is kept small — a fixed retry-command buffer plus a `.await` and
-/// a call into a pure, non-async parser — precisely to avoid ballooning the
-/// coroutine's stack frame with parsing locals (see the crate-wide
-/// `clippy::large_stack_frames` lint and how `pn532-async::desfire` avoids
-/// it).
+/// This is the only `async fn` in the APDU layer that talks to the card. Its
+/// body is kept to the exchanges plus calls into the pure, non-async
+/// `parse_response`, so parsing locals stay out of the coroutine's state.
 async fn send_apdu<T: Transceive>(
     t: &mut T,
     command: &[u8],
@@ -199,11 +194,9 @@ async fn send_apdu<T: Transceive>(
             continue;
         }
         if sw1 == SW1_WRONG_LE {
-            // Reissue the *original* command (not the retry we just sent, if
-            // any) with the corrected Le, per ISO/IEC 7816-4 §5.4.3. Only
-            // meaningful if we still have the original command bytes; a
-            // `6Cxx` following a `61xx` GET RESPONSE would have no original
-            // command to correct, so it is treated as a terminal status
+            // Reissue the original command (not the retry we just sent, if
+            // any) with the corrected Le, per ISO/IEC 7816-4 §5.4.3. A second
+            // `6Cxx` after a corrected resend is treated as a terminal status
             // instead of retried further.
             if last_command_le.is_some() {
                 break;
@@ -223,8 +216,8 @@ async fn send_apdu<T: Transceive>(
     }
 
     // Exhausted the retry budget: re-parse whatever the last reply was and
-    // hand it back as final, rather than erroring on a card that (however
-    // annoyingly) only ever sent valid status words.
+    // hand it back as final, rather than erroring on a card that only ever
+    // sent valid status words.
     parse_response(&rx[..n])
         .map(|resp| (resp.sw, resp.data.len()))
         .ok_or(Error::ShortResponse)
@@ -324,7 +317,7 @@ async fn read_binary<T: Transceive>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum AidKind {
-    /// A payment-system *directory* (PPSE/PSE): selecting it returns an FCI
+    /// A payment-system directory (PPSE/PSE): selecting it returns an FCI
     /// listing the payment AIDs actually present, rather than being a payment
     /// application itself.
     PaymentDirectory,
@@ -447,7 +440,7 @@ struct TlvHeader {
 }
 
 /// Parse one BER-TLV tag+length header starting at `data[pos]`, returning it
-/// together with where the *next* TLV would start.
+/// together with where the next TLV would start.
 ///
 /// Supports 1- and 2-byte tags (a first tag byte whose low 5 bits are all set,
 /// `first & 0x1F == 0x1F`, is followed by a second tag byte — BER-TLV in
@@ -481,8 +474,7 @@ fn parse_tlv_header(data: &[u8], pos: usize) -> Option<TlvHeader> {
         ((usize::from(hi) << 8) | usize::from(lo), i + 3)
     } else {
         // 0x83+ (length fields wider than 2 bytes): none of the structures
-        // this module walks ever need one, and refusing to handle them keeps
-        // this a "minimal" walker rather than a general BER-TLV library.
+        // this module walks ever need one.
         return None;
     };
 
@@ -752,7 +744,7 @@ pub struct AidPresence {
 /// Everything [`discover`] could learn about a card, for display.
 ///
 /// Not `defmt::Format`: every field is, or contains, a `Vec` — see
-/// [`crate`]'s module doc for why that disqualifies a type from the derive.
+/// [`crate::ndef::Record`] for why that disqualifies a type from the derive.
 pub struct Report {
     /// Every [`KNOWN_AIDS`] entry that selected successfully.
     pub present: Vec<AidPresence>,

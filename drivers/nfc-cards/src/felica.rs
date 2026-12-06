@@ -10,10 +10,8 @@
 //! documentation, but unlike the ISO/IEC 14443 UID prefixes NXP publishes,
 //! FeliCa Networks does not publish a public registry mapping these codes to
 //! issuers or card products, and the values in circulation are not
-//! consistently documented anywhere reliable. A `manufacturer_from_idm`
-//! function would therefore be guessing rather than looking anything up, so
-//! this module does not provide one; [`system_code_name`] is the identifying
-//! information this layer can respond to a card as reliably.
+//! consistently documented anywhere reliable, so this module does not decode
+//! them; [`system_code_name`] is the only identifying lookup it offers.
 //!
 //! [`pn532_async::FelicaTarget`]: https://docs.rs/pn532-async/latest/pn532_async/struct.FelicaTarget.html
 
@@ -22,7 +20,7 @@
 /// FeliCa system codes are assigned per service by FeliCa Networks / Sony,
 /// and there is no complete public registry of them; this covers only the
 /// handful well-established enough in public documentation to name with
-/// confidence. The list is **not exhaustive** — a `None` here means "not in
+/// confidence. The list is not exhaustive — a `None` here means "not in
 /// this small catalog", not "unassigned" or "invalid".
 #[must_use]
 pub fn system_code_name(code: u16) -> Option<&'static str> {

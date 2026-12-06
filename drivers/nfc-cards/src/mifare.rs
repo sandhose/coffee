@@ -31,37 +31,36 @@
 //! [`dump`] is the "try them all, sector by sector" driver built on top of
 //! [`authenticate`] and [`read_block`].
 //!
-//! # The reselection quirk — read this before writing a dictionary attack
+//! # The reselection quirk
 //!
-//! This is MIFARE Classic's sharpest edge, and the [`Transceive`] abstraction
-//! cannot paper over it: **a failed authentication halts the card.** Per the
-//! ISO/IEC 14443-3 state machine, a MIFARE Classic PICC that rejects an
-//! `AUTHENTICATE` drops back to the HALT state and will not answer *any*
-//! further command — not even a correct `AUTHENTICATE` with the right key for
-//! a different sector — until it has been re-woken and re-selected from
-//! scratch by the reader's anticollision sequence (`REQA`/`WUPA` → anticoll →
-//! `SELECT`).
+//! A failed authentication halts the card, and the [`Transceive`] abstraction
+//! cannot hide this. Per the ISO/IEC 14443-3 state machine, a MIFARE Classic
+//! PICC that rejects an `AUTHENTICATE` drops back to the HALT state and will
+//! not answer any further command — not even a correct `AUTHENTICATE` with
+//! the right key for a different sector — until it has been re-woken and
+//! re-selected from scratch by the reader's anticollision sequence
+//! (`REQA`/`WUPA` → anticoll → `SELECT`).
 //!
 //! [`Transceive`] has no notion of anticollision or selection; that lives
 //! entirely on the reader side, below this trait. So this module has no way
 //! to recover a halted card mid-operation. A wrong key is therefore not a
 //! harmless "try the next one": it can silently kill the rest of the session,
-//! and every subsequent attempt against *any* sector will then fail too, with
+//! and every subsequent attempt against any sector will then fail too, with
 //! no way from here to tell "wrong key" apart from "card is halted because an
 //! earlier key was wrong".
 //!
 //! Concretely, this module treats a transport error surfacing from
-//! [`authenticate`] as "this key failed, *and* the session may now be dead" —
+//! [`authenticate`] as "this key failed, and the session may now be dead" —
 //! it does not retry, and it does not attempt to distinguish the two causes.
-//! [`dump`] is written to be best-effort in the face of this: it keeps trying
-//! subsequent sectors and keys rather than aborting, on the theory that a
-//! sector or two of real data is more useful than nothing, but if the card
-//! has in fact halted, every remaining attempt will simply fail the same way
-//! and the returned [`Dump`] will look sparser than the card's real key
-//! layout would justify. **For a robust dictionary attack, the caller must
-//! re-run its own card detection (re-select the target) between failed
-//! authentication attempts.** This module does not do that, and cannot: it
-//! only ever sees an already-activated card through [`Transceive`].
+//! [`dump`] is best-effort in the face of this: it keeps trying subsequent
+//! sectors and keys rather than aborting, since a sector or two of real data
+//! is more useful than nothing, but if the card has in fact halted, every
+//! remaining attempt will simply fail the same way and the returned [`Dump`]
+//! will look sparser than the card's real key layout would justify. For a
+//! robust dictionary attack, the caller must re-run its own card detection
+//! (re-select the target) between failed authentication attempts. This
+//! module does not do that, and cannot: it only ever sees an
+//! already-activated card through [`Transceive`].
 //!
 //! [`Transceive`]: crate::Transceive
 
@@ -144,7 +143,7 @@ pub const DEFAULT_KEYS: &[[u8; 6]] = &[
 /// `block` may be any block number inside the target sector — MIFARE Classic
 /// authenticates a whole sector at once, so the trailer block and its data
 /// blocks are interchangeable here. `uid` is the card's anticollision UID as
-/// reported by the reader; only its **last 4 bytes** are used, which is what
+/// reported by the reader; only its last 4 bytes are used, which is what
 /// `AUTHENTICATE` expects both for 4-byte UIDs and for the cascaded UID of
 /// 7-/10-byte cards.
 ///
@@ -156,20 +155,13 @@ pub const DEFAULT_KEYS: &[[u8; 6]] = &[
 ///
 /// The reason is how a reader answers an `AUTHENTICATE`. On a PN532 the reader
 /// runs Crypto1 internally and reports the result as the `InDataExchange`
-/// status byte: on success that byte is `0x00` and **no data follows**, so the
+/// status byte: on success that byte is `0x00` and no data follows, so the
 /// exchange comes back as `Ok` with zero bytes; on a wrong key the status is
 /// non-zero, which [`Transceive::transceive`] surfaces as its `Error`. So
-/// success is "the exchange returned `Ok`" — *not* "it returned data" — and
+/// success is "the exchange returned `Ok`", not "it returned data" — and
 /// any error is treated as a failed key. Per the [module-level quirk](self), a
 /// wrong key also halts the card, so a later `Ok(false)`/read failure may be a
 /// side effect of an earlier rejection rather than proof its own key is wrong.
-///
-/// `block` may be any block number inside the target sector — MIFARE Classic
-/// authenticates a whole sector at once, so the trailer block and its data
-/// blocks are interchangeable here. `uid` is the card's anticollision UID as
-/// reported by the reader; only its **last 4 bytes** are used, which is what
-/// `AUTHENTICATE` expects both for 4-byte UIDs and for the cascaded UID of
-/// 7-/10-byte cards.
 pub async fn authenticate<T: Transceive>(
     t: &mut T,
     block: u8,
@@ -374,7 +366,7 @@ async fn find_key<T: Transceive>(
 /// keeping the rest. Sectors are otherwise independent: failure on one never
 /// stops the walk over the others.
 ///
-/// This is deliberately best-effort, for two reasons that compound: real
+/// This is best-effort, for two reasons that compound: real
 /// cards are commonly partially rekeyed (some sectors default, some not), and
 /// the [reselection quirk](self) means a single wrong key anywhere in the
 /// dictionary can make every following attempt — on this sector and later

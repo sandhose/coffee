@@ -2,8 +2,8 @@
 //!
 //! # The panel
 //!
-//! 480x280 visible pixels driven by a Solomon Systech **SSD1677**. The
-//! controller is natively **portrait**: 280 pixels along X (the source
+//! 480x280 visible pixels driven by a Solomon Systech SSD1677. The
+//! controller is natively portrait: 280 pixels along X (the source
 //! direction, addressed byte-wise, 8 pixels per byte) and 480 along Y (the
 //! gate direction). Landscape use is a software rotation — see
 //! [`framebuffer::Rotation`].
@@ -37,7 +37,7 @@
 //!
 //! # RAM ping-pong
 //!
-//! In black & white mode the controller holds *two* copies of the image —
+//! In black & white mode the controller holds two copies of the image —
 //! `0x24` (new) and `0x26` (previous) — drives only the pixels that differ
 //! between them, and swaps their roles after each update. The driver therefore
 //! writes every B/W frame to both banks after refreshing it, so the bank the
@@ -47,8 +47,8 @@
 //!
 //! # Busy and reset
 //!
-//! `BUSY` is **active high**: high means the controller is working. Waking
-//! from deep sleep *requires* a hardware reset, and the reset pulse must be
+//! `BUSY` is active high: high means the controller is working. Waking
+//! from deep sleep requires a hardware reset, and the reset pulse must be
 //! milliseconds long — a microsecond pulse silently does nothing, which looks
 //! exactly like a dead panel.
 //!
@@ -187,8 +187,7 @@ impl RefreshMode {
 /// The register writes common to both init sequences, up to (but excluding)
 /// the mode-dependent display-option register.
 ///
-/// Kept as a table and replayed in a loop: it keeps the generated async state
-/// machine to a single nested future instead of one per command.
+/// Replayed by `send_sequence`, which explains why register writes are tables.
 static INIT_SEQUENCE: &[(Command, &[u8])] = &[
     // 479 gate lines, default scan order.
     (Command::DriverOutputControl, &[0xDF, 0x01, 0x00]),
@@ -246,7 +245,7 @@ static GRAY4_UPDATE_CONTROL: &[(Command, &[u8])] = &[(Command::DisplayUpdateCont
 
 /// The two black & white RAM banks, in the order they have to be written.
 ///
-/// In B/W display mode 2 the controller keeps *two* copies of the image and
+/// In B/W display mode 2 the controller keeps two copies of the image and
 /// diffs them (see [`Epd3in7::display_partial`]): `0x26` holds the previous
 /// frame, `0x24` the new one. Writing "previous" first and "current" second
 /// mirrors GxEPD2's `writeImageAgain`, and leaves the address counter pointing
@@ -593,16 +592,16 @@ where
     /// Push a full 1bpp frame and refresh.
     ///
     /// `buf` must be exactly [`BW_BUFFER_LEN`] bytes in native portrait
-    /// layout: 35 bytes per row, 480 rows, MSB-first, **1 = white**. Use
+    /// layout: 35 bytes per row, 480 rows, MSB-first, 1 = white. Use
     /// [`BwFrame`] to produce it.
     ///
     /// Requires [`Mode::Bw`]. See [`RefreshMode`] for the quality/speed
     /// tradeoff.
     ///
-    /// The frame is written to **both** RAM banks before the refresh and again
+    /// The frame is written to both RAM banks before the refresh and again
     /// to both afterwards. The controller diffs the new image against the
     /// previous one and swaps the banks' roles after every update, so leaving
-    /// either bank out of sync corrupts the *next* refresh — see
+    /// either bank out of sync corrupts the next refresh — see
     /// [`display_partial`](Self::display_partial).
     pub async fn display_bw(
         &mut self,
@@ -704,7 +703,7 @@ where
 
     /// Refresh a rectangular region without redrawing the whole screen.
     ///
-    /// Coordinates are in **native portrait** pixels (280x480), not the
+    /// Coordinates are in native portrait pixels (280x480), not the
     /// rotated drawing space — [`PartialFrame`] does that conversion for you,
     /// and [`display_partial_frame`](Self::display_partial_frame) is the
     /// ergonomic entry point.
@@ -725,14 +724,14 @@ where
     ///
     /// Display mode 2 — what update control `0xCF` selects, and what the B/W
     /// display-option byte `0x4F` explicitly enables — does not drive absolute
-    /// pixel values. It *diffs* the new-image bank (`0x24`) against the
+    /// pixel values. It diffs the new-image bank (`0x24`) against the
     /// old-image bank (`0x26`) and drives only the pixels that differ, then
     /// swaps the two banks' roles. Writing the window once, to `0x24`, is
     /// therefore only correct every other update: on the next one the bank
     /// being diffed still holds the frame before last, and the freshly drawn
     /// pixels get driven back to white.
     ///
-    /// So the window is written to `0x24`, refreshed, and then written *again*
+    /// So the window is written to `0x24`, refreshed, and then written again
     /// to both `0x26` and `0x24`. That leaves both banks holding what is on
     /// the glass, whichever one the controller picks as "old" next time. This
     /// mirrors GxEPD2's `writeImagePart` / `refresh` / `writeImagePartAgain`

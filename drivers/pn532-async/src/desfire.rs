@@ -5,13 +5,13 @@
 //! A DESFire credential — a UniFi Access card, say — keeps its secret behind
 //! AES authentication, and this module makes no attempt on it. Its job is the
 //! opposite: to confirm or deny, against a card physically present on the
-//! reader, whether *anything* stable or useful leaks **without a key**. Two
+//! reader, whether anything stable or useful leaks without a key. Two
 //! escape hatches are worth knowing about in the field:
 //!
-//! - a **static anticollision UID** (the 4- or 7-byte NFCID1), which is
+//! - a static anticollision UID (the 4- or 7-byte NFCID1), which is
 //!   readable by anyone and is a linkable identifier unless the card is
 //!   configured to randomise it; and
-//! - any **free-read file** — a file whose access-rights nibble is `0xE` and
+//! - any free-read file — a file whose access-rights nibble is `0xE` and
 //!   whose communication mode is plain — which spills its contents to any
 //!   reader that asks.
 //!
@@ -21,20 +21,20 @@
 //!
 //! # DESFire's native command model
 //!
-//! DESFire commands are **card-application** commands, not PN532 commands.
+//! DESFire commands are card-application commands, not PN532 commands.
 //! Each one is carried as the data payload of a PN532
 //! [`InDataExchange`](crate::Command::InDataExchange): the host sends
 //! `[cmd, params…]` and the card answers `[status, data…]`. So through the
 //! driver's [`Pn532::data_exchange`], `tx = [cmd, params…]` and the reply
-//! lands in `rx` with `rx[0]` the **DESFire status byte** and `rx[1..]` the
+//! lands in `rx` with `rx[0]` the DESFire status byte and `rx[1..]` the
 //! data.
 //!
 //! Two status layers stack here and must not be confused. The PN532's own
-//! InDataExchange status (RF / transport) is checked *inside*
+//! InDataExchange status (RF / transport) is checked inside
 //! [`Pn532::data_exchange`], which errors if the exchange itself failed. The
 //! DESFire status in `rx[0]` is a separate, card-level result: a
 //! [`STATUS_PERMISSION_DENIED`] comes back with the PN532 perfectly happy, so
-//! the driver does **not** treat it as an error — this module inspects
+//! the driver does not treat it as an error — this module inspects
 //! `rx[0]` itself and records "locked" as an expected outcome rather than a
 //! failure.
 //!
@@ -52,7 +52,7 @@
 //!
 //! The probe expects a target that [`detect_card`](crate::Pn532::detect_card)
 //! has already activated and that is still selected with the RF field up. It
-//! does **not** release the target. DESFire is an ISO/IEC 14443-4 (`T=CL`)
+//! does not release the target. DESFire is an ISO/IEC 14443-4 (`T=CL`)
 //! card; the PN532 performs the `RATS`/`PPS` activation transparently on the
 //! first `InDataExchange`, so no explicit step is needed here.
 //!
@@ -181,8 +181,7 @@ pub const FILE_CYCLIC_RECORD: u8 = 0x04;
 // -- caps --------------------------------------------------------------------
 //
 // Every read is bounded so a single card reply can never exceed the driver's
-// frame buffer, and the whole probe stays quick. See the module's host-side
-// checks for the arithmetic.
+// frame buffer, and the whole probe stays quick.
 
 /// Most applications the probe will walk.
 const MAX_APPS: usize = 16;
@@ -206,7 +205,7 @@ const SCRATCH: usize = 128;
 /// probe forever.
 const MAX_FRAMES: usize = 16;
 
-/// Marker of a DESFire *random* UID: 4 bytes long, first byte `0x08`.
+/// Marker of a DESFire random UID: 4 bytes long, first byte `0x08`.
 const RANDOM_UID_LEN: usize = 4;
 /// First byte a random UID always carries.
 const RANDOM_UID_TAG: u8 = 0x08;
@@ -290,7 +289,7 @@ pub struct FileReport {
     /// Change-settings access nibble.
     pub change: u8,
     /// Whether the file can be read with no key: a `0xE` in [`read`](Self::read)
-    /// or [`read_write`](Self::read_write) *and* a plain communication mode.
+    /// or [`read_write`](Self::read_write) and a plain communication mode.
     pub free_readable: bool,
     /// The bytes read, if the probe attempted and the card returned data.
     /// `None` if the file was not free-readable or the read was refused.

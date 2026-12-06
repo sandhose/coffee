@@ -1,29 +1,28 @@
-//! Async driver for the NXP **PN532** NFC controller over SPI.
+//! Async driver for the NXP PN532 NFC controller over SPI.
 //!
 //! This crate is entirely board-independent: it is written against
 //! [`embedded-hal-async`](embedded_hal_async) traits ([`SpiDevice`], [`Wait`],
 //! `DelayNs`) and touches no vendor HAL directly. Anything that implements
 //! those traits — esp-hal, rp2040-hal, stm32-hal, embassy's own drivers — can
-//! drive the chip. esp-hal and Embassy show up below only as *examples* of how
-//! to satisfy the driver's requirements, because that is what this crate was
-//! first built against.
+//! drive the chip. esp-hal and Embassy show up below only as examples of how
+//! to satisfy the driver's requirements.
 //!
 //! # The module
 //!
 //! Many PN532 breakout boards carry a DIP switch (or solder jumpers) selecting
-//! the host interface. This driver only speaks **SPI**; on the common red "V3"
+//! the host interface. This driver only speaks SPI; on the common red "V3"
 //! breakout that means `SET0 = OFF`, `SET1 = ON`. The chip's I2C mode
 //! clock-stretches aggressively and is unpleasant on several popular
 //! microcontrollers, which is the other reason to prefer SPI.
 //!
-//! # Bit order, and why it matters
+//! # Bit order
 //!
-//! The PN532's SPI interface is **LSB-first**, which almost nothing else is.
+//! The PN532's SPI interface is LSB-first, which almost nothing else is.
 //! The driver reads and writes plain bytes and never touches the bus
-//! configuration, so **the [`SpiDevice`] handed to [`Pn532::new`] must already
-//! be configured for SPI mode 0, LSB-first, in both directions**. On esp-hal,
+//! configuration, so the [`SpiDevice`] handed to [`Pn532::new`] must already
+//! be configured for SPI mode 0, LSB-first, in both directions. On esp-hal,
 //! for example, that means an `esp_hal::spi::master::Config` with
-//! `.with_read_bit_order(BitOrder::LsbFirst)` *and*
+//! `.with_read_bit_order(BitOrder::LsbFirst)` and
 //! `.with_write_bit_order(BitOrder::LsbFirst)` — they are separate fields, and
 //! getting only one of them right produces perfectly plausible garbage.
 //!
@@ -32,8 +31,8 @@
 //! # Sharing the bus
 //!
 //! Bit order lives in the bus configuration, so the PN532 cannot share a
-//! *configuration* with another SPI device on the same bus that needs
-//! different settings (an e-paper panel, say) — but it can share the *bus*.
+//! configuration with another SPI device on the same bus that needs
+//! different settings (an e-paper panel, say) — but it can share the bus.
 //! An `embedded-hal-async` bus-sharing layer that lets each device carry its
 //! own `Config`, applied on every transaction, is what's needed; for example,
 //! `embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig` does
@@ -81,12 +80,12 @@
 //!
 //! The PN532 does not answer immediately: a command is acknowledged first and
 //! the response follows whenever the chip is done. Readiness is signalled two
-//! ways, and this driver uses the good one — the **IRQ pin**, which the chip
-//! pulls **low** while it has a frame waiting and releases as the host reads
-//! it. That makes waiting a genuine `await` with no polling and no bus
-//! traffic, which is the whole point of running a card poll next to an e-paper
-//! refresh. [`Pn532::is_ready`] exposes the fallback, the `0x02` status read,
-//! for boards where IRQ is not wired.
+//! ways, and this driver uses the IRQ pin, which the chip pulls low while it
+//! has a frame waiting and releases as the host reads it. That makes waiting
+//! a genuine `await` with no polling and no bus traffic, so a card poll can
+//! run alongside an e-paper refresh on the same bus. [`Pn532::is_ready`]
+//! exposes the fallback, the `0x02` status read, for boards where IRQ is not
+//! wired.
 //!
 //! The chip only drives IRQ if it has been told to, which is the third
 //! parameter of `SAMConfiguration` — [`Pn532::init`] sets it.
@@ -98,7 +97,7 @@
 //!
 //! Out of power-on reset, and out of [`Pn532::power_down`], the chip ignores
 //! the bus until chip-select has been held low for at least a millisecond.
-//! [`Pn532::wake_up`] does that with a delay *inside* an SPI transaction, so
+//! [`Pn532::wake_up`] does that with a delay inside an SPI transaction, so
 //! CS stays asserted across it; [`Pn532::init`] calls it for you. That relies
 //! on the [`SpiDevice`] implementation accepting `Operation::DelayNs` inside a
 //! transaction — with `embassy-embedded-hal`'s shared-bus device, for
@@ -113,11 +112,11 @@
 //!
 //! # Timeouts
 //!
-//! There are no host-side timeouts anywhere in this driver, on purpose:
-//! racing futures to abandon a half-finished exchange leaves the chip holding
-//! a frame nobody will read, which desynchronises everything after it.
-//! Bounding *how long the chip searches* is the supported mechanism —
-//! see [`Pn532::set_passive_activation_retries`], which makes
+//! There are no host-side timeouts anywhere in this driver: racing futures to
+//! abandon a half-finished exchange leaves the chip holding a frame nobody
+//! will read, which desynchronises everything after it. Bounding how long the
+//! chip searches is the supported mechanism — see
+//! [`Pn532::set_passive_activation_retries`], which makes
 //! [`Pn532::detect_card`] return `Ok(None)` after a known number of tries
 //! instead of hanging.
 //!
@@ -387,7 +386,7 @@ pub enum Error<SpiE, PinE> {
 /// Async driver for a PN532 NFC controller on SPI.
 ///
 /// See the [module docs](self) for the wire protocol and, in particular, for
-/// the **LSB-first** requirement on the SPI device passed to [`new`](Self::new).
+/// the LSB-first requirement on the SPI device passed to [`new`](Self::new).
 /// The driver owns the bus handle and the IRQ pin; the delay source is passed
 /// per call so a zero-sized one such as `embassy_time::Delay` costs nothing to
 /// store.
@@ -404,8 +403,8 @@ where
 {
     /// Wrap an SPI device and an IRQ input into a driver.
     ///
-    /// `spi` must be configured for **SPI mode 0, LSB-first in both
-    /// directions**, at no more than 5 MHz. `irq` is the chip's `IRQ` output,
+    /// `spi` must be configured for SPI mode 0, LSB-first in both
+    /// directions, at no more than 5 MHz. `irq` is the chip's `IRQ` output,
     /// which is active low and best given a pull-up.
     ///
     /// Nothing is sent to the chip yet; call [`init`](Self::init) next.
@@ -615,7 +614,7 @@ where
     /// the bus entirely, which looks exactly like a wiring fault.
     /// [`init`](Self::init) already does this.
     ///
-    /// The pulse is a delay *inside* an SPI transaction, so it depends on the
+    /// The pulse is a delay inside an SPI transaction, so it depends on the
     /// bus device supporting `Operation::DelayNs` — with
     /// `embassy-embedded-hal` that means its `time` feature.
     pub async fn wake_up(
@@ -707,8 +706,8 @@ where
     /// firmware version.
     ///
     /// The `SAMConfiguration` this sends selects [`SamMode::Normal`], a 1 s
-    /// host timeout, and — importantly — tells the chip to drive its IRQ pin,
-    /// without which every wait in this driver would hang.
+    /// host timeout, and tells the chip to drive its IRQ pin, without which
+    /// every wait in this driver would hang.
     ///
     /// The returned [`FirmwareVersion`] is the cheapest wiring check
     /// available: [`FirmwareVersion::is_pn532`] only holds if the bus is
@@ -793,11 +792,10 @@ where
     /// Turn the RF field on or off, leaving automatic RF collision avoidance
     /// enabled either way.
     ///
-    /// This is worth driving explicitly. The field costs 100-150 mA while it
-    /// is up, on a 3.3 V rail that also has to feed a WiFi radio and an
-    /// e-paper refresh; duty-cycling it — up for a poll, down for a few
-    /// hundred milliseconds — keeps the average draw well away from the LDO's
-    /// thermal limit. See `WIRING.md`.
+    /// The field costs 100-150 mA while it is up; duty-cycling it — up for a
+    /// poll, down for a few hundred milliseconds — keeps the average draw well
+    /// away from the thermal limit of a 3.3 V LDO that also feeds a WiFi radio
+    /// and an e-paper refresh.
     pub async fn rf_field(&mut self, on: bool) -> Result<(), Error<SPI::Error, IRQ::Error>> {
         let value = if on { RF_FIELD_ON } else { RF_FIELD_OFF };
         let mut out = [0_u8; PAYLOAD_BUF_LEN];
@@ -816,7 +814,7 @@ where
     /// Returns `Ok(None)` when the chip gave up without finding anything,
     /// which is what
     /// [`set_passive_activation_retries`](Self::set_passive_activation_retries)
-    /// bounds. On `Ok(Some)` the target is *activated* and the chip keeps
+    /// bounds. On `Ok(Some)` the target is activated and the chip keeps
     /// tracking it; since it only has room for two,
     /// [`release_target`](Self::release_target) once you are done is what
     /// keeps a polling loop from running out of slots.
@@ -1035,7 +1033,7 @@ where
     /// `tx` goes to the card as-is and its answer lands in `rx`; the returned
     /// count is how many bytes were written. The chip handles the framing,
     /// CRC and error recovery, so this is the layer MIFARE and NTAG commands
-    /// sit on — this driver deliberately models neither, it just moves bytes.
+    /// sit on — this driver models neither, it just moves bytes.
     ///
     /// The chip's status byte is checked and reported as [`Error::Status`]; it
     /// never reaches `rx`. Both directions are bounded by the frame buffer:
@@ -1074,7 +1072,7 @@ where
     /// [`InDataExchange`](Command::InDataExchange), and it exists for one
     /// specific problem. When the chip has activated a MIFARE-class target — a
     /// MIFARE Classic, or an Ultralight/NTAG (SAK `0x00`) — `InDataExchange`
-    /// *interprets* the first payload byte as a MIFARE command. So `0x60` is
+    /// interprets the first payload byte as a MIFARE command. So `0x60` is
     /// taken as `AUTHENTICATE` (and expects `[0x60, block, key(6), uid(4)]`,
     /// rejecting a bare `[0x60]` with an error frame), which is exactly the
     /// opcode of the NTAG21x / Ultralight EV1 `GET_VERSION` command. The same
@@ -1082,7 +1080,7 @@ where
     /// therefore never reach the tag through `data_exchange`; this method sends
     /// the bytes verbatim so they do.
     ///
-    /// Plain `READ` (`0x30`) does *not* need this — it means the same thing to
+    /// Plain `READ` (`0x30`) does not need this — it means the same thing to
     /// both the MIFARE interpreter and a Type 2 tag — so only the extended
     /// commands require it. There is no target number: `InCommunicateThru`
     /// acts on whichever target the last activation selected.

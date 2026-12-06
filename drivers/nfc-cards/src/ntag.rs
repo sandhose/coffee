@@ -66,10 +66,10 @@ const CC_PAGE: u8 = 3;
 /// The first page of the Type 2 Tag TLV data area.
 const NDEF_DATA_START_PAGE: u8 = 4;
 /// Hard ceiling on how much of the data area [`read_ndef`] will fetch,
-/// regardless of what the Capability Container claims. Every NTAG21x variant
-/// this module names has well under 256 bytes of *user* memory in its data
-/// area, so this is generous headroom, not a practical limit — its purpose is
-/// to bound the work done for a corrupt or hostile CC.
+/// regardless of what the Capability Container claims, to bound the work done
+/// for a corrupt or hostile CC. NTAG213 and the Ultralight EV1 parts fit
+/// within it; the larger NTAG215 (504 bytes) and NTAG216 (888 bytes) data
+/// areas are read only up to this cap.
 const NDEF_DATA_CAP: usize = 256;
 
 /// Type 2 Tag TLV: padding with no length or value; skip one byte and
@@ -402,7 +402,7 @@ pub async fn read_ndef<T: Transceive>(
 ///
 /// There is no derived [`defmt::Format`] here (unlike most of this module's
 /// types): [`ndef`](Self::ndef) holds a [`crate::ndef::Message`], which owns
-/// `Vec`-backed data the way [`crate::lib`]'s module doc says disqualifies a
+/// `Vec`-backed data; see [`crate::ndef::Record`] for why that disqualifies a
 /// type from that derive.
 pub struct Scan {
     /// The `GET_VERSION` reply, if the chip supports the command.
@@ -423,19 +423,18 @@ pub struct Scan {
 ///
 /// This is the module's primary entry point. Every part is best-effort: a
 /// feature the chip lacks, or any failed exchange, contributes `None` rather
-/// than aborting, so `scan` only returns `Err` for a `uid`-independent setup
-/// failure it cannot even begin from — in practice it effectively always
-/// returns `Ok` with whatever it managed to gather.
+/// than aborting, so `scan` always returns `Ok` with whatever it managed to
+/// gather.
 ///
-/// **Command order matters, because a NAK halts the tag.** Many Ultralight/NTAG
+/// Command order matters, because a NAK halts the tag. Many Ultralight/NTAG
 /// clones (and some genuine chips for features they omit) answer an unsupported
 /// command — commonly [`read_signature`] or [`read_counter`] — with a NAK, and
 /// per the Type 2 Tag state machine a NAK drops the PICC into HALT, where it
 /// ignores every further command until it is reselected. Nothing at this layer
 /// can reselect (that is the reader's job, below [`Transceive`]). So the reads
 /// that almost always work — [`get_version`] and the plain-`READ`-based
-/// [`read_ndef`] — run *first*, and the ones most likely to NAK ([`read_signature`],
-/// [`read_counter`]) run *last*, where a halt they trigger can no longer take
+/// [`read_ndef`] — run first, and the ones most likely to NAK ([`read_signature`],
+/// [`read_counter`]) run last, where a halt they trigger can no longer take
 /// out anything else. Each is also wrapped so its own failure stays local.
 pub async fn scan<T: Transceive>(t: &mut T) -> Result<Scan, Error<T::Error>> {
     let version = get_version(t).await.ok();

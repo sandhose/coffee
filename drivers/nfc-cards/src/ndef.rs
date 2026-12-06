@@ -21,10 +21,10 @@
 //!   decoder does not require `MB` on the first record, and stops as soon as
 //!   it sees `ME` set (or the input runs out, whichever comes first).
 //! - `CF` (chunk flag): marks a record whose payload continues in one or more
-//!   following "chunk" records. This decoder does **not** reassemble chunked
+//!   following "chunk" records. This decoder does not reassemble chunked
 //!   payloads — chunking is rare in the tag-reading scenarios this crate
 //!   targets — so a chunked record is returned as one [`Record`] holding just
-//!   its own chunk's bytes. Documented here rather than hidden.
+//!   its own chunk's bytes.
 //! - `SR` (short record): payload length is one byte instead of four.
 //! - `IL` (ID length present): an ID-length byte and ID field follow the type
 //!   field.

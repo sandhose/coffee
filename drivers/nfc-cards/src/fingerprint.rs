@@ -6,7 +6,7 @@
 //! (UID) that came back. From those it names the chip family and points at
 //! which of this crate's other modules is worth running next.
 //!
-//! The decision tree below follows NXP application note **AN10833**, "MIFARE
+//! The decision tree below follows NXP application note AN10833, "MIFARE
 //! type identification procedure". That note exists because SAK alone is not
 //! a reliable card ID: manufacturers are free to set bits NXP did not intend
 //! as type discriminators, and a handful of chips (Ultralight vs. NTAG, most
@@ -16,7 +16,7 @@
 //!
 //! SAK is interpreted bit-wise, per AN10833 table 3:
 //! - bit `0x04` — UID not complete (cascade level tag byte `0x88` seen); this
-//!   module is only ever given the *final* SAK, so this bit should be clear.
+//!   module is only ever given the final SAK, so this bit should be clear.
 //! - bit `0x08` — the card complies with ISO/IEC 14443-3 (i.e. it is at least
 //!   a "part 3" card; nearly everything sets this).
 //! - bit `0x20` — the card complies with ISO/IEC 14443-4 (RATS/PPS, T=CL):
@@ -95,7 +95,7 @@ impl CardKind {
 
 /// Which follow-up module (if any) can extract more from this card.
 ///
-/// This is deliberately coarser than [`CardKind`]: several kinds share a
+/// This is coarser than [`CardKind`]: several kinds share a
 /// follow-up because the next protocol step is the same regardless of the
 /// exact chip (e.g. Ultralight and NTAG are both read with page reads).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,9 +111,9 @@ pub enum FollowUp {
     /// `GetApplicationIDs`, ...). Not yet implemented as a module in this
     /// crate; recorded here so callers know it's the right next step.
     Desfire,
-    /// Generic ISO/IEC 14443-4 / ISO 7816-4 APDU exchange (JCOP, MIFARE Plus
-    /// SL3, and anything else that only identifies as "ISO 14443-4 card").
-    /// Not yet implemented as a module in this crate.
+    /// Run [`super::iso7816`]: generic ISO/IEC 14443-4 / ISO 7816-4 APDU
+    /// exchange (JCOP, MIFARE Plus SL3, and anything else that only
+    /// identifies as "ISO 14443-4 card").
     Iso7816,
     /// Nothing in this crate knows how to go further with this card.
     None,
@@ -148,7 +148,7 @@ pub struct Fingerprint {
 /// ambiguous even after that:
 ///
 /// - SAK `0x00` (a plain ISO/IEC 14443-3 memory card, no part-4 support) with
-///   ATQA `0x0044` covers MIFARE Ultralight, Ultralight C *and* every NTAG21x/
+///   ATQA `0x0044` covers MIFARE Ultralight, Ultralight C and every NTAG21x/
 ///   22x tag: all three answer anticollision identically. This function
 ///   returns [`CardKind::MifareUltralight`] with [`FollowUp::NtagUltralight`]
 ///   and it is genuinely necessary to send `GET_VERSION` (NXP AN10833 §3.8,

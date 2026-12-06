@@ -4,7 +4,7 @@
 //! parameter bytes, and the structs the driver parses responses into. Nothing
 //! in this module touches the bus.
 //!
-//! Section numbers in the doc comments refer to NXP's **UM0701-02**, the PN532
+//! Section numbers in the doc comments refer to NXP's UM0701-02, the PN532
 //! user manual ("PN532/C1 — Near Field Communication (NFC) controller").
 
 /// Longest NFCID1 an ISO/IEC 14443 Type A card can present: single (4), double
@@ -154,9 +154,9 @@ impl WakeUpSources {
     pub const RF: Self = Self(0x08);
     /// Activity on the high-speed UART interface.
     pub const HSU: Self = Self(0x10);
-    /// Activity on the SPI interface — i.e. the host asserting `NSS`. This is
-    /// the one to keep set when the module is wired the way this project
-    /// wires it, otherwise nothing short of a power cycle brings it back.
+    /// Activity on the SPI interface — i.e. the host asserting `NSS`. Keep
+    /// this set when the chip is reachable only over SPI, otherwise nothing
+    /// short of a power cycle brings it back.
     pub const SPI: Self = Self(0x20);
     /// Activity on the I2C interface.
     pub const I2C: Self = Self(0x40);
