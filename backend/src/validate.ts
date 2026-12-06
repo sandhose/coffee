@@ -4,11 +4,12 @@
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_EVENTS = 256;
 export const MAX_SIGNALS = 64;
-export const MAX_ANCHORS = 16;
 
-// 2024-01-01T00:00Z in unix minutes. A TIME_VALID stamp below this is a
-// corrupt record or an unsynced clock mislabelled as synced.
+// 2024-01-01T00:00Z. A wall-clock value below this is a corrupt record or an
+// unsynced clock mislabelled as synced. There is no upper bound: the board's
+// clock has run ahead, and a rejected batch would be dropped for good.
 export const MIN_UNIX_MINUTE = 28_401_120;
+export const MIN_UNIX_SECOND = MIN_UNIX_MINUTE * 60;
 
 export const FLAG_TIME_VALID = 1 << 0;
 export const FLAG_APPROX = 1 << 3;
@@ -27,34 +28,27 @@ export interface EventRow {
   flags: number;
   volume_ml: number | null;
   strength: number | null;
-  sec: number | null;
   duration_s: number | null;
+  at: number | null;
+  exact: 0 | 1 | null;
 }
 
 export interface SignalRow {
-  boot: number;
+  run: number;
   seq: number;
+  boot: number;
   machine: number | null;
-  clock: 0 | 1;
-  t: number;
-  sec: number | null;
+  at: number | null;
   kind: "alert" | "status";
   bit: number | null;
   active: 0 | 1 | null;
   status: string | null;
 }
 
-export interface AnchorRow {
-  boot: number;
-  up: number;
-  unix: number;
-}
-
 export interface Batch {
   machine: number | null;
   events: EventRow[];
   signals: SignalRow[];
-  anchors: AnchorRow[];
 }
 
 export class ValidationError extends Error {
@@ -106,9 +100,8 @@ function stamp(flags: number, t: number, at: string): 0 | 1 {
   return clock;
 }
 
-const EVENT_KEYS = ["boot", "flags", "t", "total", "code", "n", "ml", "strength", "sec", "dur"] as const;
-const SIGNAL_KEYS = ["boot", "seq", "flags", "t", "sec", "alert", "on", "status"] as const;
-const ANCHOR_KEYS = ["boot", "up", "unix"] as const;
+const EVENT_KEYS = ["boot", "flags", "t", "total", "code", "n", "ml", "strength", "dur", "at", "exact"] as const;
+const SIGNAL_KEYS = ["run", "seq", "boot", "at", "alert", "on", "status"] as const;
 const STATUS_RE = /^[a-z][a-z0-9_]{0,31}$/;
 
 function list(body: Obj, key: string, max: number): unknown[] {
@@ -121,12 +114,11 @@ function list(body: Obj, key: string, max: number): unknown[] {
 
 export function parseBatch(body: unknown): Batch {
   if (!isObj(body)) throw new ValidationError("bad_type", "", "body must be a JSON object");
-  onlyKeys(body, ["machine", "events", "signals", "anchors"], "");
+  onlyKeys(body, ["machine", "events", "signals"], "");
 
   const machine = body.machine === undefined ? null : int(body, "machine", 0, U16, "");
   const rawEvents = list(body, "events", MAX_EVENTS);
   const rawSignals = list(body, "signals", MAX_SIGNALS);
-  const rawAnchors = list(body, "anchors", MAX_ANCHORS);
 
   if (rawEvents.length > 0 && machine === null) {
     throw new ValidationError("missing_field", "machine", "machine is required when events are present");
@@ -138,6 +130,13 @@ export function parseBatch(body: unknown): Batch {
     onlyKeys(e, EVENT_KEYS, at);
     const flags = int(e, "flags", 0, 0xff, at);
     const t = int(e, "t", 0, U32, at);
+    const dated = optInt(e, "at", MIN_UNIX_SECOND, U32, at);
+    if ((dated === null) !== (e.exact === undefined)) {
+      throw new ValidationError("bad_dating", at, '"at" and "exact" come together');
+    }
+    if (e.exact !== undefined && typeof e.exact !== "boolean") {
+      throw new ValidationError("bad_type", `${at}.exact`, "exact must be a boolean");
+    }
     return {
       machine: machine as number,
       boot: int(e, "boot", 0, U16, at),
@@ -149,8 +148,9 @@ export function parseBatch(body: unknown): Batch {
       flags,
       volume_ml: optInt(e, "ml", 0, U16 - 1, at),
       strength: optInt(e, "strength", 0, 0xfe, at),
-      sec: optInt(e, "sec", 0, 59, at),
       duration_s: optInt(e, "dur", 0, U16, at),
+      at: dated,
+      exact: e.exact === undefined ? null : e.exact ? 1 : 0,
     };
   });
 
@@ -158,15 +158,12 @@ export function parseBatch(body: unknown): Batch {
     const at = `signals[${i}]`;
     if (!isObj(s)) throw new ValidationError("bad_type", at, "signal must be an object");
     onlyKeys(s, SIGNAL_KEYS, at);
-    const flags = int(s, "flags", 0, 0xff, at);
-    const t = int(s, "t", 0, U32, at);
     const base = {
-      boot: int(s, "boot", 0, U16, at),
+      run: int(s, "run", 0, U32, at),
       seq: int(s, "seq", 0, U32, at),
+      boot: int(s, "boot", 0, U16, at),
       machine,
-      clock: stamp(flags, t, at),
-      t,
-      sec: optInt(s, "sec", 0, 59, at),
+      at: optInt(s, "at", MIN_UNIX_SECOND, U32, at),
     };
     const hasAlert = s.alert !== undefined;
     const hasStatus = s.status !== undefined;
@@ -189,20 +186,9 @@ export function parseBatch(body: unknown): Batch {
     return { ...base, kind: "status", bit: null, active: null, status: s.status };
   });
 
-  const anchors = rawAnchors.map((a, i): AnchorRow => {
-    const at = `anchors[${i}]`;
-    if (!isObj(a)) throw new ValidationError("bad_type", at, "anchor must be an object");
-    onlyKeys(a, ANCHOR_KEYS, at);
-    return {
-      boot: int(a, "boot", 0, U16, at),
-      up: int(a, "up", 0, U32, at),
-      unix: int(a, "unix", MIN_UNIX_MINUTE, U32, at),
-    };
-  });
-
-  if (events.length + signals.length + anchors.length === 0) {
-    throw new ValidationError("empty_batch", "", "batch carries no events, signals or anchors");
+  if (events.length + signals.length === 0) {
+    throw new ValidationError("empty_batch", "", "batch carries no events or signals");
   }
 
-  return { machine, events, signals, anchors };
+  return { machine, events, signals };
 }

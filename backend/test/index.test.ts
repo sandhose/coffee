@@ -43,7 +43,7 @@ beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM events"),
     env.DB.prepare("DELETE FROM signals"),
-    env.DB.prepare("DELETE FROM anchors"),
+    env.DB.prepare("DELETE FROM cursors"),
   ]);
 });
 
@@ -74,15 +74,23 @@ describe("auth", () => {
   });
 });
 
+const signal = (over: Record<string, unknown> = {}) => ({
+  run: 0xdeadbeef,
+  seq: 0,
+  boot: 17,
+  status: "booting",
+  ...over,
+});
+
 describe("ingest", () => {
-  it("accepts a batch and returns the cursor", async () => {
+  it("accepts a batch and returns the last event as the cursor", async () => {
     const res = await post({
       machine: 4660,
       events: [brew(), brew({ t: T0 + 3, total: 10_235, code: 2 }), brew({ t: T0 + 3, code: 0x80 })],
     });
     expect(res.status).toBe(200);
     expect(await res.text()).toBe(
-      `{"inserted":3,"duplicates":0,"boot":812,"clock":1,"t":${T0 + 3},"total":10235}`,
+      `{"inserted":3,"duplicates":0,"boot":812,"clock":1,"t":${T0 + 3},"total":10234,"code":128}`,
     );
   });
 
@@ -96,6 +104,7 @@ describe("ingest", () => {
       clock: 1,
       t: T0 + 1,
       total: 10_235,
+      code: 3,
     });
     const row = await env.DB.prepare("SELECT n FROM events WHERE t = ?").bind(T0).first<{ n: number }>();
     expect(row?.n).toBe(1);
@@ -106,51 +115,28 @@ describe("ingest", () => {
     expect(await res.json()).toMatchObject({ inserted: 1, duplicates: 1 });
   });
 
-  it("dedupes a live push and its replay into one row, keeping the live detail", async () => {
-    const live = brew({ flags: TIME_VALID, ml: 115, strength: 16, sec: 42, dur: 31 });
-    const replay = brew({ flags: TIME_VALID, ml: 115, strength: 16 });
-    await post({ machine: 7, events: [live] });
-    expect(await (await post({ machine: 7, events: [replay] })).json()).toMatchObject({
-      inserted: 0,
-      duplicates: 1,
-    });
-    const rows = await env.DB.prepare("SELECT sec, duration_s, volume_ml FROM events").all();
-    expect(rows.results).toEqual([{ sec: 42, duration_s: 31, volume_ml: 115 }]);
-  });
-
-  it("fills in live detail when the live push lands after the replay", async () => {
-    await post({ machine: 7, events: [brew()] });
-    const res = await post({ machine: 7, events: [brew({ ml: 115, sec: 42, dur: 31 })] });
-    expect(await res.json()).toMatchObject({ inserted: 0, duplicates: 1 });
-    const rows = await env.DB.prepare("SELECT sec, duration_s, volume_ml FROM events").all();
-    expect(rows.results).toEqual([{ sec: 42, duration_s: 31, volume_ml: 115 }]);
-  });
-
-  it("keeps uptime and unix stamps with the same number apart", async () => {
-    const res = await post({
-      machine: 1,
-      events: [brew({ flags: 0, t: 30 }), brew({ flags: 0, t: 30, boot: 813 })],
-    });
-    expect(await res.json()).toMatchObject({ inserted: 2, boot: 813, clock: 0, t: 30 });
-  });
-
-  it("orders the cursor by boot, then clock, then minute, then total", async () => {
-    await post({
-      machine: 1,
-      events: [
-        brew({ boot: 5, t: T0 + 100 }),
-        brew({ boot: 6, flags: 0, t: 2 }),
-        brew({ boot: 6, flags: 0, t: 9, total: 1 }),
-        brew({ boot: 6, t: T0, total: 3 }),
-        brew({ boot: 6, t: T0, total: 4, code: 0x82 }),
-      ],
-    });
+  it("moves the cursor to the last event sent, whatever its stamp, even if it was a duplicate", async () => {
+    await post({ machine: 1, events: [brew({ boot: 17, t: T0 + 500 })] });
+    // A power cycle restarts the boot counter, so the next record has a lower
+    // boot id and an uptime stamp.
+    const res = await post({ machine: 1, events: [brew({ boot: 1, flags: 0, t: 2, total: 10_300 })] });
+    expect(await res.json()).toMatchObject({ boot: 1, clock: 0, t: 2, total: 10_300, code: 3 });
+    const dup = await post({ machine: 1, events: [brew({ boot: 17, t: T0 + 500 })] });
+    expect(await dup.json()).toMatchObject({ inserted: 0, duplicates: 1, boot: 17, clock: 1, t: T0 + 500 });
     expect(await (await get("/v1/cursor?machine=1", DEVICE)).json()).toEqual({
-      boot: 6,
+      boot: 17,
       clock: 1,
-      t: T0,
-      total: 4,
+      t: T0 + 500,
+      total: 10_234,
+      code: 3,
     });
+  });
+
+  it("leaves the cursor alone on a rejected batch or a signals-only batch", async () => {
+    await post({ machine: 1, events: [brew()] });
+    expect((await post({ machine: 1, events: [brew({ t: T0 + 9 }), brew({ code: 0 })] })).status).toBe(400);
+    const res = await post({ machine: 1, signals: [signal()] });
+    expect(await res.json()).toEqual({ inserted: 1, duplicates: 0, boot: 812, clock: 1, t: T0, total: 10_234, code: 3 });
   });
 
   it("keeps cursors per machine", async () => {
@@ -160,30 +146,62 @@ describe("ingest", () => {
     expect(await (await get("/v1/cursor?machine=3", DEVICE)).json()).toEqual({});
   });
 
-  it("accepts signals and anchors alone, without a machine or cursor", async () => {
-    const res = await post({
-      signals: [
-        { boot: 812, seq: 0, flags: 0, t: 0, status: "booting" },
-        { boot: 812, seq: 1, flags: TIME_VALID, t: T0, sec: 5, alert: 1, on: true },
-      ],
-      anchors: [{ boot: 812, up: 3, unix: T0 - 1 }],
+  it("dedupes a live push and its replay into one row", async () => {
+    const live = brew({ ml: 115, strength: 16, dur: 31, at: T0 * 60 + 42, exact: true });
+    await post({ machine: 7, events: [live] });
+    expect(await (await post({ machine: 7, events: [live] })).json()).toMatchObject({
+      inserted: 0,
+      duplicates: 1,
     });
-    expect(await res.text()).toBe('{"inserted":2,"duplicates":0}');
-    const again = await post({ signals: [{ boot: 812, seq: 1, flags: 0, t: 1, alert: 1, on: false }] });
-    expect(await again.json()).toEqual({ inserted: 0, duplicates: 1 });
+    const rows = await env.DB.prepare("SELECT duration_s, volume_ml, at, exact FROM events").all();
+    expect(rows.results).toEqual([{ duration_s: 31, volume_ml: 115, at: T0 * 60 + 42, exact: 1 }]);
   });
 
-  it("dates uptime events through their boot's anchor on the read side", async () => {
-    await post({
+  it("fills in detail a stored row lacks", async () => {
+    await post({ machine: 7, events: [brew()] });
+    const res = await post({ machine: 7, events: [brew({ ml: 115, dur: 31, at: T0 * 60 + 42, exact: true })] });
+    expect(await res.json()).toMatchObject({ inserted: 0, duplicates: 1 });
+    const rows = await env.DB.prepare("SELECT duration_s, volume_ml, at, exact FROM events").all();
+    expect(rows.results).toEqual([{ duration_s: 31, volume_ml: 115, at: T0 * 60 + 42, exact: 1 }]);
+  });
+
+  it("lets an exact dating replace an estimate, and nothing replace an exact one", async () => {
+    const up = brew({ flags: 0, t: 30 });
+    const at = async () => env.DB.prepare("SELECT at, exact FROM events").first();
+    await post({ machine: 7, events: [{ ...up, at: T0 * 60, exact: false }] });
+    await post({ machine: 7, events: [{ ...up, at: T0 * 60 + 60, exact: false }] });
+    expect(await at()).toEqual({ at: T0 * 60, exact: 0 });
+    await post({ machine: 7, events: [{ ...up, at: T0 * 60 + 17, exact: true }] });
+    expect(await at()).toEqual({ at: T0 * 60 + 17, exact: 1 });
+    await post({ machine: 7, events: [{ ...up, at: T0 * 60 + 99, exact: true }] });
+    await post({ machine: 7, events: [{ ...up, at: T0 * 60 + 5, exact: false }] });
+    expect(await at()).toEqual({ at: T0 * 60 + 17, exact: 1 });
+  });
+
+  it("accepts a dating far ahead of the server clock", async () => {
+    const future = Math.floor(Date.now() / 1000) + 30 * 86_400;
+    const res = await post({ machine: 1, events: [brew({ t: Math.floor(future / 60), at: future, exact: true })] });
+    expect(await res.json()).toMatchObject({ inserted: 1 });
+  });
+
+  it("keeps uptime and unix stamps with the same number apart", async () => {
+    const res = await post({
       machine: 1,
-      events: [brew({ boot: 9, flags: 0, t: 10 }), brew({ boot: 10, flags: 0, t: 10, total: 1 })],
-      anchors: [{ boot: 9, up: 4, unix: T0 }],
+      events: [brew({ flags: 0, t: 30 }), brew({ flags: TIME_VALID, t: T0 }), brew({ flags: 0, t: 30, boot: 813 })],
     });
-    const body = (await (await get("/v1/events")).json()) as { events: Record<string, unknown>[] };
-    expect(body.events.map((e) => [e.boot, e.at, e.dated_by])).toEqual([
-      [10, null, null],
-      [9, new Date((T0 + 6) * 60_000).toISOString(), "anchor"],
-    ]);
+    expect(await res.json()).toMatchObject({ inserted: 3, boot: 813, clock: 0, t: 30 });
+  });
+
+  it("accepts signals alone and keys them by run and sequence", async () => {
+    const res = await post({
+      signals: [signal(), signal({ seq: 1, at: T0 * 60 + 5, alert: 1, on: true, status: undefined })],
+    });
+    expect(await res.text()).toBe('{"inserted":2,"duplicates":0}');
+    const again = await post({ signals: [signal({ seq: 1, status: "connected" })] });
+    expect(await again.json()).toEqual({ inserted: 0, duplicates: 1 });
+    // Same boot id and sequence after a power cycle, different run.
+    const rebooted = await post({ signals: [signal({ run: 1 })] });
+    expect(await rebooted.json()).toEqual({ inserted: 1, duplicates: 0 });
   });
 });
 
@@ -201,15 +219,21 @@ describe("validation", () => {
     ["n zero", { machine: 1, events: [brew({ n: 0 })] }, "out_of_range", "events[0].n"],
     ["volume sentinel", { machine: 1, events: [brew({ ml: 65_535 })] }, "out_of_range", "events[0].ml"],
     ["strength sentinel", { machine: 1, events: [brew({ strength: 255 })] }, "out_of_range", "events[0].strength"],
-    ["sec 60", { machine: 1, events: [brew({ sec: 60 })] }, "out_of_range", "events[0].sec"],
     ["unix stamp before 2024", { machine: 1, events: [brew({ t: 1000 })] }, "out_of_range", "events[0].t"],
     ["unknown event field", { machine: 1, events: [brew({ x: 1 })] }, "unknown_field", "events[0].x"],
     ["too many events", { machine: 1, events: Array.from({ length: 257 }, () => brew()) }, "too_many", "events"],
-    ["signal with both", { signals: [{ boot: 1, seq: 1, flags: 0, t: 1, alert: 1, on: true, status: "x" }] }, "bad_signal", "signals[0]"],
-    ["alert without on", { signals: [{ boot: 1, seq: 1, flags: 0, t: 1, alert: 1 }] }, "bad_type", "signals[0].on"],
-    ["bad status", { signals: [{ boot: 1, seq: 1, flags: 0, t: 1, status: "Wi-Fi" }] }, "bad_type", "signals[0].status"],
-    ["alert bit 64", { signals: [{ boot: 1, seq: 1, flags: 0, t: 1, alert: 64, on: true }] }, "out_of_range", "signals[0].alert"],
-    ["anchor before 2024", { anchors: [{ boot: 1, up: 1, unix: 5 }] }, "out_of_range", "anchors[0].unix"],
+    ["live-only sec field", { machine: 1, events: [brew({ sec: 5 })] }, "unknown_field", "events[0].sec"],
+    ["at without exact", { machine: 1, events: [brew({ at: T0 * 60 })] }, "bad_dating", "events[0]"],
+    ["exact without at", { machine: 1, events: [brew({ exact: true })] }, "bad_dating", "events[0]"],
+    ["exact as a number", { machine: 1, events: [brew({ at: T0 * 60, exact: 1 })] }, "bad_type", "events[0].exact"],
+    ["at before 2024", { machine: 1, events: [brew({ at: 1000, exact: true })] }, "out_of_range", "events[0].at"],
+    ["anchors", { anchors: [{ boot: 1, up: 1, unix: T0 }] }, "unknown_field", "anchors"],
+    ["signal with both", { signals: [signal({ alert: 1, on: true })] }, "bad_signal", "signals[0]"],
+    ["signal without run", { signals: [signal({ run: undefined })] }, "missing_field", "signals[0].run"],
+    ["signal with a record stamp", { signals: [signal({ t: 1 })] }, "unknown_field", "signals[0].t"],
+    ["alert without on", { signals: [signal({ status: undefined, alert: 1 })] }, "bad_type", "signals[0].on"],
+    ["bad status", { signals: [signal({ status: "Wi-Fi" })] }, "bad_type", "signals[0].status"],
+    ["alert bit 64", { signals: [signal({ status: undefined, alert: 64, on: true })] }, "out_of_range", "signals[0].alert"],
   ];
 
   for (const [name, body, code, at] of cases) {
@@ -256,24 +280,33 @@ describe("validation", () => {
 });
 
 describe("read endpoints", () => {
-  it("lists recent events newest first with names", async () => {
+  it("lists recent events newest first with names and dating", async () => {
     await post({
       machine: 1,
-      events: [brew({ ml: 115, strength: 16, sec: 42, dur: 31 }), brew({ t: T0 + 5, code: 0x82, flags: TIME_VALID | APPROX })],
+      events: [
+        brew({ ml: 115, strength: 16, dur: 31, at: T0 * 60 + 42, exact: true }),
+        brew({ t: T0 + 5, code: 0x82, flags: TIME_VALID | APPROX }),
+        brew({ boot: 3, flags: 0, t: 7, total: 1, at: T0 * 60 + 120, exact: false }),
+        brew({ boot: 4, flags: 0, t: 7, total: 2 }),
+      ],
     });
     const body = (await (await get("/v1/events?limit=10")).json()) as { events: Record<string, unknown>[] };
-    expect(body.events).toHaveLength(2);
-    expect(body.events[0]).toMatchObject({ kind: "care", name: "descaling", approx: true, live: false });
-    expect(body.events[1]).toMatchObject({
+    expect(body.events.map((e) => [e.boot, e.at, e.exact])).toEqual([
+      [4, null, null],
+      [812, new Date((T0 + 5) * 60_000).toISOString(), false],
+      [3, new Date((T0 + 2) * 60_000).toISOString(), false],
+      [812, new Date(T0 * 60_000 + 42_000).toISOString(), true],
+    ]);
+    expect(body.events[0]).toMatchObject({ uptime_min: 7 });
+    expect(body.events[1]).toMatchObject({ kind: "care", name: "descaling", approx: true });
+    expect(body.events[3]).toMatchObject({
       kind: "brew",
       name: "Coffee",
-      at: new Date(T0 * 60_000 + 42_000).toISOString(),
       volume_ml: 115,
       strength_beans: 8,
       duration_s: 31,
-      live: true,
     });
-    const brews = (await (await get("/v1/events?kind=brew")).json()) as { events: unknown[] };
+    const brews = (await (await get("/v1/events?kind=care")).json()) as { events: unknown[] };
     expect(brews.events).toHaveLength(1);
   });
 
@@ -287,23 +320,31 @@ describe("read endpoints", () => {
         brew({ t: now - 3, code: 2, n: 2, total: 2 }),
         brew({ t: now - 4, code: 0x80, total: 3 }),
         brew({ boot: 99, flags: 0, t: 1, total: 4 }),
+        brew({ boot: 99, flags: 0, t: 2, total: 5, at: (now - 5) * 60, exact: false }),
       ],
     });
     const body = (await (await get("/v1/daily?days=2&offset=60")).json()) as {
       days: { brews: number; care: number; products: Record<string, number> }[];
       undated_brews: number;
     };
-    const total = body.days.reduce((s, d) => s + d.brews, 0);
-    expect(total).toBe(4);
+    expect(body.days.reduce((s, d) => s + d.brews, 0)).toBe(5);
     expect(body.days.reduce((s, d) => s + d.care, 0)).toBe(1);
     expect(body.undated_brews).toBe(1);
   });
 
   it("lists signals with alert names", async () => {
-    await post({ signals: [{ boot: 1, seq: 3, flags: TIME_VALID, t: T0, alert: 33, on: true }] });
-    const body = (await (await get("/v1/signals")).json()) as { signals: unknown[] };
-    expect(body.signals).toEqual([
-      { at: new Date(T0 * 60_000).toISOString(), boot: 1, seq: 3, machine: null, alert: 33, name: "decalc_alert", on: true },
-    ]);
+    await post({ machine: 4660, signals: [signal({ seq: 3, at: T0 * 60, status: undefined, alert: 33, on: true })] });
+    const body = (await (await get("/v1/signals")).json()) as { signals: Record<string, unknown>[] };
+    expect(body.signals).toHaveLength(1);
+    expect(body.signals[0]).toMatchObject({
+      at: new Date(T0 * 60_000).toISOString(),
+      boot: 17,
+      run: 0xdeadbeef,
+      seq: 3,
+      machine: 4660,
+      alert: 33,
+      name: "decalc_alert",
+      on: true,
+    });
   });
 });

@@ -104,18 +104,18 @@ async function readBody(req: Request): Promise<unknown> {
   }
 }
 
-const CURSOR_SQL = `SELECT boot, clock, t, total FROM events WHERE machine = ?1
-  ORDER BY boot DESC, clock DESC, t DESC, total DESC LIMIT 1`;
+const CURSOR_SQL = `SELECT boot, clock, t, total, code FROM cursors WHERE machine = ?1`;
 
 interface Cursor {
   boot: number;
   clock: number;
   t: number;
   total: number;
+  code: number;
 }
 
 function cursorFields(row: Cursor | null | undefined): Partial<Cursor> {
-  return row ? { boot: row.boot, clock: row.clock, t: row.t, total: row.total } : {};
+  return row ? { boot: row.boot, clock: row.clock, t: row.t, total: row.total, code: row.code } : {};
 }
 
 const EVENT_COLS = `json_extract(value, '$.machine') AS machine, json_extract(value, '$.boot') AS boot,
@@ -123,37 +123,38 @@ const EVENT_COLS = `json_extract(value, '$.machine') AS machine, json_extract(va
   json_extract(value, '$.total') AS total, json_extract(value, '$.code') AS code`;
 
 const INSERT_EVENTS = `INSERT OR IGNORE INTO events
-  (machine, boot, clock, t, total, code, n, flags, volume_ml, strength, sec, duration_s, received_ms)
+  (machine, boot, clock, t, total, code, n, flags, volume_ml, strength, duration_s, at, exact, received_ms)
   SELECT ${EVENT_COLS}, json_extract(value, '$.n'), json_extract(value, '$.flags'),
     json_extract(value, '$.volume_ml'), json_extract(value, '$.strength'),
-    json_extract(value, '$.sec'), json_extract(value, '$.duration_s'), ?2
+    json_extract(value, '$.duration_s'), json_extract(value, '$.at'), json_extract(value, '$.exact'), ?2
   FROM json_each(?1)`;
 
-// Fills in measurements a stored row lacks, for a live push that lands after
-// the replay of the same record. Never overwrites a value already stored.
+// Fills in detail a stored row lacks when a duplicate carries it. A stored
+// value is never overwritten, except that an exact `at` replaces an estimated
+// one.
 const REFINE_EVENTS = `UPDATE events SET
     volume_ml = COALESCE(events.volume_ml, x.volume_ml),
     strength = COALESCE(events.strength, x.strength),
-    sec = COALESCE(events.sec, x.sec),
-    duration_s = COALESCE(events.duration_s, x.duration_s)
+    duration_s = COALESCE(events.duration_s, x.duration_s),
+    at = CASE WHEN events.at IS NULL OR (events.exact = 0 AND x.exact = 1) THEN x.at ELSE events.at END,
+    exact = CASE WHEN events.at IS NULL OR (events.exact = 0 AND x.exact = 1) THEN x.exact ELSE events.exact END
   FROM (SELECT ${EVENT_COLS}, json_extract(value, '$.volume_ml') AS volume_ml,
-      json_extract(value, '$.strength') AS strength, json_extract(value, '$.sec') AS sec,
-      json_extract(value, '$.duration_s') AS duration_s
+      json_extract(value, '$.strength') AS strength, json_extract(value, '$.duration_s') AS duration_s,
+      json_extract(value, '$.at') AS at, json_extract(value, '$.exact') AS exact
     FROM json_each(?1)) AS x
   WHERE events.machine = x.machine AND events.boot = x.boot AND events.clock = x.clock
     AND events.t = x.t AND events.total = x.total AND events.code = x.code`;
 
-const INSERT_SIGNALS = `INSERT OR IGNORE INTO signals
-  (boot, seq, machine, clock, t, sec, kind, bit, active, status, received_ms)
-  SELECT json_extract(value, '$.boot'), json_extract(value, '$.seq'),
-    json_extract(value, '$.machine'), json_extract(value, '$.clock'), json_extract(value, '$.t'),
-    json_extract(value, '$.sec'), json_extract(value, '$.kind'), json_extract(value, '$.bit'),
-    json_extract(value, '$.active'), json_extract(value, '$.status'), ?2
-  FROM json_each(?1)`;
+const SET_CURSOR = `INSERT INTO cursors (machine, boot, clock, t, total, code, updated_ms)
+  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+  ON CONFLICT (machine) DO UPDATE SET boot = excluded.boot, clock = excluded.clock, t = excluded.t,
+    total = excluded.total, code = excluded.code, updated_ms = excluded.updated_ms`;
 
-const INSERT_ANCHORS = `INSERT OR IGNORE INTO anchors (boot, up, unix, received_ms)
-  SELECT json_extract(value, '$.boot'), json_extract(value, '$.up'),
-    json_extract(value, '$.unix'), ?2
+const INSERT_SIGNALS = `INSERT OR IGNORE INTO signals
+  (run, seq, boot, machine, at, kind, bit, active, status, received_ms)
+  SELECT json_extract(value, '$.run'), json_extract(value, '$.seq'), json_extract(value, '$.boot'),
+    json_extract(value, '$.machine'), json_extract(value, '$.at'), json_extract(value, '$.kind'),
+    json_extract(value, '$.bit'), json_extract(value, '$.active'), json_extract(value, '$.status'), ?2
   FROM json_each(?1)`;
 
 async function ingest(env: Env, batch: Batch): Promise<Response> {
@@ -165,16 +166,17 @@ async function ingest(env: Env, batch: Batch): Promise<Response> {
     slots.events = stmts.length;
     stmts.push(env.DB.prepare(INSERT_EVENTS).bind(JSON.stringify(batch.events), now));
     const refined = batch.events.filter(
-      (e) => e.volume_ml !== null || e.strength !== null || e.sec !== null || e.duration_s !== null,
+      (e) => e.volume_ml !== null || e.strength !== null || e.duration_s !== null || e.at !== null,
     );
     if (refined.length > 0) stmts.push(env.DB.prepare(REFINE_EVENTS).bind(JSON.stringify(refined)));
+    const last = batch.events[batch.events.length - 1];
+    stmts.push(
+      env.DB.prepare(SET_CURSOR).bind(last.machine, last.boot, last.clock, last.t, last.total, last.code, now),
+    );
   }
   if (batch.signals.length > 0) {
     slots.signals = stmts.length;
     stmts.push(env.DB.prepare(INSERT_SIGNALS).bind(JSON.stringify(batch.signals), now));
-  }
-  if (batch.anchors.length > 0) {
-    stmts.push(env.DB.prepare(INSERT_ANCHORS).bind(JSON.stringify(batch.anchors), now));
   }
   if (batch.machine !== null) {
     slots.cursor = stmts.length;
@@ -201,10 +203,11 @@ function intParam(url: URL, name: string, min: number, max: number, fallback?: n
   return v;
 }
 
-// Unix minute of an event: its own stamp when TIME_VALID, else its boot's
-// anchor applied to the uptime stamp, else NULL.
-const RESOLVED = `SELECT e.*, CASE WHEN e.clock = 1 THEN e.t ELSE a.unix - a.up + e.t END AS unix_min
-  FROM events e LEFT JOIN anchors a ON e.clock = 0 AND a.boot = e.boot`;
+// at_s: unix seconds of an event, from the board's dating if sent, else the
+// start of its minute when the record is wall-clock stamped, else NULL.
+// sort_s orders the read views; undated rows sort by arrival.
+const RESOLVED = `SELECT *, COALESCE(at_s, received_ms / 1000) AS sort_s FROM (
+  SELECT *, COALESCE(at, CASE WHEN clock = 1 THEN t * 60 END) AS at_s FROM events)`;
 
 interface EventDbRow {
   machine: number;
@@ -217,10 +220,15 @@ interface EventDbRow {
   flags: number;
   volume_ml: number | null;
   strength: number | null;
-  sec: number | null;
   duration_s: number | null;
+  at: number | null;
+  exact: number | null;
   received_ms: number;
-  unix_min: number | null;
+  at_s: number | null;
+}
+
+function iso(seconds: number | null): string | null {
+  return seconds === null ? null : new Date(seconds * 1000).toISOString();
 }
 
 async function listEvents(env: Env, url: URL): Promise<Response> {
@@ -236,12 +244,13 @@ async function listEvents(env: Env, url: URL): Promise<Response> {
     binds.push(intParam(url, "machine", 0, 0xffff));
   }
   const sql = `SELECT * FROM (${RESOLVED}) ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-    ORDER BY boot DESC, clock DESC, t DESC, total DESC LIMIT ?1`;
+    ORDER BY sort_s DESC, received_ms DESC LIMIT ?1`;
   const { results } = await env.DB.prepare(sql).bind(...binds).all<EventDbRow>();
   return json({
     events: results.map((r) => ({
-      at: r.unix_min === null ? null : new Date((r.unix_min * 60 + (r.sec ?? 0)) * 1000).toISOString(),
-      dated_by: r.clock === 1 ? "clock" : r.unix_min === null ? null : "anchor",
+      at: iso(r.at_s),
+      exact: r.at_s === null ? null : r.exact === 1,
+      received_at: iso(Math.floor(r.received_ms / 1000)),
       machine: r.machine,
       boot: r.boot,
       ...(r.clock === 0 ? { uptime_min: r.t } : {}),
@@ -254,7 +263,6 @@ async function listEvents(env: Env, url: URL): Promise<Response> {
       volume_ml: r.volume_ml,
       strength_beans: r.strength === null ? null : r.strength / 2,
       duration_s: r.duration_s,
-      live: r.sec !== null || r.duration_s !== null,
     })),
   });
 }
@@ -264,14 +272,14 @@ async function daily(env: Env, url: URL): Promise<Response> {
   const offset = intParam(url, "offset", -720, 840, 0);
   const nowLocalMin = Math.floor(Date.now() / 60_000) + offset;
   const firstDay = Math.floor(nowLocalMin / 1440) - (days - 1);
-  const since = firstDay * 1440 - offset;
+  const since = (firstDay * 1440 - offset) * 60;
 
   const [grouped, undated] = await env.DB.batch<{ day: string; code: number; n: number }>([
     env.DB.prepare(
-      `SELECT date((unix_min + ?2) * 60, 'unixepoch') AS day, code, SUM(n) AS n
-       FROM (${RESOLVED}) WHERE unix_min >= ?1 GROUP BY day, code ORDER BY day DESC, code`,
+      `SELECT date(at_s + ?2 * 60, 'unixepoch') AS day, code, SUM(n) AS n
+       FROM (${RESOLVED}) WHERE at_s >= ?1 GROUP BY day, code ORDER BY day DESC, code`,
     ).bind(since, offset),
-    env.DB.prepare(`SELECT COALESCE(SUM(n), 0) AS n FROM (${RESOLVED}) WHERE unix_min IS NULL AND code < 128`),
+    env.DB.prepare(`SELECT COALESCE(SUM(n), 0) AS n FROM (${RESOLVED}) WHERE at_s IS NULL AND code < 128`),
   ]);
 
   const byDay = new Map<string, { day: string; brews: number; care: number; products: Record<string, number> }>();
@@ -293,32 +301,31 @@ async function daily(env: Env, url: URL): Promise<Response> {
 }
 
 interface SignalDbRow {
-  boot: number;
+  run: number;
   seq: number;
+  boot: number;
   machine: number | null;
-  clock: number;
-  t: number;
-  sec: number | null;
+  at: number | null;
   kind: string;
   bit: number | null;
   active: number | null;
   status: string | null;
-  unix_min: number | null;
+  received_ms: number;
 }
 
 async function listSignals(env: Env, url: URL): Promise<Response> {
   const limit = intParam(url, "limit", 1, 500, 50);
   const { results } = await env.DB.prepare(
-    `SELECT s.*, CASE WHEN s.clock = 1 THEN s.t ELSE a.unix - a.up + s.t END AS unix_min
-     FROM signals s LEFT JOIN anchors a ON s.clock = 0 AND a.boot = s.boot
-     ORDER BY s.boot DESC, s.seq DESC LIMIT ?1`,
+    `SELECT * FROM signals ORDER BY received_ms DESC, seq DESC LIMIT ?1`,
   )
     .bind(limit)
     .all<SignalDbRow>();
   return json({
     signals: results.map((r) => ({
-      at: r.unix_min === null ? null : new Date((r.unix_min * 60 + (r.sec ?? 0)) * 1000).toISOString(),
+      at: iso(r.at),
+      received_at: iso(Math.floor(r.received_ms / 1000)),
       boot: r.boot,
+      run: r.run,
       seq: r.seq,
       machine: r.machine,
       ...(r.kind === "alert"
