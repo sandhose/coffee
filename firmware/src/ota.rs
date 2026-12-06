@@ -808,8 +808,8 @@ async fn verify(
 ///
 /// Selecting the slot explicitly rather than through
 /// `OtaUpdater::activate_next_partition()` — and stepping through `Ota0` when
-/// otadata is blank — is the workaround for the two 0.6.0 sequence-arithmetic
-/// realities the module docs spell out. The `Ota0` step is well defined in both
+/// otadata is blank — is the workaround for the two sequence-arithmetic
+/// problems the module docs spell out. The `Ota0` step is well defined in both
 /// the crate and ESP-IDF (sequence 1, then 2), and it is a no-op in the common
 /// case where a slot is already selected.
 async fn select(slots: Slots, target: Slot) -> Result<(), Reject> {
