@@ -24,18 +24,15 @@ use crate::{ota, wdt};
 /// Keeps the Wi-Fi station connected: configures the connection, connects, and reconnects with
 /// exponential backoff whenever it drops.
 ///
-/// The backoff covers both failure shapes, which is the point: a refused association *and* an
-/// association that comes straight back down. An AP that accepts us and then deauthenticates a
-/// second later (a flapping mesh node, a full association table, a WPA handshake the far side
-/// gives up on) used to reset the backoff on `connect_async`'s `Ok` and then reconnect with no
-/// delay at all, so the "success" path was the one that could spin. Only a link that has *held*
-/// for [`STABLE_LINK`] counts as a success now; anything shorter is treated exactly like a
-/// failed connect.
+/// Only a link that has held for [`STABLE_LINK`] resets the backoff. A shorter one counts as a
+/// failed connect, so an AP that accepts and then deauthenticates us within seconds (a flapping
+/// mesh node, a full association table, a WPA handshake the far side gives up on) cannot make
+/// the loop spin.
 ///
-/// That same test is what makes a *run* of failures countable, and this is therefore also where
+/// This loop also measures runs of failed connects, and is therefore where
 /// the setup access point is brought up: once one run has lasted [`PROVISIONING_AFTER`] the
 /// controller moves to `AccessPointStation` and the loop carries on retrying the station beside
-/// the hotspot. See the module docs for why that switch is safe here and nowhere else.
+/// the hotspot. See the `net` module docs for why that switch is safe here and nowhere else.
 #[embassy_executor::task]
 pub(super) async fn connection_task(
     mut controller: WifiController<'static>,
@@ -63,15 +60,13 @@ pub(super) async fn connection_task(
                     "net: Wi-Fi connected (channel {=u8}, aid {=u16})",
                     connected.channel, connected.aid
                 );
-                // The association itself ends the failure run, before anything asks how
-                // long the link went on to last: a network that lets us in is not a
-                // "which network?" problem, which is the only problem the setup access
-                // point solves (see `PROVISIONING_AFTER`).
+                // The association itself ends the failure run, however long the link
+                // lasts (see `PROVISIONING_AFTER`).
                 failing_since = None;
                 let up_since = Instant::now();
 
                 // Block here until the link drops, then loop back around to reconnect. See the
-                // module docs for why this stamps the watchdog heartbeat periodically rather
+                // `net` module docs for why this stamps the watchdog heartbeat periodically rather
                 // than just once.
                 match hold_link(&controller, &stack).await {
                     Ok(info) => {
@@ -117,10 +112,8 @@ pub(super) async fn connection_task(
         };
 
         if back_off {
-            // The *first* failure of this run is what the threshold is measured from, so this
-            // records rather than overwrites. A link that came up and did not hold lands here
-            // too, but its run was cleared by the association a moment ago, so it can only
-            // ever be one attempt long.
+            // The threshold is measured from the run's first failure, so this records rather
+            // than overwrites.
             let since = *failing_since.get_or_insert_with(Instant::now);
             if provisioning().is_none() && since.elapsed() >= PROVISIONING_AFTER {
                 // Retried on every iteration until it takes, which is what a `set_config`
@@ -141,7 +134,7 @@ pub(super) async fn connection_task(
 /// again, all without awaiting — which matters because [`connection_task`] must not outlast
 /// `wdt::NET_GRACE_SECS` between stamps.
 ///
-/// Only ever reached with no association to lose: see the module docs.
+/// Only ever reached with no association to lose: see the `net` module docs.
 ///
 /// # Failure
 ///
@@ -163,7 +156,7 @@ pub(super) fn start_access_point(controller: &mut WifiController<'static>, confi
     );
     let Err(e) = controller.set_config(&provisioning_config(config)) else {
         apply_tx_power(controller);
-        // Deliberately after the call: the panel must never claim a hotspot the radio refused.
+        // After the call: the panel must never claim a hotspot the radio refused.
         entered_provisioning(Provisioning::Unreachable);
         return;
     };
@@ -255,14 +248,14 @@ static IP_V4: AtomicU32 = AtomicU32::new(IP_NONE);
 
 /// The board's IPv4 address, or `None` while there is no lease.
 ///
-/// IPv4 only, because IPv4 is the primary path (see the module docs): it is
+/// IPv4 only, because IPv4 is the primary path (see the `net` module docs): it is
 /// what the DHCP reservation, the router's client list and the scrape config
 /// are built on, and it is the one a person standing at the board would type.
 ///
 /// Sampled every [`NET_HEARTBEAT_INTERVAL`] alongside [`rssi_dbm`] and cleared
 /// the moment the link drops, so it degrades the same way the signal does
 /// rather than leaving a plausible-looking address on the glass after the
-/// network has gone. [`wait_for_ip`] is not the writer, deliberately: it
+/// network has gone. [`wait_for_ip`] is not the writer: it
 /// returns after the first lease and would never see a renewal that changed
 /// the address.
 pub fn ip_v4() -> Option<Ipv4Addr> {
@@ -277,11 +270,10 @@ pub fn ip_v4() -> Option<Ipv4Addr> {
 ///
 /// That is the second of provisioning's two exits (the first is the form saving credentials).
 /// It has to be measured here rather than after the fact, in [`connection_task`]'s `held`
-/// branch, because a link that recovers and then stays up never reaches that branch at all —
-/// which is precisely the case worth reacting to.
+/// branch, because a link that recovers and then stays up never reaches that branch at all.
 ///
 /// A reboot rather than another `set_config` back to station-only: provisioning is one-way by
-/// design (see the module docs), and a boot is also what puts a freshly stored hostname or
+/// design (see the `net` module docs), and a boot is also what puts a freshly stored hostname or
 /// token into effect.
 async fn hold_link(
     controller: &WifiController<'static>,
@@ -305,11 +297,8 @@ async fn hold_link(
                 STABLE_LINK.as_secs()
             );
             ota::request_reset("wifi recovered during provisioning");
-            // The reset lands in `ota::RESET_DELAY`. Going back into the ordinary wait is what
-            // keeps the watchdog stamped until it does — the disconnect future dropped above
-            // could have missed an event in that window, which is the same trade the module
-            // docs already accept for the heartbeat's own recreation of it, once instead of
-            // every five seconds.
+            // The reset lands in `ota::RESET_DELAY`; the ordinary wait keeps the watchdog
+            // stamped until then.
             wait_for_disconnect_with_heartbeat(controller, stack).await
         }
     }
@@ -317,7 +306,7 @@ async fn hold_link(
 
 /// Waits for the Wi-Fi link to drop, like [`WifiController::wait_for_disconnect_async`], but
 /// stamps the net watchdog heartbeat every [`NET_HEARTBEAT_INTERVAL`] while waiting. See the
-/// module docs for why a healthy, idle connection otherwise never revisits a checkpoint.
+/// `net` module docs for why a healthy, idle connection otherwise never revisits a checkpoint.
 pub(super) async fn wait_for_disconnect_with_heartbeat(
     controller: &WifiController<'static>,
     stack: &Stack<'static>,

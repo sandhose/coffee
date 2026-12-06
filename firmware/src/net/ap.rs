@@ -28,8 +28,8 @@ use super::{WifiConfig, station_settings};
 /// whose network moved are different (PROVISIONING.md).
 #[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
 pub enum Provisioning {
-    /// Nothing anywhere — not flash, not the build — says which network to
-    /// join, so there was never a station to bring up.
+    /// Nothing in flash says which network to join, so there was never a
+    /// station to bring up.
     NoCredentials,
     /// There are credentials and they have not worked for
     /// [`PROVISIONING_AFTER`]. The SSID being failed against is
@@ -37,30 +37,20 @@ pub enum Provisioning {
     Unreachable,
 }
 
-/// How long a *run* of consecutive station failures has to last before the
+/// How long a run of consecutive station failures has to last before the
 /// setup access point comes up.
 ///
-/// Elapsed time rather than a failure count, and five minutes rather than one:
-/// a coworking-space power blip takes the AP away for a minute or two and must
-/// not flip the board into a hotspot that nobody asked for. A count would have
-/// been the wrong unit — [`connection_task`]'s backoff means "ten failures"
-/// is anywhere between ten seconds and five minutes depending on where in the
-/// 1 s -> 30 s ramp they fall.
+/// Elapsed time because [`connection_task`]'s 1 s -> 30 s backoff makes a
+/// failure count mean anything from ten seconds to five minutes. Five minutes
+/// so a power blip that takes the AP away for a minute or two does not open a
+/// hotspot.
 ///
-/// What makes the run *consecutive* is that [`connection_task`] clears its
-/// timer on **any** successful association, however short-lived — not only on
-/// one that held [`STABLE_LINK`], which is a separate test with a separate job
-/// (resetting the backoff).
-///
-/// That is deliberate, and it is a trade. A board whose SSID has moved or
-/// whose passphrase is wrong never associates at all, so the hotspot still
-/// comes up for exactly the boards it is meant for. The cost is that a network
-/// which accepts the association and drops it a second later, forever, never
-/// triggers provisioning — but that is a network having a bad day, not
-/// credentials that do not work, and the alternative is worse: keyed on
-/// [`STABLE_LINK`] instead, a marginal AP holding 20-29 s at a time would
-/// accumulate one unbroken "failure" run, latch the board into provisioning,
-/// and then reboot it the first time a link did hold 30 s — round and round.
+/// The run is cleared by any successful association, not only one that held
+/// [`STABLE_LINK`]. Wrong credentials never associate, so those boards still
+/// provision; a network that accepts the association and drops it a second
+/// later never does. Keyed on [`STABLE_LINK`] instead, an AP holding 20-29 s
+/// at a time would latch provisioning and then reboot out of it the first time
+/// a link held, in a loop.
 pub(super) const PROVISIONING_AFTER: Duration = Duration::from_secs(5 * 60);
 
 /// Receiver slots on [`PROVISIONING`]: one per waiter that can be parked on it
@@ -78,15 +68,13 @@ const PROVISIONING_SLOTS: usize = 5;
 
 /// Why the setup access point is up, once it is.
 ///
-/// A [`Watch`] and **not** an `embassy_sync::once_lock::OnceLock`, which is
-/// what this was: `OnceLock::get` is a documented busy-poll (it re-wakes its
-/// own waker and returns `Pending`), so the five tasks parked here would have
-/// pinned the executor at 100 % for the entire life of every board that never
-/// provisions — which is all of them. A `Watch` registers a real waker.
+/// A [`Watch`] because its waiters need a real waker:
+/// `embassy_sync::once_lock::OnceLock::get` busy-polls (it re-wakes itself and
+/// returns `Pending`), which would pin the executor with five tasks parked
+/// here for the life of every board that never provisions.
 ///
-/// The type no longer carries the one-way rule the `OnceLock` did, so the rule
-/// is an invariant instead: [`entered_provisioning`] is the only writer, it is
-/// the only place a [`watch::Sender`] is taken, and it refuses a second value.
+/// A `Watch` does not enforce write-once, so [`entered_provisioning`] is the
+/// only place a [`watch::Sender`] is taken, and it refuses a second value.
 /// Nothing else in the firmware may send here.
 pub(super) static PROVISIONING: Watch<CriticalSectionRawMutex, Provisioning, PROVISIONING_SLOTS> =
     Watch::new();
@@ -129,8 +117,8 @@ pub async fn provisioning_active() -> Provisioning {
         // `start`, long before these tasks are polled.
         Some(mut receiver) => receiver.get().await,
         None => {
-            // Waiting forever is the honest outcome — the alternative would be
-            // polling — and the count above is what makes this unreachable.
+            // Waiting forever rather than polling; `PROVISIONING_SLOTS` is
+            // counted so this is unreachable.
             warn!("net: no provisioning receiver slot left; this task will never wake");
             core::future::pending().await
         }
@@ -139,11 +127,10 @@ pub async fn provisioning_active() -> Provisioning {
 
 /// Records that the setup access point is up.
 ///
-/// The one writer, and the whole of provisioning's one-way rule now that the
-/// type does not carry it (see [`PROVISIONING`]): the first reason wins and a
-/// second call is refused rather than overwriting it. Neither call site can
-/// make one — both are one-shot and [`connection_task`]'s is guarded — so the
-/// `warn!` is a tripwire, not a case to handle.
+/// The only writer, and what enforces provisioning's one-way rule (see
+/// [`PROVISIONING`]): the first reason wins and a second call is refused.
+/// Neither call site can make a second call (both are one-shot and
+/// [`connection_task`]'s is guarded), so the `warn!` is a tripwire.
 pub(super) fn entered_provisioning(reason: Provisioning) {
     if let Some(already) = PROVISIONING.try_get() {
         warn!(
@@ -172,7 +159,7 @@ const AP_SSID_MAX: usize = 32;
 /// model the BOOT button has (PROVISIONING.md). WPA2 rather than an open
 /// network only because phones nag about open ones.
 ///
-/// Only `[a-z0-9-]`, deliberately: those are exactly the characters that need
+/// Only `[a-z0-9-]`: those are exactly the characters that need
 /// no escaping in the `WIFI:` QR payload (see
 /// [`coffee_core::setup::wifi_qr_payload`], which escapes anyway), so the
 /// code stays short and the string stays typeable.

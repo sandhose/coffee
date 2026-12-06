@@ -19,12 +19,8 @@ extern crate alloc;
 // For more information see: <https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html#application-description>
 esp_bootloader_esp_idf::esp_app_desc!();
 
-// Still needed after the BLE stack moved into `firmware::ble`'s statics, which
-// REFACTOR.md expected to be the whole story: measured with the threshold
-// bisected, `main`'s frame is 8–12 KiB with the BLE bring-up removed entirely.
-// What is left is the awaited boot sequence itself — storage, OTA, config, the
-// Wi-Fi bring-up — whose futures are inlined into this one. Whoever removes
-// this next should measure again rather than assume.
+// `main`'s frame is 8–12 KiB even without the BLE bring-up: the awaited boot
+// sequence (storage, OTA, config, Wi-Fi) inlines its futures into it.
 #[allow(
     clippy::large_stack_frames,
     reason = "it's not unusual to allocate larger buffers etc. in main"
@@ -63,43 +59,39 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(firmware::wdt::feeder().expect("Failed to spawn the watchdog feeder task"));
 
     // Flash: the partition table, the boot's slot identity, and the brew
-    // history's ring views (see `firmware::storage` and docs/archive/STATS.md).
+    // history's ring views (see `firmware::storage`).
     //
-    // Deliberately here — after the watchdog feeder exists, before either radio
-    // does. Every flash ROM call masks *all* interrupts on the core, and a
-    // first boot after the `stats` partition appeared erases half a megabyte in
-    // ~30–45 ms windows; doing that while nothing is transmitting costs
-    // nobody anything. `board.flash` is consumed here and only here,
-    // because `FlashStorage::new` panics if it is ever constructed twice.
+    // After the watchdog feeder exists, before either radio does: every flash
+    // ROM call masks all interrupts on the core, and a first boot after the
+    // `stats` partition appeared erases half a megabyte in ~30–45 ms windows.
+    // `board.flash` is consumed here and only here, because
+    // `FlashStorage::new` panics if it is ever constructed twice.
     //
     // The handle it returns is a `Copy` reference to the three ring queues,
-    // and goes to the history task, which is the only consumer now. A `None`
-    // here is not fatal by design: no `stats` partition means no history,
-    // nothing more — every consumer treats it as "storage is off" and carries
-    // on.
+    // and goes to the history task. A `None` (no `stats` partition) is not
+    // fatal: every consumer treats it as "storage is off" and carries on.
     let flash = firmware::storage::init(board.flash).await;
     let rings = flash.rings;
 
     // OTA, and — first thing, before anything slow — the boot-time fail-safe:
     // an image that was activated but never confirmed marks itself invalid
     // here, so that every reset from this point on lands back on the previous
-    // slot until `ota::self_test` says otherwise. That ordering is the whole
-    // safety argument (see `firmware::ota` and OTA.md), which is why this sits
-    // above the replay, the clock and both radios rather than next to the
-    // task spawns below. Consumes the SHA accelerator, which nothing else
-    // uses; it is what verifies an uploaded image against its own digest.
+    // slot until `ota::self_test` says otherwise (see `firmware::ota` and
+    // OTA.md), so this sits above the replay, the clock and both radios rather
+    // than next to the task spawns below. Consumes the SHA accelerator, which
+    // nothing else uses; it is what verifies an uploaded image against its own
+    // digest.
     let updater = firmware::ota::init(flash.slots, board.sha).await;
 
     // Runtime configuration: the hostname, the Wi-Fi credentials and the
-    // bearer token, read off the `nvs` partition and merged over the values
-    // this image was compiled with (see `firmware::config` and CONFIG.md).
+    // bearer token, read off the `nvs` partition (see `firmware::config` and
+    // CONFIG.md).
     //
-    // Here because of what is on either side of it: `storage::init` above is
-    // where the partition view comes from, and the Wi-Fi bring-up below is the
-    // first thing that asks what the credentials are. Still before both radios,
-    // like every other flash user at boot. A `None` means no writable store —
-    // the accessors then answer with the compile-time values, which is exactly
-    // the behavior this firmware had before the partition existed.
+    // After `storage::init`, which provides the partition; before the Wi-Fi
+    // bring-up, which reads the credentials, and before both radios like every
+    // boot-time flash user. A `None` means no writable store: the accessors
+    // fall back to their compile-time defaults (hostname `coffee`,
+    // `OTA_TOKEN`) and there are no Wi-Fi credentials.
     let config = firmware::config::load(flash.config).await;
 
     // Rebuild the brew aggregates from what is already on flash. Awaited rather
@@ -111,7 +103,7 @@ async fn main(spawner: Spawner) -> ! {
     // - it must precede both radios, because it is thousands of interrupt-off
     //   ROM reads and nothing should be transmitting through them;
     // - it must follow the watchdog feeder spawn above, because it takes
-    //   seconds — it yields between items precisely so the feeder keeps
+    //   seconds — it yields between items so the feeder keeps
     //   running (see `firmware::storage::Rings::replay`).
     firmware::history::replay(rings).await;
 
@@ -143,8 +135,7 @@ async fn main(spawner: Spawner) -> ! {
     // link happens to be up.
     //
     // One task for the whole HTTP server: `edge-http` multiplexes its acceptor
-    // and worker futures internally (see `firmware::http`), so the old
-    // one-task-per-listener spawn loop is gone.
+    // and worker futures internally (see `firmware::http`).
     spawner.spawn(
         firmware::http::serve(net_stack, updater, config)
             .expect("Failed to spawn the metrics HTTP server"),
@@ -250,26 +241,20 @@ async fn main(spawner: Spawner) -> ! {
     // plays a demo brew through the tracker, so the now-brewing screen's
     // animations can be looked at on the glass without making coffee (see
     // `firmware::demo`). Nothing synthetic reaches `/metrics` or the
-    // history, and a real brew always wins the tracker back. Spawned here
-    // rather than beside the sim task because it is not a build-time mode
-    // — it is what the button does.
+    // history, and a real brew always wins the tracker back.
     spawner.spawn(firmware::demo::run().expect("Failed to spawn the demo brew task"));
 
-    // find more examples https://github.com/embassy-rs/trouble/tree/main/examples/esp32
-    // The host's resources, its stack and the runner driving it all live in
-    // `firmware::ble` from here on — in statics, and in a task of their own —
-    // rather than in this frame. That is what lets the application loop below
-    // be a task too, instead of a future stitched onto `main` by a `select`:
-    // a task's arguments have to be `'static`, and these used to be locals.
+    // The BLE host's resources, stack and runner live in `firmware::ble`'s
+    // statics and its own task, so the application loop can be a task too
+    // (task arguments must be `'static`).
     let (stack, central, sink) = firmware::ble::start(radios.ble, spawner);
     spawner.spawn(
         firmware::ble::app::run(stack, central, sink)
             .expect("Failed to spawn the BLE application task"),
     );
 
-    // Every part of this firmware is a task now, and the main macro wants a
-    // `!`: park forever instead of returning. The BLE host's own death is
-    // handled by its supervisor (see `firmware::ble::start`), not here.
+    // The main macro wants a `!`: park forever. The BLE host's own death is
+    // handled by its runner task (see `firmware::ble::start`), not here.
     loop {
         core::future::pending::<()>().await;
     }

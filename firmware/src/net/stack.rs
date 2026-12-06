@@ -18,8 +18,6 @@ use super::ap::{
 #[cfg(doc)]
 use super::link::start_access_point;
 use super::link::{apply_tx_power, connection_task};
-#[cfg(doc)]
-use super::wait_for_ip;
 use super::{SOCKET_COUNT, WifiConfig, hostname, station_config};
 use crate::status::{self, SystemStatus};
 
@@ -44,14 +42,12 @@ pub struct Stacks {
 /// Sending [`hostname`] as DHCP option 12 is what makes the board show up as `coffee` rather
 /// than as an anonymous MAC address in the router's client list, and most home routers also
 /// register the name in their own DNS, so `coffee` (or `coffee.<lan-domain>`) resolves for
-/// clients using the router as a resolver. That is best-effort and router-dependent, which is
-/// exactly why [`crate::mdns`] exists as well; this costs one option in the DHCP request, so
-/// there is no reason not to do both.
+/// clients using the router as a resolver. That is best-effort and router-dependent, hence
+/// [`crate::mdns`] as well; this costs one option in the DHCP request.
 fn dhcp_config() -> DhcpConfig {
     let mut config = DhcpConfig::default();
-    // Infallible: embassy-net's buffer holds 32 bytes and that is exactly the ceiling
-    // `config::Key::Hostname` enforces, precisely so this cannot silently drop the name.
-    // Failing to set it would only cost us the name, so don't panic over it either way.
+    // Infallible: embassy-net's buffer holds 32 bytes, the ceiling `config::Key::Hostname`
+    // enforces. Failing would only cost the name, so it is not worth a panic either.
     config.hostname = HeaplessString::try_from(hostname()).ok();
     config
 }
@@ -79,18 +75,16 @@ pub(super) fn net_config() -> NetConfig {
 /// background tasks that keep both running.
 ///
 /// `config` being `None` skips station bring-up entirely — no [`connection_task`], no
-/// association attempt — and brings up the **setup access point** instead, since a board that
+/// association attempt — and brings up the setup access point instead, since a board that
 /// does not know which network to join is exactly the board somebody has to be able to tell.
-/// The station stack and [`net_task`] are spawned regardless. That is deliberate: every stack
-/// consumer (`crate::http`, `crate::mdns`, `crate::clock`, `crate::ota`'s self-test) already
-/// waits for a lease on its own rather than assuming one exists by the time it runs, so there
-/// is nothing for an unconfigured board to special-case downstream of this function. See the
-/// module docs for why `config` can be `None` at all, and for the rules the access point comes
-/// up under.
+/// The station stack and [`net_task`] are spawned regardless: every stack consumer
+/// (`crate::http`, `crate::mdns`, `crate::clock`, `crate::ota`'s self-test) waits for a lease
+/// on its own, so an unconfigured board needs no special case downstream of this function. See
+/// the `net` module docs for why `config` can be `None` at all, and for the rules the access point
+/// comes up under.
 ///
-/// Call this once, right after `WifiController::new(..)`, then await [`wait_for_ip`] on the
-/// returned station stack before using it. See the module-level docs for the exact wiring
-/// snippet.
+/// Call this once, with the Wi-Fi controller from [`crate::bsp::radios`]. Consumers of the
+/// returned stacks wait for a lease themselves (see [`wait_ipv4`](super::wait_ipv4)).
 ///
 /// # Panics
 ///
@@ -109,7 +103,7 @@ pub async fn start(
 ) -> Stacks {
     let rng = Rng::new();
     // Combine two 32-bit HWRNG reads into the 64-bit seed embassy-net wants for randomizing
-    // local ports and DHCP transaction IDs (see module-level TODO re: RNG quality). One per
+    // local ports and DHCP transaction IDs (see the `net` module docs on RNG quality). One per
     // stack: the two share an executor and would otherwise pick identical local ports.
     let seed = || ((rng.random() as u64) << 32) | rng.random() as u64;
 
@@ -120,10 +114,9 @@ pub async fn start(
 
     spawner.spawn(net_task(runner).expect("Failed to spawn embassy-net runner task"));
 
-    // The access-point interface used to be dropped on the floor here. It is a `Driver` in its
-    // own right — the two interfaces are independent at the `embassy-net` layer and share only
-    // the driver's TX queue underneath — so it gets its own stack and its own runner, sized and
-    // addressed for the one job it has (see `AP_SOCKET_COUNT` and `ap_net_config`).
+    // The access-point interface is a `Driver` of its own (the two share only the driver's TX
+    // queue), so it gets its own stack and runner, sized by `AP_SOCKET_COUNT` and addressed by
+    // `ap_net_config`.
     static AP_RESOURCES: StaticCell<StackResources<AP_SOCKET_COUNT>> = StaticCell::new();
     let ap_resources = AP_RESOURCES.init(StackResources::new());
 
@@ -197,17 +190,12 @@ pub async fn start(
 /// Holds a [`WifiController`] nothing else will touch alive for the rest of the program's life,
 /// never configuring, connecting or dropping it.
 ///
-/// Dropping it is the tempting alternative and the wrong one: `WifiController`'s `Drop`
-/// deinitializes the whole `esp-radio` Wi-Fi driver (`esp_wifi_stop` plus
-/// `esp_wifi_deinit_internal`, down in `esp_radio::wifi`), not merely idles the station. That is
-/// fine for a board that only ever uses Wi-Fi, but this one runs Wi-Fi and BLE concurrently on
-/// the same radio (the `coex` feature), and tearing down the Wi-Fi driver out from under a live
-/// BLE session is not a combination `esp-radio` documents as safe. Parking the controller in a
-/// task that never touches it keeps the driver initialized and the radio state exactly where
-/// [`crate::ble`]'s coexistence expects it, at the cost of one task that never wakes.
+/// `WifiController`'s `Drop` deinitializes the whole `esp-radio` Wi-Fi driver (`esp_wifi_stop`
+/// plus `esp_wifi_deinit_internal`), and tearing that down under a live BLE session (`coex`) is
+/// not something `esp-radio` documents as safe. Parking it costs one task that never wakes.
 ///
-/// On the no-credentials path that is not merely a nicety: the controller parked here is the one
-/// beaconing the setup access point, and dropping it would take the hotspot down with the driver.
+/// On the no-credentials path the controller parked here is also the one beaconing the setup
+/// access point, and dropping it would take the hotspot down with the driver.
 #[embassy_executor::task]
 async fn park_controller(_controller: WifiController<'static>) {
     core::future::pending::<()>().await

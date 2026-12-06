@@ -2,12 +2,12 @@
 //! anchor that carries time across a soft reset.
 //!
 //! The chip has no battery-backed clock. What it has is
-//! [`embassy_time::Instant`], which is monotonic and **restarts at zero on
-//! every boot** — including the `software_reset()` in `main.rs`'s BLE-wedge
-//! recovery path. Everything hour- and day-keyed in docs/archive/STATS.md therefore hangs
-//! off a single `(unix, uptime)` pair: [`coffee_core::clock::ClockAnchor`],
-//! learned from the network, and applied to a monotonic reading whenever
-//! something needs to be dated.
+//! [`embassy_time::Instant`], which is monotonic and restarts at zero on
+//! every boot, software resets included (`ble::host_runner`'s recovery,
+//! `ota::request_reset`'s reboots). Everything hour- and day-keyed in the brew
+//! history therefore hangs off a single `(unix, uptime)` pair:
+//! [`coffee_core::clock::ClockAnchor`], learned from the network, and applied
+//! to a monotonic reading whenever something needs to be dated.
 //!
 //! # What lives where
 //!
@@ -19,14 +19,12 @@
 //!
 //! # One `Watch`, not a mutex plus a flag
 //!
-//! docs/archive/STATS.md's ownership table asks for "CS mutex + `Watch` for synced", and
-//! [`CLOCK`] is exactly that in one object: an
-//! [`embassy_sync::watch::Watch`] over a [`CriticalSectionRawMutex`] *is* a
-//! critical-section-guarded cell, with waker registration on top. Storing the
-//! anchor in it rather than beside it means "is it synced?" and "what is the
-//! anchor?" cannot answer differently, and consumers that want to be told
-//! about a clock *step* (not just the first sync) get that for free — every
-//! accepted sync sends the new anchor.
+//! [`CLOCK`] is an [`embassy_sync::watch::Watch`] over a
+//! [`CriticalSectionRawMutex`]: a critical-section-guarded cell with waker
+//! registration on top. Storing the anchor in it rather than beside it means
+//! "is it synced?" and "what is the anchor?" cannot answer differently, and
+//! consumers that want to be told about a clock step (not just the first sync)
+//! get that for free: every accepted sync sends the new anchor.
 //!
 //! # Rejecting bad answers
 //!
@@ -51,9 +49,9 @@
 //!
 //! # Surviving a reset
 //!
-//! A watchdog reset or the BLE-wedge `software_reset()` must not cost the
-//! device its clock — that would mean minutes of unclocked records after every
-//! recovery. Two facts make that avoidable, both verified in esp-hal 1.2.3:
+//! A watchdog or software reset must not cost the device its clock: that would
+//! mean minutes of unclocked records after every recovery or reboot. Two facts
+//! make that avoidable, both verified in esp-hal 1.2.3:
 //!
 //! - RTC-fast memory marked `persistent` is only zeroed on a genuine power-on
 //!   reset (the same mechanism [`crate::metrics`]'s boot counter rides on).
@@ -64,31 +62,26 @@
 //!   register read out of the always-on LP domain — `Rtc::new` writes nothing.
 //!
 //! So [`resync`] stamps `(unix, rtc_counter)` into RTC-fast memory, and
-//! [`init`] reads it back and re-dates it through the *current* RTC counter.
-//! That is what closes the gap `Instant` leaves open: the monotonic clock
-//! restarted, the RTC counter did not.
+//! [`init`] reads it back and re-dates it through the current RTC counter.
 //!
-//! The counter is stored in ticks, not seconds. [`Rtc::time_since_power_up`]
-//! converts ticks with a slow clock period that esp-hal measures again at
-//! every boot, so seconds stamped by one boot and read by another disagree by
-//! the whole time since power-up times the calibration difference: 0.17% over
-//! 20 days of power is 48 minutes. A difference of ticks, converted with the
-//! current period, is only off by the elapsed time times that difference.
+//! The counter is stored in slow clock ticks (1024 to a unit), not seconds.
+//! [`Rtc::time_since_power_up`] converts ticks with a slow clock period that
+//! esp-hal measures again at every boot, so seconds stamped by one boot and
+//! read by another disagree by the whole time since power-up times the
+//! calibration difference: 0.17% over 20 days of power is 48 minutes. A
+//! difference of ticks, converted with the current period, is only off by the
+//! elapsed time times that difference.
 //!
-//! Whether the counter really does survive on this board is docs/archive/STATS.md's
-//! measurement 5, and this module is how it answers: a soft reset that finds a
-//! valid anchor logs the elapsed RTC seconds, and a counter that *had* reset
-//! shows up as an implausible or backwards elapsed time, logged as an error
-//! rather than silently believed.
+//! A counter that had reset anyway shows up as a backwards or implausible
+//! elapsed time, which `restore` logs as an error rather than believing.
 //!
-//! A restored anchor counts as synced (docs/archive/STATS.md: "so only true power cycles
-//! wait for SNTP at all"), but it is not pretended to be fresh: it keeps the
-//! unix time of the SNTP answer it descends from, which is what
-//! `jura_clock_last_sync_age_seconds` reports, and the seconds resolution of
-//! the stored pair means it can be up to a second out either way. Both are
-//! irrelevant to a design whose finest stamp is a minute and whose finest
-//! bucket is an hour, and SNTP refines it within [`INITIAL_BACKOFF_SECS`] of
-//! the network coming back anyway.
+//! A restored anchor counts as synced, so only true power cycles wait for SNTP,
+//! but it does not count as fresh: it keeps the unix time of the SNTP answer it
+//! descends from, which is what `jura_clock_last_sync_age_seconds` reports, and
+//! the seconds resolution of the stored pair means it can be up to a second out
+//! either way. Both are irrelevant to a design whose finest stamp is a minute
+//! and whose finest bucket is an hour, and SNTP refines it within
+//! [`INITIAL_BACKOFF_SECS`] of the network coming back anyway.
 
 use core::cell::RefCell;
 use core::net::{IpAddr, SocketAddr};
@@ -112,8 +105,7 @@ use static_cell::ConstStaticCell;
 
 /// Tracked receiver slots on [`CLOCK`].
 ///
-/// One each for the history and display tasks of docs/archive/STATS.md's later steps, and
-/// one spare.
+/// One each for the history and display tasks, and one spare.
 const CLOCK_SLOTS: usize = 3;
 
 /// The clock: the current anchor, or nothing until the first accepted sync.
@@ -127,9 +119,9 @@ static CLOCK: Watch<CriticalSectionRawMutex, ClockAnchor, CLOCK_SLOTS> = Watch::
 static FLOOR_MINUTE: AtomicU32 = AtomicU32::new(0);
 
 /// Unix seconds at which the clock was last set *from the network*, or 0 if it
-/// never has been. Survives a soft reset via [`ANCHOR_UNIX`], which is the
-/// point: it is the age of the underlying SNTP answer, not the age of the
-/// anchor object, that says whether the clock can still be trusted.
+/// never has been. Survives a soft reset via [`ANCHOR_UNIX`]: it is the age of
+/// the underlying SNTP answer, not the age of the anchor object, that says
+/// whether the clock can still be trusted.
 static LAST_SYNC_UNIX: AtomicU32 = AtomicU32::new(0);
 
 /// The RTC peripheral, whose counter is the only clock on this chip that
@@ -200,11 +192,10 @@ const LATEST_PLAUSIBLE_UNIX: i64 = unix_from_civil(2100, 1, 1, 0, 0, 0);
 
 /// The NTP pool, resolved fresh on every attempt.
 ///
-/// The pool deliberately answers with several rotating addresses; [`sync`]
-/// tries them in turn, and the next attempt's query hands back a different
-/// rotation. A hardcoded IP would avoid needing `embassy-net/dns` at all —
-/// docs/archive/STATS.md considers and rejects that, since NTP servers come and go and a
-/// dead constant is a clock that never sets itself again.
+/// The pool answers with several rotating addresses; [`sync`] tries them in
+/// turn, and the next attempt's query hands back a different rotation.
+/// Resolved rather than hardcoded because NTP servers come and go, and a dead
+/// constant address is a clock that never sets itself again.
 const NTP_POOL: &str = "pool.ntp.org";
 
 /// The NTP port. Not configurable; there is no reason for it to be.
@@ -220,10 +211,10 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Six hours, from two directions. Drift: the C6's timers run off a 40 MHz
 /// crystal, so a few tens of ppm over office temperatures — call it 50 ppm,
 /// which is ~1 s per 5.5 h. One second of error is already an order of
-/// magnitude below what bounds a bucket's accuracy anyway (the 300 s counter
-/// refresh cadence, see docs/archive/STATS.md's "The history task"). Politeness: RFC 4330
-/// §10 asks clients not to poll a public server more than once per hour and to
-/// spread load; four queries a day is a rounding error to the pool.
+/// magnitude below what bounds a bucket's accuracy anyway (the 300 s background
+/// stats refresh). Politeness: RFC 4330 §10 asks clients not to poll a public
+/// server more than once per hour and to spread load; four queries a day is a
+/// rounding error to the pool.
 const RESYNC_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
 /// First retry delay after a failed sync, doubling per consecutive failure up
@@ -237,8 +228,8 @@ const INITIAL_BACKOFF_SECS: u64 = 15;
 const MAX_BACKOFF_SECS: u64 = 15 * 60;
 
 /// How often the stack is re-checked while waiting for the IPv4 configuration
-/// the resolver list rides in on. Matches [`crate::mdns`]'s poll, and for the
-/// same reason: `embassy-net` exposes no "config changed" await.
+/// the resolver list rides in on; `embassy-net` exposes no "config changed"
+/// await.
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The core crate's view of an embassy instant.
@@ -299,8 +290,7 @@ fn restore(rtc: &Rtc<'static>) -> Option<ClockAnchor> {
     // The counter runs from the last *power-up*, so it can only have grown
     // since the anchor was stamped. A difference past half the wrapping range
     // means it has not: the counter was reset underneath us while RTC memory
-    // survived, which is exactly the fact docs/archive/STATS.md's measurement 5
-    // is after, so say so loudly instead of dating anything by it.
+    // survived, so log it as an error rather than dating anything by it.
     let units = rtc_now.wrapping_sub(rtc_at_sync);
     if units > u32::MAX / 2 {
         error!(
@@ -330,9 +320,9 @@ fn restore(rtc: &Rtc<'static>) -> Option<ClockAnchor> {
         return None;
     }
 
-    // The *sync's* time, not the restore's: what this metric is for is
-    // noticing a device that has been running for a week on a clock it set
-    // once, and re-stamping it here would hide precisely that.
+    // The sync's time, not the restore's: the metric is for noticing a device
+    // that has been running for a week on a clock it set once, which
+    // re-stamping here would hide.
     LAST_SYNC_UNIX.store(synced_at, Ordering::Relaxed);
 
     info!(
@@ -415,18 +405,13 @@ pub fn resync(unix: i64, at: Uptime) -> bool {
 ///
 /// Order matters: the magic word is cleared first and re-armed last, so a
 /// reset landing anywhere in the middle leaves the pair marked invalid rather
-/// than half-updated. Torn writes are the whole reason `persistent` data needs
-/// a validity tag.
+/// than half-updated.
 ///
-/// The orderings are what make that sequence *exist in the emitted code*. There
-/// is no second thread here — the racing "observer" is the reset itself, and
-/// [`restore`] on the way back up — so `Relaxed` throughout would let the
-/// compiler sink the invalidating store past the payload stores, or drop it
-/// outright as dead (it is overwritten a few instructions later, with nothing
-/// in between that a single-threaded compiler must respect). So: a `Release`
-/// fence pins the clear *above* the payload, and the `Release` store of the
-/// magic pins the payload *above* the re-arm. [`restore`]'s matching `Acquire`
-/// load is the other half.
+/// The racing observer is the reset itself, with [`restore`] on the way back
+/// up, so `Relaxed` throughout would let the compiler sink the invalidating
+/// store past the payload stores, or drop it as dead. The `Release` fence pins
+/// the clear above the payload, the `Release` store of the magic pins the
+/// payload above the re-arm, and [`restore`]'s `Acquire` load pairs with it.
 fn stamp_rtc_anchor(unix: u32) {
     ANCHOR_MAGIC.store(0, Ordering::Relaxed);
     compiler_fence(Ordering::Release);
@@ -434,9 +419,8 @@ fn stamp_rtc_anchor(unix: u32) {
     let rtc_now = critical_section::with(|cs| RTC.borrow_ref(cs).as_ref().and_then(rtc_units));
     let Some(rtc_now) = rtc_now else {
         // `init` was never called, or the slow clock has no calibration.
-        // Nothing is broken — the clock is set, it just will not survive the
-        // next reset. The pair stays marked invalid, which is the honest
-        // state: `unix` was never paired with a counter reading.
+        // The clock is set, it just will not survive the next reset. The pair
+        // stays marked invalid: `unix` was never paired with a counter reading.
         warn!("clock: no RTC counter reading, this sync will not survive a reset");
         return;
     };
@@ -452,14 +436,11 @@ fn stamp_rtc_anchor(unix: u32) {
 /// "now", and — unlike the network — it is available at boot. [`crate::history`]'s
 /// boot replay calls this with the newest stamp it read back.
 ///
-/// Monotonic on purpose: a later, lower floor cannot lower the bar.
+/// Monotonic: a later, lower floor cannot lower the bar.
 ///
-/// A floor outside the plausibility window is **refused**, and that check is
-/// not decorative: the floor comes from flash, a corrupt-but-CRC-valid record
-/// dated in 2087 would otherwise make every SNTP answer for the rest of the
-/// device's life "predate the newest stored record" — and a reboot would replay
-/// the same record and do it again. Refusing costs one boot's monotonicity
-/// check; accepting costs the clock permanently.
+/// A floor outside the plausibility window is refused: it comes from flash,
+/// and a corrupt but CRC-valid record dated 2087 would otherwise make every
+/// SNTP answer predate it, on every boot that replays it.
 pub fn set_floor(unix_minute: u32) {
     if !plausible(i64::from(unix_minute) * 60) {
         warn!(
@@ -621,8 +602,7 @@ async fn sync_once(stack: &Stack<'static>, buffers: &mut SocketBuffers) -> bool 
         }
     };
 
-    // Rotating over the answers is the point of resolving at all: the pool
-    // hands back several addresses precisely so a client can move on from one
+    // The pool hands back several addresses so a client can move on from one
     // that is down, and the next attempt's query returns a different set.
     for address in addresses {
         if query(stack, buffers, address).await {
@@ -651,17 +631,14 @@ async fn query(stack: &Stack<'static>, buffers: &mut SocketBuffers, address: IpA
 
     let server = SocketAddr::new(IpAddr::from(address), NTP_PORT);
     let socket = UdpSocketWrapper::new(socket);
-    // The generator is *monotonic*, not wall-clock: it hands sntpc uptime,
+    // The generator is monotonic, not wall-clock: it hands sntpc uptime,
     // which is all the roundtrip/offset arithmetic needs (those are
     // differences). It is also the pivot sntpc reconstructs the NTP era
     // around, and an uptime pivot reads as "1970" — harmless, because the
     // era-0 candidate is the nearest valid one for every wire timestamp
     // between 1970 and the 2036 rollover, and for ~2 years past the rollover
     // the era-1 candidate is (era 0's would land before 1970 and is skipped).
-    // Some time around 2038 this would need a generator backed by the anchor
-    // above instead. Noted rather than solved: the crate ships this one, and a
-    // second implementation of "what time is it" is exactly what this module
-    // exists to avoid.
+    // Around 2038 this needs a generator backed by the anchor instead.
     let context = NtpContext::new(EmbassyTimestampGenerator::default());
 
     // The timeout is not optional: `recv_from` on a UDP socket waits forever,

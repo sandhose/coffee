@@ -8,9 +8,9 @@
 //! the seam is [`crate::clock::uptime`], shared rather than duplicated: there
 //! must be exactly one definition of what an uptime is.
 //!
-//! The BLE polling loop in `src/bin/main.rs` owns the data; the HTTP server in
-//! [`crate::http`] only reads it. The two live on the same executor but in
-//! different tasks, so the snapshot goes through a
+//! The BLE session ([`crate::ble`]) and the `sim` publisher write the data; the
+//! HTTP server in [`crate::http`] only reads it. The two live on the same
+//! executor but in different tasks, so the snapshot goes through a
 //! [`critical_section::Mutex<RefCell<..>>`]: the BLE side calls [`publish`] /
 //! [`record_round`], the HTTP side calls [`render`], and neither can observe a
 //! half-updated snapshot.
@@ -23,17 +23,14 @@
 //!
 //! # The publish seam
 //!
-//! [`publish`] does three things, and the second and third are the reason
-//! docs/archive/STATS.md puts them here rather than in the 1265-line `main.rs`:
+//! [`publish`] does three things:
 //!
-//! 1. It runs the sanity window, as it always did.
+//! 1. It runs the sanity window.
 //! 2. It classifies an accepted candidate as [`Accepted::Normal`] or
-//!    [`Accepted::Discontinuity`] — the escape hatch firing *is* the
-//!    machine-swap case, and a consumer that re-baselines needs to know.
-//! 3. It bumps [`PUBLISHED`] itself, in its accepted branch. Signalling from
-//!    the call site would be one more "remember to do this" invariant in the
-//!    BLE loop, and it would not survive REFACTOR.md's planned extraction of
-//!    that call site.
+//!    [`Accepted::Discontinuity`]: the escape hatch firing is the machine-swap
+//!    case, and a consumer that re-baselines needs to know.
+//! 3. It bumps [`PUBLISHED`] itself, in its accepted branch, so no call site
+//!    has to remember to signal.
 //!
 //! The watch carries `{generation, accepted}` rather than a bare notification,
 //! so a consumer that wakes late can tell "the publish I was told about" from
@@ -64,7 +61,7 @@ pub use coffee_core::snapshot::{Accepted, MAX_COUNTERS, MachineId, Rejected, Sna
 static SNAPSHOT: Mutex<RefCell<Snapshot>> = Mutex::new(RefCell::new(Snapshot::new()));
 
 /// Tracked receiver slots on [`PUBLISHED`]: one for the history task, one for
-/// the display task of a later step, one spare.
+/// the display task, one spare.
 const PUBLISHED_SLOTS: usize = 3;
 
 /// Every accepted publish, in order.
@@ -160,9 +157,6 @@ where
         }
     }
 
-    // The signal goes out from here, not from the call site: the accept/reject
-    // decision already lives in this function, and every consumer downstream
-    // wants exactly the events it makes.
     let accepted = verdict.outcome()?;
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     PUBLISHED.sender().send(Published {
@@ -190,7 +184,7 @@ pub fn record_rejected(reason: Rejected) {
 
 /// Counts one statistics refresh as it starts, by what scheduled it.
 ///
-/// Deliberately not an outcome: pair it with
+/// Not an outcome: pair it with
 /// `jura_ble_rounds_total{result=..}` (or `jura_stats_rejected_total`) to see
 /// how the event-triggered refreshes fare against the background ones.
 pub fn record_refresh(trigger: Trigger) {
@@ -260,9 +254,9 @@ static BOOT_COUNT: AtomicU32 = AtomicU32::new(0);
 /// software reset" — it does *not* mean "initialised": on the very first boot
 /// after a flash, the region holds whatever the previous firmware (or the
 /// bootloader) left there, and the zero-initialisation only happens on a
-/// genuine power-on reset. Observed on 2026-08-06: `jura_boot_count
-/// 1557600267` on a `core_usb_uart` reset. esp-hal's own docs call for pairing
-/// `persistent` data with a validity check, which is what this is.
+/// genuine power-on reset; a reflash followed by a `core_usb_uart` reset has
+/// left a ten-digit count there. esp-hal's docs call for pairing `persistent`
+/// data with a validity check, which is what this is.
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static BOOT_COUNT_MAGIC: AtomicU32 = AtomicU32::new(0);
 
@@ -273,8 +267,7 @@ const BOOT_MAGIC: u32 = 0xC0FF_EE32;
 /// Call exactly once, early in `main()`.
 ///
 /// Restarts the count from 1 whenever the RTC-RAM contents cannot be trusted
-/// (see [`BOOT_COUNT_MAGIC`]) — a lost count across a reflash is the honest
-/// answer, and much better than a nine-digit one.
+/// (see [`BOOT_COUNT_MAGIC`]), losing the count across a reflash.
 pub fn record_boot() -> u32 {
     if BOOT_COUNT_MAGIC.load(Ordering::Relaxed) != BOOT_MAGIC {
         BOOT_COUNT.store(0, Ordering::Relaxed);
@@ -322,9 +315,8 @@ fn reset_reason_label(reason: SocResetReason) -> &'static str {
 /// chip's own (`ChipPowerOn` = 0x01, `CoreMwdt0` = 0x07, `CoreUsbUart` = 0x15,
 /// …, all inside a `u8`), which is what makes them worth storing rather than the
 /// label next door: a record written today stays readable by a decoder built
-/// against a different esp-hal, and `docs/archive/RESEARCH.md`-style
-/// forensics can compare it with anything else that quotes ESP-IDF's
-/// `RESET_REASON`.
+/// against a different esp-hal, and it compares directly with anything else
+/// that quotes ESP-IDF's `RESET_REASON`.
 pub fn reset_reason_code() -> Option<u8> {
     reset_reason(Cpu::ProCpu).map(|reason| reason as u8)
 }
@@ -368,9 +360,8 @@ fn diagnostics() -> Diagnostics {
 pub fn render(buf: &mut [u8]) -> usize {
     let snapshot = snapshot();
     let diagnostics = diagnostics();
-    // Cloned out of its own critical section, ~200 bytes of it — which is the
-    // entire reason `Summary` exists separately from the ~17 KiB aggregate it
-    // is derived from (docs/archive/STATS.md's ownership table).
+    // Cloned out of its own critical section: ~200 bytes, rather than the
+    // ~18 KiB aggregate it is derived from.
     let summary = crate::history::summary();
 
     let mut out = BufWriter::new(buf);

@@ -87,38 +87,27 @@ pub fn init() -> Board {
     let p = esp_hal::init(config);
 
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 65536);
-    // COEX needs more RAM - so we've added some more.
-    //
-    // READ THIS BEFORE CHANGING THE NUMBER. This one is not free RAM: it is a
-    // `static` array in `.bss`, and esp-hal's `stack.x` gives the CPU0 stack
-    // *whatever is left* of RWDATA after `.bss`, checked only against an 8 KiB
-    // link-time minimum by default, far below what `main` needs. Every byte added here is a byte taken off the stack, one for
-    // one. The two together are a constant 146.6 KiB on this chip:
+    // Second heap region, for coex. Unlike the reclaimed region above it is a
+    // `static` in `.bss`, and esp-hal's `stack.x` gives the CPU0 stack whatever
+    // RWDATA is left after `.bss`, so every byte added here comes off the
+    // stack. The two together are a constant 146.6 KiB on this chip:
     //
     // |  this size | `.bss`  |   stack  |
     // |------------|---------|----------|
     // |     64 KiB | 240 KiB | 82.6 KiB |
     // |     88 KiB | 264 KiB | 58.6 KiB |  <- here
     // |     96 KiB | 272 KiB | 50.6 KiB |
-    // |    128 KiB | 304 KiB | 18.6 KiB |  crashes: see below
+    // |    128 KiB | 304 KiB | 18.6 KiB |  overflows
     //
-    // 128 KiB was tried (OTA, 2026-08-10) and rolled itself back: an 18.6 KiB
-    // stack against `main`'s own measured 8–12 KiB frame overflowed into the
-    // top of `.bss`, and the corruption surfaced as a `Store/AMO access fault`
-    // inside the Wi-Fi blob's `cnx_auth_done` — nowhere near the actual bug.
-    // esp-hal's stack-guard watchpoint does not catch it, because a frame that
-    // big steps straight over the 4-byte guard word.
+    // An 18.6 KiB stack overflows into `.bss` under `main`'s 8–12 KiB frame,
+    // surfacing as a `Store/AMO access fault` inside the Wi-Fi blob's
+    // `cnx_auth_done`; esp-hal's stack-guard watchpoint misses it because a
+    // frame that large steps over the 4-byte guard word. `build.rs` fails the
+    // link below its `STACK_FLOOR`.
     //
-    // 96 KiB was sized from the measurement in PROVISIONING.md — ~89 KiB of
-    // steady-state use before the display's 4-gray buffer, plus that buffer's
-    // 32.8 KiB, is ~122 KiB — so 64 + 96 = 160 KiB kept the ~38 KiB of free
-    // heap the pre-4-gray firmware ran on, and left the stack 4× `main`'s
-    // frame. `build.rs` now fails the link if that stack floor is ever crossed
-    // again, so the next person to raise this gets a build error, not a
-    // rollback at the office.
-    //
-    // At 88 KiB, free heap is ~30 KiB over the ~122 KiB of measured
-    // steady-state use; 96 KiB gives ~38 KiB free for 8 KiB of stack.
+    // Steady-state use is ~122 KiB, 32.8 KiB of it the display's 4-gray buffer,
+    // so 64 + 88 = 152 KiB leaves ~30 KiB free; 96 KiB would give ~38 KiB free
+    // at the cost of 8 KiB of stack.
     esp_alloc::heap_allocator!(size: 88 * 1024);
 
     Board {
@@ -228,13 +217,9 @@ pub fn spi_devices(spi: SpiPeripherals) -> (display::Panel, nfc::Reader) {
         .with_mode(SpiMode::_0);
     // The reader: mode 0 as well, but LSB-first in both directions — they
     // are separate fields, and getting only one of them right produces
-    // perfectly plausible garbage (pn532-async's module docs). 1 MHz
-    // against the chip's 5 MHz ceiling, because nothing here is in a hurry
-    // and a slower clock is also what covers the module's want of a little
-    // dead time between transactions: the driver adds no explicit delay,
-    // on the argument that at 1 MHz the gap the executor leaves between
-    // operations is enough, and this board is not the exception it reserves
-    // that judgement for.
+    // plausible-looking garbage (pn532-async's module docs). 1 MHz against
+    // the chip's 5 MHz ceiling: the driver adds no delay between transactions
+    // and relies on the executor's gap at this clock being enough.
     let nfc_config = SpiConfig::default()
         .with_frequency(Rate::from_mhz(1))
         .with_mode(SpiMode::_0)

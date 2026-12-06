@@ -5,9 +5,9 @@
 //! DHCP-configured [`embassy_net::Stack`]:
 //!
 //! - [`WifiConfig`] holds the SSID/password, taken from [`crate::config`].
-//! - [`start`] configures STA mode, builds the `embassy-net` stack over the Wi-Fi station
-//!   device, and spawns the two background tasks that keep it alive (Wi-Fi
-//!   connect/reconnect, and the `embassy-net` packet-processing runner).
+//! - [`start`] configures the radio, builds the station and access-point `embassy-net` stacks,
+//!   and spawns the background tasks that keep them alive (Wi-Fi connect/reconnect, and the
+//!   packet-processing runners).
 //! - [`wait_for_ip`] is a small helper to await link + DHCP completion and log the result;
 //!   [`wait_ipv4`] is the silent form of the same wait, for the tasks that need a lease
 //!   before they can do anything but have nothing to say about it.
@@ -18,7 +18,7 @@
 //!
 //! The stack runs DHCPv4 and IPv6 SLAAC at the same time (see [`net_config`]). Everything
 //! that matters — the [`crate::http`] metrics endpoint and the [`crate::mdns`] responder — is
-//! reachable over either family, but **IPv4 is the primary path**: it is what the DHCP
+//! reachable over either family, but IPv4 is the primary path: it is what the DHCP
 //! reservation, the router's client list and the Prometheus scrape config are built on, and
 //! nothing in this firmware waits on, retries for, or degrades because of IPv6.
 //!
@@ -34,48 +34,19 @@
 //! `firmware/Cargo.toml` — see the comment on the `smoltcp` dependency for the arithmetic
 //! and for what silently breaks (or panics) at the defaults.
 //!
-//! # Wiring this up in `src/bin/main.rs`
-//!
-//! Replace the current Wi-Fi stub:
-//!
-//! ```rust,ignore
-//! let mut _wifi_controller =
-//!     esp_radio::wifi::WifiController::new(peripherals.WIFI, Default::default())
-//!         .expect("Failed to initialize Wi-Fi controller");
-//! ```
-//!
-//! with:
-//!
-//! ```rust,ignore
-//! let wifi_controller =
-//!     esp_radio::wifi::WifiController::new(peripherals.WIFI, Default::default())
-//!         .expect("Failed to initialize Wi-Fi controller");
-//!
-//! let stacks = firmware::net::start(
-//!     &spawner,
-//!     wifi_controller,
-//!     esp_radio::wifi::Interface::station(),
-//!     esp_radio::wifi::Interface::access_point(),
-//!     firmware::net::WifiConfig::from_config(),
-//! )
-//! .await;
-//! firmware::net::wait_for_ip(&stacks.station).await;
-//! ```
+//! # Credentials
 //!
 //! The credentials and the hostname come from [`crate::config`], i.e. from the `nvs` partition
-//! and from nowhere else — no build bakes an SSID in any more. They get there through the setup
-//! form (PROVISIONING.md) or over HTTP:
+//! only. They get there through the setup form (PROVISIONING.md) or over HTTP:
 //!
 //! ```sh
 //! ./config.sh set wifi_ssid MyNetwork wifi_password secret && ./config.sh reboot
 //! ```
 //!
-//! With nothing stored, [`WifiConfig::from_config`] returns `None` and [`start`] never brings up
-//! a station at all — no association attempt, no `connection_task`. What it brings up instead is
-//! the setup access point below, so that "which network?" is a question the board can be asked
-//! at the machine rather than only over `POST /config`.
-//! `firmware::config::load` must therefore have run before [`start`] is called — see `main.rs`
-//! for the boot order.
+//! With nothing stored, [`WifiConfig::from_config`] returns `None` and [`start`] brings up the
+//! setup access point below instead of a station, so that "which network?" can be answered at
+//! the machine rather than only over `POST /config`. `firmware::config::load` must have run
+//! before [`start`] is called.
 //!
 //! # TODOs / known limitations
 //!
@@ -85,14 +56,6 @@
 //! - The DHCPv4 random seed is derived from [`esp_hal::rng::Rng`], which is a decent HWRNG on
 //!   the C6 but not a CSPRNG; fine for smoltcp's local-port/DHCP-transaction-id randomization,
 //!   not something to rely on for anything security-sensitive.
-//! - `embassy-net`'s `"dns"` Cargo feature used to be deliberately off, which is why the
-//!   `edge-nal-embassy` dependency in `firmware/Cargo.toml` is still spelled out feature by
-//!   feature: nothing pulled in for mDNS or HTTP could switch DNS on behind our back. It is
-//!   on now, as a deliberate decision rather than a side effect — [`crate::clock`] resolves
-//!   `pool.ntp.org` for SNTP, and docs/archive/STATS.md weighs that against hardcoding an NTP
-//!   address and takes the feature. So [`embassy_net::Stack::dns_query`] is available (and
-//!   costs a socket slot, see [`SOCKET_COUNT`]); a future counter-push HTTP client can resolve
-//!   its endpoint by name too.
 //! - Power-save is left at whatever `WifiController::new` defaults to
 //!   (`PowerSaveMode::None`). Since this firmware runs Wi-Fi + BLE concurrently (`coex`
 //!   feature), enabling `PowerSaveMode::Minimum` via `controller.set_power_saving(..)` before
@@ -102,6 +65,13 @@
 //!   / [`esp_radio::wifi::DisconnectReason`]), so a persistently wrong password will retry
 //!   forever instead of giving up.
 //!
+//! # DNS
+//!
+//! `embassy-net`'s `"dns"` feature is on for [`crate::clock`]'s `pool.ntp.org` lookup, at the
+//! cost of a socket slot (see [`SOCKET_COUNT`]). The edge-net dependencies in
+//! `firmware/Cargo.toml` list their features one by one so mDNS or HTTP cannot change that
+//! implicitly.
+//!
 //! # Watchdog liveness
 //!
 //! [`connection_task`] stamps [`crate::wdt::stamp_net`] once per (re)connect
@@ -110,36 +80,34 @@
 //! from — so [`wait_for_disconnect_with_heartbeat`] races that wait against a
 //! periodic timer and re-stamps on every tick without actually giving up on
 //! the wait. Recreating the `wait_for_disconnect_async` future on every tick
-//! risks missing a disconnect event that lands exactly between two polls;
-//! accepted as negligible, in the same spirit as the 200 ms link-liveness
-//! poll in `main.rs`'s BLE session loop.
+//! can miss a disconnect that lands between two polls; that window is
+//! accepted as negligible.
 //!
 //! # The setup access point
 //!
 //! A board that cannot join a network is not a board somebody can configure
-//! over `POST /config`, so this module also owns the way *out* of that: a
+//! over `POST /config`, so this module also owns the way out of that: a
 //! WPA2 softAP called `<hostname>-setup`, a second `embassy-net` stack over
 //! [`Interface::access_point`], and a one-way switch ([`provisioning`]) the
-//! panel, the setup server and the AP-side mDNS responder all read. The whole
-//! design is PROVISIONING.md; what belongs in these docs is the radio part of
-//! it.
+//! panel, the setup server and the AP-side mDNS responder all read.
+//! PROVISIONING.md has the overall design; these docs cover the radio part.
 //!
-//! **The access point is only ever brought up when there is no association to
-//! protect.** [`WifiController::set_config`] stops and restarts the Wi-Fi
-//! driver whenever the *mode* changes, so switching a healthy station to
+//! The access point is only ever brought up when there is no association to
+//! protect. [`WifiController::set_config`] stops and restarts the Wi-Fi
+//! driver whenever the mode changes, so switching a healthy station to
 //! `AccessPointStation` would drop the very link it is meant to rescue. Hence
-//! exactly two entry points, and no others:
+//! exactly two entry points:
 //!
-//! - **No credentials at all** ([`start`]'s `None` arm): there is no station
+//! - No credentials at all ([`start`]'s `None` arm): there is no station
 //!   to disturb, so the AP goes up at boot, in plain
 //!   [`wifi::Config::AccessPoint`] mode.
-//! - **Credentials that do not work** ([`connection_task`]): after
-//!   [`PROVISIONING_AFTER`] of *consecutive* failures the controller is moved
-//!   to [`wifi::Config::AccessPointStation`] — and the same loop keeps
+//! - Credentials that do not work ([`connection_task`]): after
+//!   [`PROVISIONING_AFTER`] of consecutive failures the controller is moved
+//!   to [`wifi::Config::AccessPointStation`], and the same loop keeps
 //!   retrying the station afterwards, because by then the stop/start dropped
 //!   nothing that was alive.
 //!
-//! It is **one-way until reboot**: [`PROVISIONING`] is written exactly once,
+//! It is one-way until reboot: [`PROVISIONING`] is written exactly once,
 //! by [`entered_provisioning`], which is the only writer and refuses a second
 //! value. There are two ways back to an ordinary station, and both are a boot
 //! — the form saving credentials, and the station coming back on its own (a
@@ -156,11 +124,10 @@
 //!
 //! [`connection_task`] calls [`crate::status::set`] with
 //! [`crate::status::SystemStatus::WifiDown`] whenever the link is down
-//! (disconnected or a connect attempt failed). There is deliberately no
-//! matching "clear" call on reconnect: the BLE app loop in `main.rs`
-//! re-asserts its own status (`Scanning`, `Connecting`, `Connected`, ...) at
-//! its own next transition anyway, so overwriting `WifiDown` here would just
-//! race whichever side happens to run last.
+//! (disconnected or a connect attempt failed). There is no matching clear on
+//! reconnect: the BLE app loop ([`crate::ble::app`]) sets its own status
+//! (`Scanning`, `Connecting`, `Connected`, ...) at each of its transitions,
+//! and a clear here would race it.
 //!
 //! [`start`] sets the same status once, up front, when `config` is `None`:
 //! there is no `connection_task` running in that case to ever set it, and a
@@ -227,10 +194,9 @@ const SOCKET_COUNT: usize = 1 + crate::http::SOCKET_QUEUE + 1 + 1 + 1;
 /// both uses want one, mDNS is case-insensitive but not punctuation-tolerant, and
 /// [`crate::config`] validates that on the way in.
 ///
-/// A function rather than the `const` it used to be: the value is [`crate::config`]'s, i.e. it
-/// comes off flash when a board has been configured and from
+/// The value is [`crate::config`]'s: from flash when configured,
 /// [`crate::config::DEFAULT_HOSTNAME`] (`"coffee"`) otherwise. It never changes while the
-/// firmware runs, so callers may cache it freely.
+/// firmware runs, so callers may cache it.
 pub fn hostname() -> &'static str {
     crate::config::hostname()
 }
@@ -255,8 +221,7 @@ impl WifiConfig {
     /// `None` when [`crate::config::wifi_ssid`] is `None` — nothing has ever said which
     /// network to join, and [`start`] takes that as the instruction to skip station bring-up
     /// entirely rather than to associate with a network that does not exist. An SSID with no
-    /// matching password collapses to an empty one, i.e. an open network, exactly as it always
-    /// has.
+    /// matching password collapses to an empty one, i.e. an open network.
     ///
     /// Must be called after `firmware::config::load`; before it, this is `None` unconditionally.
     pub fn from_config() -> Option<Self> {

@@ -20,10 +20,10 @@ const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// this, the function has already done its job by then.
 const SLAAC_GRACE: Duration = Duration::from_secs(15);
 
-/// Waits until the `embassy-net` stack has link and an **IPv4** configuration (i.e. DHCP has
+/// Waits until the `embassy-net` stack has link and an IPv4 configuration (i.e. DHCP has
 /// completed), logging the IPv6 addresses alongside it whichever family arrives first.
 ///
-/// Deliberately keyed on IPv4 rather than on [`Stack::wait_config_up`]: see the module docs
+/// Keyed on IPv4 rather than on [`Stack::wait_config_up`]: see the `net` module docs
 /// for why "some address" is not the readiness signal the rest of the firmware means.
 ///
 /// This can block forever if the AP never grants a lease and the Wi-Fi connection never comes
@@ -70,15 +70,12 @@ pub async fn log_address(stack: Stack<'static>) {
     wait_for_ip(&stack).await;
 }
 
-/// Waits until the stack has an **IPv4** configuration and returns it, re-checking every
-/// `poll` for as long as some other family is already up.
+/// Waits until the stack has an IPv4 configuration and returns it, re-checking every `poll`
+/// for as long as some other family is already up.
 ///
-/// The one place that shape lives. Every task that waits for the network really waits for
-/// *this* — a DHCP lease is what carries the resolver list, what the scrape config names and
-/// what mDNS advertises — and [`Stack::wait_config_up`] is not it: that future resolves on
-/// whichever family arrives first, which on this LAN is usually SLAAC (see the module docs).
-/// So each caller had to re-check `config_v4` behind the wait, and each one had rewritten the
-/// same four lines.
+/// Tasks that need the network wait for this rather than [`Stack::wait_config_up`], which
+/// resolves on whichever family arrives first (usually SLAAC, see the `net` module docs). The DHCP
+/// lease is what carries the resolver list and the address the scrape config and mDNS use.
 ///
 /// `poll` is a parameter rather than [`CONFIG_POLL_INTERVAL`] because it is only reached
 /// once IPv6 is already up: it is a "has the other family landed yet?" cadence, and how
