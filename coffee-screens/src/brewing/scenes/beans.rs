@@ -7,18 +7,18 @@
 //! and dive one per beat into the hopper; the ones who did not jump warm
 //! themselves at the boiler's fire like a campfire; one of them stands on the
 //! pipe cranking the valve while a bucket brigade tops the boiler up behind it;
-//! and when the cup is more than half full **one of them surfaces in it**, arms
+//! and when the cup is more than half full one of them surfaces in it, arms
 //! up, riding the coffee it went into the hopper to become.
 //!
 //! # How a bean is drawn
 //!
 //! White interior, one art pixel of black contour, black features — the same
 //! construction as [`clawd`](super::clawd) and the machine, because ink on this
-//! stage is *edges*. The first draft inverted it (solid black bodies with
-//! knocked-out white features) and paid for it twice: three white marks in a
-//! black round head is the skull pictogram and has no other reading, and
-//! sixteen solid black figures were the highest-contrast marks on a stage whose
-//! job is to point at a cup.
+//! stage is *edges*. Inverted (solid black bodies with knocked-out white
+//! features) it fails twice: three white marks in a black round head is the
+//! skull pictogram and has no other reading, and sixteen solid black figures
+//! would be the highest-contrast marks on a stage whose job is to point at a
+//! cup.
 //!
 //! ```text
 //! ..#####..   a narrower crown, so the head reads as a head
@@ -38,7 +38,7 @@
 //! Everything else is four levers, all whole-pixel: where the two arm pixels
 //! sit (column 0 or 8, over two rows), whether the legs are together or spread,
 //! whether the whole sprite is blitted a row higher, and — for the dive — the
-//! body upside down. Adjacent beans in a queue are deliberately out of step
+//! body upside down. Adjacent beans in a queue are out of step
 //! (`(index + beat) % 2`), because a queue in lockstep reads as one wide object
 //! rather than as a crowd.
 //!
@@ -47,7 +47,7 @@
 //! No sprite in this module carries a `+`. The only half-tone field on the
 //! stage is the liquid, painted by [`Canvas::wash`](super::Canvas::wash), which
 //! is what makes the cup the darkest thing on the glass and therefore the first
-//! thing found. The boiler holds water and says so with a **solid waterline**
+//! thing found. The boiler holds water and says so with a solid waterline
 //! rather than with a shaded belly: a second grey field the size of the cup,
 //! sitting a metre from it and never moving, is a decoy gauge — the eye picks
 //! it about half the time. `no_sprite_carries_a_half_tone_field` is that rule
@@ -59,8 +59,8 @@
 //!
 //! # What never moves
 //!
-//! The counter ([`GROUND_Y`]), whatever cup is standing on it, and — in **all
-//! four phases** — the trestle at [`TANK_X`], [`TRESTLE_Y`]. The grinder and the
+//! The counter ([`GROUND_Y`]), whatever cup is standing on it, and — in all
+//! four phases — the trestle at [`TANK_X`], [`TRESTLE_Y`]. The grinder and the
 //! boiler are two machines of the same width standing on the same bench, so a
 //! phase change is a change of what is on the bench, not a change of world.
 //!
@@ -155,7 +155,7 @@ const CLIMBER: (i32, i32) = (44, 12);
 /// A queue: where its lattice starts, and the columns a bean in it is drawn
 /// between.
 ///
-/// The lattice runs past both ends of that window on purpose. Four
+/// The lattice runs past both ends of that window. Four
 /// [`QUEUE_STEP`]s is one [`QUEUE_GAP`], so the lattice at beat 4 is the
 /// lattice at beat 0 — but only if there is always another bean waiting off
 /// each end to take the place of the one that left.
@@ -244,7 +244,7 @@ const FIRE_AT: (i32, i32) = (75, 21);
 /// Steam off the boiler's lid while it heats.
 ///
 /// One wisp, over the middle of the lid. Two of them — at either end, or
-/// overlapping — came back as a pair of horns growing out of the boiler; there
+/// overlapping — read as a pair of horns growing out of the boiler; there
 /// is only room for four rows above the lid and one plume is what fits in it.
 const LID_STEAM: [(i32, i32); 1] = [(77, 0)];
 
@@ -314,8 +314,8 @@ const CONFETTI: [(i32, i32); 8] = [
 /// Steam over whatever was filled, per vessel.
 ///
 /// Rising past the *end* of the plumbing rather than out of the middle of it:
-/// the pipe runs across the top of this cup, and wisps drawn under it came out
-/// as scribbles with a pipe through them.
+/// the pipe runs across the top of this cup, and wisps drawn under it read as
+/// scribbles with a pipe through them.
 const fn steam_of(vessel: Vessel) -> &'static [(i32, i32)] {
     match vessel {
         Vessel::Demitasse => &[(110, 12), (114, 8)],
@@ -357,13 +357,12 @@ impl Cup {
         FILL_BOT - rows + 1
     }
 
-    /// The row a pour into this cup stops on: the surface, or the **rim** when
+    /// The row a pour into this cup stops on: the surface, or the rim when
     /// there is nothing in it yet.
     ///
-    /// An empty cup gets no pour drawn inside it. Falling all the way to the
-    /// floor put three detached blocks of dash in a clean white mug — grit in
-    /// the crockery, which is the worst-looking pixel this gallery has
-    /// produced and the one every other scene has now deleted. The cup's own
+    /// An empty cup gets no pour drawn inside it: falling all the way to the
+    /// floor puts three detached blocks of dash in a clean white mug, which
+    /// reads as grit in the crockery. The cup's own
     /// top row is solid ink from wall to wall in all four vessels, so stopping
     /// *on* it lands the pour against the rim and adds nothing below it.
     const fn landing(self, rows: i32) -> i32 {
@@ -497,13 +496,12 @@ const FORK_DROP_W: i32 = 1;
 /// cup it is splashing in, so one table serves a 5-wide espresso and a 15-wide
 /// carafe.
 ///
-/// **Every drop touches the stream, and the two of them go opposite ways.**
-/// The first cut threw a pair of drops level and symmetric about the stream:
-/// two dots either side of a 2-wide bar, over a wider bar on the row below, is
-/// two eyes and a nose over a mouth, and the half-full mug grew a face — the
-/// one thing a gauge may not do. Pulling the drops in only moved the face, and
-/// breaking the pair up left one drop still standing clear of the stream at
-/// the same height, which is a pair of unequal eyes.
+/// Every drop touches the stream, and the two of them go opposite ways. A pair
+/// of drops level and symmetric about the stream — two dots either side of a
+/// 2-wide bar, over a wider bar on the row below — is two eyes and a nose over
+/// a mouth, and a gauge may not grow a face. Pulling the drops in only moves
+/// the face, and one drop standing clear of the stream beside the bar is still
+/// a pair of unequal eyes.
 ///
 /// So the drops are not detached at all. Each widens the stream by one column
 /// on the row it is thrown on — the landing row one way, the row above it the
@@ -846,8 +844,8 @@ where
 /// The fire under the boiler: one mass with three tongues, in two frames.
 ///
 /// One sprite rather than three flames side by side. Three separate flames
-/// between two solid trestle legs filled the whole underside with ink and came
-/// back reading as a black bar with two white slits in it; a single fire with
+/// between two solid trestle legs fill the whole underside with ink and read
+/// as a black bar with two white slits in it; a single fire with
 /// a jagged top and a column of paper either side of it reads as a fire — and
 /// it sits inside the legs, clear of every column a bean ever stands in.
 #[inline(never)]
@@ -1065,7 +1063,7 @@ where
 /// an empty cup, because nothing has landed in one.
 ///
 /// The arrangement mirrors on the second of the two pouring beats, which is
-/// what keeps a deliberately lopsided splash (see [`SPLASH`]) from reading as
+/// what keeps a lopsided splash (see [`SPLASH`]) from reading as
 /// a permanent lean.
 #[inline(never)]
 fn splash<D>(target: &mut D, canvas: Canvas, beat: i32, cup: Cup, x: i32, w: i32, rows: i32)
@@ -1143,8 +1141,8 @@ where
 /// The one bean who has had enough of all this, and its `Z`.
 ///
 /// Standing, with its eyes shut — the same silhouette as the rest of the crowd,
-/// so it still reads as one of them. Lying down, it was a rounded box with a
-/// bar through it and said neither "bean" nor "asleep".
+/// so it still reads as one of them. Lying down, it is a rounded box with a
+/// bar through it and says neither "bean" nor "asleep".
 #[inline(never)]
 fn sleeper<D>(target: &mut D, canvas: Canvas, beat: i32)
 where
@@ -1353,8 +1351,8 @@ pub(crate) const SLEEP: &[&str] = &[
 
 /// Warming its hands at the fire, arms out to the right — 10x8 art px.
 ///
-/// Three pixels of arm, not five. An earlier draft reached half a counter and
-/// the row of them came back looking like beans wired together.
+/// Three pixels of arm, not five: at five, a row of them looks like beans
+/// wired together.
 #[rustfmt::skip]
 pub(crate) const WARM_R_A: &[&str] = &[
     ".#####....",
@@ -1434,10 +1432,10 @@ const DIP_W: i32 = 5;
 /// Its bottom row is solid, so it sits *on* the meniscus rather than punching a
 /// hole in the one line the reader is measuring.
 ///
-/// The gaps between the hands and the crown are **paper, not holes**. The
-/// pour comes down behind this sprite, and in the carafe the trunk lands in
-/// exactly that column: left transparent, the stream filled the gap in and
-/// welded the left hand to the head. A swimmer is opaque over its whole
+/// The gaps between the hands and the crown are paper, not holes. The pour
+/// comes down behind this sprite, and in the carafe the trunk lands in exactly
+/// that column: left transparent, the stream would fill the gap in and weld
+/// the left hand to the head. A swimmer is opaque over its whole
 /// bounding box for the same reason a sprite is drawn last.
 #[rustfmt::skip]
 pub(crate) const SWIM: &[&str] = &[
@@ -1454,9 +1452,9 @@ pub(crate) const SWIM: &[&str] = &[
 /// Five columns of liquid is the whole of an espresso cup, a twin's half, a
 /// tall glass. Seven is the module's floor for a *face* — two eyes that are
 /// clear of each other and of the walls — and nine for a face with hands, so
-/// neither is on offer here, and the draft that tried anyway (a 3x5 head with
-/// one white pixel in it, with the pour filling the gap between its hands)
-/// arrived as a solid black lump capping four of the six vessels with ink.
+/// neither is on offer here: a 3x5 head with one white pixel in it, with the
+/// pour filling the gap between its hands, is a solid black lump capping four
+/// of the six vessels with ink.
 ///
 /// So this is not a smaller bean *person*: it is the bean, white body, one
 /// pixel of contour, and the crease a coffee bean actually has running down
@@ -1497,8 +1495,8 @@ pub(crate) const MITE: &[&str] = &[
 /// carries the quarter mark every box in this gallery has — 24x8 art px.
 ///
 /// It hangs a row clear of the gantry above it: drawn flush, the plank's two
-/// rows and the hopper's lip welded into one four-row bar and the funnel
-/// stopped reading as a funnel. Its mouth is two rows of *vertical* wall under
+/// rows and the hopper's lip weld into one four-row bar and the funnel stops
+/// reading as a funnel. Its mouth is two rows of *vertical* wall under
 /// the lip before the taper starts, because a pure 45-degree cone at this size
 /// is two diagonal whiskers with a hole between them and reads as neither a
 /// bin nor a funnel.
@@ -1514,13 +1512,12 @@ pub(crate) const GRINDER: &[&str] = &[
     ".....##############.....",
 ];
 
-/// The boiler: a lid, a body, a pressure gauge, and a **solid waterline** with
+/// The boiler: a lid, a body, a pressure gauge, and a solid waterline with
 /// clean paper under it — 24x16 art px.
 ///
-/// The water was a half-tone field for one draft and it was a decoy gauge: the
-/// same texture and the same size class as the cup, a metre away from it,
-/// never moving. A line says the same thing and leaves the coffee as the only
-/// grey on the stage.
+/// Half-tone water would be a decoy gauge: the same texture and the same size
+/// class as the cup, a metre away from it, never moving. A line says the same
+/// thing and leaves the coffee as the only grey on the stage.
 #[rustfmt::skip]
 pub(crate) const TANK: &[&str] = &[
     "........########........",
@@ -1631,9 +1628,8 @@ pub(crate) const FIRE_B: &[&str] = &[
 
 /// A steam wisp, first frame — 3x5 art px.
 ///
-/// A two-wide column that steps sideways, not a one-wide diagonal: the diagonal
-/// read as a lightning bolt and the chunky zig-zag that replaced it read as an
-/// arrowhead.
+/// A two-wide column that steps sideways: a one-wide diagonal reads as a
+/// lightning bolt and a chunky zig-zag as an arrowhead.
 #[rustfmt::skip]
 pub(crate) const STEAM_A: &[&str] = &[
     ".##",
@@ -1934,8 +1930,7 @@ mod tests {
 
     #[test]
     fn no_sprite_carries_a_half_tone_field() {
-        // The gallery rule the shipped scenes keep and this one nearly broke:
-        // the coffee is the only half-tone on the stage. `+` is the checker
+        // The gallery rule: the coffee is the only half-tone on the stage. `+` is the checker
         // `Canvas::wash` paints the liquid with, and nothing else on this
         // stage may hold one — a second grey field the size of the cup is a
         // decoy gauge, and the eye picks it about half the time.
@@ -1966,10 +1961,10 @@ mod tests {
 
     #[test]
     fn every_bean_is_a_white_body_with_a_black_face() {
-        // The house construction, and the failure this scene shipped a draft
-        // of: inverted — a solid black body with knocked-out white features —
-        // three white marks in a round head is the skull pictogram and has no
-        // other reading, and sixteen solid black figures out-shout the cup.
+        // The house construction. Inverted — a solid black body with
+        // knocked-out white features — three white marks in a round head is the
+        // skull pictogram and has no other reading, and sixteen solid black
+        // figures out-shout the cup.
         //
         // So: an interior of paper, one row of two black eyes, and a crease
         // touching it.
@@ -2075,12 +2070,11 @@ mod tests {
 
     #[test]
     fn an_empty_cup_is_never_poured_into() {
-        // The worst pixel of round 2: with nothing in the cup the stream fell
-        // to the floor, and three detached blocks of dash floated inside a
-        // clean white mug — grit in the crockery. The fall now terminates on
-        // the rim, and every vessel's top row is solid ink clear across its
-        // liquid, so that last row of pour lands on the cup's own line and
-        // nothing whatever is drawn below it.
+        // With nothing in the cup, a stream that fell to the floor would float
+        // three detached blocks of dash inside a clean white mug — grit in the
+        // crockery. The fall terminates on the rim, and every vessel's top row
+        // is solid ink clear across its liquid, so that last row of pour lands
+        // on the cup's own line and nothing whatever is drawn below it.
         for vessel in Vessel::ALL {
             let (left, right) = cups(vessel);
             let name = vessel.name();
@@ -2109,9 +2103,9 @@ mod tests {
 
     #[test]
     fn no_drop_of_a_splash_ever_stands_clear_of_the_stream() {
-        // The mug grew a face at half fill: a drop either side of the 2-wide
-        // stream, level with each other, over a wider bar on the row below —
-        // two eyes and a nose over a mouth, in the middle of the gauge. Any
+        // A drop either side of the 2-wide stream, level with each other, over
+        // a wider bar on the row below, is two eyes and a nose over a mouth, in
+        // the middle of the gauge. Any
         // mark beside the stream and clear of it is an eye, and a second one
         // is the pair. So every drop touches the stream on the row it lands
         // on, the two of them go opposite ways, and they are on different
@@ -2134,11 +2128,11 @@ mod tests {
     #[test]
     fn the_pour_cannot_show_through_the_bean_it_falls_behind() {
         // The swimmer goes down last so the pour passes behind it, which is
-        // only true where the sprite is opaque. Round 2's small swimmer left
-        // the gap between its hands transparent, the stream filled it in, and
-        // a bean with its arms up arrived as a solid black lump capping the
-        // cup. So: in every vessel, every column the pour comes down that
-        // crosses the swimmer is a column with no hole in it.
+        // only true where the sprite is opaque: a transparent gap between its
+        // hands lets the stream fill it in and turns a bean with its arms up
+        // into a solid black lump capping the cup. So: in every vessel, every
+        // column the pour comes down that crosses the swimmer is a column with
+        // no hole in it.
         for vessel in Vessel::ALL {
             let (left, right) = cups(vessel);
             let name = vessel.name();
@@ -2177,12 +2171,11 @@ mod tests {
 
     #[test]
     fn the_small_swimmer_is_more_paper_than_ink() {
-        // The rule the round-2 sprite broke, and the reason it broke it: at
-        // 3x5 there is no room for a body, so it came out a black lump with
-        // one white pixel knocked out of it — the skull polarity this scene
-        // spent round 2 removing from the crowd, back at one third scale, in
-        // four of the six vessels. Five columns is what the liquid actually
-        // is in all four of them, and five columns hold a bean.
+        // At 3x5 there is no room for a body: it comes out a black lump with
+        // one white pixel knocked out of it — the skull polarity the crowd
+        // avoids, at one third scale, in four of the six vessels. Five columns
+        // is what the liquid actually is in all four of them, and five columns
+        // hold a bean.
         let cells = SWIM_SMALL.len() * SWIM_SMALL[0].len();
         let ink = SWIM_SMALL
             .iter()
@@ -2388,7 +2381,7 @@ mod tests {
     fn every_vessel_fills_as_the_volume_rises() {
         // On the celebration nothing else moves with the fill except the
         // swimmer, so every extra row is exactly one row more ink — a solid
-        // meniscus first, then the half wash it was promoted from — for as
+        // meniscus first, then the half wash — for as
         // long as the cup is below the row the bean surfaces on.
         for vessel in Vessel::ALL {
             let (left, right) = cups(vessel);

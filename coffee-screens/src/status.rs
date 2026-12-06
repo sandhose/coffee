@@ -4,7 +4,6 @@
 //! dashboard is a picture of what the machine did; this is the answer sheet
 //! for the questions a person standing at the board actually asks — what is my
 //! address, which build is this, is the clock real, did anything get lost.
-//! Every one of them used to require a laptop and a `curl` of `/metrics`.
 //!
 //! Nothing here reads a lock, awaits anything or decides when to refresh. It
 //! is handed a [`StatusView`] and paints it, under the same band every other
@@ -32,19 +31,18 @@
 //! [`Tone::Faint`] strip behind each section heading, [`ListRow`]'s Faint
 //! hairline under each row, the engraved column between the two halves, and the
 //! [`Tone::Muted`] outline of the quiet [`Badge`] on the BLE heading. All of it
-//! is decoration over a layout that already worked, and all of it is either
-//! Faint (paper in black & white) or an outline that was already Muted — so the
-//! 1-bit rendering of this screen is unchanged, to the pixel.
+//! is either Faint (paper in black & white) or the badge's own Muted outline,
+//! so the 1-bit rendering of this screen is the same as it would be without
+//! the greys.
 //!
-//! # A row of zeros is the point
+//! # Zeros are drawn
 //!
-//! The DATA block at the bottom right is the first thing in this firmware to
-//! show the counters `coffee_core::history` has been keeping since it was
-//! written: readings it refused as impossible, ticker entries it dropped,
-//! clock steps that broke its epoch, records that failed to reach flash. They
-//! are drawn whatever they say. A screen that only showed them once they were
-//! non-zero would be a screen that could not be trusted when they were zero —
-//! and "all four are zero" is precisely the fact worth being able to check.
+//! The DATA block at the bottom right shows the counters
+//! `coffee_core::history` keeps: readings it refused as impossible, ticker
+//! entries it dropped, clock steps that broke its epoch, records that failed
+//! to reach flash. They are drawn whatever they say. A screen that only showed
+//! them once they were non-zero could not be trusted when they were zero, and
+//! "all four are zero" is the fact a reader needs to be able to check.
 //!
 //! # Stack discipline
 //!
@@ -94,7 +92,7 @@ const DATA_PITCH: i32 = 16;
 const DATA_DY: i32 = 11;
 
 /// What an absent value prints as — an ASCII hyphen, for the Latin-1 reason
-/// [`super::dashboard`] documents at length.
+/// [`super::dashboard`] documents.
 const ABSENT: &str = "-";
 
 /// Paint the whole screen into `frame`.
@@ -134,8 +132,7 @@ where
 /// screen that already has one under every row.
 ///
 /// The strip is the heading's full slot, so the [`Badge`] the BLE section puts
-/// on this line lands on it too — a paper pill punched out of the tint, which
-/// is exactly what a state badge should look like.
+/// on this line lands on it too, as a paper pill punched out of the tint.
 fn heading<D>(frame: &mut D, theme: &Theme, area: Rectangle, label: &str) -> Rectangle
 where
     D: DrawTarget,
@@ -245,9 +242,8 @@ where
 ///
 /// The two readings are the same one: [`SignalBars`] is
 /// [`coffee_core::label::signal_bars`]'s 10 dB quantisation of the dBm figure
-/// printed next to it, which is exactly why both are here. The staircase is
-/// what a glance reads and the number is what a second board can be compared
-/// against.
+/// printed next to it. The staircase is what a glance reads and the number is
+/// what a second board can be compared against.
 #[inline(never)]
 fn draw_signal<D>(frame: &mut D, theme: &Theme, area: Rectangle, view: &StatusView) -> Rectangle
 where

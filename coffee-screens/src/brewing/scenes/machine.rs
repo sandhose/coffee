@@ -23,10 +23,10 @@
 //!
 //! # The pipe is the progress bar
 //!
-//! [`PIPE_INTERIOR`] is every cell of that pipe's bore **in path order**, and
-//! the fill is the first *n* of them blacked in. That is the whole point of
-//! the scene: a stalled brew is a visibly stalled black front halfway along
-//! the counter, not a bar that keeps sliding. The corners are always-solid
+//! [`PIPE_INTERIOR`] is every cell of that pipe's bore in path order, and the
+//! fill is the first *n* of them blacked in, so a stalled brew is a visibly
+//! stalled black front halfway along the counter, not a bar that keeps
+//! sliding. The corners are always-solid
 //! flanges — joints are metal fittings, only the straight runs show flow —
 //! which is why the interior cell list is generated rather than derived from
 //! the waypoints at draw time.
@@ -53,9 +53,9 @@
 //! the generator is provenance rather than a build step, and a rerun only
 //! rewrites what is below the line.
 //!
-//! Both of those boxes have since been painted on by hand: each carries the
-//! quarter wash [`super`] describes along its inner bottom and right edges,
-//! which the prototypes have no character for because a canvas with 256 greys
+//! Both of those boxes are painted on by hand: each carries the quarter wash
+//! [`super`] describes along its inner bottom and right edges, which the
+//! prototype has no character for because a canvas with 256 greys
 //! has no need of one. A rerun of the generator drops them, and warns that it
 //! did.
 
@@ -639,9 +639,9 @@ where
 
 // ---- the other four vessels, drawn by hand ----------------------------------
 //
-// Above the sentinel on purpose: the prototype only ever made one drink, so
-// these have no line in `machine.draw.js` to be regenerated from and a rerun of
-// the port would delete them if they sat with the grids that do. They follow
+// Above the sentinel because these have no line in `machine.draw.js` to be
+// regenerated from, and a rerun of the port would delete them if they sat with
+// the grids that do. They follow
 // [`CUP_BOX`]'s conventions exactly — an outline, a transparent interior, and
 // the quarter wash down the inner right edge and along the floor that gives the
 // glass a far corner — so all five read as the same contraption's crockery.

@@ -11,19 +11,17 @@
 //! The machine draws its strength as a row of bean icons and this panel cannot:
 //! the theme's faces are `_tf` cuts, which carry Latin-1 and stop there, so
 //! there is no bean in the font and a drawn one would have to be art laid over a
-//! line of text that is composed as one string. `×4` was the other candidate and
-//! is taken — the ticker already spells a catch-up entry's cup count `×2`, and
-//! two `×`s on one entry meaning two different things is worse than a word. So
-//! the unit is named, in the same idiom as everything else in this screen's
-//! captions ("brews today", "since descale"), and the half is spelled out rather
-//! than rounded away: a half-bean grind prints `3.5 beans`.
+//! line of text that is composed as one string. `×4` is taken — the ticker
+//! spells a catch-up entry's cup count `×2`, and two `×`s on one entry would
+//! mean two different things. So the unit is named, in the same idiom as
+//! everything else in this screen's captions ("brews today", "since descale"),
+//! and the half is kept rather than rounded away: a half-bean grind prints
+//! `3.5 beans`.
 //!
-//! `3½` was tried first — U+00BD is inside Latin-1, so the glyph is really
-//! there — and it lost on the glass. At the caption face's ten pixels the
-//! fraction's bar and its numerals have no anti-aliasing to hold them, and its
-//! narrow advance pulls the noun in behind it so the whole thing reads as one
-//! smudged word (`3½beans`). A digit, a full stop and a digit are three shapes
-//! the panel draws every day.
+//! The half is a decimal rather than `½` (U+00BD, inside Latin-1): at the
+//! caption face's ten pixels the fraction's bar and numerals have no
+//! anti-aliasing to hold them, and its narrow advance pulls the noun in behind
+//! it so the whole thing reads as one smudged word (`3½beans`).
 //!
 //! The count is the brew's *total*, shots summed
 //! ([`coffee_core::history::TickerEntry::strength_half_beans`]) — a doppio at 4
@@ -40,10 +38,9 @@ use core::fmt::Write;
 /// on the panel that can arrive as a half.
 ///
 /// The decimal is written here rather than through [`coffee_l10n`]: en-GB's
-/// decimal separator is the full stop this already writes, and the alternative
-/// is threading an [`L10n`](coffee_l10n::L10n) into the brewing screen's
-/// partial-refresh path, which deliberately has none (see
-/// [`super::brewing::draw_window`]).
+/// decimal separator is the full stop this already writes, and the brewing
+/// screen's partial-refresh path has no [`L10n`](coffee_l10n::L10n) to thread
+/// through (see [`super::brewing::draw_window`]).
 ///
 /// `&mut dyn Write` rather than a generic sink, for [`coffee_l10n`]'s reason:
 /// the two callers write into `heapless::String`s of different capacities, and a

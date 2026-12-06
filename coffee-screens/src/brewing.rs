@@ -17,30 +17,26 @@
 //! product's name, and the figures below that. Air above the picture, air under
 //! the caption, and that is the whole screen.
 //!
-//! **Every word on it is about the coffee.** There was a two-line prelude above
-//! the picture once ("this screen came up on its own"), and a footer line under
-//! it ("the dashboard comes back on its own"), and they were deleted rather than
-//! rewritten: this screen is read hundreds of times by the two or three people
+//! Every word on it is about the coffee. The screen takes the glass by itself,
+//! leaves when the brew does and goes away early on a press of BOOT without
+//! narrating any of it: it is read hundreds of times by the two or three people
 //! who live with the machine, and prose explaining what the panel is doing is
-//! prose they have already read. The behaviours are still there — the screen
-//! still takes the glass by itself, still leaves when the brew does, still goes
-//! away early on a press of BOOT — they are simply no longer narrated. What the
-//! glass owed a first-time reader, [`super::provisioning`]'s honesty line still
-//! owes them; a screen that is up for thirty seconds a dozen times a day does
-//! not.
+//! prose they have already read. A first-time reader is owed that explanation
+//! by [`super::provisioning`]'s honesty line; a screen that is up for thirty
+//! seconds a dozen times a day is not.
 //!
-//! [`coffee_core::brew`] publishes every quantitative field as an `Option`, and
-//! the reason is not defensiveness: a dongle that does not serve the PROGRESS
-//! characteristic can say "something is being dispensed" and nothing else. So
+//! [`coffee_core::brew`] publishes every quantitative field as an `Option`
+//! because a dongle that does not serve the PROGRESS characteristic can say
+//! "something is being dispensed" and nothing else. So
 //! the numbers handed to a scene, and the figures printed under it, have two
 //! faces, and which one is drawn is decided by the data rather than by a
 //! setting:
 //!
-//! - **Measured** — there is a percentage, so the mug fills with it, the
+//! - Measured — there is a percentage, so the mug fills with it, the
 //!   machine's pipe carries a front that really is how far along the coffee is,
 //!   and the figures line prints that percentage and the millilitres behind it.
-//! - **Blind** — there is no percentage, so **nothing on the glass encodes
-//!   one**. The scene is handed `Scene::blind_fill`, a constant: the level sits
+//! - Blind — there is no percentage, so nothing on the glass encodes
+//!   one. The scene is handed `Scene::blind_fill`, a constant: the level sits
 //!   where it sat at the first second, the figures line prints nothing at all —
 //!   a name, a phase and an elapsed second are the whole caption — and
 //!   everything that moves, a crank, a flame, a dashed pour, cycles with the
@@ -64,8 +60,8 @@
 //! [`VOLUME_X`], [`BEANS_X`]) wide enough for the widest thing that figure can
 //! ever say, and the elapsed second is right-aligned against the far margin.
 //! That costs a few pixels of air between short figures and buys the one
-//! property a screen somebody is *watching* needs: **nothing on it moves except
-//! the thing that changed.** A brew that loses its percentage mid-pour, a
+//! property a screen somebody is *watching* needs: nothing on it moves except
+//! the thing that changed. A brew that loses its percentage mid-pour, a
 //! celebration that grows a bean count, a `9%` that becomes `10%`, a phase word
 //! that goes from `BREWING` to `ENJOY` — none of them slide anything sideways.
 //! The percentage is the one field aligned from the right, because the caption
@@ -166,28 +162,21 @@ const MARGIN_X: i32 = 10;
 pub const STAGE_X: u16 = 0;
 /// Top of the animated stage.
 ///
-/// **A multiple of 8, and required to stay one** — see the module docs.
+/// A multiple of 8, and required to stay one — see the module docs.
 ///
 /// 64 leaves 39 rows of paper between the band (25 rows) and the picture, which
 /// is within one row of the 40 left under the caption: the composition is
 /// centred in the glass below the band, and this const and [`STAGE_H`] are
-/// where that centring is spelled. It used to be 96, because two lines of
-/// prelude lived in the gap.
+/// where that centring is spelled.
 pub const STAGE_Y: u16 = 64;
 /// Width of the animated stage: the whole panel.
 pub const STAGE_W: u16 = 480;
 /// Height of the animated stage.
 ///
-/// **A multiple of 8, and required to stay one** — see the module docs. It is
+/// A multiple of 8, and required to stay one — see the module docs. It is
 /// [`SCENE_H`] plus [`CAPTION_H`], and nothing else: the air around the picture
-/// is deliberately *outside* the window (see the module docs), so it costs a
-/// windowed tick nothing.
-///
-/// It has grown twice. 112 when the stage was the scene alone, 144 when the
-/// caption was one row of small type, 176 now that the caption is a name over
-/// its figures. A tick costs 480 x 176 / 8 = 10 560 bytes of SPI, up from
-/// 8 640 — the price of the product name being readable from where somebody is
-/// standing.
+/// is *outside* the window (see the module docs), so it costs a windowed tick
+/// nothing. At 176 rows a tick costs 480 x 176 / 8 = 10 560 bytes of SPI.
 ///
 /// A sum rather than a literal, and the two addends are where an edit belongs:
 /// the picture's height is not a judgement call ([`SCENE_H`]) and the caption's
@@ -198,8 +187,7 @@ pub const STAGE_H: u16 = (SCENE_H + CAPTION_H) as u16;
 /// How much of the stage the scene gets, from its top.
 ///
 /// The rest is [`draw_caption`]'s [`CAPTION_H`]. Spelled as the art grid's own
-/// height times the scale it was drawn at rather than as 112, because that is
-/// what the number is and the alternative is not a judgement call:
+/// height times the scale it was drawn at, because
 /// [`Canvas::fit`](scenes::Canvas::fit) takes the largest whole scale that
 /// fits, so a row less would drop every scene to three-quarter size and sit it
 /// in a 60 px frame of paper, and a row more would waste the row.
@@ -264,16 +252,15 @@ const VOLUME_X: i32 = PERCENT_R + 8;
 /// Left edge of the bean count's column, from the text column's left edge.
 ///
 /// [`VOLUME_X`] plus the widest volume that can be drawn *beside* a bean count,
-/// plus the same eight rows of air — and the qualifier is the whole of why this
-/// is 69 and not 111. The volume column takes two forms, and they belong to two
-/// different states: the dispensed/target pair is [`Brew::Active`]'s and is the
-/// wider (`· 150 / 200 ml`, 103 px), the whole-product figure is
-/// [`Brew::Done`]'s and is the narrower (`· 999 ml`, 61 px). Beans are
-/// [`Brew::Done`]'s alone — [`Brew::strength_half_beans`] is `None` for anything
-/// still running — so the pair and this column are never neighbours, and sizing
-/// against the form that *is* a neighbour is what keeps the celebration's three
-/// figures reading as one line rather than as a table with a hole in it. The
-/// tests pin the exclusivity that makes that safe.
+/// plus the same eight rows of air. The volume column takes two forms, and they
+/// belong to two different states: the dispensed/target pair is
+/// [`Brew::Active`]'s and is the wider (`· 150 / 200 ml`, 103 px), the
+/// whole-product figure is [`Brew::Done`]'s and is the narrower (`· 999 ml`,
+/// 61 px). Beans are [`Brew::Done`]'s alone — [`Brew::strength_half_beans`] is
+/// `None` for anything still running — so the pair and this column are never
+/// neighbours, and sizing against the narrower form keeps the celebration's
+/// three figures reading as one line rather than as a table with a hole in it.
+/// The tests pin that exclusivity.
 const BEANS_X: i32 = VOLUME_X + 61 + 8;
 
 /// What leads every figure but the first.
@@ -288,17 +275,16 @@ const SEPARATOR: &str = "· ";
 /// Not "product 0x2f", which is what the dashboard's ticker prints: the ticker
 /// is a log and a reader comparing it against a capture wants the code, whereas
 /// this names the cup that is filling up on the glass right now. The article
-/// carries the not-knowing: at caption size a lowercase "coffee" was enough to
-/// keep it apart from product 0x03's "Coffee", but as a headline that reads as
-/// a typo of the product, and "a coffee" cannot be mistaken for one.
+/// carries the not-knowing: a bare "coffee" as a headline reads as a typo of
+/// product 0x03's "Coffee", and "a coffee" cannot be mistaken for one.
 const UNNAMED: &str = "a coffee";
 
 /// The stage's rectangle, in frame coordinates.
 ///
 /// Where [`draw`] puts the stage on the full screen. Its window-local twin is
-/// [`window`], which is the same rectangle moved to the origin — and the two
-/// being derived from one set of consts is the whole reason a windowed frame
-/// and a full one cannot disagree about where a pixel goes.
+/// [`window`], which is the same rectangle moved to the origin. Both are
+/// derived from one set of consts, so a windowed frame and a full one cannot
+/// disagree about where a pixel goes.
 pub const fn stage() -> Rectangle {
     Rectangle::new(
         Point::new(STAGE_X as i32, STAGE_Y as i32),
@@ -407,14 +393,13 @@ where
 /// The animation's ordinary frame: the firmware's display task hands this a
 /// [`PartialFrame`](epd3in7::PartialFrame) built over [`STAGE_X`] and friends
 /// and pushes the result through the panel's windowed partial path, so a tick
-/// costs 8.4 KiB of SPI and a DU refresh of one band of glass rather than a
-/// whole 480x280 frame.
+/// costs 10.3 KiB of SPI (see [`STAGE_H`]) and a DU refresh of one band of
+/// glass rather than a whole 480x280 frame.
 ///
-/// It clears to white first, and that is not a formality: a window is *not* a
-/// view onto [`draw`]'s frame, it is its own buffer, and the previous tick's
-/// dashes are still in it.
+/// It clears to white first because a window is *not* a view onto [`draw`]'s
+/// frame, it is its own buffer, and the previous tick's dashes are still in it.
 ///
-/// **The invariant that makes this safe to mix with [`draw`]**: both paint
+/// The invariant that makes this safe to mix with [`draw`]: both paint
 /// through [`draw_stage`], one at [`stage`] and one at [`window`], and those
 /// two rectangles are the same four consts read twice — [`stage`] keeping the
 /// stage's origin because the frame it draws into is the whole panel,
@@ -454,8 +439,7 @@ where
     let scene = view.scene();
     // The cup on the glass is the cup the machine is filling: the product code
     // as a shape, above the same code as a word in the caption. A brew with no
-    // code — every brew tracked off the status bits — gets the mug, which is
-    // what this screen drew before it could tell.
+    // code — every brew tracked off the status bits — gets the mug.
     let vessel = vessel_of(product_code(view.brew));
     let (art, caption) = layout::take_top(area, SCENE_H);
 
@@ -496,9 +480,8 @@ const fn scene_phase(brew: Brew) -> Phase {
 /// Two lines, and the split between them is the split between words and
 /// numbers. The first is the badge and the product's name — the name in the
 /// subtitle face, which is what [`KeyValue`](epd_ui::KeyValue) sets a *value*
-/// in on every other screen, because "Espresso" is the headline here and it
-/// spent a while set in caption type beside its own figures as though it were
-/// one of them. The second is the figures, in caption type, each in its own
+/// in on every other screen, because "Espresso" is the headline here rather
+/// than one of its own figures. The second is the figures, in caption type, each in its own
 /// column ([`draw_figures`]), with the elapsed second ranged right against the
 /// margin.
 ///
@@ -552,15 +535,14 @@ where
 /// The figures line: every number the payload actually carried, each at its own
 /// column.
 ///
-/// Three placed fields rather than one composed string, and the module docs say
-/// why at length: a figure that appears or disappears mid-brew, or grows a
-/// digit, must not move the ones beside it. A blind brew draws none of them and
-/// the line is simply empty — which is the honest thing for it to be, and is
-/// also why the separator dot leads a figure instead of trailing the one before
-/// it.
+/// Three placed fields rather than one composed string (see the module docs): a
+/// figure that appears or disappears mid-brew, or grows a digit, must not move
+/// the ones beside it. A blind brew draws none of them and the line is simply
+/// empty, which is why the separator dot leads a figure instead of trailing the
+/// one before it.
 ///
-/// The composing is [`figures`]'s and the placing is this function's, and the
-/// split is not cosmetic: see [`figures`].
+/// The composing is [`figures`]'s and the placing is this function's; see
+/// [`figures`] for why.
 #[inline(never)]
 fn draw_figures<D>(frame: &mut D, theme: &Theme, at: Point, brew: Brew, stage: Stage)
 where
@@ -597,15 +579,14 @@ const COLUMNS: [(i32, HorizontalAlignment); 3] = [
 /// percentage, the millilitres and the bean count, in that order. An empty
 /// field is one with nothing to say.
 ///
-/// Split out of [`draw_figures`] and deliberately *not* generic, which is a
-/// stack-frame decision rather than a tidiness one. Every `write!` costs a few
-/// hundred bytes of [`core::fmt`] scaffolding in whatever frame it is written
-/// in, and this module's crate denies `clippy::large_stack_frames`: composing
-/// inside the generic drawing function put that cost in *every* draw target the
-/// screen is instantiated for and over the budget in each. Splitting it out
-/// again for [`write_volume`] is the same trade one level further down — three
-/// `write!`s in one frame is itself over the line. This is the bargain
-/// [`epd_ui::text`] strikes for the glyph walker, made twice for the formatter.
+/// Split out of [`draw_figures`] and *not* generic, for the stack frame. Every
+/// `write!` costs a few hundred bytes of [`core::fmt`] scaffolding in whatever
+/// frame it is written in, and this crate denies `clippy::large_stack_frames`:
+/// composed inside the generic drawing function, that cost lands in *every*
+/// draw target the screen is instantiated for and goes over the budget in each.
+/// [`write_volume`] is split out again for the same reason — three `write!`s in
+/// one frame is itself over the line. This is the bargain [`epd_ui::text`]
+/// strikes for the glyph walker, made twice for the formatter.
 ///
 /// The step's volume is absent rather than guessed: `dispensed_ml` is per
 /// *step*, so a doppio's second shot restarts it, and a line that invented a

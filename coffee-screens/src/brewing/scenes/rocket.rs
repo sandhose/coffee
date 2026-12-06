@@ -40,7 +40,7 @@
 //! | grinding | beans hop in the hopper, the burr swaps spokes, a ground walks the transfer line, the crane lifts the payload |
 //! | heating | the burner flickers, bubbles climb the sphere, the vehicle vents boil-off |
 //! | brewing | fuel dashes march the length of the deck and the tank fills |
-//! | enjoy | **liftoff**: the vehicle sits [`RISE`] rows up — a third of the stage, clear over the gantry — on a plume, with smoke either side and the deck visible between them, the arm swung back, the blockhouse dish tipped over to track it, and beans twinkling among the stars |
+//! | enjoy | liftoff: the vehicle sits [`RISE`] rows up — a third of the stage, clear over the gantry — on a plume, with smoke either side and the deck visible between them, the arm swung back, the blockhouse dish tipped over to track it, and beans twinkling among the stars |
 //!
 //! Nothing else changes between beats, which is what keeps the partial refresh
 //! of this stage cheap — and everything that does change is solid, because a
@@ -73,10 +73,9 @@ use super::{Canvas, Fill, Vessel};
 /// How many lamps there are on the countdown ladder: the scene's progress unit.
 ///
 /// Six, one per [`LAMP_Y`] — a count rather than a bar, so each unit is a light
-/// that has come on rather than a fraction of a rectangle. Six rather than the
-/// eight this started with because a rung has to be two art pixels tall with a
-/// clear row over it to be findable past arm's length, and six of those with
-/// their gaps is what a gantry holds.
+/// that has come on rather than a fraction of a rectangle. Six because a rung
+/// has to be two art pixels tall with a clear row over it to be findable past
+/// arm's length, and six of those with their gaps is what a gantry holds.
 pub(crate) const PROGRESS_UNITS: u16 = LAMP_Y.len() as u16;
 
 /// The deck line everything stands on.
@@ -160,9 +159,8 @@ const FILL_BOT: i32 = 22;
 ///
 /// Eight rows — a third of the stage's height, and the number every vehicle in
 /// [`ROCKETS`] was cut down to fit: the tallest is eighteen rows, so its nose
-/// lands on row zero and the deck is visible under all of it. Three rows, which
-/// is where this started, is a rocket that has caught fire rather than one that
-/// has left.
+/// lands on row zero and the deck is visible under all of it. Three rows reads
+/// as a rocket that has caught fire rather than one that has left.
 ///
 /// It is a *step*, not an animation: within [`Phase::Finishing`] the vehicle is
 /// at exactly this offset on every beat, because the coffee inside it is washed
@@ -200,7 +198,7 @@ const LAMP_W: i32 = 5;
 /// How tall one is. Two, with a clear row over it: a one-row rung on a
 /// twenty-row tower is a mark nobody finds from across a kitchen.
 const LAMP_H: i32 = 2;
-/// The top row of each lamp, **in the order they light**: bottom first.
+/// The top row of each lamp, in the order they light: bottom first.
 const LAMP_Y: [i32; 6] = [22, 19, 16, 13, 10, 7];
 
 /// The payload crane's boom, off the gantry's shoulder and away from the pad.
@@ -633,10 +631,10 @@ where
 
 /// Whatever is on the pad, and whatever the phase is doing to it.
 ///
-/// Four frames rather than one, and it is this crate's stack discipline rather
-/// than a preference: a vehicle is sixty-four bytes, the twin is two of them,
-/// and a function holding more than one pair at a time is a stack frame the
-/// crate keeps a lint on. Each of these looks its own pair up and lets it go.
+/// Four frames rather than one, for this crate's stack discipline: a vehicle is
+/// sixty-four bytes, the twin is two of them, and a function holding more than
+/// one pair at a time is a stack frame the crate keeps a lint on. Each of these
+/// looks its own pair up and lets it go.
 #[inline(never)]
 fn pad<D>(target: &mut D, canvas: Canvas, vessel: Vessel, volume: u16, beat: i32, phase: Phase)
 where
@@ -674,7 +672,7 @@ where
 /// Boil-off curling off the shoulder of whatever stands furthest from the
 /// gantry.
 ///
-/// On the vehicle rather than at the plant on purpose: heating is the phase
+/// On the vehicle rather than at the plant: heating is the phase
 /// whose other marks — one burner and three bubbles — are the smallest on the
 /// stage and the furthest from where a reader is already looking.
 #[inline(never)]
@@ -1379,7 +1377,7 @@ mod tests {
     #[test]
     fn nothing_that_changes_between_beats_is_washed() {
         // The ghosting rule. Everything this scene swaps for another between
-        // beats, walks across the stage, or lifts three rows off the deck at
+        // beats, walks across the stage, or lifts `RISE` rows off the deck at
         // the celebration — the vehicles are on the list because they move,
         // even though they only move once.
         for (name, sprite) in [

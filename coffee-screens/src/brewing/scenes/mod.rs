@@ -10,7 +10,7 @@
 //! — the panel has no greys to anti-alias with and a DU refresh has no patience
 //! for hairlines — but a coarse bitmap: every *edge* a whole 4x4 block, nothing
 //! thinner, nothing that can dither away. So each scene is authored on a
-//! **120x28 grid of art pixels**, which at [`SCALE`] 4 is exactly that band,
+//! 120x28 grid of art pixels, which at [`SCALE`] 4 is exactly that band,
 //! and every visible mark is a sprite through [`Canvas::blit`], a solid run
 //! through [`Canvas::fill`] or a shaded one through [`Canvas::wash`] — nothing
 //! else in a scene touches the target.
@@ -46,33 +46,24 @@
 //! without the area going solid black and swallowing the drawing round it.
 //!
 //! They are a paint, not a colour: see [`Canvas::blit`] for the two rules
-//! about where a wash may go, both of which are load-bearing and one of which
-//! is enforced by a test in each scene.
+//! about where a wash may go, one of which is enforced by a test in each scene.
 //!
 //! # Nothing is composed at runtime
 //!
-//! The prototypes these came from built Clawd's ten poses at load time by
-//! pasting a claw, a shell, an eye and some legs into a blank grid. That paste
-//! happened once, in `scripts/sprite_port.mjs`, and what is committed here is
-//! the *result*: ten literal 36x18 grids you can read in the source. The board
-//! composes nothing — it looks a pose up and blits it.
-//!
-//! The arrangement logic in each scene module *is* a hand translation, and it
-//! was checked the way a hand translation has to be: both prototypes and both
-//! ports were rendered back into 120x28 ASCII over all four phases, all four
-//! beats and three fills, and the 96 frames came out character-for-character
-//! identical. What the tests below keep watching for afterwards is the
-//! property that would break first — that nothing lands outside the rectangle
-//! a scene was handed.
+//! Clawd's ten poses are literal 36x18 grids you can read in the source,
+//! generated once by `scripts/sprite_port.mjs` from a claw, a shell, an eye and
+//! some legs. The board composes nothing — it looks a pose up and blits it.
+//! What the tests below watch for is the property that would break first: that
+//! nothing lands outside the rectangle a scene was handed.
 //!
 //! # Who decides how full the cup is
 //!
 //! [`Fill`] is a count of whole units in each scene's own scale, and it is a
-//! parameter rather than something a scene works out. The prototypes read a
-//! percentage and rounded it themselves; here the caller does that conversion
-//! ([`units_of`] is the rounding, in one place), because the caller is the only
-//! one that knows whether there *is* a percentage — and [`super`]'s whole
-//! design rests on never drawing a number the data did not carry.
+//! parameter rather than something a scene works out. The caller does the
+//! conversion from a percentage ([`units_of`] is the rounding, in one place),
+//! because the caller is the only one that knows whether there *is* a
+//! percentage — and [`super`]'s whole design rests on never drawing a number
+//! the data did not carry.
 //!
 //! [`Scene`] is where that conversion is written down, once per scene, so the
 //! brewing screen can pick a scene without knowing what a pipe or a mug is.
@@ -141,18 +132,18 @@ impl Scene {
     /// Which scene a brew that started at `since` is told through.
     ///
     /// The millisecond the brew was first seen on, modulo the gallery. Three
-    /// properties, and they are the whole reason it is arithmetic on a
-    /// timestamp rather than a counter somewhere:
+    /// properties follow from it being arithmetic on a timestamp rather than a
+    /// counter somewhere:
     ///
-    /// - **Stable for the brew.** `since` is fixed for as long as a brew
+    /// - Stable for the brew. `since` is fixed for as long as a brew
     ///   exists ([`Brew::Active`] carries it unchanged and [`Brew::Done`]
     ///   keeps it), so every frame of one coffee is the same scene — including
     ///   the celebration, and including a frame the panel redraws whole after
     ///   a hundred windowed ones.
-    /// - **Different between brews.** The last digit of a millisecond clock
+    /// - Different between brews. The last digit of a millisecond clock
     ///   nobody is synchronised to is as good as a die roll, so which of the
     ///   gallery somebody gets is a small surprise per coffee.
-    /// - **No stored state.** Nothing has to be persisted, seeded or reset;
+    /// - No stored state. Nothing has to be persisted, seeded or reset;
     ///   the board can reboot mid-brew and land on the same scene.
     ///
     /// Indexing [`Scene::ALL`] rather than matching, so a new variant is in
@@ -268,7 +259,7 @@ impl Scene {
 
     /// This scene's fill for a brew that carries no percentage at all.
     ///
-    /// **A constant for a given vessel, and required to stay one.** [`super`]'s
+    /// A constant for a given vessel, and required to stay one. [`super`]'s
     /// honesty rule is that the face drawn for a brew with no PROGRESS payload
     /// must not invent the number it does not have: the cup holds the same
     /// [`BLIND_DENOMINATOR`]th of itself at the first second and at the
@@ -327,7 +318,7 @@ impl Scene {
 pub enum Vessel {
     /// A small espresso cup: ristretto, espresso, doppio.
     ///
-    /// The doppio is here rather than in a variant of its own on purpose. Two
+    /// The doppio is here rather than in a variant of its own. Two
     /// passes of grind-and-pour go into *one* cup, so there is nothing extra to
     /// draw — what makes a doppio look like a doppio is the data, whose
     /// per-shot percentage restarts halfway through and takes the level back
@@ -447,7 +438,7 @@ pub(crate) struct Fill {
     pub(crate) volume: u16,
 }
 
-/// `round(percent / 100 * units)` — the conversion the prototypes did inline.
+/// `round(percent / 100 * units)`.
 ///
 /// Rounded rather than truncated so that every decile moves a 12-row mug by at
 /// least one art pixel, which is the whole reason the mug has twelve rows.
@@ -554,8 +545,8 @@ impl Canvas {
     /// Paint `grid` with its top-left art pixel at `(x, y)`, clipped to the
     /// grid.
     ///
-    /// Clipped the way the prototypes clipped — per art pixel, against the
-    /// 120x28 canvas — rather than by refusing the whole sprite: a bean that
+    /// Clipped per art pixel, against the grid, rather than by refusing the
+    /// whole sprite: a bean that
     /// hops half off the top of the scene should lose its top row, not vanish.
     ///
     /// # Where a wash may go
@@ -564,7 +555,7 @@ impl Canvas {
     /// at [`SCALE`] 4 is eight of its sixteen panel pixels, not a lighter
     /// square — and two rules govern them. Neither is a matter of taste.
     ///
-    /// **Only large, still fills.** Never a one-pixel feature, never an
+    /// Only large, still fills. Never a one-pixel feature, never an
     /// outline, and never anything that is swapped or moved between beats. Two
     /// reasons, and they compound. A wash on a mark that is only a cell or two
     /// across is not a tone, it is a mark with holes in it — at 25% a single
@@ -578,7 +569,7 @@ impl Canvas {
     /// the pipe's advancing front are therefore solid, always — and each
     /// scene's tests assert exactly that over the sprites it swaps.
     ///
-    /// **The pattern is anchored to the target, not to the cell.** [`Wash`]
+    /// The pattern is anchored to the target, not to the cell. [`Wash`]
     /// keys off the parity of a device pixel's own coordinates, so abutting
     /// washed cells continue one another's checker instead of restarting it —
     /// no seams along cell boundaries, and no beat frequency between the
@@ -633,9 +624,8 @@ impl Canvas {
     /// Fill `w` by `h` art pixels of [`Tone::Ink`] from `(x, y)`, clipped to
     /// the grid.
     ///
-    /// The prototypes' `fillBlock()`, which built a sprite of `#` rows and blit
-    /// it. Here it is one rectangle: same pixels, one draw call, and no grid to
-    /// build on a stack this crate keeps a lint on.
+    /// One rectangle rather than a sprite of `#` rows: same pixels, one draw
+    /// call, and no grid to build on a stack this crate keeps a lint on.
     #[inline(never)]
     pub(crate) fn fill<D>(self, target: &mut D, x: i32, y: i32, w: i32, h: i32)
     where
@@ -693,7 +683,7 @@ enum Paint {
 
 /// A pseudo-grey: which of a cell's device pixels take ink.
 ///
-/// Two densities, because two is what the scenes turned out to need and every
+/// Two densities, because two is what the scenes need and every
 /// extra one is another pattern a reader has to tell apart from a texture. See
 /// [`Canvas::blit`] for the rules about where either may be used.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -952,8 +942,8 @@ mod tests {
     use super::harness::Recorder;
     use super::{ART_H, ART_W, Canvas, Fill, SCALE, Scene, Vessel, cells, units_of, vessel_of};
 
-    /// [`cells`] with nothing clipped, which is what the free blitter was
-    /// before every scene went through a [`Canvas`].
+    /// [`cells`] with nothing clipped, for testing the blitter apart from a
+    /// [`Canvas`].
     fn blit<D>(target: &mut D, grid: &[&str], at: Point, scale: i32)
     where
         D: DrawTarget,

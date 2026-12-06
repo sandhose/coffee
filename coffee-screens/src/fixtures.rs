@@ -11,8 +11,8 @@
 //! Every host-side consumer of this crate names its output after what it finds
 //! here: `coffee-preview`'s gallery writes one PNG per fixture and its render
 //! tests assert one property per fixture. That makes this module the shared
-//! noun list between a screen and the pictures of it, and it is **fair game to
-//! extend** — a new screen state worth looking at is a new function here,
+//! noun list between a screen and the pictures of it, and it is fair game to
+//! extend — a new screen state worth looking at is a new function here,
 //! named for the state rather than for whatever bug prompted it, and both the
 //! gallery and the tests pick it up as soon as the catalogue in
 //! `coffee_preview::screens` does.
@@ -28,8 +28,8 @@
 //!
 //! # The one lint waived here
 //!
-//! The crate root denies `clippy::large_stack_frames`, and it is right to: a
-//! screen module runs on an embassy task with a fixed stack and a [`View`] is
+//! The crate root denies `clippy::large_stack_frames` because a screen module
+//! runs on an embassy task with a fixed stack and a [`View`] is
 //! 520 bytes. A *fixture* runs on a host, once, at the top of a `main` or a
 //! test — and its whole job is to hand back one of those structs by value, so
 //! the frame the lint is counting is the return value it was asked for. The
@@ -71,11 +71,11 @@ pub use crate::brewing::{Vessel, vessel_of};
 
 /// Wall clock every fixture renders at: Friday 7 August 2026, 14:24 UTC.
 ///
-/// A Friday afternoon on purpose. It puts the dashboard's weekday marker in
+/// A Friday afternoon: it puts the dashboard's weekday marker in
 /// the middle of its row rather than at an end, leaves seven hours of the hour
 /// row in the future, and gives the ticker somewhere to have come from.
 ///
-/// UTC, and chosen so that it is **16:24 local** — [`coffee_core::time`]'s
+/// UTC, and chosen so that it is 16:24 local —[`coffee_core::time`]'s
 /// CET/CEST rule puts August two hours ahead, and every hour a screen prints
 /// or buckets is a local one. Picking the UTC value the other way round would
 /// have left the hour row's live column two hours behind the clock in the
@@ -106,7 +106,7 @@ pub fn band(title: Option<&'static str>) -> Band {
 /// hour ago, no clock, no link.
 ///
 /// What the top of the glass looks like when the screen underneath it should
-/// not be believed, which is the whole reason the band exists.
+/// not be believed.
 pub fn band_lost(title: Option<&'static str>) -> Band {
     Band::of(title, false, Some(4_820), None, 0, false)
 }
@@ -123,8 +123,8 @@ pub fn band_lost(title: Option<&'static str>) -> Band {
 ///
 /// It is also the fixture that exercises the two things about today the week
 /// row has to get right at once: `gap_hours` is non-zero, so the card's caption
-/// has a hole to name, and `today` is **higher than any weekday average behind
-/// it** — 31 against a typical Friday's 23 — so today's live column takes the
+/// has a hole to name, and `today` is higher than any weekday average behind
+/// it — 31 against a typical Friday's 23 — so today's live column takes the
 /// row's ceiling and every average beside it is drawn against today rather than
 /// today clipping against them. A record day is the case that would go wrong
 /// silently, so it is the case the busy picture holds.
@@ -196,7 +196,7 @@ const WEEKDAYS_KITCHEN: [WeekdayStat; 7] = [
 ///
 /// Thirty-one brews across them, which is the sum the card prints and the height
 /// today's own column on the week row is drawn at — see [`dashboard_busy`] for
-/// why that number is deliberately a record.
+/// why that number is a record.
 const HOURS_BUSY: [Cell; 24] = {
     let mut hours = [Cell::Future; 24];
     hours[0] = Cell::Count(0);
@@ -276,20 +276,18 @@ fn ticker_busy() -> [Option<TickerEntry>; TICKER_LEN] {
 /// The counterpart to [`dashboard_busy`], and it is here for the two states that
 /// fixture cannot show at the same time as being busy:
 ///
-/// - **A day with no hole in it.** `gap_hours` is zero, so the card's caption is
+/// - A day with no hole in it. `gap_hours` is zero, so the card's caption is
 ///   the unhedged "brews today" — the wording every other dashboard fixture
-///   hides. A concurrent fix means short reboots no longer manufacture gap
-///   hours, so this is the *ordinary* face of the card and the busy one is the
-///   exception; both want a picture.
-/// - **A live column below its own average.** Nine brews against a typical
+///   hides. Short reboots do not make gap hours, so this is the *ordinary* face
+///   of the card and the busy one is the exception; both want a picture.
+/// - A live column below its own average. Nine brews against a typical
 ///   Friday's 23, so today's column on the week row is a short bar in the middle
 ///   of tall ones, which is the other half of what shared scaling has to look
 ///   right doing.
 ///
 /// It is also the only dashboard with an empty alert strip, so the footer is
 /// drawn here with nothing but the ticker line and the lifetime figure on it —
-/// the state the footer spends most of its life in, and the one where a grey
-/// tray had least to hold up.
+/// the state the footer spends most of its life in.
 pub fn dashboard_watched_day() -> View {
     let mut hours = [Cell::Future; 24];
     let mut hour = 0;
@@ -416,9 +414,8 @@ pub fn dashboard_day_one() -> View {
 /// A board with nothing wrong with it: on the network, talking to a machine,
 /// history healthy, every refusal counter at zero.
 ///
-/// The row of zeros is deliberate. It is the good state and the screen shows
-/// it anyway, so a reader knows what the counters look like when they are
-/// fine.
+/// The row of zeros is the good state, and the screen shows it anyway, so a
+/// reader knows what the counters look like when they are fine.
 pub fn status_healthy() -> StatusView {
     StatusView {
         band: band(Some(STATUS_TITLE)),
@@ -717,7 +714,7 @@ pub enum BrewProduct {
     Espresso,
     /// `0x12` — two of them, filling together.
     TwoEspressi,
-    /// `0x03` — the mug, and the default this screen wore before it could tell.
+    /// `0x03` — the mug, which is also what a brew with no product code gets.
     Coffee,
     /// `0x2d` — the tall glass.
     GreenTea,
@@ -782,7 +779,7 @@ impl BrewProduct {
     ///
     /// A pair carries shot 1 alone: byte 4 is only believed on the doppio
     /// ([`jura_protocol::stats::strength2_is_genuine_ef562`]), so `(Some, Some)`
-    /// on 0x12 would paint a state the tracker can no longer produce.
+    /// on 0x12 would paint a state the tracker cannot produce.
     #[must_use]
     pub const fn shots(self) -> (Option<u8>, Option<u8>) {
         match self {
@@ -904,10 +901,9 @@ const TARGET_ML: u16 = 60;
 /// is under a second and therefore leaves `elapsed` (and with it the beat, and
 /// every figure on the glass) exactly where the caller put it.
 ///
-/// The arithmetic is written against [`Scene::COUNT`] rather than against two
-/// hard-coded parities, so a new member of the gallery needs nothing here —
-/// which is the whole reason every harness sweep downstream is a loop over
-/// [`Scene::ALL`] rather than a list somebody has to remember to extend.
+/// The arithmetic is written against [`Scene::COUNT`], so a new member of the
+/// gallery needs nothing here, and every harness sweep downstream is a loop
+/// over [`Scene::ALL`] rather than a list somebody has to remember to extend.
 const fn starting_on(scene: Scene, elapsed: u64) -> Uptime {
     let base = NOW.as_millis() - elapsed * 1000;
     let back = (base % Scene::COUNT + Scene::COUNT - scene.index()) % Scene::COUNT;
@@ -1032,10 +1028,8 @@ mod tests {
     ///
     /// The gate the firmware skips a repaint on is
     /// [`BrewingView::content`](crate::view::BrewingView::content), and the
-    /// product has been in it since the screen was written — which is what a
-    /// vessel drawn *from* the product needs and does not have to add, because
-    /// a shape derived from a hashed field is already covered. This is that,
-    /// checked rather than reasoned about.
+    /// product is in it, so a vessel drawn *from* the product is covered too:
+    /// a shape derived from a hashed field needs nothing hashed of its own.
     #[test]
     fn the_product_reaches_the_content_hash() {
         let stage = BrewStage::Active(Phase::Pouring);

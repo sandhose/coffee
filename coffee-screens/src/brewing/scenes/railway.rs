@@ -1,14 +1,14 @@
 //! The espresso express: a steam railway delivering the coffee.
 //!
-//! A branch line with two places on it. At the left-hand end is the **yard**: a
+//! A branch line with two places on it. At the left-hand end is the yard: a
 //! water tower beside the track and a bean bunker slung over it, which is where
-//! a train is loaded and watered. At the right-hand end is the **terminus**: a
+//! a train is loaded and watered. At the right-hand end is the terminus: a
 //! buffer stop, a semaphore, and the cup standing on the ballast past the end of
 //! the rails. The train spends the first half of a brew in the yard and the
 //! second half at the terminus, and the move between them is the scene.
 //!
-//! The joke the whole thing turns on is one wagon doing two jobs: **beans go in
-//! the top, coffee comes out of the chute.**
+//! The joke the whole thing turns on is one wagon doing two jobs: beans go in
+//! the top, coffee comes out of the chute.
 //!
 //! # The train travels, once, and it arrives on the pour
 //!
@@ -23,14 +23,13 @@
 //! | brewing | terminus | at the buffer stop, decanting into the cup |
 //! | enjoy | terminus | whistling over a full cup |
 //!
-//! Two positions rather than three. A third stop was drawn and thrown away: the
-//! train is fifty-six art pixels long, the bunker serves the *wagon* and the
-//! tower serves the *engine*, and those are thirty-six pixels apart — so a stop
-//! where the wagon is under the bunker and a stop where the engine is under the
-//! tower cannot both exist on a hundred-and-twenty-pixel stage without one of
-//! them being off it. Putting both service points over the yard and moving once,
-//! on the pour, buys the thing that actually matters: **the arrival happens on
-//! the frame the reader started watching for.**
+//! Two positions rather than three: the train is fifty-six art pixels long, the
+//! bunker serves the *wagon* and the tower serves the *engine*, and those are
+//! thirty-six pixels apart — so a stop where the wagon is under the bunker and a
+//! stop where the engine is under the tower cannot both exist on a
+//! hundred-and-twenty-pixel stage without one of them being off it. With both
+//! service points over the yard and one move, on the pour, the arrival happens
+//! on the frame the reader started watching for.
 //!
 //! Anchors move between phases and never within one. Every position on this
 //! stage is a function of `phase` alone, so all four beats of any phase agree
@@ -50,7 +49,7 @@
 //!
 //! Nothing on this stage carries a half-tone except the liquid in the vessel.
 //! The tower's tank is a white box between riveted bands, the bunker is a white
-//! box with two beans drawn in it, and the wagon's load is a **solid heap** —
+//! box with two beans drawn in it, and the wagon's load is a solid heap —
 //! lumps on a level line, not a texture. An object that holds something and is
 //! not the coffee gets drawn as what it holds, in ink, because a second grey
 //! field the size of the cup and a metre from it is the most reliable way there
@@ -59,8 +58,8 @@
 //! # The stream stops at the rim
 //!
 //! A ceramic mug is opaque. The pour is drawn falling through open air from the
-//! chute's nozzle down to the row above the cup's rim and **not one pixel
-//! further**; what happens inside is reported by the level and by a two-pixel
+//! chute's nozzle down to the row above the cup's rim and not one pixel
+//! further; what happens inside is reported by the level and by a two-pixel
 //! splash that jumps from one side of the stream to the other on alternate
 //! beats. At a fill of zero there is no splash at all, because there is nothing
 //! in the cup to splash off — which is the honest picture of a pour that has not
@@ -200,7 +199,7 @@ const FINIAL_X: i32 = SIGNAL_X - 1;
 /// The arm's left-hand end.
 ///
 /// The arm reaches back over the cup rather than out into the margin, which is
-/// the whole point of where the signal stands: the one moment this scene has to
+/// why the signal stands where it does: the one moment this scene has to
 /// celebrate with happens in the columns the reader is already watching for the
 /// level.
 const ARM_X: i32 = 106;
@@ -327,7 +326,7 @@ impl Cup {
     /// two are the same fact — the rim is exactly the row a full cup's meniscus
     /// sits one under. A stored copy is a number that can disagree with the grid
     /// it is drawn against, and this scene already has five grids to keep honest.
-    /// Note this is *not* [`Cup::y`] for the carafe, whose beak stands two rows
+    /// This is *not* [`Cup::y`] for the carafe, whose beak stands two rows
     /// above it.
     const fn rim(self) -> i32 {
         self.surface(self.units as i32) - 1
@@ -568,7 +567,7 @@ where
 /// Two marks, half a cycle apart and two rows a beat, because one bean moving one
 /// row is a handful of pixels on a screen that redraws once a second.
 ///
-/// They are deliberately **not the same shape**. Two identical beans half a cycle
+/// They are not the same shape. Two identical beans half a cycle
 /// apart are the same pair of marks two beats later — the one at the top and the
 /// one at the bottom have swapped, and nothing on the glass can tell — so the
 /// whole grinding arrangement would flicker between two pictures instead of
@@ -836,12 +835,11 @@ where
 //
 // Hand-authored on the 120x28 grid, in the alphabet [`super`] documents: `#` is
 // ink, `o` is a forced white that punches out whatever it lands on, `.` is
-// transparent, and `-` is the quarter wash. Nothing here is generated — this
-// scene had no JS prototype to be ported from, so the grids below *are* the
-// original.
+// transparent, and `-` is the quarter wash. Nothing here is generated: there
+// is no JS prototype for this scene.
 //
 // The only `-` in the file is the one down the inside of each vessel's right
-// wall, which is the shipped scenes' own construction for giving a cup a far
+// wall, which is the other scenes' own construction for giving a cup a far
 // corner. Everything else that might have wanted a tone is a white box with a
 // black band, or solid ink.
 
@@ -1024,7 +1022,7 @@ const GLOW: [&[&str]; 4] = [GLOW_A, GLOW_B, GLOW_C, GLOW_D];
 /// The hopper wagon: a plain open-topped box with its corner posts standing
 /// proud, and an opaque interior for the load to sit against.
 ///
-/// Side stanchions were drawn and taken out again. A vertical rib that stops
+/// No side stanchions: a vertical rib that stops
 /// anywhere short of the floor has a free end, and a free end standing in a box
 /// next to a heap reads as a bottle rather than as part of the wagon; run to the
 /// floor they cut the heap into pieces. The load is the interest this vehicle
@@ -1445,7 +1443,7 @@ mod tests {
         // reliable way there is to destroy a gauge, so every sprite that is not a
         // vessel is solid — the tower's tank, the bunker, the wagon's load and
         // the engine included. The `-` inside a vessel's right wall is the
-        // shipped scenes' own construction and is *inside* the gauge.
+        // other scenes' own construction and is *inside* the gauge.
         for (name, sprite) in [
             ("TOWER", TOWER),
             ("BUNKER", BUNKER),
@@ -1588,10 +1586,10 @@ mod tests {
 
     #[test]
     fn the_celebration_happens_on_top_of_the_cup() {
-        // The rule this round was rebuilt around: the payoff has to land where
-        // the reader is already looking, which is the vessel. Both the signal
-        // arm and every curl of steam sit inside the cup's own columns, and the
-        // arm hangs clear above every rim on the ballast.
+        // The payoff has to land where the reader is already looking, which is
+        // the vessel. Both the signal arm and every curl of steam sit inside
+        // the cup's own columns, and the arm hangs clear above every rim on the
+        // ballast.
         let arm_w = i32::try_from(ARM_CLEAR[0].len()).unwrap();
         let arm_h = i32::try_from(ARM_CLEAR.len()).unwrap();
         for vessel in Vessel::ALL {
@@ -1641,7 +1639,7 @@ mod tests {
     fn the_stream_stops_at_the_rim() {
         // A mug is opaque: nothing the pour draws may land on a row the cup
         // occupies. Walked here rather than trusted, over every vessel and every
-        // fill, because it is the one thing about the pour that looked wrong.
+        // fill.
         for vessel in Vessel::ALL {
             let (left, right) = cups(vessel);
             for cup in [Some(left), right].into_iter().flatten() {
@@ -1853,11 +1851,10 @@ mod tests {
         // A brewing screen redraws once a second for half a minute, so a phase
         // has to be a four-beat cycle rather than a two-frame flicker.
         //
-        // **Every pair**, not just consecutive ones. Checking neighbours only is
-        // exactly the hole a period-two arrangement walks through: alternate two
-        // sprites and beats 0 and 1 differ, 1 and 2 differ, and 0 and 2 are the
-        // same picture. Three of this scene's four phases were built that way and
-        // this test passed all three of them until it was widened.
+        // Every pair, not just consecutive ones. Checking neighbours only is the
+        // hole a period-two arrangement walks through: alternate two sprites and
+        // beats 0 and 1 differ, 1 and 2 differ, and 0 and 2 are the same
+        // picture.
         for phase in PHASES {
             let seen: Vec<Vec<u8>> = (0..4)
                 .map(|beat| raster(phase, beat, Vessel::Mug, MUG_UNITS / 2))

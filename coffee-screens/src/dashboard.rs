@@ -20,9 +20,9 @@
 //! [`BarChart`]'s three slot styles collapse in black & white: a zero-valued
 //! past slot is a 1px [`Tone::Ink`] outline and a not-yet slot is a 1px
 //! [`Tone::Muted`] one, and Muted *is* Ink here — so "nobody brewed" and
-//! "nobody was watching" would be the same three pixels, which is exactly the
-//! distinction docs/archive/STATS.md says must survive. So the rows use shape
-//! where the widget uses tone:
+//! "nobody was watching" would be the same three pixels, and that is the one
+//! distinction this screen must keep. So the rows use shape where the widget
+//! uses tone:
 //!
 //! | mark | means |
 //! |---|---|
@@ -59,36 +59,34 @@
 //! | the engraved column between the two halves | the divider ([`draw_divider`]) |
 //! | the [`Tone::Faint`] lip under the band | the band's own shadow ([`band`]) |
 //!
-//! Every one of them is either Faint — which is paper in black & white — or a
-//! shadow that was already Muted, so the 1-bit rendering of this screen is
-//! **pixel for pixel what it was before the greys arrived**. That is the test a
-//! new grey has to pass here: the fast screens and the partial-refresh window
-//! are 1-bit, and nothing in the data may live in a level they cannot show.
+//! Every one of them is either Faint — which is paper in black & white — or the
+//! card's own Muted shadow, so the 1-bit rendering of this screen is the same
+//! as it would be without the greys. That is the test a new grey has to pass
+//! here: the fast screens and the partial-refresh window are 1-bit, and nothing
+//! in the data may live in a level they cannot show.
 //!
-//! It is not the only test, and the largest grey this screen ever had is the one
-//! that failed the second: a Faint tray filling the footer passed the fold
-//! perfectly and still had to go, because a caption-sized line of Ink on it
-//! reads *dirty* on real glass rather than shelved. See [`draw_footer`] — every
-//! grey left in the table above is a hairline, a shadow or a lip, and none of
-//! them has type sitting on top of it.
+//! The second test is that no type sits on a grey: a caption-sized line of Ink
+//! on a Faint fill reads *dirty* on real glass rather than shelved (see
+//! [`draw_footer`]). Every grey in the table above is a hairline, a shadow or a
+//! lip.
 //!
 //! # Three ages of the same screen
 //!
 //! The layout does not change as history accumulates; two things inside it do.
 //!
-//! **Hour zero** (no weekday has ever been recorded) replaces the week row with
+//! Hour zero (no weekday has ever been recorded) replaces the week row with
 //! a [`HeroPanel`] carrying the machine's own lifetime counter — the one real
 //! number the board has minutes after it is plugged in, while every breakdown
 //! beside it still needs days. The rest of the screen is unchanged and already
 //! true: today's count is real from the first refresh, the hour row is real
 //! from the first hour, and the ticker is real from the first coffee.
 //!
-//! **The first fortnight** keeps the week row but does not let it call itself
+//! The first fortnight keeps the week row but does not let it call itself
 //! typical: the columns are the real averages of the days actually recorded,
 //! the weekdays with no day behind them yet are hollow, and the caption counts
 //! the days rather than claiming an average.
 //!
-//! **After that** the same row, with every weekday sampled at least twice, is
+//! After that, the same row, with every weekday sampled at least twice, is
 //! the typical week — and says over how many days.
 //!
 //! # Stack discipline
@@ -341,12 +339,11 @@ where
 
 /// The figure in the card: the count, or `-` when nothing can vouch for one.
 ///
-/// Nothing else. An earlier cut prefixed a `~` whenever some of today had gone
-/// unwatched, on the theory that a lower bound should say so in the figure
-/// itself — and at 40 px of serif on a wall it reads as decoration rather than
-/// as arithmetic: the reader sees a squiggle, not an "at least". The count is
-/// what the count is, [`today_caption`] says how much of the day is behind it,
-/// and one hedge per card is the most a glance from a metre away can carry.
+/// Nothing else, not even a `~` when some of today went unwatched: at 40 px of
+/// serif on a wall it reads as decoration rather than as arithmetic — the
+/// reader sees a squiggle, not an "at least". [`today_caption`] says how much
+/// of the day is behind the count, and one hedge per card is the most a glance
+/// from a metre away can carry.
 fn today_metric(view: &View) -> String<8> {
     let mut metric = String::new();
     match view.today {
@@ -362,19 +359,16 @@ fn today_metric(view: &View) -> String<8> {
 
 /// The line under the figure: what the count is, or what is missing from it.
 ///
-/// The card's one hedge, and it names the *hole* rather than the coverage. "15 h
-/// observed" was the first wording and it asks the reader to do a subtraction
-/// against a day whose elapsed length they have to guess — sixteen hours in at
-/// 16:24, but they would have to know that — where "2 h missed" is the whole
-/// fact on its own: two hours of today are not in this number, and the rest of
-/// it is.
+/// The card's one hedge, and it names the *hole* rather than the coverage: "2 h
+/// missed" is the whole fact on its own, where "15 h observed" would ask the
+/// reader to subtract it from a day whose elapsed length they have to guess.
 ///
 /// Figure first, like every caption around it ("120 this week", "412 since
 /// descale"), so the column reads as one voice.
 ///
-/// The two absent arms stay as they were: an absent count is not a quiet day,
-/// and the wording has to hold that difference — "nothing today" would be the
-/// very claim the `-` above it refuses to make.
+/// An absent count is not a quiet day, and the two absent arms' wording has to
+/// hold that difference — "nothing today" would be the very claim the `-` above
+/// it refuses to make.
 fn today_caption(view: &View) -> String<24> {
     let mut caption = String::new();
     match (view.today, view.gap_hours) {
@@ -400,11 +394,10 @@ fn today_caption(view: &View) -> String<24> {
 /// Split out of [`draw_today`] so its `write!`s do not share a frame with the
 /// card's two.
 ///
-/// No streak line, unlike the first cut of this screen. A streak is consecutive
-/// *days* with a brew, and in a workplace kitchen it therefore reads `0 d` every
-/// Monday morning — the run broken by a weekend nobody was in. A number whose
-/// normal value is a lie about the kitchen is worth less than the eighteen
-/// pixels it costs, and it is still in `/metrics` for anyone who wants it.
+/// No streak line. A streak is consecutive *days* with a brew, and in a
+/// workplace kitchen it therefore reads `0 d` every Monday morning — the run
+/// broken by a weekend nobody was in. It is in `/metrics` for anyone who wants
+/// it.
 #[inline(never)]
 #[allow(
     clippy::large_stack_frames,
@@ -420,8 +413,8 @@ where
     D::Color: ToneColor,
 {
     // The one thing on the screen that answers "has anyone been here recently",
-    // and the only *relative* reading on it — which is exactly why it earns its
-    // line beside a ticker that already prints the same brew's clock time.
+    // and the only *relative* reading on it, which is why it earns its line
+    // beside a ticker that already prints the same brew's clock time.
     //
     // Like every age on this panel it is computed against the render stamp, not
     // against a live clock: the band says "updated HH:MM" precisely so that no
@@ -510,7 +503,7 @@ fn last_brew(view: &View) -> Option<(u64, bool)> {
 /// reads as a highlight beside a groove, which is a weight a single hairline
 /// cannot reach on a panel with no anti-aliasing. The light column is the only
 /// thing that changes here between the two depths: in black & white it is paper
-/// and the divider is exactly the 1px line it has always been.
+/// and the divider is a plain 1px line.
 #[inline(never)]
 fn draw_divider<D>(frame: &mut D, body: Rectangle)
 where
@@ -584,8 +577,7 @@ where
         Tone::Ink,
     );
 
-    // `day` against `days` by CLDR's cardinal rule rather than by an `if`,
-    // which is what used to render the first typical week as "avg of 1 days".
+    // `day` against `days` by CLDR's cardinal rule rather than by an `if`.
     let mut basis = String::<32>::new();
     let unit = l10n.days_unit(u32::from(days));
     if typical {
@@ -666,17 +658,15 @@ fn today_column(view: &View) -> Option<(usize, u16)> {
 /// The row's seven marks: each weekday's average, with today's slot replaced by
 /// today itself.
 ///
-/// Today is deliberately left out of the averages behind this row
+/// Today is left out of the averages behind this row
 /// ([`coffee_core::history::Detail::weekday_profile`] excludes it, so a Friday
 /// morning cannot make "a typical Friday" sag all morning and climb all
-/// afternoon) — and the cost of that used to land on the one column a reader
-/// looks at first: the underlined slot held six past Fridays' arithmetic and did
-/// not move once between breakfast and going-home time, on the screen whose
-/// entire left column is about *today*. So the underlined column is today's live
-/// count, an actual standing beside six averages, which is the comparison
-/// somebody at the machine is making anyway.
+/// afternoon), so the underlined slot would otherwise hold six past Fridays'
+/// arithmetic and not move all day. Instead it is today's live count, an
+/// actual standing beside six averages, which is the comparison somebody at the
+/// machine is making anyway.
 ///
-/// **One scale, and today is in it.** [`draw_cells`] normalises every mark
+/// One scale, and today is in it. [`draw_cells`] normalises every mark
 /// against the largest count it was handed, so putting today's count in the
 /// array is also what puts it in the maximum: a record day takes the ceiling and
 /// the averages shrink against it, rather than today clipping at the top
@@ -692,17 +682,14 @@ fn today_column(view: &View) -> Option<(usize, u16)> {
 /// "observed, and nobody has brewed yet", which is exactly true at eight in the
 /// morning.
 ///
-/// **The column gets no mark of its own.** An actual standing among averages is
-/// a difference worth disclosing, and there were two tempting ways to draw it —
-/// a lighter fill, or a fifth shape — and both are refused on this screen's own
-/// rules: a Faint or Muted bar would put a grey inside the data, and a level the
-/// 1-bit face cannot show would make today's column *vanish* on every fast
-/// refresh, while a new shape would cost the four-mark vocabulary the two rows
-/// share for the sake of a distinction only one of them has. What discloses it
-/// instead is the 3 px underline that has meant "today" here since the row was
-/// drawn, plus the header saying "+ today" in words ([`draw_week`]) — a mark for
-/// *where* and type for *what*, which is the division of labour the rest of the
-/// screen is built on.
+/// The column gets no mark of its own. A Faint or Muted bar would put a grey
+/// inside the data, and a level the 1-bit face cannot show would make today's
+/// column *vanish* on every fast refresh; a fifth shape would cost the
+/// four-mark vocabulary the two rows share for the sake of a distinction only
+/// one of them has. What discloses it is the 3 px underline that means "today"
+/// here, plus the header saying "+ today" in words ([`draw_week`]) — a mark for
+/// *where* and type for *what*, the division of labour the rest of the screen
+/// is built on.
 fn week_cells(view: &View) -> [Cell; 7] {
     let mut cells = [Cell::Gap; 7];
     for (cell, stat) in cells.iter_mut().zip(&view.weekdays) {
@@ -809,18 +796,15 @@ where
         Tone::Ink,
     );
 
-    // The row's own summary, and deliberately today's rather than the typical
-    // week's: the millilitres this day was measured to have poured and the
-    // busiest hour that actually happened, above the bars they happened in, both
-    // true from the first coffee of the morning.
+    // The row's own summary, today's rather than the typical week's: the
+    // millilitres this day was measured to have poured and the busiest hour
+    // that actually happened, above the bars they happened in, both true from
+    // the first coffee of the morning.
     //
-    // This is where today's volume lives rather than under the TODAY card,
-    // which is where it belongs and has no room for it: the card's caption slot
-    // is 148 px wide and already spends most of it saying how much of today was
-    // observed. The section titled TODAY BY HOUR is the same day by another
-    // reading, its right-hand end is this screen's established place for a
-    // secondary figure about it, and the two figures share the separator the
-    // busiest-hour caption was already built out of.
+    // Today's volume lives here rather than under the TODAY card, whose caption
+    // slot is 148 px wide and already spends most of it saying how much of
+    // today was observed. TODAY BY HOUR is the same day by another reading, and
+    // its right-hand end is this screen's place for a secondary figure about it.
     let mut summary = String::<32>::new();
     // Only when something measured some: a zero is honest (nothing today was
     // watched from grind to cup) but it is not information, and beside a bar row
@@ -917,14 +901,13 @@ fn busiest_hour(view: &View) -> Option<(usize, u16)> {
 /// peak of the row and at half the peak, since the marks are scaled against
 /// their own largest count. They are the row's only scale — there is no room
 /// for a printed one — and they cost nothing when they are not wanted: Faint is
-/// paper in black & white, so the 1-bit panel draws the same bars on the same
-/// rule it always did.
+/// paper in black & white, so the 1-bit panel draws only the bars and the rule.
 ///
-/// A tint rather than a plate on purpose. A [`Tone::Faint`] *field* behind the
-/// slots was the first cut and it reads as data from across the room: a
-/// full-height grey rectangle behind an hour that has not happened yet is a
-/// shape the eye takes for a bar before it takes it for a background. A
-/// hairline cannot be mistaken for a column.
+/// Hairlines rather than a plate: a [`Tone::Faint`] *field* behind the slots
+/// reads as data from across the room, because a full-height grey rectangle
+/// behind an hour that has not happened yet is a shape the eye takes for a bar
+/// before it takes it for a background. A hairline cannot be mistaken for a
+/// column.
 #[inline(never)]
 fn row_axis<D>(frame: &mut D, base: Point, bars: BarGeometry, slots: usize)
 where
@@ -1031,27 +1014,18 @@ where
 /// The ticker line, the alert strip and the lifetime figure, on paper under a
 /// rule.
 ///
-/// **On paper, not on a tray.** The strip below the rule was a [`Tone::Faint`]
-/// plate for one release, and the argument for it was the one the gridlines'
-/// argument is a version of ([`row_axis`]): nothing down here is drawn to scale,
-/// so a tinted ground could not be mistaken for a reading, and the solid
-/// [`Badge`]s would gain contrast by standing on a shelf instead of floating on
-/// paper. The first half of that held. The second was backwards — a solid Badge
-/// is Ink filled with Paper letters, so paper *around* it is the contrast, and a
-/// tint only narrows the step from its outside to its inside — and the whole of
-/// it lost on the glass: 54 px of Faint is by far the largest grey the screen
-/// ever had, the panel's Faint sits far closer to its white than to its black,
-/// and a caption-sized ticker line of Ink on it reads smudged from the far side
-/// of a kitchen. That is [`epd_ui`]'s no-mid-tone-under-type rule arriving at a
-/// background it was not written about, and this module's own rule is the same
-/// one: the greys are for what is seen, and every word down here is read.
+/// On paper, not on a tray. A solid [`Badge`] is Ink filled with Paper letters,
+/// so paper *around* it is the contrast, and a tint would only narrow the step
+/// from its outside to its inside. And 54 px of [`Tone::Faint`] would be by far
+/// the largest grey on the screen: the panel's Faint sits far closer to its
+/// white than to its black, and a caption-sized ticker line of Ink on it reads
+/// smudged from the far side of a kitchen. That is [`epd_ui`]'s
+/// no-mid-tone-under-type rule applied to a background, and this module's own
+/// rule is the same one: the greys are for what is seen, and every word down
+/// here is read.
 ///
-/// So the [`Rule`] is the whole separator, exactly as it is between the two
-/// halves of the body, and the footer is the same paper as everything above it.
-/// It also makes the fold freer than it was: Faint is paper in black & white, so
-/// the 1-bit face never had a tray at all, and the tray was the biggest thing the
-/// two depths did not share. Now the only greys left on this screen are hairlines,
-/// a lip and two shadows — and neither face has anything under its type.
+/// So the [`Rule`] is the whole separator, as it is between the two halves of
+/// the body, and the footer is the same paper as everything above it.
 #[inline(never)]
 fn draw_footer<D>(frame: &mut D, theme: &Theme, l10n: &L10n, area: Rectangle, view: &View)
 where
@@ -1171,12 +1145,11 @@ fn write_entry(out: &mut String<TICKER_ENTRY_LEN>, l10n: &L10n, entry: &TickerEn
     let _ = out.push(' ');
     write_entry_name(out, entry.code);
 
-    // A live-watched brew's own measurement, never a synthetic or care
-    // entry's. Appended to the name rather than measured separately: the
-    // outer loop in `draw_ticker` only ever fits or drops a whole entry, so
-    // "name + volume" is one atomic unit exactly the way "name + ×N" already
-    // was, and a name too long to share a line with its own volume is a name
-    // too long for this entry at all.
+    // A live-watched brew's own measurement, never a synthetic or care entry's.
+    // Appended to the name rather than measured separately: the outer loop in
+    // `draw_ticker` only ever fits or drops a whole entry, so "name + volume"
+    // is one atomic unit like "name + ×N", and a name too long to share a line
+    // with its own volume is a name too long for this entry at all.
     if let Some(volume_ml) = entry.volume_ml {
         let _ = write!(out, " {volume_ml}ml");
     }
@@ -1200,8 +1173,8 @@ fn write_entry(out: &mut String<TICKER_ENTRY_LEN>, l10n: &L10n, entry: &TickerEn
 ///
 /// Split out of [`write_entry`] rather than inlined into it because of what
 /// `MAINTENANCE_KINDS.get` costs a frame: the table is six `&str`, which is 96
-/// bytes of it on a 64-bit host, and [`write_entry`] was over this crate's
-/// `large_stack_frames` ceiling with the bean count added beside it. Its own
+/// bytes of it on a 64-bit host, and beside the bean count it takes
+/// [`write_entry`] over this crate's `large_stack_frames` ceiling. Its own
 /// frame, and its own `#[inline(never)]`, in the discipline the module docs
 /// describe.
 #[inline(never)]
@@ -1283,10 +1256,8 @@ mod tests {
 
     /// The figure is the count. No tilde, whatever the coverage.
     ///
-    /// The `~` was there for a release and read as decoration at 40 px (see
-    /// [`today_metric`]); this is the regression test for the character coming
-    /// back, which is the sort of thing a well-meaning "restore the honesty
-    /// marker" patch does.
+    /// A `~` reads as decoration at 40 px (see [`today_metric`]), so the figure
+    /// carries none even when some of the day went unwatched.
     #[test]
     fn the_today_figure_is_the_count_and_nothing_else() {
         let mut view = fixtures::dashboard_busy();
@@ -1311,8 +1282,8 @@ mod tests {
         assert_eq!(today_caption(&view).as_str(), "2 h missed");
 
         // The wording must not depend on how much of the day *was* watched —
-        // that figure is exactly what the caption stopped asking the reader to
-        // subtract against.
+        // that figure is what the caption must not ask the reader to subtract
+        // against.
         view.observed_hours = 1;
         assert_eq!(today_caption(&view).as_str(), "2 h missed");
 
@@ -1352,10 +1323,9 @@ mod tests {
 
     /// A record day sets the row's scale rather than clipping against it.
     ///
-    /// The whole reason today's count goes into the array [`draw_cells`]
-    /// normalises: at 31 against a typical Friday's 23 the row's peak has to be
-    /// today, or today's bar would be drawn taller than the ceiling and quietly
-    /// truncated to it.
+    /// Why today's count goes into the array [`draw_cells`] normalises: at 31
+    /// against a typical Friday's 23 the row's peak has to be today, or today's
+    /// bar would be drawn taller than the ceiling and quietly truncated to it.
     #[test]
     fn a_record_today_takes_the_rows_ceiling() {
         let mut without = fixtures::dashboard_busy();

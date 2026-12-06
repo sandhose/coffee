@@ -21,11 +21,10 @@ use crate::brewing::Scene;
 
 /// The inverted band across the top, which every screen wears.
 ///
-/// The one part of the glass that is the same on all of them, and deliberately
-/// so: it is what says how much the rest of the screen can be trusted (is
-/// there a machine, is there a clock, is there a network), and that question
-/// does not change because the reader pressed a button. [`crate::band`] paints
-/// it.
+/// The one part of the glass that is the same on all of them: it is what says
+/// how much the rest of the screen can be trusted (is there a machine, is there
+/// a clock, is there a network), and that question does not change because the
+/// reader pressed a button. [`crate::band`] paints it.
 #[derive(Clone, Copy)]
 pub struct Band {
     /// A short screen name at the head of the left cluster, or `None` on the
@@ -102,10 +101,9 @@ impl Band {
 
 /// What one slot of a bar row turned out to be.
 ///
-/// Three states, not two, because docs/archive/STATS.md's central honesty rule is that a
-/// gap is not a zero: a slot nobody watched and a slot in which nobody brewed
-/// are different facts and the screen draws them differently (see
-/// [`crate::dashboard`]).
+/// Three states, not two, because a gap is not a zero: a slot nobody watched
+/// and a slot in which nobody brewed are different facts and the screen draws
+/// them differently (see [`crate::dashboard`]).
 ///
 /// One type for both of the dashboard's rows — an hour of today, and a weekday
 /// of the typical week — because the distinction it carries is the same one in
@@ -154,19 +152,14 @@ pub struct View {
     pub gap_hours: u8,
     /// Hours of today that somebody did.
     ///
-    /// **The one field on this struct that is not on the glass**, and the
-    /// exception is worth spelling out because the contract above is otherwise
-    /// absolute. It was drawn until the card's caption said "15 h observed",
-    /// which asked a reader to subtract it from a day whose elapsed length they
-    /// had to guess; the caption now names [`View::gap_hours`] instead and this
-    /// number has no line. It stays because the *builder* reads it: an absent
-    /// count with observed hours behind it is a measured zero rather than an
-    /// unknown, and this is what says so.
+    /// The one field on this struct that is not on the glass: the TODAY card
+    /// names [`View::gap_hours`] instead. The builder reads it, because an
+    /// absent count with observed hours behind it is a measured zero rather
+    /// than an unknown.
     ///
-    /// It stays in [`View::content`] too, where it is harmless rather than
-    /// load-bearing: the hour it counts becoming observed also flips a
-    /// [`Cell::Gap`] in [`View::hours`], which is hashed and *is* on the glass,
-    /// so it can never fire a refresh on its own.
+    /// It is in [`View::content`] too, and can never fire a refresh on its own:
+    /// the hour it counts becoming observed also flips a [`Cell::Gap`] in
+    /// [`View::hours`], which is hashed and on the glass.
     pub observed_hours: u8,
     /// Millilitres measured today, or `None` without a clock to say which day
     /// that is ([`coffee_core::history::Summary::volume_today_ml`]).
@@ -195,7 +188,7 @@ pub struct View {
     /// Today by local hour. The hour we are in is the last one that is not
     /// [`Cell::Future`], so "now" needs no field of its own.
     pub hours: [Cell; 24],
-    /// The last few events, **newest first** (the aggregate stores them the
+    /// The last few events, newest first (the aggregate stores them the
     /// other way round).
     pub ticker: [Option<TickerEntry>; TICKER_LEN],
 }
@@ -203,11 +196,10 @@ pub struct View {
 impl View {
     /// The values on the glass, folded into one number (FNV-1a).
     ///
-    /// Deliberately omits [`Band::machine_age`] and [`Band::now_unix`]: both
-    /// change every second, and letting them into the gate would make it
-    /// useless. What they render to is bounded by the caller's own redraw
-    /// floor instead — which is exactly the trade the "updated HH:MM" stamp on
-    /// the status bar exists to disclose.
+    /// Omits [`Band::machine_age`] and [`Band::now_unix`]: both change every
+    /// second, and letting them into the gate would make it useless. What they
+    /// render to is bounded by the caller's own redraw floor instead, which the
+    /// "updated HH:MM" stamp on the status bar discloses.
     #[inline(never)]
     pub fn content(&self) -> u64 {
         let mut hash = Fnv::new();
@@ -274,15 +266,12 @@ pub struct Status {
 /// the glass comes from anywhere else — with one documented exception:
 /// [`StatusView::version`] and [`StatusView::build_id`] are copied from the
 /// firmware's own version and build-id constants, which are compile-time
-/// constants, and are deliberately left out of [`StatusView::content`] for the
-/// same reason [`Band::sim`] is. A constant cannot change between two renders,
-/// so putting it through the gate would only be spelling it out twice.
+/// constants, and are left out of [`StatusView::content`] for the same reason
+/// [`Band::sim`] is. A constant cannot change between two renders, so putting
+/// it through the gate would only be spelling it out twice.
 ///
-/// This is the first consumer of the counters the aggregates have been keeping
-/// all along ([`StatusView::implausible_deltas`] and its three neighbours).
-/// They are shown whatever they read, zeros included: a row of zeros is the
-/// good state, and a screen that only showed the counters once they were
-/// non-zero would be a screen nobody could trust when they were.
+/// [`StatusView::implausible_deltas`] and its three neighbours are shown
+/// whatever they read, zeros included — see [`crate::status`].
 pub struct StatusView {
     /// The band across the top.
     pub band: Band,
@@ -531,10 +520,10 @@ pub struct ProvisioningView {
 impl ProvisioningView {
     /// The values on the glass, folded into one number (FNV-1a).
     ///
-    /// Constant in practice, which is the point: once this screen is up the
-    /// only thing that moves it is the caller's own redraw floor, so a board
-    /// sitting in a hallway waiting to be configured spends three refreshes an
-    /// hour rather than one per wake.
+    /// Constant in practice: once this screen is up the only thing that moves
+    /// it is the caller's own redraw floor, so a board sitting in a hallway
+    /// waiting to be configured spends three refreshes an hour rather than one
+    /// per wake.
     ///
     /// [`ProvisioningView::ap_passphrase`] and
     /// [`ProvisioningView::ap_address`] stay out, for the reason
@@ -603,8 +592,8 @@ impl BrewingView {
 
     /// Where the indeterminate animation is in its [`BREW_BEATS`]-tick cycle.
     ///
-    /// Derived from the elapsed time rather than counted, which has one
-    /// property worth the arithmetic: [`Brew::Done`] freezes the elapsed time,
+    /// Derived from the elapsed time rather than counted: [`Brew::Done`]
+    /// freezes the elapsed time,
     /// so it freezes the beat too — the finished screen stops moving without
     /// anything having to tell it to.
     pub fn beat(&self) -> u32 {
@@ -613,14 +602,10 @@ impl BrewingView {
 
     /// The values on the glass, folded into one number (FNV-1a).
     ///
-    /// The one projection on this panel that leaves the [`Band`] out entirely.
-    /// That is not an oversight and not the usual "it moves every second"
-    /// argument the other three make: this screen lives for about a minute, the
-    /// band cannot meaningfully change inside it, and — the real reason — a
-    /// repeat frame refreshes only [`crate::brewing::draw_window`]'s stage,
-    /// which does not contain the band. A gate that could fire on a band
-    /// change would be a gate that promised a redraw the window cannot
-    /// deliver.
+    /// Leaves the [`Band`] out entirely: a repeat frame refreshes only
+    /// [`crate::brewing::draw_window`]'s stage, which does not contain the
+    /// band, so a gate that could fire on a band change would promise a redraw
+    /// the window cannot deliver.
     ///
     /// Everything inside the stage is here at the resolution it is drawn at:
     /// the variant, the phase word, the percentage, both millilitre counts (or
@@ -628,12 +613,9 @@ impl BrewingView {
     /// code the caption's name and the stage's vessel both come from, the
     /// elapsed second, the beat — and the scene.
     ///
-    /// The scene is in for completeness rather than because it moves. It cannot
-    /// change inside one brew ([`BrewingView::scene`] is a function of a `since`
-    /// that never moves), so the only thing it could ever separate is two
-    /// *different* brews that agree on every other field, which the elapsed
-    /// second already separates in practice. It is one byte, and hashing it
-    /// means nobody has to reason about that again.
+    /// The scene cannot change inside one brew ([`BrewingView::scene`] is a
+    /// function of a `since` that never moves), so it only separates two
+    /// different brews that agree on every other field.
     #[inline(never)]
     pub fn content(&self) -> u64 {
         let mut hash = Fnv::new();
@@ -681,8 +663,8 @@ impl BrewingView {
 ///
 /// Three, against the panel's one-second tick, so the crane's load and the
 /// crew's shovel move about as often as a person glancing at the screen would
-/// notice them move. The brewing screen cycles four times as fast because it
-/// is watched for thirty seconds; a care programme runs for twenty minutes and
+/// notice them move. The brewing screen's beat moves every tick because it is
+/// watched for thirty seconds; a care programme runs for twenty minutes and
 /// a scene that fidgeted for all of them would be twenty minutes of DU
 /// residue.
 pub(crate) const CARE_TICKS_PER_FRAME: u32 = 3;
@@ -860,13 +842,11 @@ impl CareView {
     /// contain the band, so a gate that fired on a band change would promise a
     /// redraw the window cannot deliver.
     ///
-    /// Everything inside the stage is here **at the resolution it is drawn
-    /// at**: the programme and the step as themselves, both durations in whole
-    /// minutes because whole minutes is all the glass ever says, and the two
-    /// animation counters folded to the frame and the blink they actually
-    /// select rather than as the raw tick. A screen that hashed
-    /// [`CareView::beat`] would ask for a refresh nine times per cycle of a
-    /// scene that has three pictures.
+    /// Everything inside the stage is here at the resolution it is drawn at:
+    /// the programme and the step as themselves, both durations in whole
+    /// minutes because whole minutes is all the glass ever says, and the beat
+    /// folded to the frame and the blink it selects rather than as the raw
+    /// tick, so a whole cycle of both hashes the same as where it started.
     #[inline(never)]
     #[must_use]
     pub fn content(&self) -> u64 {
@@ -934,8 +914,8 @@ pub const BREWING_TITLE: &str = "BREWING";
 
 /// The same, for the screen a care programme puts up.
 ///
-/// One word, and the shortest of the five: the band's left cluster shares its
-/// line with a centred date, and anything longer than this runs into it. What
+/// One word, no wider than [`BREWING_TITLE`]: the band's left cluster shares
+/// its line with a centred date, and anything longer runs into it. What
 /// the programme is, the headline under the band says in full
 /// ([`CareKind::title`]); the band is read as "which screen is this".
 pub const CARE_TITLE: &str = "CARE";

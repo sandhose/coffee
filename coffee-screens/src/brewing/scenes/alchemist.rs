@@ -1,7 +1,7 @@
 //! The alchemist's bench: coffee as the Great Work.
 //!
 //! Left to right, and it is a laboratory rather than a kitchen: a mortar with
-//! its pestle grinds the beans, a round-bottomed retort simmers over a tripod
+//! its pestle grinds the beans, a round-bottomed retort simmers over a furnace
 //! fire, the vapour climbs the retort's neck into a coiled worm condenser that
 //! runs the width of the bench, and the elixir drips out of the worm's nozzle
 //! into whatever glassware the product asked for. A skull keeps the mortar
@@ -11,10 +11,10 @@
 //! # The sigil is the phase, spelled the way an alchemist would
 //!
 //! One 5x5 plate hangs off the shelf line, and it carries the classical symbol
-//! for what the bench is doing: **salt** while the beans are being ground,
-//! **fire** while the retort heats, **water** while the elixir runs, and
-//! **sol** — gold, the work completed — once there is a cup. It never animates;
-//! it is the one mark on the bench a reader can check without waiting a beat.
+//! for what the bench is doing: salt while the beans are being ground, fire
+//! while the retort heats, water while the elixir runs, and sol — gold, the
+//! work completed — once there is a cup. It never animates; it is the one mark
+//! on the bench a reader can check without waiting a beat.
 //!
 //! # What is under the nozzle
 //!
@@ -24,7 +24,7 @@
 //! the round elixir flask for a mug, a tall tube for hot water, a demijohn for
 //! a pot.
 //!
-//! The level in it is [`Fill::volume`] and nothing else. Unlike the other two
+//! The level in it is [`Fill::volume`] and nothing else. Unlike the other
 //! scenes the glassware here is *round*, so a fill cannot be one rectangle:
 //! each vessel publishes [`Glass::rows`], the interior span of every row it can
 //! hold liquid in, bottom row first. The fill is the first *n* of those, the
@@ -120,10 +120,9 @@ const NECK_BOT: i32 = 9;
 
 /// The athanor: the little brick furnace the retort stands on.
 ///
-/// It replaced a tripod, and the reason is the whole lesson of this scene's
-/// second draft: a ring on two legs with a fire under it draws as one black
-/// band with teeth in it, because every part of it is a thin mark touching
-/// every other. A furnace is a *silhouette* with a hole in it, and a fire in a
+/// A furnace rather than a tripod: a ring on two legs with a fire under it
+/// draws as one black band with teeth in it, because every part of it is a
+/// thin mark touching every other. A furnace is a *silhouette* with a hole in it, and a fire in a
 /// hole is unmistakably a fire.
 const ATHANOR_X: i32 = 27;
 /// See [`ATHANOR_X`].
@@ -207,7 +206,7 @@ const HUSKS: [(i32, i32); 2] = [(6, 16), (21, 16)];
 /// One piece of glassware as this bench places it.
 ///
 /// The interior is a *table of rows* rather than a rectangle, which is the one
-/// structural difference from the other two scenes and the reason this one can
+/// structural difference from the other scenes and the reason this one can
 /// draw round glass at all: a flask's liquid is 3 art pixels wide in the neck
 /// and 15 in the belly, and a single `fill_w` could only ever be right about
 /// one of those.
@@ -220,7 +219,7 @@ struct Glass {
     /// See [`Glass::x`].
     y: i32,
     /// The interior span `(x, width)` of each row liquid can stand in,
-    /// **bottom row first** — `rows[0]` is [`FILL_BOT`]. Its length is this
+    /// bottom row first — `rows[0]` is [`FILL_BOT`]. Its length is this
     /// vessel's unit count.
     rows: &'static [(i32, i32)],
     /// A stopper, a sprig, a handle: one sprite blitted over the outline.
@@ -338,7 +337,7 @@ static GLASSWARE: [(Glass, Option<Glass>); Vessel::ALL.len()] = [
 /// What `vessel` is served in.
 ///
 /// A reference into the table rather than a copy of two records: this crate
-/// denies [`clippy::large_stack_frames`] and a `Glass` is four pointers and a
+/// denies `clippy::large_stack_frames` and a `Glass` is four pointers and a
 /// couple of coordinates, which a by-value pair of them puts on the caller's
 /// frame twice over.
 fn glassware(vessel: Vessel) -> &'static (Glass, Option<Glass>) {
@@ -520,7 +519,7 @@ where
     }
 }
 
-/// The retort on its tripod: the fire, the glass, the charge in it, and
+/// The retort on its athanor: the fire, the glass, the charge in it, and
 /// whatever is rising through it.
 #[inline(never)]
 fn retort<D>(target: &mut D, canvas: Canvas, phase: Phase, beat: i32)
@@ -567,9 +566,9 @@ where
         let index = i32::try_from(index).unwrap_or(0);
         canvas.blit(target, DOT, x, BUBBLE_Y - (beat + index) % 3);
     }
-    // One bead climbing the bore, a row a beat. Two of them filled three of the
-    // neck's five rows at once, which drew a black chimney with a slot in it
-    // rather than a tube with something moving up it.
+    // One bead climbing the bore, a row a beat: two at once fill three of the
+    // neck's five rows and draw a black chimney with a slot in it rather than a
+    // tube with something moving up it.
     canvas.blit(target, DOT, NECK_X, NECK_BOT - beat % 4);
 }
 
@@ -642,7 +641,7 @@ where
 
 /// One piece of glassware: its outline, its trim, and the elixir in it.
 ///
-/// The meniscus is solid and everything under it is washed, for the reason both
+/// The meniscus is solid and everything under it is washed, for the reason the
 /// other scenes give: the top line is the edge a person measures the level by
 /// and has to be as hard as the glass's own walls, while a full vessel drawn
 /// solid is a black shape with an outline round it. Here each row is its own
@@ -723,8 +722,7 @@ where
         return;
     }
     // Two drops half a fall apart, stepping two rows a beat. Half a fall,
-    // because two drops one row apart are one long rod — which is exactly what
-    // the first cut of this drew.
+    // because two drops one row apart are one long rod.
     let drops = if span >= 4 { 2 } else { 1 };
     for index in 0..drops {
         let y = top + (beat * 2 + index * span / 2) % span;
@@ -784,7 +782,7 @@ where
 /// The recipe scroll pinned over the bench: two rolled ends and three lines of
 /// a hand nobody can read from a kitchen — 15x7 art px.
 ///
-/// Open at the top and bottom on purpose. A parchment with a border round it is
+/// Open at the top and bottom: a parchment with a border round it is
 /// a plaque; a parchment is a sheet between two rolls.
 #[rustfmt::skip]
 const SCROLL: &[&str] = &[
@@ -869,11 +867,10 @@ const BOTTLE: &[&str] = &[
 /// The mortar: a solid lip, thin walls under it, a floor of grounds and a foot
 /// — 15x7 art px.
 ///
-/// The lip is one unbroken row and the walls under it are one pixel, which is
-/// the arrangement that survived two drafts: a bowl outlined thickly all the
-/// way round closes up into a blot at this scale, and a bowl with no lip at all
-/// stops reading as a bowl the moment the pestle is inside it. The lip is the
-/// silhouette; everything else can be thin.
+/// The lip is one unbroken row and the walls under it are one pixel: a bowl
+/// outlined thickly all the way round closes up into a blot at this scale, and
+/// a bowl with no lip at all stops reading as a bowl the moment the pestle is
+/// inside it. The lip is the silhouette; everything else can be thin.
 #[rustfmt::skip]
 const MORTAR: &[&str] = &[
     "#############",
@@ -935,7 +932,7 @@ const RETORT: &[&str] = &[
     "..#########..",
 ];
 
-/// The fire under the tripod, first flicker. Its bottom row is the bed of
+/// The fire in the athanor, first flicker. Its bottom row is the bed of
 /// embers, which is why the two frames only differ above it — 7x3 art px.
 #[rustfmt::skip]
 const FLAME_A: &[&str] = &[
@@ -944,7 +941,7 @@ const FLAME_A: &[&str] = &[
     "#######",
 ];
 
-/// The fire under the tripod, second flicker: the tips move inwards, which is
+/// The fire in the athanor, second flicker: the tips move inwards, which is
 /// what a flame does and a shifted copy of the same tongues does not — 7x3 art
 /// px.
 #[rustfmt::skip]
@@ -1055,7 +1052,7 @@ const RING: &[&str] = &[
 
 /// Three jars of ingredients: two stoppered and one open, at three heights.
 ///
-/// Jars rather than the rack of test tubes this started as — three tubes an art
+/// Jars rather than a rack of test tubes — three tubes an art
 /// pixel wide with an art pixel between them is a picket fence at any distance,
 /// and what tells glassware apart at this size is silhouette — 15x6 art px.
 #[rustfmt::skip]
@@ -1080,7 +1077,7 @@ const BOOKS: &[&str] = &[
 
 /// Coffee cherries drying on a string off the worm — 5x10 art px.
 ///
-/// A string of beads rather than the bunch of herbs this started as: a solid
+/// A string of beads rather than a bunch of herbs: a solid
 /// five-by-three bundle at this scale is an ink blot, and three separated beads
 /// on a thread read as three things hanging from one thread.
 #[rustfmt::skip]
@@ -1459,10 +1456,8 @@ mod tests {
             // And the glass starts below the nozzle's lip, so the drip has air
             // to fall through rather than starting inside the glass.
             assert!(left.y >= DRIP_TOP, "{name}: stands in the nozzle");
-            // Every mouth is *open* on the column the drop comes down. Obvious
-            // until it is not: the first elixir flask drawn here had a solid
-            // row across its rim, which drew a lidded jar and swallowed the
-            // pour without a test noticing.
+            // Every mouth is *open* on the column the drop comes down: a solid
+            // row across a rim draws a lidded jar that swallows the pour.
             for glass in [Some(left), right].into_iter().flatten() {
                 let column = if right.is_some() {
                     glass.x + 3

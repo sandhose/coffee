@@ -1,19 +1,17 @@
 //! The inverted band across the top of every screen.
 //!
-//! Split out of [`super::dashboard`] the moment there was a second screen, and
-//! kept that way for a reason beyond saving a copy: the band is the panel's
-//! answer to "how much of what is below this can I believe" — is there a
-//! machine, is there a clock, is there a network — and that answer must not
-//! depend on which button the reader last pressed. One composition, one set of
-//! words, drawn identically wherever it appears.
+//! The band is the panel's answer to "how much of what is below this can I
+//! believe" — is there a machine, is there a clock, is there a network — and
+//! that answer must not depend on which button the reader last pressed. One
+//! composition, one set of words, drawn identically wherever it appears.
 //!
 //! Inverted because this is the one widget the fold to 1-bit makes *better*
 //! (see [`epd_ui`]), and because the band is worth the ink.
 //!
 //! The one thing on it that is not ink or paper is the [`SHADOW_H`] lip of
 //! [`Tone::Faint`] under its lower edge, which lifts the band off the screen on
-//! the grayscale panel and is paper on the 1-bit one — so the band a
-//! partial-refresh window sees is the same 25 rows of solid ink it always was.
+//! the grayscale panel and is paper on the 1-bit one, so the band a
+//! partial-refresh window sees is 25 rows of solid ink.
 
 use coffee_l10n::{L10n, Upper};
 use embedded_graphics::prelude::*;
@@ -77,8 +75,8 @@ where
 
     // Small caps, which is what keeps the one *word* in the band from reading
     // as body text — CLDR gives `Sun 9 Aug`, so the case is applied here. The
-    // fallback beside it stays lower-case on purpose: it is a state, not a
-    // date, and the difference is worth seeing from across the room.
+    // fallback beside it stays lower-case: it is a state, not a date, and the
+    // difference should be visible from across the room.
     let mut date = String::<16>::new();
     match band.now_unix {
         Some(unix) => {
@@ -103,10 +101,8 @@ where
         }
     }
 
-    // The band's own drop shadow: the one grey on this screen that is there
-    // purely to make an edge, and the same trick a `Card` plays with its lip.
-    // `Tone::Faint`, so the fold to black & white leaves the band exactly the
-    // 25px of solid ink it has always been rather than growing it.
+    // The band's drop shadow, the same lip a `Card` has; see the module docs
+    // for why it is `Tone::Faint`.
     let below = area.top_left.y + i32::try_from(area.size.height).unwrap_or(0);
     let _ = Rectangle::new(
         Point::new(area.top_left.x, below),

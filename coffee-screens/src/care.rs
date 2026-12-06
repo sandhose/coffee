@@ -21,17 +21,17 @@
 //!
 //! # What it says, in the order it says it
 //!
-//! - **The programme**, as a headline across the top of the window
+//! - The programme, as a headline across the top of the window
 //!   ([`crate::view::CareKind::title`]). It is a headline rather than a column heading
 //!   because `CARE PROGRAMME` — what the screen calls a programme the machine
 //!   has not yet named — is 278 px in the face this sets, and no column that
 //!   also holds a picture is that wide.
-//! - **The picture**, on the left: [`scene`]'s crew at work, the one part that
+//! - The picture, on the left: [`scene`]'s crew at work, the one part that
 //!   moves.
-//! - **How long it has been going**, as the big figure, in whole minutes.
-//! - **Roughly how much longer**, hedged in words rather than numbered: see
+//! - How long it has been going, as the big figure, in whole minutes.
+//! - Roughly how much longer, hedged in words rather than numbered: see
 //!   [`caption`].
-//! - **The four steps**, as a checklist with the current one marked.
+//! - The four steps, as a checklist with the current one marked.
 //!
 //! There is no percentage and no bar. The machine does not publish one, and a
 //! bar filled from an elapsed second would be a stopwatch wearing a gauge's
@@ -42,7 +42,7 @@
 //!
 //! This screen reuses [`super::brewing`]'s stage rectangle, constant for
 //! constant ([`STAGE_X`] and friends are re-exported from it rather than
-//! copied). That is not tidiness: the firmware allocates exactly one
+//! copied): the firmware allocates exactly one
 //! [`PartialFrame`](epd3in7::PartialFrame) for the animated screens and cannot
 //! afford a second, so anything that changes from tick to tick has to lie in
 //! the same y 64..240 the brewing stage occupies. Everything outside it — the
@@ -151,10 +151,10 @@ pub(crate) const BODY_H: i32 = STAGE_H as i32 - HEADLINE_H;
 /// Width of the picture, from the left edge of the glass.
 ///
 /// 256 rather than a share of the window, because it is [`scene`]'s art grid
-/// times its scale and the alternative is a picture centred in a rectangle with
-/// slack around it. What is left over is what the figures get, and 224 px is
-/// what makes `Empty tray, fresh water` fit beside its marker — the longest
-/// thing this screen ever has to set in a column.
+/// times its scale, so the picture has no slack around it. What is left over is
+/// what the figures get, and 224 px is what makes `Empty tray, fresh water` fit
+/// beside its marker — the longest thing this screen ever has to set in a
+/// column.
 pub(crate) const SCENE_W: i32 = 256;
 
 /// Left edge of the figures column.
@@ -204,13 +204,11 @@ const TICK: [(i32, i32); 7] = [(2, 4), (3, 5), (4, 6), (5, 5), (6, 4), (7, 3), (
 /// out against. [`STAGE_W`] is its width.
 const GLASS_H: i32 = 280;
 
-// The furniture's geometry, checked where it is written rather than in a test:
-// every number in it is a constant, and a constant that has to hold is worth
-// refusing to build over.
+// The furniture's geometry, checked at build time because every number in it
+// is a constant.
 //
-// The two hazard bands are outside the animated window, which is the whole
-// reason they can be painted once and left; they frame it evenly, because a
-// frame tighter on one side reads as a layout that ran out of room; and the
+// The two hazard bands are outside the animated window, so they can be painted
+// once and left; they frame it evenly (see `HAZARD_BOTTOM_Y`); and the
 // stripes are a whole, even period, because half of it is paper and a finer
 // one than eight pixels will not survive a DU refresh.
 const _: () = assert!(HAZARD_TOP_Y >= GROUND_Y);
@@ -245,8 +243,8 @@ const FIELD_LEN: usize = 32;
 
 /// The window's rectangle, in frame coordinates.
 ///
-/// [`super::brewing::stage`] by another name, and deliberately the same call:
-/// see [`STAGE_X`].
+/// [`super::brewing::stage`] by another name, and the same call: see
+/// [`STAGE_X`].
 const fn stage() -> Rectangle {
     crate::brewing::stage()
 }
@@ -363,9 +361,8 @@ where
 
 /// The `NOT AVAILABLE` sign set into the upper hazard band.
 ///
-/// A solid paper box with ink type in it, which is the one thing on this screen
-/// drawn the way the rest of the panel is drawn — and that is the point. It is
-/// a sign taped over the stripes.
+/// A solid paper box with ink type in it, the one thing on this screen drawn
+/// the way the rest of the panel is drawn: a sign taped over the stripes.
 #[inline(never)]
 fn draw_label<D>(frame: &mut D, theme: &Theme)
 where
@@ -400,8 +397,8 @@ where
 ///
 /// `area` is the window's rectangle *in that target's coordinates*; every split
 /// inside it is applied here so that neither caller can split differently. The
-/// ink fill is first and is not a formality: a partial frame is its own buffer
-/// rather than a view onto [`draw`]'s, and it arrives holding the last tick.
+/// ink fill comes first because a partial frame is its own buffer rather than a
+/// view onto [`draw`]'s, and it arrives holding the last tick.
 #[inline(never)]
 fn draw_stage<D>(target: &mut D, theme: &Theme, area: Rectangle, view: &CareView)
 where
@@ -588,7 +585,7 @@ fn elapsed_figure(mins: u32) -> String<FIELD_LEN> {
 
 /// The line under the figure: how much longer, or why nobody can say.
 ///
-/// Every wording is a hedge, and deliberately. A remaining time is the machine's
+/// Every wording is a hedge. A remaining time is the machine's
 /// programme length minus a stopwatch, which is a guess — so it is rounded to
 /// whole minutes and always carries `about`. When there is no guess to make the
 /// line says what is true instead of saying nothing: the machine is waiting for

@@ -8,7 +8,7 @@
 //!
 //! # Honesty
 //!
-//! The first line under the band says **why** the hotspot is up, in those
+//! The first line under the band says why the hotspot is up, in those
 //! words — "no Wi-Fi credentials are stored" and "cannot reach `<ssid>`" are
 //! different problems with different remedies, and a screen that only said
 //! "setup" would leave a reader guessing which one they have. The SSID is on
@@ -152,7 +152,7 @@ const fn panel_at(row: Rectangle, index: i32) -> Rectangle {
 
 /// The one line that says why this screen is up at all.
 ///
-/// Deliberately a sentence rather than a label: whoever is reading it has
+/// A sentence rather than a label: whoever is reading it has
 /// walked over to a coffee machine that is showing them a QR code, and the
 /// question they have is "why", not "what".
 #[inline(never)]
@@ -161,10 +161,10 @@ where
     D: DrawTarget,
     D::Color: ToneColor,
 {
-    // Short on purpose: one line of `theme.caption` across the body is about
-    // eighty characters, and a sentence that runs off the glass is worse than
-    // a terse one. ASCII only, for the reason `super::dashboard` documents at
-    // length — the `_tf` font cuts stop at Latin-1.
+    // One line of `theme.caption` across the body is about eighty characters,
+    // and a sentence that runs off the glass is worse than a terse one. ASCII
+    // only, for the reason `super::dashboard` documents — the `_tf` font cuts
+    // stop at Latin-1.
     let mut line = String::<96>::new();
     match view.reason {
         SetupReason::NoCredentials => {
@@ -395,8 +395,7 @@ impl<'a> Codes<'a> {
 
 /// One `encode_text` call with this module's parameters.
 ///
-/// Never panics — an oversized payload is the `Err` arm — which is the whole
-/// reason this crate was chosen over the ones that allocate.
+/// Never panics: an oversized payload is the `Err` arm.
 fn encode_one<'a>(
     text: &str,
     temp: &mut [u8; BUFFER_LEN],

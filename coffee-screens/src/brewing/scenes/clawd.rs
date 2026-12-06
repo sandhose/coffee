@@ -27,9 +27,8 @@
 //!
 //! The level is [`Fill::volume`] and nothing else — this scene does not know
 //! what a percentage is, and at [`Phase::Finishing`] it draws exactly the rows
-//! it is given rather than assuming a finished brew filled the cup. That is a
-//! deliberate difference from the prototype, which forced a full mug on
-//! `enjoy`; see [`super`] for why the number is the caller's. The *vessel* is
+//! it is given rather than assuming a finished brew filled the cup; see
+//! [`super`] for why the number is the caller's. The *vessel* is
 //! the caller's too, for the same reason: it is the product code, which only
 //! the PROGRESS payload carries.
 //!
@@ -43,11 +42,11 @@
 //! fine: the generator is provenance rather than a build step, and a rerun
 //! only rewrites what is below the line.
 //!
-//! Four of those grids have since been painted on by hand — the mug, both
-//! kettles and the grinder carry the quarter wash [`super`] describes on their
-//! inner bottom and right edges, which the prototypes have no character for
-//! because a canvas with 256 greys has no need of one. A rerun of the
-//! generator drops them, and warns that it did.
+//! Four of those grids are painted on by hand — the mug, both kettles and the
+//! grinder carry the quarter wash [`super`] describes on their inner bottom and
+//! right edges, which the prototype has no character for because a canvas with
+//! 256 greys has no need of one. A rerun of the generator drops them, and warns
+//! that it did.
 
 use coffee_core::brew::Phase;
 use embedded_graphics::prelude::*;
@@ -689,8 +688,7 @@ where
 
 // ---- the other four vessels, drawn by hand ----------------------------------
 //
-// Above the sentinel on purpose. The prototypes only ever made one drink, so
-// they only ever drew the mug; these four have no line in `clawd.draw.js` to be
+// Above the sentinel because these four have no line in `clawd.draw.js` to be
 // regenerated from, and a rerun of the port would delete them if they sat with
 // the grids that do. They follow the mug's conventions exactly — an `o`
 // interior so the box is opaque, a quarter wash down the inside of the right
@@ -700,7 +698,7 @@ where
 /// A demitasse: the espresso cup, and half of the twin. Interior cols 1..=4,
 /// rows 1..=7 — seven fillable rows — 6x9 art px.
 ///
-/// Narrow on purpose, and narrow enough that two of them stand between the
+/// Narrow enough that two of them stand between the
 /// kettle's belly and the right edge of the stage without either one being
 /// drawn through: an espresso cup is small, and the twin has to fit a pair of
 /// them either side of the pour.
@@ -1295,8 +1293,7 @@ mod tests {
                 );
             }
         }
-        // The mug is still exactly what it was: twelve rows, twelve columns,
-        // two in from its left wall.
+        // The mug: twelve rows, twelve columns, two in from its left wall.
         let (mug, twin) = (cups(Vessel::Mug).0, cups(Vessel::Twin));
         assert_eq!(
             (mug.x, mug.y, mug.fill_x, mug.fill_w, mug.units),
@@ -1392,9 +1389,8 @@ mod tests {
         // On the finishing scene nothing else moves with the fill — no stream
         // to shorten — so every extra row is exactly one row more ink, times
         // however many cups this vessel is. The first row is the solid meniscus
-        // and every row after it is the half wash the meniscus was promoted
-        // from, which is what makes the level both readable and strictly
-        // monotonic.
+        // and every row after it is the half wash, which is what makes the
+        // level both readable and strictly monotonic.
         for vessel in Vessel::ALL {
             let (left, right) = cups(vessel);
             let cups = 1 + u32::from(right.is_some());

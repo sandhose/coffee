@@ -1,7 +1,7 @@
 //! The card reader's screen: what the PN532 last saw, and what it made of it.
 //!
-//! [`super::dashboard`]'s and [`super::status`]'s third sibling, and the first
-//! one whose subject is *outside* the board. The dashboard is a picture of
+//! [`super::dashboard`]'s and [`super::status`]'s third sibling, and the one
+//! whose subject is *outside* the board. The dashboard is a picture of
 //! what the machine did and the status screen is the board's own answer
 //! sheet; this is a bench instrument. Somebody is standing at it with a
 //! handful of cards, and the question is "what does the hardware see when I
@@ -16,10 +16,10 @@
 //!
 //! The hero at the top is the only thing that changes between them:
 //!
-//! - **A card was just presented**
+//! - A card was just presented
 //!   ([`State::holding`](coffee_core::reader::State::holding)): the hero is
 //!   the identifier, as large as it goes.
-//! - **Otherwise**: the hero is the reader itself — its firmware version, or
+//! - Otherwise: the hero is the reader itself — its firmware version, or
 //!   the honest fact that it never answered.
 //!
 //! Everything below the hero is the *record* and does not revert when the hold
@@ -35,8 +35,8 @@
 //! a *set* of chips that anticollision cannot separate, Ultralight/Ultralight
 //! C/NTAG being the famous one. [`Scan::certain`] carries that bit, and this
 //! screen spends a badge suffix and a caption line on it rather than letting
-//! the panel state a chip name it cannot stand behind. The same rule
-//! docs/archive/STATS.md sets for coffee — a gap is not a zero — applied to hardware.
+//! the panel state a chip name it cannot stand behind. The same rule the
+//! coffee figures follow — a gap is not a zero — applied to hardware.
 //!
 //! # Stack discipline
 //!
@@ -87,7 +87,7 @@ const CAPTION_PITCH: i32 = 16;
 const CAPTION_DY: i32 = 11;
 
 /// What an absent value prints as — an ASCII hyphen, for the Latin-1 reason
-/// [`super::dashboard`] documents at length.
+/// [`super::dashboard`] documents.
 const ABSENT: &str = "-";
 
 /// Marks a label the hardware cannot actually confirm. See the module docs.
@@ -162,10 +162,8 @@ where
 
 /// The identifier, or the reader.
 ///
-/// [`HeroPanel::compact`] rather than the title face on purpose: the value here
-/// can be ten bytes of spaced hex, which the largest cut would not fit across
-/// the panel — and a card screen that clipped the last two bytes of a UID would
-/// be worse than useless.
+/// [`HeroPanel::compact`] rather than the title face: the value here can be ten
+/// bytes of spaced hex, which the largest cut would not fit across the panel.
 #[inline(never)]
 #[allow(
     clippy::large_stack_frames,
@@ -455,9 +453,10 @@ where
 
 /// The last few distinct identifiers, newest first.
 ///
-/// [`KeyValue`] would be the kit's natural row here and is the wrong shape for
-/// it: at 44px a pitch, four of them do not fit under everything above, and the
-/// key would repeat the same word four times. These are caption lines instead —
+/// [`KeyValue`](epd_ui::KeyValue) would be the kit's natural row here and is the
+/// wrong shape for it: at 44px a pitch, four of them do not fit under everything
+/// above, and the key would repeat the same word four times. These are caption
+/// lines instead —
 /// identifier, presentation count, age — which is the same trade
 /// [`super::status`]'s DATA block makes for the same reason.
 #[inline(never)]
