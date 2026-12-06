@@ -1,0 +1,129 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --radius: 0.625rem;
+  --background: #f9f9f9;
+  --foreground: #191919;
+  --card: #ffffff;
+  --card-foreground: #191919;
+  --popover: #ffffff;
+  --popover-foreground: #191919;
+  --primary: #191919;
+  --primary-foreground: #f9f9f9;
+  --secondary: #f1f1f1;
+  --secondary-foreground: #191919;
+  --muted: #f1f1f1;
+  --muted-foreground: #666666;
+  --accent: #efefef;
+  --accent-foreground: #191919;
+  --destructive: #dc3c3d;
+  --border: rgba(11, 11, 11, 0.1);
+  --input: rgba(11, 11, 11, 0.14);
+  --ring: #9c9c9c;
+
+  /* Chart chrome and categorical slots (dataviz reference palette, light steps). */
+  --grid: #e7e7e7;
+  --baseline: #c2c2c2;
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-3: #00b894;
+  --chart-4: #f2a600;
+  --chart-5: #ee7fac;
+  --chart-other: #a3a3a3;
+  --status-good: #0aac23;
+  --status-warning: #fbb315;
+  --status-critical: #dc3c3d;
+
+  /* Sequential blue ramp, steps 100..700, for the heatmap. */
+  --seq-0: #f1f1f1;
+  --seq-1: #cce3fd;
+  --seq-2: #9dc8f7;
+  --seq-3: #6aabf1;
+  --seq-4: #338ced;
+  --seq-5: #2370cd;
+  --seq-6: #1757ac;
+  --seq-7: #0e3d7e;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #0b0b0b;
+  --foreground: #efefef;
+  --card: #191919;
+  --card-foreground: #efefef;
+  --popover: #222222;
+  --popover-foreground: #efefef;
+  --primary: #efefef;
+  --primary-foreground: #191919;
+  --secondary: #262626;
+  --secondary-foreground: #efefef;
+  --muted: #262626;
+  --muted-foreground: #9c9c9c;
+  --accent: #2a2a2a;
+  --accent-foreground: #efefef;
+  --border: rgba(255, 255, 255, 0.1);
+  --input: rgba(255, 255, 255, 0.15);
+  --ring: #666666;
+
+  --grid: #303030;
+  --baseline: #474747;
+  --chart-1: #338ced;
+  --chart-2: #e76624;
+  --chart-3: #00a888;
+  --chart-4: #d28e05;
+  --chart-5: #e24d8b;
+  --chart-other: #6b6b6b;
+
+  /* Dark steps run the same ramp from near-surface to bright. */
+  --seq-0: #222222;
+  --seq-1: #0f4a96;
+  --seq-2: #1757ac;
+  --seq-3: #1b64be;
+  --seq-4: #2370cd;
+  --seq-5: #338ced;
+  --seq-6: #6aabf1;
+  --seq-7: #b6d5f8;
+}
+
+@theme inline {
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+}
