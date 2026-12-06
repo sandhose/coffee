@@ -48,7 +48,7 @@ Zone rules that make one layout work:
 
 | Device | Panel | Network | Power | NFC | Extra |
 |---|---|---|---|---|---|
-| Coffee stats (current firmware) | 4.26″ | WiFi (BLE to the Jura!) | USB-C | optional | buttons |
+| Coffee stats (current firmware) | 4.26″ (3.7″ today) | WiFi (BLE to the Jura!) | USB-C | optional | buttons |
 | Meeting-room sign | 4.26″ | **Ethernet+PoE** (hallway drops) or WiFi+battery | PoE / battery | yes (badge = book room) | LD2410 presence |
 | Foosball scoreboard | 4.26″ | WiFi | USB-C | optional (players badge in) | 2 big buttons per side |
 | Check-in/out reader | 2.9″ small board (or big) | Ethernet+PoE near the door | PoE | **yes** | buzzer |
