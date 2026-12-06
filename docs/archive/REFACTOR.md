@@ -1,3 +1,7 @@
+> **Archived.** Historical record of the actor-model refactor backlog; almost
+> all of it landed. The constraints and open items that still apply are in
+> README.md, "Development notes".
+
 # Actor-model refactor backlog
 
 Handoff document for a future session. Written 2026-08-06 against commit

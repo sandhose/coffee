@@ -101,6 +101,41 @@ OTA_TOKEN=... ./config.sh reboot     # stored values are read at boot, not live
 
 Over-the-air updates are [OTA.md](OTA.md) and `./ota.sh`.
 
+### Development notes
+
+- Build and clippy the firmware from `firmware/` (the riscv target is in
+  `firmware/.cargo/config.toml`); run host tests from the root with
+  `cargo test --workspace --exclude firmware`.
+- Do not add the `ector` crate: it pins older `embassy-executor` and
+  `embassy-sync` than this tree, and two executor versions in one binary mean
+  two incompatible `#[task]` macros.
+- Tasks are spawned with `spawner.spawn(task(args).expect("..."))`, the
+  embassy-executor 0.10 form.
+- A dead BLE host runner cannot be restarted in place: trouble-host frees a
+  connection slot only on a `DisconnectionComplete`, which a reset controller
+  never sends. `ble::host_runner` calls `software_reset` after a grace period instead.
+- Protocol invariants: two-phase 0x0E readiness poll, alternating
+  lifetime/maintenance queries, length validation before parse, the sanity
+  window in `metrics::publish`, a heartbeat every ~6 s, and `wdt::stamp_ble()`
+  right after the session's main `Timer::at(wake).await`.
+
+Open items:
+
+- Replace the 200 ms link-watcher poll in `ble::app::attempt` with
+  trouble-host's `ConnectionEvent::Disconnected`: the poll also catches a
+  host-requested disconnect before that event arrives, so the change shifts
+  timing and needs a device test with the machine on.
+- Enforce the validate-then-iterate order of `jura_protocol::stats::{validate_lifetime, counters}`
+  with a `ValidatedBlob` type: it is only a convention in
+  `firmware/src/ble/session/refresh.rs` today.
+- Add a `cause` label to `jura_ble_rounds_total`: it changes the `/metrics`
+  output and its golden test, and the in-session failures and `sim.rs` would
+  need a cause too.
+- Move `ble::session::schedule::Schedule` into `coffee-core` for host tests:
+  it must first stop using `embassy_time::Instant` (coffee-core has its own
+  `Uptime`), take `now` in `new`/`retry`, and gain methods in place of the
+  field access `Session` does.
+
 ## Current milestone
 
 1. **BLE**: scan for the BlueFrog, connect, read About, run the statistics
