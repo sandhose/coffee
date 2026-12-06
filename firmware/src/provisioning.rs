@@ -14,36 +14,33 @@
 //! - [`serve`] is the form: `GET /` and `POST /save`, and a `302` back to `/`
 //!   for everything else. A `HEAD` is routed as the `GET` it asks about and
 //!   answered with that response's status line and headers and none of its
-//!   body (see `crate::http::respond`) — a portal sheet does probe with one.
+//!   body (see `crate::http::respond`); a portal sheet probes with one.
 //!
 //! All three wait on [`crate::net::provisioning_active`] before they bind
-//! anything. That gate is not a nicety: the softAP stack is *statically*
-//! addressed, so it is "up" from the moment `embassy-net` starts, and a
-//! responder that keyed on an address would be answering on an interface whose
-//! radio is not beaconing. It is a real waker rather than a poll — see
-//! [`crate::net`]'s `PROVISIONING`, which each of these tasks takes a slot on
-//! while it is parked.
+//! anything: the softAP stack is statically addressed, so it is "up" from the
+//! moment `embassy-net` starts, and a responder keyed on an address would
+//! answer on an interface whose radio is not beaconing. It is a real waker
+//! rather than a poll (see [`crate::net`]'s `PROVISIONING`, on which each of
+//! these tasks takes a slot while parked).
 //!
-//! # Deliberately open
+//! # No authentication
 //!
 //! There is no token here and no `/update`. The station-side server
-//! ([`crate::http`]) keeps its bearer guard exactly as it was; this one is a
-//! separate, tiny route set that exists only while the board is broadcasting a
-//! passphrase printed on its own glass. Physical proximity is the whole
-//! authorization model, the same one the BOOT button has — and the two routes
-//! it exposes can set configuration and reboot, which is strictly less than
-//! `POST /update` hands out.
+//! ([`crate::http`]) keeps its bearer guard; this separate route set exists
+//! only while the board is broadcasting a passphrase printed on its own glass.
+//! Physical proximity is the authorization model, as for the BOOT button, and
+//! the two routes can set configuration and reboot, strictly less than
+//! `POST /update` allows.
 //!
-//! What that does mean is that anyone in radio range who can read the panel can
-//! re-point the board at their own network. On a board that is *already* on a
-//! network, none of this exists (see [`crate::net`]'s entry rules).
+//! Anyone in radio range who can read the panel can therefore re-point the
+//! board at their own network. On a board that is already on a network, none
+//! of this exists (see [`crate::net`]'s entry rules).
 //!
-//! # Bare HTML is a feature
+//! # Bare HTML
 //!
-//! No CSS, no scripts, no favicon: one `<form>` with one input per key. It has to
-//! render on whatever mini-browser a captive-portal sheet happens to be, with
-//! no second request possible — the board has no route to the internet and the
-//! phone knows it.
+//! No CSS, no scripts, no favicon: one `<form>` with one input per key. It has
+//! to render on whatever mini-browser a captive-portal sheet is, with no second
+//! request possible, since the board has no route to the internet.
 //!
 //! Saving writes the same store `POST /config` writes ([`crate::config`],
 //! CONFIG.md) and then reboots through [`crate::ota::request_reset`], because
@@ -77,13 +74,12 @@ use crate::{ota, wdt};
 // -- shared shape ------------------------------------------------------------
 
 /// Acceptor tasks, queue depth, and the peak number of live TCP sockets on the
-/// softAP stack — `edge-http` uses one number for all three, exactly as it does
-/// for [`crate::http::SOCKET_QUEUE`].
+/// softAP stack; `edge-http` uses one number for all three, as for
+/// [`crate::http::SOCKET_QUEUE`].
 ///
-/// Four rather than eight: the audience is one phone loading one page, and the
-/// burst worth absorbing is the two or three parallel connections a
-/// captive-portal sheet opens for a page it expects to have assets. Counted
-/// into `net::AP_SOCKET_COUNT`.
+/// The audience is one phone loading one page, and the burst to absorb is the
+/// two or three parallel connections a captive-portal sheet opens for a page it
+/// expects to have assets. Counted into `net::AP_SOCKET_COUNT`.
 pub const SOCKET_QUEUE: usize = 4;
 
 /// Workers running the request/response cycle. Two: one for the form, one for
@@ -96,18 +92,16 @@ const RX_BUF_LEN: usize = 1024;
 const TX_BUF_LEN: usize = 2048;
 /// Per-worker work area `edge-http` parses the request head into.
 ///
-/// The same 2 KiB [`crate::http`] uses, and for the same reason: the whole
-/// request head must fit or the connection is closed with nothing sent, and a
-/// phone's captive-portal sheet sends a browser's full header block —
-/// Chrome's runs 600-750 bytes before any cookie. The cost is [`WORKERS`] x
-/// this in `.bss`, i.e. 4 KiB instead of 2.
+/// The same 2 KiB [`crate::http`] uses: the whole request head must fit or the
+/// connection is closed with nothing sent, and a captive-portal sheet sends a
+/// browser's full header block (Chrome's runs 600-750 bytes before any
+/// cookie). Costs [`WORKERS`] x this in `.bss`.
 const HEADER_BUF_LEN: usize = 2048;
 /// Per-worker header table. A phone's portal browser sends ~15 headers.
 const MAX_HEADERS: usize = 24;
 
 /// Per-IO-operation timeout on an accepted socket, in ms. Shorter than the
-/// metrics server's: nothing here is a nine-kilobyte body over a saturated
-/// link.
+/// metrics server's, since no response here is large.
 const IO_TIMEOUT_MS: u32 = 5_000;
 /// How long a connection may sit without sending a request before it is
 /// closed.
@@ -129,27 +123,23 @@ const SAVE_PATH: &str = "/save";
 /// that one is not. The worst case a browser can send that the store would
 /// still accept is every field at its [`Key::max_len`] — 32 + 32 + 64 × 2 = 192
 /// bytes — with every one of those bytes escaped as `%XX`, i.e. 576, plus
-/// 39 bytes of field names and 7 of `=`/`&`: 622. UTF-8 does not make
-/// that worse (the limits are byte limits, and a `%XX` per byte is already the
-/// ceiling), but a portal browser is entitled to add fields of its own, so the
-/// cap is 2048 rather than 640: the rule is that any submission whose
-/// *decoded* fields could pass [`config::check`] must reach the parser and get
-/// a per-field answer, never a 413 it cannot comply with.
+/// 39 bytes of field names and 7 of `=`/`&`: 622. UTF-8 does not make that
+/// worse (the limits are in bytes), but a portal browser may add fields of its
+/// own, hence 2048: any submission whose decoded fields could pass
+/// [`config::check`] must reach the parser and get a per-field answer, never a
+/// 413.
 ///
-/// The cost is [`SAVE_BODY_MAX`] of `.bss` in [`SUBMISSION`], once for the
-/// whole firmware.
+/// Costs this much `.bss` in [`SUBMISSION`].
 const SAVE_BODY_MAX: usize = 2048;
 
 /// Longest decoded field name kept. Every name this form uses is a
-/// [`Key::name`], and the longest of those is 13 characters — so a name that
-/// does not fit is by construction not one of ours, and [`save`] skips it
-/// exactly as it skips an unknown one.
+/// [`Key::name`], the longest of which is 13 characters, so a name that does
+/// not fit is not one of ours and [`save`] skips it like an unknown one.
 const NAME_MAX: usize = 32;
 
-// The by-construction half of that: every `Key::name` fits `NAME_MAX` and
-// percent-decodes to itself, so "a field name that will not decode cannot be
-// one of ours" is a fact and not a hope. `%` would start an escape and `+`
-// would decode to a space; the names are `[a-z_]` and neither can appear.
+// Every `Key::name` fits `NAME_MAX` and percent-decodes to itself, so a field
+// name that will not decode cannot be one of ours. `%` would start an escape
+// and `+` would decode to a space.
 const _: () = {
     let mut i = 0;
     while i < Key::ALL.len() {
@@ -170,9 +160,7 @@ const _: () = {
 /// Longest decoded field value kept: the largest [`Key::max_len`], because a
 /// value longer than every key's limit cannot be stored under any of them.
 ///
-/// Computed rather than written as 64 so that raising a key's limit cannot
-/// leave this behind — the form would start truncating exactly the value that
-/// grew.
+/// Computed so that raising a key's limit raises this too.
 const VALUE_MAX: usize = {
     let mut max = 0;
     let mut i = 0;
@@ -201,10 +189,8 @@ const REDIRECT_BODY: &str = "the setup form is at http://10.67.31.1/\n";
 const REDIRECT_PREFIX: &str = "the setup form is at ";
 
 // `REDIRECT_BODY` spells `AP_URL`, which `net` in turn asserts spells
-// `AP_ADDRESS`. Both halves of the chain have to hold: a phone that ignores
-// the `Location` header reads this body, and a URL that drifted from the
-// address the DHCP server hands out would be a dead link on the one page whose
-// job is to be reachable.
+// `AP_ADDRESS`, so the URL a phone ignoring `Location` reads matches the
+// address the DHCP server hands out.
 const _: () = {
     let body = REDIRECT_BODY.as_bytes();
     let url = AP_URL.as_bytes();
@@ -239,9 +225,9 @@ const TAG: &str = "setup";
 
 /// Where a `POST /save` body is read and decoded.
 ///
-/// A `static` behind a mutex for the reasons [`crate::http`]'s `CONFIG_BUF`
-/// is one: it keeps the worker future small, and two concurrent saves would be
-/// contending for the one flash map anyway.
+/// A `static` behind a mutex, like `crate::http::settings`'s `CONFIG_BUF`: it
+/// keeps the worker future small, and two concurrent saves would contend for
+/// the one flash map anyway.
 struct Submission {
     /// The raw body, as read off the socket.
     raw: [u8; SAVE_BODY_MAX],
@@ -262,11 +248,11 @@ static PAGE: Mutex<CriticalSectionRawMutex, String<PAGE_MAX>> = Mutex::new(Strin
 /// Serves the setup form on the softAP, forever.
 ///
 /// Spawned on every boot and parked in [`net::provisioning_active`] until the
-/// access point actually comes up, which on almost every board is never.
+/// access point comes up, which on most boots is never.
 ///
 /// `config` is the write handle from [`crate::config::load`]; `None` (no
 /// usable `nvs` partition) makes `POST /save` a 503 while the form still
-/// renders — the same split `POST /config` makes, and for the same reason.
+/// renders, as `POST /config` does.
 #[embassy_executor::task]
 pub async fn serve(stack: Stack<'static>, config: Option<config::Config>) {
     let reason = net::provisioning_active().await;
@@ -356,9 +342,8 @@ impl Handler for Routes {
             info!("setup[{}]: {}", Display2Format(&task_id), path);
             (
                 headers.method,
-                // One of the two known paths, or `None` for everything else.
-                // Kept as an `Option<&'static str>` rather than the borrowed
-                // request target so that nothing borrowed from `conn` escapes
+                // One of the two known paths, or `None` for everything else,
+                // as a `&'static str` so nothing borrowed from `conn` escapes
                 // this block.
                 match path {
                     FORM_PATH => Some(FORM_PATH),
@@ -389,9 +374,8 @@ impl Handler for Routes {
                 .await
             }
             (Some(_), _) => {
-                // A `GET /save` is a phone re-opening its history, not an
-                // attack; the body is the one thing that must not be drained,
-                // and a GET has none.
+                // A `GET /save` is a phone re-opening its history. It has no
+                // body to drain, so the ordinary response path is safe.
                 respond(
                     task_id,
                     conn,
@@ -400,10 +384,9 @@ impl Handler for Routes {
                 )
                 .await
             }
-            // Everything else, which on a hijacked resolver is *every* probe
-            // the phone makes: send it to the form. That redirect is what
-            // turns "connected, no internet" into a portal sheet that opens
-            // itself, and it is why there is no 404 on the GET path.
+            // Everything else, which on a hijacked resolver is every probe
+            // the phone makes: redirect to the form, which is what makes the
+            // phone open a portal sheet by itself. Hence no 404 for a GET.
             (None, Method::Get | Method::Head) => {
                 respond(
                     task_id,
@@ -432,10 +415,9 @@ where
 {
     let mut page = PAGE.lock().await;
     if render_form(&mut page, reason).is_err() {
-        // A `heapless::String` that fills up stops writing, so the failure
-        // mode is a *truncated* page — i.e. an unclosed `<form>`, which is
-        // worse than no page. Only reachable by adding a field without growing
-        // `PAGE_MAX`, which is exactly what this line is here to make obvious.
+        // A full `heapless::String` stops writing, which would leave an
+        // unclosed `<form>`. Only reachable by adding a field without growing
+        // `PAGE_MAX`.
         warn!(
             "setup[{}]: the form does not fit {=usize} bytes",
             Display2Format(&task_id),
@@ -460,21 +442,17 @@ where
 /// Writes the whole setup page into `out`.
 ///
 /// Every prefilled value goes through [`setup::write_html_escaped`]: the SSID
-/// comes off the configuration store, where `<` is a perfectly legal
-/// character.
+/// comes off the configuration store, where `<` is a legal character.
 ///
-/// Neither secret is ever prefilled — [`crate::config::describe`]'s rule, one
-/// layer out — but whether one is *set* is printed, because "there is a
-/// password stored and I am about to clear it" is exactly what somebody
-/// deciding whether to retype it needs to know.
+/// Neither secret is ever prefilled ([`crate::config::describe`]'s rule), but
+/// whether one is set is printed, so somebody can tell whether submitting an
+/// empty field would clear a stored password.
 ///
-/// Each field carries `maxlength={Key::max_len()}`, which is a **hint and not
-/// the rule**: `max_len` is a byte limit and HTML's `maxlength` counts UTF-16
-/// code units, so a passphrase of accented characters can satisfy the browser
-/// and still be too long for the store. That is fine and deliberate — the
+/// Each field's `maxlength={Key::max_len()}` is only a hint: `max_len` is a
+/// byte limit and HTML's `maxlength` counts UTF-16 code units, so a passphrase
+/// of accented characters can satisfy the browser and still be too long. The
 /// authoritative check is [`config::check`] in [`save`], which answers with a
-/// per-field 400 naming the reason. The attribute is here to stop a typing
-/// mistake early, not to decide anything.
+/// per-field 400.
 fn render_form(out: &mut String<PAGE_MAX>, reason: Provisioning) -> core::fmt::Result {
     let hostname = config::hostname();
     let ap_ssid = net::ap_ssid();
@@ -531,9 +509,8 @@ fn render_form(out: &mut String<PAGE_MAX>, reason: Provisioning) -> core::fmt::R
     )
 }
 
-/// `(set)`/`(unset)` for a secret, following [`crate::config::describe`]'s
-/// lead: the one thing a page may say about a stored secret is whether there is
-/// one.
+/// `(set)`/`(unset)` for a secret: as in [`crate::config::describe`], the only
+/// thing a page may say about a stored secret is whether there is one.
 fn set_or_unset(key: Key) -> &'static str {
     match config::source(key) {
         config::Source::Unset => "(unset)",
@@ -543,9 +520,9 @@ fn set_or_unset(key: Key) -> &'static str {
 
 /// Parses a `POST /save` body, stores every value in it and asks for a reboot.
 ///
-/// Two passes, like `POST /config` and for the same reason: the whole body is
-/// decoded and validated before anything touches flash, so a bad hostname does
-/// not leave a half-applied network configuration behind.
+/// Two passes, like `POST /config`: the whole body is decoded and validated
+/// before anything touches flash, so a bad hostname does not leave a
+/// half-applied network configuration behind.
 async fn save<T, const N: usize>(
     task_id: impl Display + Copy,
     conn: &mut Connection<'_, T, N>,
@@ -555,9 +532,9 @@ async fn save<T, const N: usize>(
 where
     T: Read + Write + TcpSplit,
 {
-    // Both of these run before a byte is read, and both go through `refuse`
-    // for the reason `crate::http`'s module docs give: `initiate_response`
-    // would drain whatever the client is still sending first.
+    // Both of these run before a byte is read, so they go through `refuse`:
+    // `initiate_response` would first drain whatever the client is still
+    // sending (see `crate::http`'s module docs).
     let Some(length) = length else {
         return refuse(conn, 411, "Length Required", NO_LENGTH_BODY).await;
     };
@@ -589,21 +566,16 @@ where
     fields.clear();
     for field in setup::fields(text) {
         let mut name: String<NAME_MAX> = String::new();
-        // A name that will not decode, or will not fit `NAME_MAX`, is skipped
-        // on exactly the terms an unrecognised one is — and for the same
-        // reason. No `Key::name` is longer than 13 ASCII bytes or contains an
-        // escape, so a name this fails on cannot be one of ours, and 400ing
-        // the whole submission over it would let one hidden autofill field a
-        // portal browser added kill a save that is otherwise perfect. The
-        // *value* half below still refuses, because there the field is one we
-        // were asked to store.
+        // A name that will not decode or fit `NAME_MAX` cannot be a
+        // `Key::name` (see the assertion beside `NAME_MAX`), so it is skipped
+        // like an unrecognised one rather than failing the save over a hidden
+        // autofill field. A value that will not decode is still refused.
         let named = match setup::percent_decode(field.name, &mut name) {
             Ok(()) => Key::from_name(&name),
             Err(_) => None,
         };
         // An unrecognised field is ignored rather than refused: a portal
-        // browser is entitled to add one, and the fields this form asks for are
-        // the keys that exist.
+        // browser may add one.
         let Some(key) = named else {
             debug!(
                 "setup[{}]: ignoring an unknown field",
@@ -628,9 +600,8 @@ where
         let _ = fields.push((key, value));
     }
 
-    // The one required field. Without it there is nothing to join, and a save
-    // that stored a hostname and left the board on the same dead network would
-    // be a form that appeared to work.
+    // The one required field: without it there is nothing to join, and the
+    // board would reboot onto the same dead network.
     if !fields
         .iter()
         .any(|(key, value)| *key == Key::WifiSsid && !value.is_empty())
@@ -643,9 +614,8 @@ where
         .await;
     }
 
-    // Validation is the store's, so this page and `POST /config` can never
-    // disagree about what a hostname is. An empty value is a clear, not a
-    // value, so it skips the check exactly as it does there.
+    // Validation is the store's, shared with `POST /config`. An empty value
+    // is a clear, not a value, so it skips the check as it does there.
     for (key, value) in fields.iter() {
         if !value.is_empty()
             && let Err(e) = config::check(*key, value)
@@ -667,19 +637,17 @@ where
     for (key, value) in fields.iter() {
         let write = match (*key, value.is_empty()) {
             (_, false) => config.set(*key, value).await,
-            // The store's rule: an empty password *is* a configuration, namely
-            // an open network. The form says so beside the field.
+            // The store's rule: an empty password means an open network. The
+            // form says so beside the field.
             (Key::WifiPassword, true) => config.clear(*key).await,
-            // The others have no "empty" meaning worth guessing at, and
-            // clearing a token from a page with no token on it would be a way
-            // to lock a board out of OTA by accident. `POST /config` is where
-            // a key is deliberately cleared.
+            // Empty means "keep" for the others: clearing the token from this
+            // page could lock a board out of OTA by accident. `POST /config`
+            // can clear a key.
             (_, true) => continue,
         };
         if write.is_err() {
-            // Genuinely partial: whatever came before this is on flash. Saying
-            // so is more useful than pretending otherwise, and the remedy
-            // (submit the same form again) is the same either way.
+            // Partial: whatever came before this is on flash. Submitting the
+            // same form again is the remedy either way.
             return respond(
                 task_id,
                 conn,
@@ -706,10 +674,9 @@ where
 
 /// What a successful save answers with.
 ///
-/// Static rather than rendered: the one thing worth saying is what the reader
-/// has to do next, and that does not depend on what they typed. It deliberately
-/// does not promise the new network works — the board has not tried yet, and
-/// the panel is where the answer to that shows up.
+/// Static: what the reader has to do next does not depend on what they typed.
+/// It does not promise the new network works, since the board has not tried
+/// yet; the panel shows the outcome.
 const SAVED_PAGE: &str = "<!doctype html><html lang=en><head><meta charset=utf-8>\
      <meta name=viewport content=\"width=device-width,initial-scale=1\">\
      <title>saved</title></head><body><h1>Saved</h1>\
@@ -720,9 +687,9 @@ const SAVED_PAGE: &str = "<!doctype html><html lang=en><head><meta charset=utf-8
 
 /// Answers a submission that cannot be applied, naming the reason.
 ///
-/// The reason is one of a closed set of `&'static str`s — a [`DecodeError`]'s
-/// or a [`config::SetError`]'s — so nothing the client sent is ever echoed
-/// back. Half the fields here are secrets.
+/// The reason is one of a closed set of `&'static str`s, a
+/// [`setup::DecodeError`]'s or a [`config::SetError`]'s, so nothing the client
+/// sent is echoed back. Half the fields here are secrets.
 async fn reject<T, const N: usize>(
     task_id: impl Display + Copy,
     conn: &mut Connection<'_, T, N>,
@@ -739,12 +706,10 @@ where
 
 /// [`crate::http::refuse`] plus this server's log line.
 ///
-/// The writer is shared — its `unbind` soundness argument is
-/// [`crate::http`]'s module docs and lives there — but the logging is not:
-/// [`crate::http::respond`] logs and `refuse` deliberately does not, because
-/// on that side every caller has already said why it is refusing. Here they
-/// have not, and a request that never reached a route is exactly the one worth
-/// a line.
+/// The writer is shared (its `unbind` soundness argument is in
+/// [`crate::http`]'s module docs). [`crate::http::refuse`] does not log,
+/// because its callers there already have; here they have not, and a request
+/// that never reached a route is worth a line.
 async fn refuse<T, const N: usize>(
     conn: &mut Connection<'_, T, N>,
     status: u16,
@@ -762,17 +727,16 @@ where
 
 /// Concurrent leases the server tracks.
 ///
-/// Comfortably past `net`'s four-station cap, and much smaller than
-/// `edge-dhcp`'s own `.50-.200` pool: the pool is the range addresses are
-/// picked *from*, this is how many are remembered at once.
+/// Past `net`'s four-station cap, and much smaller than `edge-dhcp`'s own
+/// `.50-.200` pool: the pool is the range addresses are picked from, this is
+/// how many are remembered at once.
 const LEASES: usize = 8;
 
 /// How long a handed-out address is valid.
 ///
-/// Ten minutes rather than the crate's two hours. Every lease on this network
-/// dies with the reboot that ends provisioning, and a phone that keeps a
-/// two-hour lease for a `10.67.31.0/24` it can no longer see is a phone with a
-/// stale route in its table.
+/// Ten minutes rather than the crate's two hours: every lease on this network
+/// dies with the reboot that ends provisioning, and a longer lease leaves a
+/// phone with a stale route to `10.67.31.0/24`.
 const LEASE_SECS: u32 = 10 * 60;
 
 /// Largest DHCP message sent or received. The protocol's own minimum is 576
@@ -784,16 +748,13 @@ const DHCP_PACKET_METADATA: usize = 2;
 
 /// Hands out addresses on the softAP, forever.
 ///
-/// Not optional and not replaceable by link-local addressing: Android in
-/// particular gives up on a network with no DHCP server within seconds and
-/// takes the Wi-Fi association down with it, which would make the setup page
-/// unreachable on half the phones in the world.
+/// Not replaceable by link-local addressing: Android gives up on a network
+/// with no DHCP server within seconds and drops the Wi-Fi association.
 ///
-/// The reply carries three things beyond the address — a default route
-/// ([`AP_ADDRESS`]), a resolver ([`AP_ADDRESS`], which is what feeds
-/// [`hijack_dns`]) and DHCP option 114, the captive-portal URL. The last one
-/// is what a modern phone reads *instead of* probing, so the portal sheet can
-/// open before any HTTP request is made at all.
+/// The reply carries three things beyond the address: a default route
+/// ([`AP_ADDRESS`]), a resolver ([`AP_ADDRESS`], which feeds [`hijack_dns`])
+/// and DHCP option 114, the captive-portal URL, which a modern phone reads
+/// instead of probing, so the portal sheet can open before any HTTP request.
 #[embassy_executor::task]
 pub async fn lease(stack: Stack<'static>) {
     net::provisioning_active().await;
@@ -870,18 +831,15 @@ const DNS_TTL: CoreDuration = CoreDuration::from_secs(60);
 
 /// Answers every `A` query on the softAP with [`AP_ADDRESS`], forever.
 ///
-/// This is what makes the portal *open itself*: iOS fetches
+/// This is what makes the portal open itself: iOS fetches
 /// `captive.apple.com/hotspot-detect.html` and Android fetches a Google 204
-/// endpoint the moment they associate, and both take an answer that is not the
-/// expected one as "there is a portal here". With the resolver pointing at us
-/// (DHCP option 6, see [`lease`]) every one of those names resolves to the
-/// board, and [`serve`]'s catch-all `302` sends the probe to the form.
+/// endpoint the moment they associate, and both take an unexpected answer as
+/// a portal. With the resolver pointing at the board (DHCP option 6, see
+/// [`lease`]) every one of those names resolves to it, and [`serve`]'s
+/// catch-all `302` sends the probe to the form.
 ///
-/// It is a lie told to a resolver, and it is confined to a network whose only
-/// purpose is this form: nothing on `10.67.31.0/24` has anywhere else to go.
-/// If it ever proves more trouble than it is worth, deleting this task leaves
-/// a setup page that has to be opened by hand from the panel's QR code —
-/// which is the flow the QR exists for anyway.
+/// Confined to a network whose only purpose is this form. Without this task the
+/// setup page can still be opened from the panel's QR code.
 #[embassy_executor::task]
 pub async fn hijack_dns(stack: Stack<'static>) {
     net::provisioning_active().await;
@@ -898,7 +856,7 @@ pub async fn hijack_dns(stack: Stack<'static>) {
     let tx = TX_BUF.take();
     let rx = RX_BUF.take();
     // IPv4 rather than `edge_captive::io::DEFAULT_SOCKET`, which is the
-    // unspecified *v6* address: this stack has no IPv6 at all (see
+    // unspecified v6 address: this stack has no IPv6 (see
     // `net::ap_net_config`).
     let local = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 53);
 

@@ -3,8 +3,8 @@
 //!
 //! `SystemStatus` is a *level*, not an event: at any moment there is exactly
 //! one current status, and a late consumer only cares about the newest
-//! value, not every intermediate one. That is exactly what
-//! [`embassy_sync::watch::Watch`] is for — [`set`] never blocks and never
+//! value, not every intermediate one, hence an
+//! [`embassy_sync::watch::Watch`]: [`set`] never blocks and never
 //! fails, and [`receiver`] hands out an independent cursor into "the latest
 //! value", so the net/BLE code that calls [`set`] knows nothing about who
 //! (if anyone) is listening or what they do with it.
@@ -48,11 +48,8 @@ impl SystemStatus {
     /// A short, lowercase name for a human — the display's status screen puts
     /// it in a badge.
     ///
-    /// Not [`defmt::Format`]'s rendering: that produces the variant's Rust
-    /// name, which is right for a log and wrong on glass ("`NoDongle`" reads
-    /// as an identifier, "no dongle" reads as a fact). Kept here rather than
-    /// in the screen because the wording belongs to the state, not to one
-    /// renderer of it.
+    /// [`defmt::Format`] renders the variant's Rust name, which suits logs but
+    /// not the glass.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Booting => "booting",
@@ -71,9 +68,8 @@ impl SystemStatus {
     ///
     /// Drives the badge's weight on the status screen: a solid pill for a
     /// state worth noticing across a kitchen, a quiet outline for one that is
-    /// simply what the board does all day. `NoDongle` is not in here on
-    /// purpose — no machine in range is the normal state at home, and DISPLAY.md
-    /// already treats it as such everywhere else.
+    /// simply what the board does all day. `NoDongle` is excluded: no machine
+    /// in range is the normal state at home.
     pub const fn alarming(self) -> bool {
         matches!(
             self,
@@ -103,17 +99,13 @@ pub const fn session_status(blocking_alert: bool, refresh_failed: bool) -> Syste
 }
 
 /// Three slots: [`crate::led::status_bridge`] takes one, [`crate::display`]
-/// takes the second — its status screen renders the level, and its refresh
-/// schedule *waits* on it, which is what puts a blocking alert on the glass at
-/// the speed it reaches the LED — and the third stays spare for a future
-/// consumer (e.g. exposing status on `/metrics`) so that adding one is not
-/// also an edit here.
+/// takes the second (its status screen renders the level, and its refresh
+/// schedule waits on it so a blocking alert reaches the glass as fast as the
+/// LED), and the third is spare.
 ///
-/// A slot is a *receiver*, not a subscriber count: [`Watch::receiver`] hands
-/// out `None` past this number rather than failing loudly, so a build that
-/// outgrows it degrades to a consumer that never sees a status — which is why
-/// the count is raised with the consumer that takes the slot, in the same
-/// change.
+/// [`Watch::receiver`] returns `None` past this number rather than failing
+/// loudly, so a consumer beyond it silently never sees a status. Raise the
+/// count together with adding a consumer.
 static STATUS: Watch<CriticalSectionRawMutex, SystemStatus, 3> = Watch::new();
 
 /// Publishes the current system status. Never blocks, never fails: any

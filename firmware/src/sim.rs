@@ -1,53 +1,44 @@
 //! A synthetic machine, for developing at home.
 //!
-//! The devkit spends most of its life away from the coffee machine — the
-//! machine lives at the coworking space, the development happens at home — and
-//! docs/archive/STATS.md makes that a first-class mode rather than an error case. This
-//! module is the other half of that decision: a task that plays a scripted
-//! office day plus a random walk through the **real**
+//! The devkit spends most of its life away from the coffee machine. This task
+//! plays a scripted office day plus a random walk through the real
 //! [`crate::metrics::publish`] seam, so the watch, the history task, the
-//! aggregates and (later) the e-paper and the dashboard all run unmodified
-//! against fabricated but well-formed data.
+//! aggregates, the e-paper and the dashboard all run unmodified against
+//! fabricated but well-formed data.
 //!
-//! It reuses the publish path on purpose. If the sim ever needs a special path,
-//! the seam is wrong. The same rule applies to a synthetic brew: it runs
-//! through [`crate::brew::observe`] with a scripted alert mask and a
-//! [`jura_protocol::progress::BrewProgress`] built from bytes via
+//! If the sim ever needs a special path, the seam is wrong. A synthetic brew
+//! likewise runs through [`crate::brew::observe`] with a scripted alert mask
+//! and a [`jura_protocol::progress::BrewProgress`] built from bytes via
 //! [`BrewProgress::parse`] (never a hand-built struct), at the ~1 s cadence
-//! the real session polls at — see [`script_brew`] — so the now-brewing
-//! screen exercises exactly the seam it will see from a real machine.
+//! the real session polls at (see [`script_brew`]).
 //!
-//! # Acceleration, and what is *not* accelerated
+//! # Acceleration, and what is not accelerated
 //!
 //! One simulated background refresh happens every [`TICK`] instead of every
 //! 300 s, i.e. [`SPEEDUP`]× faster: a full simulated office day's worth of
 //! coffee arrives in about 24 real minutes instead of a day.
 //!
-//! What is compressed is the **volume**, not the calendar. The publishes carry
+//! What is compressed is the volume, not the calendar. The publishes carry
 //! real `Instant`s and the history task keys them on the real wall clock, so
-//! the brews land in the real hour they were published in. Genuinely
-//! accelerating the calendar would mean a second, fake definition of "what time
-//! is it" beside [`crate::clock`], which is exactly what that module exists to
-//! prevent — and the date-math scenarios docs/archive/STATS.md hoped to exercise here (both
-//! DST days, the year rollover, epoch breaks) are already host tests in
-//! `coffee_core::history`, where they run in milliseconds. What this task is
-//! for is the other half: filling a display with plausible-looking data,
-//! quickly, with no machine in the room.
+//! the brews land in the real hour they were published in. Accelerating the
+//! calendar would need a second definition of "what time is it" beside
+//! [`crate::clock`]; the date-math scenarios (both DST days, the year
+//! rollover, epoch breaks) are host tests in `coffee_core::history` instead.
 //!
 //! # Coexisting with a real machine
 //!
-//! The sim publishes only while the BLE session is **down**, and re-seeds its
+//! The sim publishes only while the BLE session is down, and re-seeds its
 //! counters from the current snapshot every time it takes over, so switching
 //! between real and synthetic data is a continuation rather than a step. It
 //! never calls [`crate::metrics::set_connected`]: `jura_ble_connected` stays 0
-//! while synthetic data flows, which is not a wart but the point — that is the
-//! "no machine in range" screen every renderer has to be reviewed against.
+//! while synthetic data flows, so renderers show their "no machine in range"
+//! state.
 //!
-//! If the machine *does* come back mid-session its real counters will be lower
-//! than the sim's inflated ones, the sanity window will turn them down three
-//! times and then take them, and the history will see an
+//! If the machine comes back mid-session its real counters will be lower than
+//! the sim's inflated ones, the sanity window will turn them down three times
+//! and then take them, and the history will see an
 //! [`Accepted::Discontinuity`](coffee_core::snapshot::Accepted::Discontinuity)
-//! and re-baseline. That is the machine-swap path, exercised for free.
+//! and re-baseline, as for a machine swap.
 
 use defmt::{info, warn};
 use embassy_time::{Duration, Timer};
@@ -66,8 +57,8 @@ const SPEEDUP: u64 = 60;
 /// The real interval between synthetic refreshes.
 const TICK: Duration = Duration::from_secs(SIM_REFRESH_SECS / SPEEDUP);
 
-/// The simulated background refresh cadence, matching `main.rs`'s
-/// `BACKGROUND_STATS_INTERVAL`.
+/// The simulated background refresh cadence, matching
+/// `ble::session::schedule`'s `BACKGROUND_STATS_INTERVAL`.
 const SIM_REFRESH_SECS: u64 = 300;
 
 /// Simulated seconds one [`TICK`] advances the synthetic clock.
@@ -102,10 +93,8 @@ const START_TOTAL: u32 = 5638;
 /// Product slots the synthetic machine sets.
 const SIM_PRODUCTS: usize = 8;
 
-/// A deterministic xorshift64\* — the same generator `coffee_core`'s tests use.
-///
-/// Deterministic on purpose: a run that produced an interesting display bug can
-/// be reproduced exactly by rebooting, which a hardware RNG would not give.
+/// A deterministic xorshift64\*, the same generator `coffee_core`'s tests use,
+/// so a run that produced a display bug can be reproduced by rebooting.
 struct Rng(u64);
 
 impl Rng {
@@ -179,7 +168,8 @@ impl Machine {
         let _ = self.counters.push((code, 1));
     }
 
-    /// The counters as `jura::stats::counters` would yield them: block 0 first.
+    /// The counters as `jura_protocol::stats::counters` would yield them: block
+    /// 0 first.
     fn blob(&self) -> Vec<(u8, u32), { SIM_PRODUCTS + 1 }> {
         let mut pairs: Vec<(u8, u32), { SIM_PRODUCTS + 1 }> = Vec::new();
         let _ = pairs.push((0, self.total));
@@ -232,8 +222,7 @@ pub async fn run() {
         let hour = (sim_secs / 3600) as usize;
 
         // One draw per simulated refresh: the hour's expected brews spread over
-        // the 12 refreshes an hour holds, plus a little jitter so two identical
-        // days never happen.
+        // the 12 refreshes an hour holds, plus a little jitter.
         let weight = u32::from(OFFICE_DAY[hour]);
         let refreshes_per_hour = (3600 / SIM_STEP_SECS) as u32;
         let brewed_code = if weight > 0 && rng.below(refreshes_per_hour * 100) < weight * 100 {
@@ -259,7 +248,7 @@ pub async fn run() {
             None
         };
 
-        // Straight through the real seam, exactly as the BLE loop does it.
+        // Straight through the real seam, as the BLE loop does it.
         let published = metrics::publish(
             machine.blob().into_iter(),
             snapshot.machine,
@@ -272,9 +261,8 @@ pub async fn run() {
         metrics::record_round(published.is_some());
         metrics::record_refresh(metrics::Trigger::Interval);
 
-        // The alerts strip is the single most useful thing on a display for
-        // somebody standing at the machine, so give it something to render:
-        // "ready", plus an occasional water-fill nag. Bit numbers from
+        // Give the alerts strip something to render: "ready", plus an
+        // occasional water-fill nag. Bit numbers from
         // `jura_protocol::status::alert_ef562`.
         let fill_water_nag = machine.total % 97 < 8;
         match brewed_code {
@@ -285,9 +273,8 @@ pub async fn run() {
                     mask |= 1 << 1; // fill_water
                 }
                 metrics::publish_alerts(mask);
-                // See `script_brew` for why this is `Some(idle)` rather than
-                // `None`: a real session that reads the characteristic
-                // successfully always has *a* payload, idle or not.
+                // `Some(idle)` rather than `None`: a real session that reads the
+                // characteristic successfully always has a payload.
                 let idle = BrewProgress::parse(&idle_progress())
                     .expect("a fixed 20-byte payload always parses");
                 crate::brew::observe(mask, Some(&idle));
@@ -305,15 +292,14 @@ const BREW_GRIND_SECS: u64 = 5;
 const BREW_DISPENSE_SECS: u64 = 23;
 
 /// The two "not applicable strength" products in
-/// [`jura_protocol::stats::product_name_ef562`]'s table — everything else in
+/// [`jura_protocol::stats::product_name_ef562`]'s table; everything else in
 /// [`MIX`] is a coffee product with a real strength.
 fn is_water(code: u8) -> bool {
     matches!(code, 0x0D | 0x2D)
 }
 
-/// A plausible step target in 5 ml units for `code`. Not a real recipe table
-/// — just enough shape that the volume math (and a 115 ml Coffee matching the
-/// captures) has something believable to climb towards.
+/// A plausible step target in 5 ml units for `code`, not a real recipe table;
+/// only the 115 ml Coffee matches the captures.
 fn plausible_target_5ml(code: u8) -> u8 {
     match code {
         0x01 => 5,          // Ristretto, 25 ml
@@ -324,19 +310,12 @@ fn plausible_target_5ml(code: u8) -> u8 {
     }
 }
 
-/// Decoded PROGRESS bytes (post [`crate::codec`], see
+/// Decoded PROGRESS bytes (post [`jura_protocol::codec`], see
 /// `jura_protocol::progress`'s module docs for the layout) for a brew that is
 /// actively dispensing.
 fn dispensing_progress(phase: u8, product: u8, water: bool, dispensed: u8, target: u8, percent: u8) -> [u8; 20] {
     let strength = if water { 0xff } else { 0x08 };
-    // Byte 4 is the second shot's strength, and only a double-shot product has
-    // one to report. The real machine is sloppier — the capture shows a plain
-    // Coffee repeating shot 1's strength there (`jura_protocol::progress`) — but
-    // the tracker discards that phantom by product code
-    // (`coffee_core::brew::Tracker::measurements`), so a fixture that writes the
-    // strength a second time would only be reproducing a byte nobody reads.
-    // 0xff, "not applicable", is the truthful one here, and it matters because
-    // the shots are *summed* on the glass.
+    // Byte 4: see `demo::dispensing`.
     let strength2 = if is_double_shot_ef562(product) {
         strength
     } else {
@@ -355,7 +334,7 @@ fn dispensing_progress(phase: u8, product: u8, water: bool, dispensed: u8, targe
 }
 
 /// The terminal payload: phase 0x3e, product retained, every other recipe
-/// byte zeroed — matching the captured end-of-brew read.
+/// byte zeroed, matching the captured end-of-brew read.
 fn terminal_progress(product: u8) -> [u8; 20] {
     let mut bytes = [0u8; 20];
     bytes[1] = 0x3e;
@@ -373,11 +352,10 @@ fn idle_progress() -> [u8; 20] {
 /// Runs one scripted brew through the real [`crate::brew::observe`] seam, at a
 /// 1 s cadence matching the real session's poll rate.
 ///
-/// [`TICK`] compresses the *background* refresh cadence, not this: the
+/// [`TICK`] compresses the background refresh cadence, not this: the
 /// now-brewing screen needs the same timeline a real capture has, so this
-/// function ignores `TICK` and sleeps in 1 s steps of its own for the
-/// duration of the brew, which delays the caller's next [`TICK`] by roughly
-/// that much — acceptable for a handful of brews an hour.
+/// sleeps in 1 s steps of its own for the duration of the brew, delaying the
+/// caller's next [`TICK`] by roughly that much.
 ///
 /// Mirrors the 2026-08-09 EF562M capture (see `jura_protocol::progress`):
 /// ~5 s grinding, then pouring to the target volume, then the terminal
@@ -386,10 +364,8 @@ fn idle_progress() -> [u8; 20] {
 /// badge gets exercised too, even though none of [`MIX`]'s products reach
 /// [`jura_protocol::progress::Phase::Heating`] (hot water is not in the mix).
 ///
-/// Every sample here has a payload, so every call passes `Some` — idle
-/// included, once the brew ends — the same as a real session, which only
-/// ever passes `None` for a dropped GATT read, something this scripted
-/// machine never suffers.
+/// Every sample here has a payload, so every call passes `Some`, idle
+/// included; a real session only passes `None` for a dropped GATT read.
 async fn script_brew(code: u8, fill_water_nag: bool) {
     let water = is_water(code);
     let target = plausible_target_5ml(code);

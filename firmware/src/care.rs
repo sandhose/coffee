@@ -8,13 +8,11 @@
 //! tracker, the `Instant` -> `Uptime` conversion, and the log lines a forty
 //! minute programme is worth.
 //!
-//! The same shape as [`crate::brew`], one deliberate difference apart: a care
-//! programme is a *level* and nothing more. There is no event queue, because
-//! the machine's own maintenance counters already record every programme that
-//! ran ([`crate::history`] reads them on each refresh), so a completion here has
-//! nothing to publish that a counter delta does not already carry — and a
-//! programme watched over a link that dropped mid-way would otherwise be
-//! double-counted.
+//! The same shape as [`crate::brew`], except that a care programme is only a
+//! level, with no event queue: the machine's own maintenance counters already
+//! record every programme that ran ([`crate::history`] reads them on each
+//! refresh), and a programme watched over a link that dropped mid-way would
+//! otherwise be double-counted.
 //!
 //! What a completion *does* trigger is that refresh: see [`take_finished`].
 
@@ -29,10 +27,9 @@ use embassy_time::Instant;
 use jura_protocol::progress::BrewProgress;
 use portable_atomic::{AtomicBool, Ordering};
 
-/// Two slots, the same rule as [`crate::brew`]'s: [`crate::display`] takes one
-/// and the second stays spare for the next consumer, which raises the count in
-/// its own change — [`Watch::receiver`] hands out `None` past this number
-/// rather than failing loudly.
+/// Two slots: [`crate::display`] takes one and the second is spare.
+/// [`Watch::receiver`] returns `None` past this number rather than failing
+/// loudly, so raise it together with adding a consumer.
 static CARE: Watch<CriticalSectionRawMutex, Programme, 2> = Watch::new();
 
 /// The tracker itself. One per boot, not one per session: a programme running
@@ -69,9 +66,8 @@ pub fn observe(mask: u64, progress: Option<&BrewProgress>) -> Programme {
 ///
 /// The tracker keeps its alert history across this (that is a fact about the
 /// machine, not about the link), and a programme still running when the link
-/// comes back is picked up again from its payloads — with a fresh start instant,
-/// so its elapsed time restarts. That is the honest reading: what the machine
-/// did while nobody was looking is unobserved.
+/// comes back is picked up again from its payloads with a fresh start instant,
+/// so its elapsed time restarts.
 pub fn reset() {
     let before = critical_section::with(|cs| TRACKER.borrow_ref(cs).programme());
     critical_section::with(|cs| TRACKER.borrow_ref_mut(cs).reset());
@@ -88,8 +84,8 @@ pub fn reset() {
 /// The BLE session polls this to pull in a maintenance-counter refresh, on the
 /// same delay the `CARE_EVENT_BITS` rising edge uses. Without it the
 /// dashboard's "since descale" would wait for the background cadence: the
-/// service alerts go quiet *inside* a programme and only move afterwards, so
-/// the end phase is the earliest honest cue that a counter has changed.
+/// service alerts go quiet inside a programme and only move afterwards, so the
+/// end phase is the earliest reliable cue that a counter has changed.
 pub fn take_finished() -> bool {
     FINISHED.swap(false, Ordering::AcqRel)
 }

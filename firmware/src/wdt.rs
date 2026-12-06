@@ -3,73 +3,63 @@
 //! `esp_hal::init()` disables every watchdog on the chip (the RWDT, the super
 //! watchdog and both TIMG MWDTs), and `esp-backtrace`'s panic handler (with the `panic-handler`
 //! feature, no halt feature) just logs and spins forever with interrupts
-//! masked — a panic today bricks the board until someone power-cycles it.
-//! Arming the TIMG0 MWDT turns that into "reboots within
-//! [`MWDT_TIMEOUT`]" for a panic, *and* for any task that stops making
-//! progress without panicking (a deadlock, an await that never resolves).
+//! masked, so without a watchdog a panic hangs the board until it is
+//! power-cycled. The armed TIMG0 MWDT reboots it within [`MWDT_TIMEOUT`] after
+//! a panic, and after any task stops making progress without panicking (a
+//! deadlock, an await that never resolves).
 //!
 //! Feeding blindly on a fixed cadence would only prove the feeder task
 //! itself is alive, not that the tasks doing actual work are. So the
-//! watchdog is fed from [`feeder`], which withholds the feed — letting the
-//! MWDT actually fire — whenever any monitored task's heartbeat has gone
+//! watchdog is fed from [`feeder`], which withholds the feed, letting the
+//! MWDT fire, whenever any monitored task's heartbeat has gone
 //! stale. Each monitored task calls its `stamp_*` function from a place it
 //! naturally revisits on a bounded cadence:
 //!
 //! - [`stamp_net`]: `net::connection_task`, once per Wi-Fi (re)connect
 //!   attempt and periodically while the link sits connected and idle (see
 //!   `net.rs` for why that needs its own periodic tick).
-//! - [`stamp_http`]: the HTTP server's acceptor, once per completed `accept()`
-//!   — *including* the ones that time out with no client in sight, which is
-//!   what makes this "the server is up and accepting" rather than "somebody
-//!   scraped us recently". `http::ACCEPT_HEARTBEAT` (15 s) is the cadence on a
-//!   board nobody talks to. (It used to be stamped per request served, which
-//!   rebooted the board whenever Prometheus went away for [`HTTP_GRACE_SECS`]
-//!   — and during an OTA trial boot that reboot rolled back a good image.)
-//! - [`stamp_provisioning`]: the setup server's acceptor, on exactly the terms
-//!   [`stamp_http`] is stamped — a completed `accept()`, client or no client.
-//!   Its own facet rather than a second caller of [`stamp_http`] because the
-//!   two servers are on different stacks and either can wedge without the
-//!   other: sharing one heartbeat would let a live metrics endpoint vouch for
-//!   a dead setup form, which is the exact failure a person standing at the
-//!   board is trying to get past. Never stamped at all on the overwhelming
-//!   majority of boots (nothing provisions), which costs nothing — see the
-//!   "never stamped is never stale" rule below.
+//! - [`stamp_http`]: the HTTP server's acceptor, once per completed `accept()`,
+//!   including the ones that time out with no client, so the signal is "the
+//!   server is up and accepting" rather than "somebody scraped recently". A
+//!   per-request stamp would reboot the board whenever Prometheus stopped
+//!   scraping for [`HTTP_GRACE_SECS`], and during an OTA trial boot that reboot
+//!   rolls back a good image. `http::ACCEPT_HEARTBEAT` (15 s) is the cadence on
+//!   a board nobody talks to.
+//! - [`stamp_provisioning`]: the setup server's acceptor, on the same terms as
+//!   [`stamp_http`]. A separate heartbeat because the two servers are on
+//!   different stacks and either can wedge without the other; a shared one
+//!   would let a live metrics endpoint vouch for a dead setup form. On boots
+//!   that never provision it is never stamped, and so never stale (see below).
 //!
-//!   The DHCP server and the captive-portal DNS responder beside it are
-//!   deliberately **not** monitored: both sit in a `recv` that a board nobody
-//!   has walked up to never leaves, so the only honest heartbeat they could
-//!   offer would be one on a timer, which proves nothing the acceptor's does
-//!   not already prove.
+//!   The DHCP server and the captive-portal DNS responder beside it are not
+//!   monitored: both sit in a `recv` that an idle board never leaves, so the
+//!   only heartbeat they could offer would be a timer, which proves nothing
+//!   the acceptor's does not.
 //! - [`stamp_ble`]: the BLE app loop, at its main session wake point and
 //!   inside the scan loop. [`BLE_GRACE_SECS`] is generous because a single
 //!   scan attempt alone can legitimately run for close to
-//!   `main::SCAN_TIMEOUT` (20 s) before the loop gets back around to a wake
-//!   point.
+//!   `ble::app`'s `SCAN_TIMEOUT` (20 s) before the loop gets back around to a
+//!   wake point.
 //!
 //! A heartbeat that has never been stamped (still `0`) is never considered
-//! stale — that would otherwise starve the watchdog for the first
-//! [`NET_GRACE_SECS`]/[`HTTP_GRACE_SECS`]/[`BLE_GRACE_SECS`] of every boot,
-//! before the corresponding task has had a chance to run once.
+//! stale; otherwise the watchdog would starve during the first grace period of
+//! every boot, before the corresponding task has run once.
 //!
 //! # Why the timer lives in a `static`
 //!
-//! The [`Wdt`] itself is handed to [`arm`] and kept behind a critical-section
-//! mutex rather than being owned by [`feeder`]'s future, so that [`feed_now`]
-//! can feed it **synchronously, from any task**. That exists for exactly one
-//! caller: the OTA write loop (see [`crate::ota`]), which spends tens of
-//! seconds alternating between ~50 ms interrupt-off flash windows and yields.
-//! It yields often enough that the feeder task does keep getting polled, but
-//! "the executor gets around to a 2 s timer in time" is a scheduling
-//! assumption, and the cost of it being wrong during an update is a reboot in
-//! the middle of writing a slot. Feeding directly from the loop removes the
-//! assumption.
+//! The [`Wdt`] is handed to [`arm`] and kept behind a critical-section mutex
+//! rather than owned by [`feeder`]'s future, so that [`feed_now`] can feed it
+//! synchronously from any task. Its one caller is the OTA write loop (see
+//! [`crate::ota`]), which spends tens of seconds alternating between ~50 ms
+//! interrupt-off flash windows and yields; feeding from the loop removes the
+//! dependence on the executor reaching the feeder's 2 s timer in time, where a
+//! miss means a reboot mid-slot-write.
 //!
-//! [`feed_now`] deliberately **ignores the heartbeats**: it is an unconditional
-//! feed, and its whole point is to keep the board alive across an operation
-//! that legitimately monopolises the executor. It is therefore only sound for
-//! callers whose operation is itself bounded — the OTA writer's bound is the
-//! image size — and it never *replaces* the feeder, which keeps running (and
-//! keeps withholding on stale heartbeats) throughout.
+//! [`feed_now`] ignores the heartbeats: it is an unconditional feed for an
+//! operation that monopolises the executor, so it is only sound for callers
+//! whose operation is itself bounded (the OTA writer's bound is the image
+//! size). The feeder keeps running, and withholding on stale heartbeats,
+//! throughout.
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -99,16 +89,11 @@ const FEED_INTERVAL: Duration = Duration::from_secs(2);
 /// wrong password retrying in the background never trips the watchdog.
 const NET_GRACE_SECS: u64 = 60;
 
-/// Liveness grace period for the HTTP server. This is "time since an acceptor
-/// last finished waiting for a connection" (see the module docs), so it no
-/// longer has anything to do with the scrape interval — six
-/// `http::ACCEPT_HEARTBEAT` ticks fit inside it, and a board that misses all
-/// six has a server that is not accepting anything.
-///
-/// Still 90 s rather than something tight: the ticks share an executor with a
-/// BLE session and an OTA writer that legitimately monopolise it for seconds at
-/// a time, and the failure this guards against (a wedged server) is not one
-/// that gets better by being caught 30 s sooner.
+/// Liveness grace period for the HTTP server: time since an acceptor last
+/// finished waiting for a connection (see the module docs), independent of the
+/// scrape interval. Six `http::ACCEPT_HEARTBEAT` ticks fit inside it, leaving
+/// room for a BLE session or an OTA writer monopolising the executor for
+/// seconds at a time.
 const HTTP_GRACE_SECS: u64 = 90;
 
 /// Liveness grace period for the BLE app loop. Must exceed the longest
@@ -118,19 +103,15 @@ const HTTP_GRACE_SECS: u64 = 90;
 /// fits inside two minutes even on a bad attempt.
 const BLE_GRACE_SECS: u64 = 120;
 
-/// Liveness grace period for the setup HTTP server, the same 90 s
-/// [`HTTP_GRACE_SECS`] gives the metrics one and for the same reasons: the
-/// signal is "an acceptor finished waiting", six of its 15 s ticks fit inside
-/// this, and the executor it shares is one a BLE session can monopolise for
-/// seconds at a time.
+/// Liveness grace period for the setup HTTP server; the same signal and
+/// reasoning as [`HTTP_GRACE_SECS`].
 const PROVISIONING_GRACE_SECS: u64 = 90;
 
 /// The armed watchdog, from [`arm`] until reset.
 ///
 /// A `CriticalSectionMutex` because this is a `static` and therefore has to be
-/// `Sync`, and because [`feed_now`] must work from anywhere without an `await`
-/// — feeding is two register writes, so the masked-interrupt window is far
-/// shorter than any of the flash operations it is there to protect.
+/// `Sync`, and because [`feed_now`] must work from anywhere without an `await`.
+/// Feeding is two register writes, so the masked-interrupt window is short.
 static WDT: CriticalSectionMutex<RefCell<Option<Wdt<TIMG0<'static>>>>> =
     CriticalSectionMutex::new(RefCell::new(None));
 
@@ -169,7 +150,7 @@ pub fn stamp_ble() {
     BLE_HEARTBEAT_SECS.store(now_secs(), Ordering::Relaxed);
 }
 
-/// `true` if `ts` (a [`stamp_*`] timestamp) is more than `grace_secs` behind
+/// `true` if `ts` (a `stamp_*` timestamp) is more than `grace_secs` behind
 /// `now`. A `ts` of `0` (never stamped) is never stale — see the module docs.
 fn stale(ts: u32, now: u64, grace_secs: u64) -> bool {
     ts != 0 && now.saturating_sub(u64::from(ts)) > grace_secs
@@ -188,9 +169,8 @@ pub fn arm(mut wdt: Wdt<TIMG0<'static>>) {
 
 /// Feeds the watchdog unconditionally, ignoring every heartbeat.
 ///
-/// For long, executor-monopolising operations that feed as they go — today,
-/// only the OTA slot writer. See the module docs before adding a second
-/// caller. A no-op before [`arm`] has run.
+/// For long, executor-monopolising operations that feed as they go (the OTA
+/// slot writer). See the module docs before adding a second caller. A no-op before [`arm`] has run.
 pub fn feed_now() {
     WDT.lock(|slot| {
         if let Some(wdt) = slot.borrow_mut().as_mut() {

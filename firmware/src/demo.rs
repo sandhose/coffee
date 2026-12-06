@@ -1,57 +1,45 @@
 //! A demo brew: the now-brewing screen, on real glass, with no coffee.
 //!
-//! The screen this exercises ([`coffee_screens::brewing`]) is the one thing on
-//! the panel that cannot be reviewed by waiting — it is up for half a minute,
-//! a few times a day, at a machine that is not where the development happens,
-//! and the two things it is judged on (does the animation read at kitchen
-//! distance, does the right cup appear) are exactly the things a host-rendered
-//! fixture cannot answer. So: hold BOOT for a second and a half (see
-//! [`crate::button`]) and the board plays one, at the cadence and in the shape
-//! a real one has.
+//! The screen this exercises ([`coffee_screens::brewing`]) is up for half a
+//! minute a few times a day, and whether its animation reads at kitchen
+//! distance and the right cup appears cannot be judged from a host-rendered
+//! fixture. Hold BOOT for a second and a half (see [`crate::button`]) and the
+//! board plays one, at the cadence and in the shape a real one has.
 //!
-//! This is *not* the `sim` feature and is not gated behind it. The
-//! sim fabricates a machine — counters, care state, alerts, a whole office day
-//! that ends up on `/metrics` and in the history — and is off by default for
-//! that reason. This fabricates nothing but a picture: the only seam it
-//! touches is [`crate::brew`]'s tracker, through the lease that module
-//! documents, and it goes near neither [`crate::metrics`] nor
-//! [`crate::history`]. Nobody's coffee count moves because somebody wanted to
-//! look at the screen. (`jura_brewing` reads 1 while one runs, which is the
-//! one thing that cannot be hidden without lying about the tracker instead.)
+//! This is not the `sim` feature and is not gated behind it. The sim
+//! fabricates a machine (counters, care state, alerts) that ends up on
+//! `/metrics` and in the history. This only touches [`crate::brew`]'s
+//! tracker, through the lease that module documents, and goes near neither
+//! [`crate::metrics`] nor [`crate::history`]. `jura_brewing` does read 1 while
+//! a demo runs.
 //!
 //! # What it plays
 //!
-//! The 2026-08-09 EF562M capture's shape, same as `sim`'s `script_brew`
-//! and built the same way — 20 decoded bytes through
-//! [`BrewProgress::parse`], never a hand-built struct, so a payload this
-//! module can produce is by construction one the machine could have sent:
+//! The 2026-08-09 EF562M capture's shape, same as `sim`'s `script_brew` and
+//! built the same way: 20 decoded bytes through [`BrewProgress::parse`], never
+//! a hand-built struct, so every payload is one the machine could have sent:
 //! [`GRIND_SECS`] of grinding, then pouring with the dispensed volume
 //! climbing to the recipe's target and the percentage stepping by deciles,
 //! then the terminal payload, then one idle payload. About half a minute, at
 //! 1 Hz.
 //!
 //! Alert bit 13 (`coffee_ready`) is clear throughout and set on the last
-//! sample, exactly as the machine does it. It reaches the tracker and
-//! stops there: [`crate::brew::demo_observe`] publishes no alerts, so the
-//! strip on the glass keeps saying whatever the real machine last said.
+//! sample, as the machine does it. It reaches the tracker and stops there:
+//! [`crate::brew::demo_observe`] publishes no alerts, so the strip on the glass
+//! keeps saying whatever the real machine last said.
 //!
 //! # Why successive demos differ
 //!
-//! One demo shows one scene and one cup, and the point of holding the button
-//! is usually to look at the *others*. So a counter advances per run and
-//! drives both, at different periods — [`Scene::COUNT`] (6) and
-//! [`PRODUCTS`] (5) — so thirty holds tour every pairing and no two
-//! consecutive demos are the same picture.
+//! A counter advances per run and drives both the scene and the cup, at
+//! different periods ([`Scene::COUNT`] (6) and [`PRODUCTS`] (5)), so thirty
+//! holds tour every pairing and no two consecutive demos look the same.
 //!
 //! The cup follows from the product code in byte 2, through
-//! [`coffee_screens::brewing::vessel_of`], which is nothing this module has to
-//! arrange. The scene is harder: it is chosen by
-//! [`Scene::for_brew`] from the *millisecond* the brew was first seen on,
-//! deliberately, so that it needs no stored state and survives a reboot
-//! mid-brew. Nothing can pass a scene in — but the demo does choose when to
-//! start, to the millisecond, so [`align`] simply waits for a clock reading
-//! whose residue is the scene it wants. At worst that is a one-millisecond
-//! delay before a thirty-second animation.
+//! [`coffee_screens::brewing::vessel_of`]. The scene is chosen by
+//! [`Scene::for_brew`] from the millisecond the brew was first seen on (so it
+//! needs no stored state and survives a reboot mid-brew), and nothing can pass
+//! one in. Instead [`align`] waits for a clock reading whose residue is the
+//! wanted scene, a delay of a few milliseconds at most.
 
 use coffee_screens::brewing::Scene;
 use defmt::{debug, info};
@@ -63,7 +51,7 @@ use portable_atomic::{AtomicU32, Ordering};
 /// How long the scripted brew spends grinding before it starts pouring.
 const GRIND_SECS: u64 = 4;
 
-/// How long it spends dispensing in total, grinding included — the terminal
+/// How long it spends dispensing in total, grinding included. The terminal
 /// and idle payloads follow, one second apart, so a demo runs about
 /// `DISPENSE_SECS + 2` seconds end to end.
 const DISPENSE_SECS: u64 = 28;
@@ -82,9 +70,8 @@ const READY_BIT: u64 = 1 << 13;
 ///
 /// One per [`coffee_screens::brewing::Vessel`], in that enum's order, so five
 /// holds show all five pieces of crockery: an espresso, two of them, a mug of
-/// coffee, a tall glass of hot water and a pot. The volumes are plausible
-/// rather than authoritative — the 115 ml Coffee is the captured one, the
-/// rest are what those drinks are.
+/// coffee, a tall glass of hot water and a pot. Only the 115 ml Coffee volume
+/// is from a capture; the rest are plausible.
 const PRODUCTS: [(u8, u8); 5] = [
     (0x02, 8),  // Espresso, 40 ml — demitasse
     (0x12, 16), // 2 Espressi, 80 ml — twin
@@ -94,19 +81,18 @@ const PRODUCTS: [(u8, u8); 5] = [
 ];
 
 /// How many demos have been played since boot. Drives both cycles; wrapping
-/// is the point rather than a hazard.
+/// is harmless.
 static RUNS: AtomicU32 = AtomicU32::new(0);
 
 /// How close to the start of the chosen millisecond [`align`] insists on
 /// landing, so that the clock reading [`crate::brew::demo_observe`] takes for
 /// itself a moment later is still inside it. The work in between is a
-/// critical section and a watch send — microseconds.
+/// critical section and a watch send: microseconds.
 const ALIGN_MARGIN_US: u64 = 500;
 
 /// How many times [`align`] will try before giving up and taking whichever
-/// scene it lands on. A bound rather than a `loop`, so a timer whose
-/// granularity is coarser than the millisecond it is aiming at costs a debug
-/// line instead of a task that never returns.
+/// scene it lands on, so a timer coarser than a millisecond cannot keep the
+/// task from returning.
 const ALIGN_TRIES: usize = 8;
 
 /// Plays a demo brew whenever BOOT is held, forever.
@@ -119,9 +105,7 @@ pub async fn run() {
     loop {
         holds.wait().await;
         play().await;
-        // Anything raised while that was running is stale by now — somebody
-        // pressing again mid-demo is asking about the demo they can already
-        // see, not queueing a second one.
+        // A hold raised mid-demo does not queue a second one.
         holds.reset();
     }
 }
@@ -138,9 +122,8 @@ async fn play() {
     let scene = Scene::ALL[(n % Scene::COUNT) as usize];
     let (product, target) = PRODUCTS[(n as usize) % PRODUCTS.len()];
 
-    // Logged before the alignment, not after: a defmt line is not free, and
-    // spending one between choosing a millisecond and starting on it is
-    // exactly how the scene would come out wrong.
+    // Logged before the alignment: a defmt line between landing on a
+    // millisecond and starting the brew could push it into the next one.
     info!(
         "[demo] brew {=u32}: scene {=str}, product 0x{=u8:02x}",
         run,
@@ -191,8 +174,7 @@ async fn script(product: u8, target: u8) -> bool {
     }
 
     // Phase 0x3e with the recipe bytes cleared: the tracker's end-of-brew
-    // signal, and what turns the screen into a celebration rather than an
-    // abort.
+    // signal, without which the brew reads as an abort.
     if !feed(terminal(product), 0) {
         return false;
     }
@@ -205,8 +187,7 @@ async fn script(product: u8, target: u8) -> bool {
 /// Parses one scripted payload and hands it to the tracker.
 ///
 /// Every sample carries a payload, idle included, like a real session whose
-/// reads all succeed — this scripted machine suffers no dropped GATT read, so
-/// nothing here ever has cause to pass `None`.
+/// reads all succeed.
 fn feed(bytes: [u8; 20], mask: u64) -> bool {
     let progress = BrewProgress::parse(&bytes).expect("a fixed 20-byte payload always parses");
     crate::brew::demo_observe(mask, &progress)
@@ -224,13 +205,10 @@ fn dispensing(
 ) -> [u8; 20] {
     let strength = if water { 0xff } else { 0x08 };
     // Byte 4 is the second shot's strength, and only a double-shot product has
-    // one to report. The real machine is sloppier — the capture shows a plain
-    // Coffee repeating shot 1's strength there (`jura_protocol::progress`) — but
-    // the tracker discards that phantom by product code
-    // (`coffee_core::brew::Tracker::measurements`), so a fixture that writes the
-    // strength a second time would only be reproducing a byte nobody reads.
-    // 0xff, "not applicable", is the truthful one here, and it matters because
-    // the shots are *summed* on the glass.
+    // one. The real machine repeats shot 1's strength there for a plain Coffee
+    // (`jura_protocol::progress`), which the tracker discards by product code
+    // (`coffee_core::brew::Tracker::measurements`); 0xff, "not applicable", is
+    // written instead because the shots are summed on the glass.
     let strength2 = if is_double_shot_ef562(product) {
         strength
     } else {
@@ -268,9 +246,8 @@ fn idle() -> [u8; 20] {
 /// maps to `scene`, so that the brew about to start is told through it.
 ///
 /// The millisecond is the one [`crate::clock::uptime`] would produce, which is
-/// `Instant`'s — read here in microseconds so that "the right millisecond" and
-/// "early enough in it" are the same question. See the module docs for why the
-/// scene is chosen this way round.
+/// `Instant`'s, read here in microseconds so that "the right millisecond" and
+/// "early enough in it" are one check. See the module docs.
 async fn align(scene: Scene) {
     let want = scene.index();
 

@@ -1,54 +1,42 @@
 //! The PN532 card reader: one task, and the bookkeeping it publishes.
 //!
 //! WIRING.md is the pin map, `pn532_async`'s module docs are the protocol.
-//! This module is the *policy* between them, and every decision in it comes
-//! back to one rule: **nothing about this reader may be load-bearing.** The
-//! board's job is the BLE bridge and the panel; a PN532 that is unplugged,
-//! half-soldered, in I2C mode or simply dead has to be a screen that says so,
-//! never a delay, a wedged task or a bus somebody else is waiting on.
+//! This module is the policy between them, built on one rule: nothing else on
+//! the board may depend on this reader. The board's job is the BLE bridge and
+//! the panel; a PN532 that is unplugged, half-soldered, in I2C mode or dead has
+//! to be a screen that says so, never a delay, a wedged task or a held bus.
 //!
-//! What that buys, concretely:
+//! Concretely:
 //!
-//! - **Nothing is initialised in `main`.** The chip is *constructed* there and
-//!   woken here, inside the task, on the far side of the first display paint.
-//!   A chip that takes a second to answer — or never answers — costs the glass
-//!   nothing. (The shape is `esp32-epaper`'s `nfc_task`, which learned it the
-//!   hard way: `SAMConfiguration` used to sit inline in `main`, ahead of the
-//!   first frame.)
-//! - **The bus is only ever held for a transaction.** Waiting for a card is an
-//!   `await` on the IRQ pin, not bus traffic, so a two-second panel refresh and
-//!   a card poll interleave freely (see the driver's "Sharing the bus").
-//! - **The RF field is duty-cycled.** Up for a poll, down before the sleep,
-//!   *always* — even when the poll itself failed. 100-150 mA on a rail that
-//!   also feeds a Wi-Fi radio is fine in bursts and thermally marginal
-//!   sustained; WIRING.md does the arithmetic.
-//! - **A dead chip backs off.** Init failure is not fatal and not a spin: it is
-//!   a published [`Health::Absent`], a wait that doubles from
-//!   [`INIT_BACKOFF_MIN`] to [`INIT_BACKOFF_MAX`], and another try. A board
-//!   whose reader is plugged in halfway through the afternoon starts working on
-//!   its own.
+//! - Nothing is initialised in `main`. The chip is constructed there and woken
+//!   here, inside the task, after the first display paint, so a chip that is
+//!   slow to answer, or never answers, does not delay the glass.
+//! - The bus is only held for a transaction. Waiting for a card is an `await`
+//!   on the IRQ pin, not bus traffic, so a two-second panel refresh and a card
+//!   poll interleave freely (see the driver's "Sharing the bus").
+//! - The RF field is duty-cycled: up for a poll, down before the sleep, even
+//!   when the poll failed. 100-150 mA on a rail that also feeds a Wi-Fi radio
+//!   is fine in bursts and thermally marginal sustained (WIRING.md).
+//! - A dead chip backs off. Init failure is a published [`Health::Absent`], a
+//!   wait that doubles from [`INIT_BACKOFF_MIN`] to [`INIT_BACKOFF_MAX`], and
+//!   another try, so a reader plugged in at runtime starts working on its own.
 //!
 //! # Exploration mode
 //!
-//! This does not read cards; it *identifies* them. Every poll stops at
-//! anticollision — the three numbers a reader gets for free while activating a
-//! target — and the target is released again immediately. No NDEF, no MIFARE
-//! key dictionary, even though `nfc-cards` implements both. The question this
-//! screen answers is "what does the hardware see when I put this card on it",
-//! and the answer is an ATQA, a SAK, a UID and a family. Reading further is a
-//! different feature with a different power budget.
+//! This identifies cards rather than reading them. Every poll stops at
+//! anticollision (the ATQA, SAK and UID a reader gets while activating a
+//! target) and releases the target immediately. No NDEF and no MIFARE key
+//! dictionary, even though `nfc-cards` implements both: reading further would
+//! need a different power budget.
 //!
-//! The one exception is [`pn532_async::desfire`]'s keyless probe, and it is
-//! scoped so tightly it does not disturb any of the above. It runs only when
-//! the fingerprint says [`FollowUp::Desfire`], only on the poll that *first*
-//! sees a given card (a badge left sitting on the reader is not re-probed), and
-//! it reaches nothing but [`defmt`]: no [`State`] field, no glass, no metric.
-//! It exists because `GetVersion` and `GetApplicationIDs` answer without
-//! authentication, and what they answer — chip generation, storage size,
-//! production batch and week, the vendor's application IDs — is the only
-//! per-card provenance a reader can obtain at all. It is a bring-up log, so
-//! failures are a `warn!` and the scan carries on: a probe is emphatically not
-//! load-bearing either.
+//! The one exception is [`pn532_async::desfire`]'s keyless probe. It runs only
+//! when the fingerprint says [`FollowUp::Desfire`], only on the poll that first
+//! sees a given card (a badge left on the reader is not re-probed), and its
+//! output reaches only [`defmt`]: no [`State`] field, no glass, no metric.
+//! `GetVersion` and `GetApplicationIDs` answer without authentication, and
+//! their answers (chip generation, storage size, production batch and week, the
+//! vendor's application IDs) are the only per-card provenance a reader can
+//! obtain. Probe failures are a `warn!` and the scan carries on.
 //!
 //! Two costs to know about. It allocates (the report collects into `Vec`s,
 //! bounded by the probe's own `MAX_APPS`/`MAX_FILES`/`READ_CAP` caps), and it
@@ -61,22 +49,18 @@
 //!
 //! # How the display hears about it
 //!
-//! A [`Watch`], for the reason [`crate::status`]'s is one: a scan result is a
-//! *level* — at any moment there is one current [`State`] and a late reader
-//! only wants the newest — and a `Watch` is both halves of what the display
-//! needs from one object. [`receiver`] is the wake (the display arms a redraw
-//! on `changed()`), [`snapshot`] is the content, and neither can block: the
-//! display task must never `await` this one.
+//! A [`Watch`], as for [`crate::status`]: a scan result is a level, with one
+//! current [`State`] of which a late reader only wants the newest. [`receiver`]
+//! is the wake (the display arms a redraw on `changed()`), [`snapshot`] is the
+//! content, and neither blocks: the display task must never `await` this one.
 //!
 //! # And how this task hears about the display
 //!
 //! One-way, and only for pacing: [`crate::display::screens`] publishes which
-//! screen is selected, and this task samples it *without blocking* to decide
-//! whether to poll at [`POLL_FAST`] or [`POLL_SLOW`]. That is the whole of the
-//! coupling, and its direction matters — the reader observes the display, never
-//! the reverse. A tag on the reader is a fact about the world; which screen
-//! happens to be showing is not the scan loop's business, so polling runs on
-//! every screen and only its *rate* changes.
+//! screen is selected, and this task samples it without blocking to decide
+//! whether to poll at [`POLL_FAST`] or [`POLL_SLOW`]. The reader observes the
+//! display, never the reverse; polling runs on every screen and only its rate
+//! changes.
 
 use defmt::{Debug2Format, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
@@ -98,19 +82,14 @@ use crate::display::Screen;
 
 // -- tuning ------------------------------------------------------------------
 
-/// How long the RF field stays down between polls while the NFC screen is the
-/// one on the glass — i.e. while somebody is standing there tapping cards at
-/// it. Duty-cycling is what keeps the average draw off the LDO (WIRING.md).
+/// How long the RF field stays down between polls while the NFC screen is on
+/// the glass. Duty-cycling keeps the average draw off the LDO (WIRING.md).
 const POLL_FAST: Duration = Duration::from_millis(300);
 
 /// The same, while some other screen is up.
 ///
-/// Polling never stops, because a tag is a fact about the world whatever is on
-/// the glass and keeping "am I the current screen?" out of the scan loop is
-/// most of what makes it a straight line. But nobody is reading the result on
-/// the dashboard, so it runs at a fraction of the rate there: a tap is still
-/// noticed inside two seconds, at a fifth of the RF duty cycle over the
-/// twenty-nine minutes an hour this board spends showing something else.
+/// Polling never stops, but off the NFC screen it runs at a fifth of the RF
+/// duty cycle while still noticing a tap inside two seconds.
 const POLL_SLOW: Duration = Duration::from_millis(1_500);
 
 /// Retries the chip gives each `InListPassiveTarget` before reporting "no
@@ -118,14 +97,12 @@ const POLL_SLOW: Duration = Duration::from_millis(1_500);
 /// tens of ms — and three families at well under a tenth of a second.
 const ACTIVATION_RETRIES: u8 = 5;
 
-/// How long a scanned card stays the *subject* of the screen before the
-/// waiting presentation comes back.
+/// How long a scanned card stays the subject of the screen before the waiting
+/// presentation comes back.
 ///
-/// Polling is suspended for the duration, which also debounces the card that is
-/// still sitting on the reader. Only the hero changes: the identifier itself
-/// moves into [`State::recent`] and its count and age stay on the glass, so
-/// nothing is lost when the hold expires — the screen stops *shouting* about
-/// the card, it does not forget it.
+/// Polling is suspended for the duration, which also debounces the card still
+/// sitting on the reader. The identifier stays in [`State::recent`] with its
+/// count and age after the hold expires.
 const TAG_HOLD: Duration = Duration::from_secs(4);
 
 /// First wait after a failed bring-up, doubling to [`INIT_BACKOFF_MAX`].
@@ -136,14 +113,14 @@ const INIT_BACKOFF_MIN: Duration = Duration::from_secs(5);
 /// a board with no reader at all is not talking to itself all day.
 const INIT_BACKOFF_MAX: Duration = Duration::from_secs(60);
 
-/// How long the IRQ line may stay high before [`Irq`] gives up on it. See
-/// [`Irq`] for why this exists at all, which is the interesting part.
+/// How long the IRQ line may stay high before [`Irq`] gives up on it (see
+/// [`Irq`]).
 ///
 /// Two seconds against a worst case of a few tens of milliseconds: the only
 /// waits in the driver are for a frame the chip has already been asked for, and
 /// [`ACTIVATION_RETRIES`] bounds the longest of them. The margin is for the
-/// executor, not for the chip — this core also runs a Wi-Fi/BLE coexistence
-/// radio, and a scheduling delay must never be mistaken for a dead reader.
+/// executor, since this core also runs the Wi-Fi/BLE radio and a scheduling
+/// delay must not be mistaken for a dead reader.
 const IRQ_TIMEOUT: Duration = Duration::from_secs(2);
 
 // -- plumbing ----------------------------------------------------------------
@@ -151,11 +128,10 @@ const IRQ_TIMEOUT: Duration = Duration::from_secs(2);
 /// The reader's slice of the shared SPI2 bus: its own CS and its own `Config`,
 /// re-applied per transaction.
 ///
-/// The same Rust type as [`crate::display::Device`] and deliberately its own
-/// name, because the *configuration* is the opposite of the panel's in the one
-/// way that matters: 1 MHz and **LSB-first in both directions**, against the
-/// panel's 10 MHz MSB-first. That per-transaction re-apply is the entire reason
-/// the bus was mutexed from the first line of display wiring (see `crate::bsp`).
+/// The same Rust type as [`crate::display::Device`], named separately because
+/// the configuration differs: 1 MHz and LSB-first in both directions, against
+/// the panel's 10 MHz MSB-first. That per-transaction re-apply is why the bus
+/// is shared through a mutex (see `crate::bsp`).
 pub type Device =
     SpiDeviceWithConfig<'static, NoopRawMutex, SpiDma<'static, Async>, Output<'static>>;
 
@@ -177,35 +153,29 @@ impl DigitalError for IrqTimeout {
 
 /// The PN532's IRQ pin, with a bound on how long it may stay high.
 ///
-/// The driver has no host-side timeouts, on purpose and correctly: racing a
-/// half-finished exchange leaves the chip holding a frame nobody will read, and
-/// everything after that is off by one frame. Its answer is to bound *the
-/// chip's* search instead ([`Pn532::set_passive_activation_retries`]), which
-/// works for the one command that can search forever.
+/// The driver has no host-side timeouts: racing a half-finished exchange leaves
+/// the chip holding a frame nobody will read, and everything after that is off
+/// by one frame. It bounds the chip's own search instead
+/// ([`Pn532::set_passive_activation_retries`]), which covers the one command
+/// that can search forever.
 ///
-/// It does not cover the case this firmware actually has to survive: **no chip
-/// at all.** With nothing driving IRQ the pull-up holds it high forever, the
-/// very first `SAMConfiguration` parks on `wait_for_low`, and the task sits in
-/// an await nothing can cancel. That is not dangerous — the bus was given back
-/// before the wait, so the panel and the BLE bridge never notice — but it means
-/// the screen can only ever say "starting", which is not a thing to still be
-/// saying an hour later. A reader that is absent must be *reported* absent.
+/// That does not cover no chip at all. With nothing driving IRQ the pull-up
+/// holds it high, the first `SAMConfiguration` parks on `wait_for_low`, and the
+/// task sits in an await nothing can cancel. The bus was given back before the
+/// wait, so nothing else notices, but the screen would say "starting" forever
+/// instead of reporting the reader absent.
 ///
-/// So the bound goes here rather than around the driver's futures, and the
-/// difference is the whole point. Wrapping `init` or a poll in a `select`
-/// against a timer would drop a future that might be inside an SPI transaction,
-/// leaving chip-select asserted with the mutex released — the PN532 would then
-/// listen to the panel's next refresh as if it were commands. Failing the
-/// *pin's* `Wait` instead hands the driver an ordinary `Err`, which it unwinds
-/// through its own error path, from a point where the transaction has already
-/// completed and the bus is already back. Nothing is ever abandoned mid-frame.
+/// The bound goes on the pin rather than around the driver's futures. Wrapping
+/// `init` or a poll in a `select` against a timer could drop a future inside an
+/// SPI transaction, leaving chip-select asserted with the mutex released, and
+/// the PN532 would read the panel's next refresh as commands. Failing the pin's
+/// `Wait` hands the driver an ordinary `Err` from a point where the transaction
+/// has completed and the bus is back.
 ///
-/// The driver's warning still applies to what is left: after a timeout the chip
-/// may yet answer, and that stale frame will desynchronise the next exchange.
-/// [`run`] therefore treats *any* error as "this chip is not talking to me" and
-/// goes back through the full bring-up — `wake_up` included, which is exactly
-/// the resynchronisation the driver documents for power-on — rather than
-/// carrying on and hoping.
+/// After a timeout the chip may still answer, and that stale frame would
+/// desynchronise the next exchange. [`run`] therefore treats any error as a
+/// lost chip and goes back through the full bring-up, including `wake_up`,
+/// which is the resynchronisation the driver documents for power-on.
 pub struct Irq(Input<'static>);
 
 impl Irq {
@@ -232,9 +202,8 @@ impl DigitalErrorType for Irq {
     type Error = IrqTimeout;
 }
 
-/// Every wait is bounded, not only the `wait_for_low` the driver uses: a trait
-/// implementation that behaved differently depending on which method a future
-/// caller happened to pick would be a trap.
+/// Every wait is bounded, not only the `wait_for_low` the driver uses, so the
+/// behaviour does not depend on which method a caller picks.
 impl Wait for Irq {
     async fn wait_for_low(&mut self) -> Result<(), IrqTimeout> {
         Self::bounded(self.0.wait_for_low()).await
@@ -260,34 +229,27 @@ impl Wait for Irq {
 // -- the reader's record ------------------------------------------------------
 
 /// [`Family`], [`Health`], [`Id`], [`Scan`] and [`State`] (with the `Seen`
-/// entries it holds) — what a poll found, the recently-seen ring built from it,
-/// and the flat record the display copies whole — now live in
-/// `coffee_core::reader`, the same move
-/// `crate::brew` made for the brew-tracking state machine: it is the crate
-/// that can host-test [`State::record`]'s ring behaviour, and it carries the
-/// `Uptime` seam this file converts through in [`poll`] below. Re-exported
-/// here so every call site in this crate keeps compiling against
-/// `crate::nfc::*` without knowing the record moved.
+/// entries it holds): what a poll found, the recently-seen ring built from it,
+/// and the flat record the display copies whole. They live in
+/// `coffee_core::reader` so [`State::record`]'s ring behaviour can be
+/// host-tested, and are stamped in `Uptime`, which [`poll`] converts to.
 pub use coffee_core::reader::{Family, Health, Id, MAX_ID_LEN, Scan, State};
 
 // `Id` is sized by `MAX_ID_LEN`, chosen to match `pn532_async::MAX_UID_LEN`
-// (see that constant's doc comment). A future bump of either must not let the
-// two silently drift apart and start truncating UIDs.
+// (see that constant's doc comment); a smaller `MAX_ID_LEN` would truncate
+// UIDs.
 const _: () = assert!(MAX_ID_LEN >= MAX_UID_LEN);
 
 /// Whether a fingerprint names one chip or a family of chips that anticollision
 /// cannot tell apart.
 ///
-/// NXP's AN10833 — the decision tree `nfc_cards::fingerprint::identify`
-/// implements — is explicit that SAK alone is not a card ID, and calls out
-/// exactly which of its own answers are ambiguous. This is that list, turned
-/// into the one bit the screen needs so it can mark a guess as a guess.
+/// NXP's AN10833, the decision tree `nfc_cards::fingerprint::identify`
+/// implements, says SAK alone is not a card ID and lists which of its answers
+/// are ambiguous. This is that list, as the bit the screen uses to mark a guess
+/// as a guess.
 ///
-/// A wording judgement rather than a protocol fact, which is why it lives here
-/// beside the screen that says it out loud and not in the driver crate — the
-/// same division `crate::status`'s `SystemStatus::label` and
-/// `display::status`'s `ota_state` already draw. The table it judges *is* in
-/// the driver crate, and is tested there.
+/// A wording judgement rather than a protocol fact, so it lives here beside the
+/// screen rather than in the driver crate, where the table itself is tested.
 const fn certain(kind: CardKind) -> bool {
     match kind {
         // Distinct SAK values in AN10833 table 4, and DESFire's SAK 0x20 with
@@ -313,27 +275,23 @@ const fn certain(kind: CardKind) -> bool {
 
 // -- publication -------------------------------------------------------------
 
-/// Receiver slots on [`STATE`]: one for the display's NFC screen, one spare for
-/// the next consumer (`/metrics`, most likely) so that adding one is not also
-/// an edit here.
+/// Receiver slots on [`STATE`]: one for the display's NFC screen, one spare.
 ///
-/// A slot is a *receiver*, not a subscriber count: [`Watch::receiver`] hands
-/// out `None` past this number rather than failing loudly.
+/// [`Watch::receiver`] returns `None` past this number rather than failing
+/// loudly.
 const STATE_SLOTS: usize = 2;
 
-/// The published reader state. A [`CriticalSectionRawMutex`] because the
-/// producer and the consumers are different tasks, exactly like
-/// [`crate::status`]'s watch.
+/// The published reader state.
 static STATE: Watch<CriticalSectionRawMutex, State, STATE_SLOTS> = Watch::new();
 
-/// Subscribes to reader-state changes — the *wake* half of what the display
+/// Subscribes to reader-state changes, the wake half of what the display
 /// wants. `None` once [`STATE_SLOTS`] receivers are already out.
 #[must_use]
 pub fn receiver() -> Option<Receiver<'static, CriticalSectionRawMutex, State, STATE_SLOTS>> {
     STATE.receiver()
 }
 
-/// The current reader state — the *content* half.
+/// The current reader state, the content half.
 ///
 /// Never blocks and never waits on the reader task. Falls back to
 /// [`State::new`] before the first publication (a window [`run`] closes before
@@ -349,21 +307,18 @@ pub fn snapshot() -> State {
 ///
 /// Spawn once with a constructed [`Reader`]; it waits for nothing at start-up,
 /// needs neither radio, and cannot delay anything else. Every failure in here
-/// is a published [`State`] and a retry — nothing panics, nothing returns, and
-/// this task is deliberately not on the watchdog's list, for the reason the
-/// display task is not either: a reader nobody plugged in must not reboot a
-/// board whose actual job is the BLE bridge.
+/// is a published [`State`] and a retry; nothing panics or returns. Not on the
+/// watchdog's list: a reader nobody plugged in must not reboot the board.
 #[embassy_executor::task]
 pub async fn run(mut reader: Reader) {
     let publish = STATE.sender();
     let mut state = State::new();
-    // Published before the first await, so the screen has something honest to
-    // draw from its very first paint.
+    // Published before the first await, so the screen has a state from its
+    // first paint.
     publish.send(state);
 
-    // Pacing only, and non-blocking: see the module docs. A board where the
-    // display never took its sender — or where the slot was already gone —
-    // simply polls at `POLL_SLOW` forever, which is the safe direction.
+    // Pacing only, and non-blocking: see the module docs. Without a receiver
+    // this polls at `POLL_SLOW` forever.
     let mut screens = crate::display::screens();
     if screens.is_none() {
         warn!("nfc: no screen receiver left, polling at the background rate always");
@@ -382,15 +337,13 @@ pub async fn run(mut reader: Reader) {
 
             // Identity of the card the screen is currently about, so a card
             // left sitting on the reader is reported once rather than once per
-            // poll. Cleared as soon as a poll comes back empty, which is what
-            // lets the same card be scanned again by lifting and re-presenting
-            // it. Task-local: it is a fact about this stint, not about the
-            // world, and nothing outside the loop has any use for it.
+            // poll. Cleared as soon as a poll comes back empty, so the same
+            // card can be scanned again by lifting and re-presenting it.
             let mut shown: Option<(Family, Id)> = None;
 
             // Poll until the chip stops answering. Every path out of this inner
-            // loop is an error, which is what makes the outer loop's backoff
-            // the single place a failure is waited out.
+            // loop is an error, so the outer loop's backoff is the single place
+            // a failure is waited out.
             loop {
                 if let Some(receiver) = screens.as_mut()
                     && let Some(latest) = receiver.try_changed()
@@ -398,15 +351,13 @@ pub async fn run(mut reader: Reader) {
                     screen = latest;
                 }
 
-                // `shown` doubles as the probe's "already done this one" mark:
-                // it is exactly the card currently on the reader, so passing it
-                // down is what keeps a resting badge from being re-probed once
-                // per poll. See `poll`.
+                // `shown` doubles as the probe's "already done this one" mark,
+                // so a resting badge is not re-probed once per poll. See `poll`.
                 match scan_once(&mut reader, shown).await {
                     Ok(Some(scan)) => {
-                        // A successful exchange is what earns the backoff its
-                        // reset — not a successful bring-up, which a chip that
-                        // wakes and then goes quiet would keep handing out.
+                        // The backoff resets on a successful exchange, not on a
+                        // successful bring-up, which a chip that wakes and then
+                        // goes quiet would keep passing.
                         backoff = INIT_BACKOFF_MIN;
 
                         let ident = Some((scan.family, scan.id));
@@ -417,8 +368,7 @@ pub async fn run(mut reader: Reader) {
                             publish.send(state);
 
                             // Hold the card on the glass. Polling is paused
-                            // meanwhile, which costs nothing: the field is
-                            // already down.
+                            // meanwhile, with the field already down.
                             Timer::after(TAG_HOLD).await;
                             state.holding = false;
                             publish.send(state);
@@ -446,9 +396,8 @@ pub async fn run(mut reader: Reader) {
         }
 
         // Either the bring-up failed or the poll loop gave up on the chip.
-        // Say so, wait, and try the whole thing again from `wake_up` — which
-        // is also the driver's own resynchronisation path, so a chip left
-        // holding a stale frame gets a clean start rather than a guess.
+        // Say so, wait, and try again from `wake_up`, which is also the
+        // driver's resynchronisation path for a chip holding a stale frame.
         state.health = Health::Absent;
         state.holding = false;
         publish.send(state);
@@ -461,14 +410,12 @@ pub async fn run(mut reader: Reader) {
 /// Wake the chip, configure it as a plain reader, and read back its firmware
 /// version.
 ///
-/// `None` on any failure, logged and nothing more: the dashboard does not need
-/// a card reader, and a board with a dead PN532 is still a perfectly good
-/// coffee counter.
+/// `None` on any failure, logged and nothing more.
 ///
-/// [`Pn532::init`]'s `FirmwareVersion` is the cheapest end-to-end wiring check
-/// there is — `is_pn532` only holds if the bit order, the mode and the wake-up
-/// are all right — so it is logged in full even though only two of its four
-/// bytes reach the glass.
+/// [`Pn532::init`]'s `FirmwareVersion` is the cheapest end-to-end wiring check:
+/// `is_pn532` only holds if the bit order, the mode and the wake-up are all
+/// right. So it is logged in full, though only two of its four bytes reach the
+/// glass.
 #[inline(never)]
 async fn bring_up(reader: &mut Reader) -> Option<pn532_async::FirmwareVersion> {
     let firmware = match reader.init(&mut Delay).await {
@@ -492,8 +439,7 @@ async fn bring_up(reader: &mut Reader) -> Option<pn532_async::FirmwareVersion> {
     );
 
     // Without this the chip retries passive activation forever and a poll
-    // simply never returns until a card shows up — which would hold nothing
-    // (the bus is given back) but would also never let the field come down.
+    // never returns until a card shows up, so the field never comes down.
     if let Err(error) = reader
         .set_passive_activation_retries(ACTIVATION_RETRIES)
         .await
@@ -510,19 +456,14 @@ async fn bring_up(reader: &mut Reader) -> Option<pn532_async::FirmwareVersion> {
 
 /// One field-up / poll / field-down cycle.
 ///
-/// The field comes back down **whatever happened**, including when the poll
-/// itself failed — that is the whole shape of this function and the reason it
-/// is not folded into [`poll`]. Splitting the two also keeps each `async fn`'s
-/// state machine small, which is the same discipline every SPI helper in this
-/// tree follows.
+/// The field comes back down whatever happened, including when the poll itself
+/// failed, which is why this is not folded into [`poll`]. Splitting the two
+/// also keeps each `async fn`'s state machine small.
 ///
-/// One honest caveat about the power budget: a panel refresh holds the shared
-/// bus for around two seconds, so a poll that starts just before one can spend
-/// that long waiting for the mutex *with the field already up*. It costs a rare
-/// extra couple of amp-seconds' worth of nothing — refreshes are minutes apart
-/// and the field is otherwise up for tens of milliseconds — and it is the price
-/// of the two peripherals sharing pins at all. It cannot cause an
-/// [`IrqTimeout`]: the bound is on the wait for a frame, which only ever starts
+/// A panel refresh holds the shared bus for around two seconds, so a poll that
+/// starts just before one can wait that long for the mutex with the field
+/// already up. Refreshes are minutes apart, so this is rare. It cannot cause an
+/// [`IrqTimeout`]: the bound is on the wait for a frame, which only starts
 /// after a transaction has completed and the bus is back.
 #[inline(never)]
 async fn scan_once(
@@ -549,9 +490,8 @@ async fn poll(
     reader: &mut Reader,
     seen: Option<(Family, Id)>,
 ) -> Result<Option<Scan>, ReaderError> {
-    // The one place a poll is stamped: everything downstream (`State::record`,
-    // the display's `NfcView::age`) works in `Uptime`, coffee-core's
-    // embassy-free clock — see `coffee_core::reader`'s module docs.
+    // The one place a poll is stamped: everything downstream works in
+    // `Uptime`, coffee-core's embassy-free clock (see `coffee_core::reader`).
     let at = crate::clock::uptime(Instant::now());
 
     if let Some(target) = reader.detect_card().await? {
@@ -559,8 +499,7 @@ async fn poll(
         let id = Id::new(target.uid.as_bytes());
 
         // Before the release, because the probe needs the target still
-        // selected — and only for a card that was not already on the reader
-        // last time round, so a resting badge costs one probe, not one a poll.
+        // selected, and only for a card not already on the reader last poll.
         if print.follow_up == FollowUp::Desfire && seen != Some((Family::TypeA, id)) {
             probe_desfire(reader, target.tg, &target.uid).await;
         }
@@ -587,9 +526,8 @@ async fn poll(
             id: Id::new(&target.idm),
             atqa: None,
             sak: None,
-            // The system code, when the card returned one, names the *service*
-            // rather than the chip — and it is read off the card rather than
-            // inferred, so nothing about it is a guess.
+            // The system code, when the card returned one, names the service
+            // rather than the chip, and is read off the card, not inferred.
             label: target
                 .system_code
                 .and_then(nfc_cards::felica::system_code_name),
@@ -606,8 +544,8 @@ async fn poll(
             atqa: None,
             sak: None,
             // All anticollision discloses about a Type B card is whether it
-            // will speak T=CL. That is a capability the card asserted about
-            // itself, not an identification, so it is not a guess either.
+            // will speak T=CL, a capability the card asserts rather than a
+            // guess.
             label: nfc_cards::type_b::is_iso14443_4(&target.protocol_info)
                 .then_some("ISO/IEC 14443-4"),
             certain: true,
@@ -620,16 +558,13 @@ async fn poll(
 
 /// Run the keyless DESFire probe on an activated target and log what it found.
 ///
-/// Infallible on purpose. The probe is a bring-up curiosity bolted onto a task
-/// whose one rule is that nothing about the reader may be load-bearing, so a
-/// transport failure here is a `warn!` and nothing else — in particular it is
-/// *not* returned to [`poll`], where it would count against `state.errors` and
-/// tip the loop into its back-off as though the chip had died.
+/// Infallible: a transport failure is a `warn!` and is not returned to
+/// [`poll`], where it would count against `state.errors` and tip the loop into
+/// its back-off as though the chip had died.
 ///
-/// Card-level refusals never even reach this: `probe` records a
-/// `PERMISSION_DENIED` or `AUTHENTICATION_ERROR` in the report and walks on,
-/// which on a vendor-locked access badge is the *expected* result rather than
-/// a failure of any kind.
+/// Card-level refusals never reach this: `probe` records a `PERMISSION_DENIED`
+/// or `AUTHENTICATION_ERROR` in the report and carries on, the expected result
+/// on a vendor-locked access badge.
 #[inline(never)]
 async fn probe_desfire(reader: &mut Reader, tg: u8, uid: &Uid) {
     match desfire::probe(reader, tg, uid).await {
@@ -640,17 +575,15 @@ async fn probe_desfire(reader: &mut Reader, tg: u8, uid: &Uid) {
 
 /// Spell out a [`DesfireReport`], which cannot spell out itself.
 ///
-/// `pn532-async` is taken without its `defmt` feature (Cargo.toml says why),
-/// and the report's `Vec`-bearing halves would not derive `Format` anyway, so
-/// every field is written out by hand. That is no loss: a probe is read by a
-/// human over USB once per new card, and the interesting parts — the batch, the
-/// access-rights nibbles — want naming rather than a derive's field dump.
+/// `pn532-async` is taken without its `defmt` feature (see Cargo.toml), and the
+/// report's `Vec`-bearing halves would not derive `Format` anyway, so every
+/// field is written out by hand, with the batch and access-rights nibbles
+/// named.
 #[inline(never)]
 fn log_desfire(report: &DesfireReport) {
     if let Some(version) = report.version {
         // Storage is `2^(code>>1)` bytes; the code is logged raw because an odd
-        // code means "between this size and the next", which no single number
-        // states honestly.
+        // code means "between this size and the next".
         info!(
             "nfc: desfire hw {=u8}.{=u8} sw {=u8}.{=u8} storage=0x{=u8:02x} \
              batch={=[u8]:02x} produced week {=u8:02x} of '{=u8:02x} uid={=[u8]:02x}",
@@ -726,8 +659,7 @@ fn log_desfire(report: &DesfireReport) {
     }
 }
 
-/// One line per presented card, which is what makes a bring-up session over
-/// USB worth having at all.
+/// One line per presented card.
 ///
 /// Split out of [`run`] so the formatting temporaries do not live in the task's
 /// state machine across the [`TAG_HOLD`] that follows.

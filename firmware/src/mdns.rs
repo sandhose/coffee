@@ -33,30 +33,25 @@
 //! `path` TXT key, because the port 80 behind each is a different server —
 //! `/metrics` on the station, the setup form on the hotspot.
 //!
-//! The second one exists for one sentence on the panel: the provisioning
-//! screen prints `coffee.local` under its literal-IP QR code, and a name that
-//! only resolved on the network the board *cannot reach* would be worse than
-//! not printing it. It costs a second set of buffers rather than sharing the
-//! first's, because both can be live at once — the ApSta mode a failing
+//! The provisioning screen prints `coffee.local` under its literal-IP QR code,
+//! which only resolves on the hotspot because of the second responder. It has
+//! its own buffers because both can be live at once: the ApSta mode a failing
 //! station provisions into never stops retrying.
 //!
 //! # AAAA over an IPv4 socket
 //!
 //! The responder owns exactly one UDP socket, bound to `0.0.0.0:5353` and
-//! joined to `224.0.0.251`. The `AAAA` record is served over *that* socket,
-//! and the `ff02::fb` group is not joined at all.
+//! joined to `224.0.0.251`. The `AAAA` record is served over that socket, and
+//! the `ff02::fb` group is not joined at all.
 //!
-//! This is not a shortcut around a missing capability — it is a deliberate
-//! trade. Nothing in mDNS ties a record's type to the transport it is carried
-//! over: a querier that asks for `AAAA coffee.local` over IPv4 multicast gets
-//! the answer it asked for, and both mDNSResponder and Avahi query over
-//! whichever families they have and merge the answers. A second socket on
-//! `[::]:5353` would buy only the case of a querier that has IPv6 and *not*
-//! IPv4 on the same segment, and it would cost another `embassy-net` socket
-//! slot plus another 2 x [`PACKET_LEN`] of buffers, for a board whose primary
-//! path is the IPv4 DHCP reservation anyway.
+//! Nothing in mDNS ties a record's type to its transport: a querier that asks
+//! for `AAAA coffee.local` over IPv4 multicast gets the answer, and both
+//! mDNSResponder and Avahi query over whichever families they have and merge
+//! the answers. A second socket on `[::]:5353` would only serve a querier with
+//! IPv6 and no IPv4 on the segment, at the cost of another `embassy-net` socket
+//! slot and another 2 x [`PACKET_LEN`] of buffers.
 //!
-//! Only the **global** SLAAC address is published, never the link-local one:
+//! Only the global SLAAC address is published, never the link-local one:
 //! [`edge_mdns::host::Host`] has a single `ipv6` slot, and an `fe80::` answer
 //! is useless to any resolver that does not also carry the scope back to the
 //! caller. When there is no global address (a LAN with no router
@@ -114,9 +109,9 @@ const RECORD_TTL: Ttl = Ttl::from_secs(120);
 /// in a single un-fragmented datagram, so one Ethernet MTU is the practical
 /// ceiling; anything larger gets truncated by the sender, not by us.
 const PACKET_LEN: usize = 1500;
-/// Datagrams the socket can hold per direction. One is enough: the responder
+/// Datagrams the socket can hold per direction. Kept small: the responder
 /// handles a query to completion before reading the next one, and a dropped
-/// mDNS query is simply re-asked by the querier.
+/// mDNS query is re-asked by the querier.
 const PACKET_METADATA: usize = 2;
 
 /// How often the stack's addresses are re-read to notice a lease change or a
@@ -130,12 +125,9 @@ const BIND_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// What one responder says about itself.
 ///
-/// The two responders in this module differ in exactly these three strings and
-/// in which stack they run on; everything below is shared. Keeping the
-/// difference in a value rather than in a second copy of the loop is what
-/// stops the two from drifting — an `embassy_executor::task` cannot be
-/// generic, so the tasks are thin wrappers around one inner function and this
-/// is what they hand it.
+/// The two responders differ only in these three strings and in which stack
+/// they run on. An `embassy_executor::task` cannot be generic, so the tasks are
+/// thin wrappers that hand this to one shared [`run`].
 #[derive(Clone, Copy)]
 struct Announcement {
     /// Which responder this is, for the log lines.
@@ -149,9 +141,8 @@ struct Announcement {
 /// The addresses the responder advertises, i.e. everything a rebuild keys on.
 ///
 /// `ipv6` is [`Ipv6Addr::UNSPECIFIED`] when the stack has no global IPv6
-/// address, which is exactly the value [`edge_mdns::host::Host`] wants for "do
-/// not publish an AAAA" — so the "no IPv6" case needs no `Option` and no
-/// special casing beyond the log line.
+/// address, which is the value [`edge_mdns::host::Host`] reads as "do not
+/// publish an AAAA".
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Addresses {
     ipv4: Ipv4Addr,
@@ -164,18 +155,14 @@ struct Addresses {
 /// needs the stack to have an address.
 #[embassy_executor::task]
 pub async fn respond(stack: Stack<'static>) {
-    // `ConstStaticCell` rather than plain `static`s, as in `http`: the buffers
-    // are const-initialized so they sit in .bss from the start, and keeping
-    // them out of the task's future keeps it small.
-    //
-    // `UdpBuffers` is deliberately not `Sync` (it is a single-threaded pool),
-    // hence the cell rather than a bare static.
+    // Const-initialized so the buffers sit in .bss and stay out of the task's
+    // future. `UdpBuffers` is not `Sync`, hence the cell rather than a bare
+    // static.
     static SOCKET_BUFS: ConstStaticCell<UdpBuffers<1, PACKET_LEN, PACKET_LEN, PACKET_METADATA>> =
         ConstStaticCell::new(UdpBuffers::new());
-    // The message buffers, on the other hand, must be `Sync` to be `static` at
-    // all, so they take a critical-section mutex instead of the `NoopRawMutex`
-    // the rest of this task uses. It is never contended — this task is their
-    // only user — so the cost is a disabled-interrupt window around the take.
+    // The message buffers must be `Sync` to be `static`, so they take a
+    // critical-section mutex instead of `NoopRawMutex`. This task is their only
+    // user, so it is never contended.
     static RECV_BUF: VecBufAccess<CriticalSectionRawMutex, PACKET_LEN> = VecBufAccess::new();
     static SEND_BUF: VecBufAccess<CriticalSectionRawMutex, PACKET_LEN> = VecBufAccess::new();
 
@@ -195,21 +182,17 @@ pub async fn respond(stack: Stack<'static>) {
 
 /// The same, on the setup access point.
 ///
-/// This is what makes `http://coffee.local/` genuinely reach the setup form on
-/// an Apple device that has joined the hotspot — the panel prints that name
-/// under the literal-IP QR code, and without a responder on *this* interface
-/// it would be a name that only ever worked on the network the board cannot
-/// reach.
+/// Makes `http://coffee.local/`, which the panel prints under the literal-IP QR
+/// code, reach the setup form from a device that has joined the hotspot.
 ///
 /// Its own buffers rather than the station responder's, because both can be
 /// live at once: the ApSta mode a failing station provisions into keeps
 /// retrying, and a station that comes back stays up for `net::STABLE_LINK`
 /// before the reboot.
 ///
-/// Parked in [`net::provisioning_active`] until the access point exists. That
-/// gate is what stands in for the address wait everywhere else in this module:
-/// the softAP stack is statically addressed, so [`net::wait_ipv4`] below
-/// returns immediately whether or not anything is beaconing.
+/// Parked in [`net::provisioning_active`] until the access point exists: the
+/// softAP stack is statically addressed, so [`net::wait_ipv4`] returns
+/// immediately whether or not anything is beaconing.
 #[embassy_executor::task]
 pub async fn respond_setup(stack: Stack<'static>) {
     net::provisioning_active().await;
@@ -227,7 +210,7 @@ pub async fn respond_setup(stack: Stack<'static>) {
         Announcement {
             label: "mdns/setup",
             instance: SETUP_INSTANCE,
-            // The setup server has no `/metrics`; `/` is its whole point.
+            // The setup server has no `/metrics`; the form is at `/`.
             path: "/",
         },
     )
@@ -237,19 +220,17 @@ pub async fn respond_setup(stack: Stack<'static>) {
 /// One responder, forever: wait for an address, advertise it, rebuild when it
 /// moves.
 ///
-/// The advertised `A`/`AAAA` records have to match the addresses we actually
-/// hold, and a DHCP renewal or a changed SLAAC prefix can move either. Rather
-/// than mutating the running responder (the addresses are baked into the
-/// [`Host`] it borrows), the whole responder is torn down and rebuilt around
-/// the new ones: [`run_until_address_changes`] owns one [`Addresses`]' worth of
-/// responder, and this loop restarts it. Rebuilds happen at most once per
-/// address change, so the churn is irrelevant — including the extra one at
-/// boot, when SLAAC's global address typically lands a moment after the DHCPv4
+/// The advertised `A`/`AAAA` records have to match the addresses we hold, and a
+/// DHCP renewal or a changed SLAAC prefix can move either. The addresses are
+/// baked into the [`Host`] the responder borrows, so the whole responder is
+/// rebuilt around the new ones: [`run_until_address_changes`] owns one
+/// [`Addresses`]' worth of responder, and this loop restarts it. Expect one
+/// extra rebuild at boot, when SLAAC's global address lands after the DHCPv4
 /// lease.
 ///
-/// A plain `async fn` rather than a task because `embassy_executor::task`
-/// cannot be generic, and instances of one declaration share one pool and its
-/// statics: the two wrappers above own the statics, this owns the behaviour.
+/// A plain `async fn` because `embassy_executor::task` cannot be generic, and
+/// instances of one declaration share one pool and its statics: the two
+/// wrappers above own the statics.
 async fn run(
     stack: Stack<'static>,
     socket_bufs: &'static UdpBuffers<1, PACKET_LEN, PACKET_LEN, PACKET_METADATA>,
@@ -337,30 +318,27 @@ async fn run_until_address_changes(
         port: crate::http::PORT,
         service_subtypes: &[],
         // Conventional for `_http._tcp`: browsers that understand it land on
-        // the canonical metrics path. `/` serves the same body, so a browser
-        // that ignores the key is not left staring at a 404 either.
+        // this path. On the station `/` serves the same body as `/metrics`.
         txt_kvs: &[("path", announcement.path)],
     };
 
-    // `edge-mdns` uses this to be told the host data changed under it. We never
-    // change it in place — a changed address restarts the whole responder — so
-    // it is only ever the thing its broadcast loop parks on after the initial
-    // unsolicited announcement.
+    // Tells `edge-mdns` the host data changed. It is never signalled, since a
+    // changed address restarts the whole responder; the broadcast loop parks on
+    // it after the initial unsolicited announcement.
     let signal = Signal::<NoopRawMutex, ()>::new();
 
     let mdns = io::Mdns::new(
         Some(Ipv4Addr::UNSPECIFIED),
-        // No IPv6 *interface*: the responder has no `ff02::fb` socket to
-        // broadcast its unsolicited announcement on (see the module docs).
-        // This says nothing about the AAAA record, which travels over the IPv4
-        // socket like every other answer.
+        // No IPv6 interface: there is no `ff02::fb` socket for the unsolicited
+        // announcement. The AAAA record still travels over the IPv4 socket
+        // (see the module docs).
         None,
         recv,
         send,
         recv_buf,
         send_buf,
         // Only used to pick the 20-120 ms randomized response delay the spec
-        // asks for; the HWRNG is far better than that needs.
+        // asks for.
         esp_hal::rng::Rng::new(),
         &signal,
     );
@@ -371,9 +349,8 @@ async fn run_until_address_changes(
 
     match select(mdns.run(handler), wait_for_address_change(stack, addresses)).await {
         // The responder gave up on its own. The caller rebuilds immediately, so
-        // without a delay a failure that reproduces on every packet (a socket
-        // the stack keeps refusing, say) would be a tight rebind/rejoin loop —
-        // the same reason the bind path above backs off, and the same remedy.
+        // back off as the bind path does, or a failure that reproduces on every
+        // packet becomes a tight rebind/rejoin loop.
         Either::First(Ok(())) => {
             warn!("{}: responder stopped", announcement.label);
             Timer::after(BIND_RETRY_DELAY).await;
@@ -394,10 +371,8 @@ async fn run_until_address_changes(
 
 /// The addresses to advertise right now, or `None` when there is no IPv4 one.
 ///
-/// IPv4 is what the responder is gated on, matching [`crate::net::wait_for_ip`]
-/// and for the same reason: it is the primary path, and an `A`-less
-/// `coffee.local` would be a regression for every existing user of the name.
-/// A missing IPv6 address is not a reason to withhold the `A` record.
+/// Gated on IPv4, the primary path, matching [`crate::net::wait_for_ip`]. A
+/// missing IPv6 address is not a reason to withhold the `A` record.
 fn current_addresses(stack: &Stack<'static>) -> Option<Addresses> {
     Some(Addresses {
         ipv4: stack.config_v4()?.address.address(),
@@ -409,11 +384,9 @@ fn current_addresses(stack: &Stack<'static>) -> Option<Addresses> {
 
 /// Waits for the stack to have the addresses to advertise and returns them.
 ///
-/// The IPv4 wait is [`net::wait_ipv4`] because the reason it cannot just be
-/// `wait_config_up` is not this module's: at boot SLAAC routinely finishes
-/// before the DHCPv4 handshake does, and there is no `A` record to publish
-/// until it has. IPv6 is read afterwards rather than waited for, since a
-/// missing `AAAA` is not a reason to withhold the `A`.
+/// Uses [`net::wait_ipv4`] rather than `wait_config_up`: at boot SLAAC often
+/// finishes before the DHCPv4 handshake, and there is no `A` record to publish
+/// until it has. IPv6 is read afterwards rather than waited for.
 async fn wait_for_addresses(stack: &Stack<'static>) -> Addresses {
     let ipv4 = net::wait_ipv4(stack, ADDRESS_POLL_INTERVAL)
         .await

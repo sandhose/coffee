@@ -171,8 +171,7 @@ pub async fn led_task(mut led: StatusLed) {
     }
 }
 
-/// Maps a [`SystemStatus`] to the [`LedCmd`] that represents it. See the
-/// module docs for the chosen colors/patterns and their rationale.
+/// Maps a [`SystemStatus`] to the [`LedCmd`] that represents it.
 fn status_to_cmd(status: SystemStatus) -> LedCmd {
     use SystemStatus::*;
     match status {
