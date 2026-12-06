@@ -243,21 +243,16 @@ sntpc              = { version = "0.11.0", features = ["defmt"] }
 sntpc-net-embassy  = { version = "0.11.0", features = ["defmt", "ipv6"] }
 sntpc-time-embassy = "0.6.0"
 
-# The e-paper half of the tree (feature `display`). Both crates were written in
-# the esp32-epaper playground against `embedded-hal-async` traits and nothing
-# else, so neither knows what an esp-hal or an embassy is; they arrive here with
-# no transitive dependency that was not already in the lock.
-#
-# `epd3in7/defmt` only derives `Format` on the driver's public enums, which is
-# what makes a refresh failure loggable without `Debug2Format`. `epd-ui` has no
-# features at all — its fonts and icon cuts are chosen by the workspace
-# dependency table, and an icon that is never named costs nothing in the binary.
+# The e-paper driver (feature `display`), written against `embedded-hal-async`
+# traits and nothing else, so it knows nothing of esp-hal or embassy and brings
+# no transitive dependency that was not already in the lock. Its `defmt` feature
+# only derives `Format` on the driver's public enums, which is what makes a
+# refresh failure loggable without `Debug2Format`.
 #
 # Not gated on the feature: cargo has no way to make a path dependency
-# conditional on one without also gating every `use` of it, and both crates
-# compile to nothing when the module that references them is not built.
+# conditional on one without also gating every `use` of it, and the crate
+# compiles to nothing when the module that references it is not built.
 epd3in7 = { workspace = true, features = ["defmt"] }
-epd-ui  = { workspace = true }
 
 # The NFC half of the same tree (WIRING.md), joining the panel on SPI2.
 #
@@ -285,12 +280,6 @@ nfc-cards   = { workspace = true }
 # the drivers above were built against.
 embedded-hal       = { workspace = true }
 embedded-hal-async = { workspace = true }
-# The `DrawTarget`/`Point`/`Rectangle` vocabulary the screen is composed in, and
-# the 12px icon cuts the status bar's link glyphs come from. Both are pinned by
-# the workspace table so they cannot fork away from the versions `epd-ui` and
-# `epd3in7` were built against.
-embedded-graphics = { workspace = true }
-embedded-iconoir  = { workspace = true }
 
 jura-protocol = { workspace = true, features = ["defmt"] }
 # The host-tested half of this firmware: the counter snapshot and its sanity
@@ -377,16 +366,6 @@ edge-captive = { version = "0.8.1", default-features = false, features = [
   "defmt",
   "io",
 ] }
-# The QR encoder for the provisioning screen's two codes. An allocation-free
-# port of Nayuki's generator: it encodes into two caller-provided buffers
-# sized by `Version::buffer_len()` and returns `Result<QrCode, DataTooLong>`
-# rather than panicking on an oversized payload, which is what lets the screen
-# treat "this SSID does not fit" as a drawing decision.
-#
-# Known sharp edge: 1.8.1's `QrCode::error_correction_level()` getter decodes
-# the format bits through a permuted table and reports the wrong level. The
-# drawn code is correct — only the getter lies — so nothing here calls it.
-qrcodegen-no-heap = { workspace = true }
 
 # The MQTT v5 client behind `mqtt`, i.e. the push half of this firmware's
 # output (`/metrics` is the pull half). Chosen because its whole dependency set

@@ -36,6 +36,7 @@ embedded-iconoir  = { workspace = true }
 heapless          = { workspace = true }
 
 # The setup screen's two QR codes. An allocation-free port of Nayuki's
-# generator; see firmware/Cargo.toml for the one sharp edge in its
-# `error_correction_level()` getter, which nothing here calls.
+# generator; 1.8.1's `QrCode::error_correction_level()` getter decodes the
+# format bits through a permuted table and reports the wrong level, so nothing
+# here calls it.
 qrcodegen-no-heap = { workspace = true }
