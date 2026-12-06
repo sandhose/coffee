@@ -65,13 +65,14 @@ const CC_NDEF_MAGIC: u8 = 0xE1;
 const CC_PAGE: u8 = 3;
 /// The first page of the Type 2 Tag TLV data area.
 const NDEF_DATA_START_PAGE: u8 = 4;
-/// Hard ceiling on how much of the data area [`read_ndef`] will fetch,
-/// regardless of what the Capability Container claims, to bound the work done
-/// for a corrupt or hostile CC. NTAG213 and the Ultralight EV1 parts fit
-/// within it; the larger NTAG215 (504 bytes) and NTAG216 (888 bytes) data
-/// areas are read only up to this cap, and an NDEF TLV that does not end within
-/// it is reported as no message (see [`find_ndef_tlv`]).
-const NDEF_DATA_CAP: usize = 256;
+/// The largest data area [`read_ndef`] will walk: NTAG216's 888 bytes of user
+/// memory, the most of any chip in [`Product`]. A Capability Container
+/// claiming more is clamped to this, and an NDEF TLV that ends beyond it is
+/// [`Error::Unsupported`]. It also keeps every page [`read_ndef`] addresses
+/// within the first 256, which a one-byte `READ` address can reach without
+/// `SECTOR_SELECT`.
+const NDEF_DATA_CAP: usize = 888;
+const _: () = assert!(NDEF_DATA_START_PAGE as usize + NDEF_DATA_CAP / 4 <= 0xFF);
 
 /// Type 2 Tag TLV: padding with no length or value; skip one byte and
 /// continue.
@@ -80,7 +81,7 @@ const TLV_NULL: u8 = 0x00;
 /// extracts. Every other non-[`TLV_NULL`], non-[`TLV_TERMINATOR`] tag —
 /// including the lock-control (`0x01`) and memory-control (`0x02`) TLVs, and
 /// any tag this module does not otherwise recognise — carries the same
-/// length-then-value shape and is simply skipped over by [`find_ndef_tlv`].
+/// length-then-value shape and is skipped over by [`walk_tlvs`].
 const TLV_NDEF_MESSAGE: u8 = 0x03;
 /// Type 2 Tag TLV: marks the end of the TLV area; no length or value follows.
 const TLV_TERMINATOR: u8 = 0xFE;
@@ -291,74 +292,131 @@ pub async fn read_counter<T: Transceive>(t: &mut T, counter: u8) -> Result<u32, 
 
 // -- NDEF -----------------------------------------------------------------------
 
-/// Locate the NDEF-message TLV's value within a Type 2 Tag data area.
+/// Where a walk of the TLV area got to, given the bytes fetched so far.
+#[derive(Debug, PartialEq, Eq)]
+enum Walk {
+    /// The NDEF TLV's value spans `start..end` of the data area; `end` may lie
+    /// beyond both the fetched bytes and the data area.
+    Ndef { start: usize, end: usize },
+    /// A terminator, or the end of the data area, came before any NDEF TLV.
+    Absent,
+    /// The TLV starting at `at` cannot be parsed until bytes up to `need` are
+    /// fetched; `need` is within the data area.
+    More { at: usize, need: usize },
+    /// A TLV's length field, or a non-NDEF TLV's value, runs past the end of
+    /// the data area.
+    Overrun,
+}
+
+/// Walk the Type 2 Tag TLV chain in `data` from offset `at`, treating the
+/// first `area_len` bytes as the data area.
 ///
-/// Walks the TLV chain from the start of `data`: [`TLV_NULL`] bytes are
-/// single-byte padding and are skipped; [`TLV_TERMINATOR`] ends the walk with
-/// no message found; the lock-control (`0x01`), memory-control (`0x02`) and
-/// any other reserved tag carry a length and value that are skipped as a
-/// block; [`TLV_NDEF_MESSAGE`] is the one whose value is returned.
-///
-/// The length field is either one byte, or — when that byte is `0xFF` — two
-/// more big-endian bytes, per the Type 2 Tag TLV format. Every step advances
-/// past at least the tag byte and its length field, so the walk always
-/// terminates within `data.len()` iterations even on adversarial input; a
-/// length that would run past the end of `data` is treated as truncation and
-/// stops the walk (returning `None`) rather than returning a partial value.
-fn find_ndef_tlv(data: &[u8]) -> Option<&[u8]> {
-    let mut i = 0_usize;
-    while i < data.len() {
-        let tag = data[i];
+/// [`TLV_NULL`] is one byte of padding; [`TLV_TERMINATOR`] ends the walk; the
+/// lock-control (`0x01`), memory-control (`0x02`) and any other tag carry a
+/// length and value that are skipped as a block; [`TLV_NDEF_MESSAGE`] stops the
+/// walk with its value's position. The length field is one byte, or `0xFF`
+/// followed by two big-endian bytes. Every step advances by at least one byte,
+/// so the walk ends within `area_len` steps on any input.
+fn walk_tlvs(data: &[u8], mut at: usize, area_len: usize) -> Walk {
+    let more = |at: usize, need: usize| {
+        if need > area_len {
+            Walk::Overrun
+        } else {
+            Walk::More { at, need }
+        }
+    };
+    while at < area_len {
+        let Some(&tag) = data.get(at) else {
+            return more(at, at + 1);
+        };
         if tag == TLV_NULL {
-            i += 1;
+            at += 1;
             continue;
         }
         if tag == TLV_TERMINATOR {
-            break;
+            return Walk::Absent;
         }
 
-        let &len_byte = data.get(i + 1)?;
-        let (len, value_start) = if len_byte == 0xFF {
-            let &hi = data.get(i + 2)?;
-            let &lo = data.get(i + 3)?;
-            ((usize::from(hi) << 8) | usize::from(lo), i + 4)
-        } else {
-            (usize::from(len_byte), i + 2)
+        let Some(&len_byte) = data.get(at + 1) else {
+            return more(at, at + 2);
         };
-
-        let value_end = value_start.checked_add(len)?;
-        if value_end > data.len() {
-            break;
-        }
+        let (len, value_start) = if len_byte == 0xFF {
+            let (Some(&hi), Some(&lo)) = (data.get(at + 2), data.get(at + 3)) else {
+                return more(at, at + 4);
+            };
+            (usize::from(u16::from_be_bytes([hi, lo])), at + 4)
+        } else {
+            (usize::from(len_byte), at + 2)
+        };
+        let value_end = value_start + len;
 
         if tag == TLV_NDEF_MESSAGE {
-            return Some(&data[value_start..value_end]);
+            return Walk::Ndef {
+                start: value_start,
+                end: value_end,
+            };
         }
-        i = value_end;
+        if value_end > area_len {
+            return Walk::Overrun;
+        }
+        at = value_end;
     }
-    None
+    Walk::Absent
+}
+
+/// The data area bytes fetched so far, starting at page 4.
+struct DataArea {
+    bytes: Vec<u8>,
+}
+
+impl DataArea {
+    /// Fetch pages until at least `need` bytes are held, reading no page past
+    /// the one holding byte `need - 1`. A `READ` always returns 4 pages, so the
+    /// last one starts early enough to end on that page and drops the overlap.
+    async fn fetch<T: Transceive>(
+        &mut self,
+        t: &mut T,
+        need: usize,
+    ) -> Result<(), Error<T::Error>> {
+        while self.bytes.len() < need {
+            // `bytes` only ever grows by whole pages.
+            let next = self.bytes.len() / 4;
+            let last = need.div_ceil(4) - 1;
+            let start = next.min(last.saturating_sub(3));
+            let page = u8::try_from(usize::from(NDEF_DATA_START_PAGE) + start)
+                .map_err(|_| Error::BadResponse)?;
+            let chunk = read_pages(t, page).await?;
+            self.bytes.extend_from_slice(&chunk[(next - start) * 4..]);
+        }
+        Ok(())
+    }
 }
 
 /// Read and decode the NDEF message from a Type 2 Tag's data area, if any.
 ///
-/// Reads page 3 (the Capability Container) to confirm the tag is
-/// NDEF-formatted (magic byte [`CC_NDEF_MAGIC`]) and to learn the data area's
-/// size (`CC[2] * 8` bytes, capped at [`NDEF_DATA_CAP`]); then reads that
-/// many bytes starting at page 4 in 16-byte ([`read_pages`]) chunks, and
-/// walks the Type 2 Tag TLV structure (see [`find_ndef_tlv`]) to find the
-/// NDEF-message TLV.
+/// Reads page 3, the Capability Container, to confirm the tag is
+/// NDEF-formatted (magic byte [`CC_NDEF_MAGIC`]) and learn the data area's size
+/// (`CC[2] * 8` bytes, clamped to [`NDEF_DATA_CAP`]). It then walks the TLV
+/// chain from page 4, fetching pages only as far as the walk needs: the reads
+/// stop at the last page of the NDEF TLV, or at the terminator, and never go
+/// past the data area the CC declares. A CC that overstates the chip's memory
+/// is harmless as long as the TLVs are well formed.
 ///
-/// Returns `Ok(None)` — not an error — whenever there is legitimately no
-/// message to hand back: the CC magic byte is missing, the declared data area
-/// is empty, no NDEF TLV is found, or the TLV's value is empty. A read
-/// failure partway through the data area (the CC having claimed more space
-/// than the chip actually has, for instance) is treated the same way: the
-/// walk proceeds with whatever was fetched rather than failing the whole
-/// call, since a truncated read is exactly the kind of thing a real,
-/// non-hostile tag can present when its CC is slightly wrong. Only a failure
-/// reading the Capability Container itself, or a message that decodes
-/// incorrectly ([`crate::ndef::DecodeError`], mapped to [`Error::BadResponse`]),
-/// is reported as an error.
+/// Reserved areas that a lock- or memory-control TLV places inside the data
+/// area are not skipped; NTAG21x and MIFARE Ultralight keep their lock and
+/// configuration pages after it.
+///
+/// Returns `Ok(None)` when there is no message: the CC magic byte is missing,
+/// the declared data area is empty, a terminator or the end of the data area
+/// comes before any NDEF TLV, or the NDEF TLV is empty. Errors:
+///
+/// - [`Error::BadResponse`]: a TLV runs past the data area the CC declares, or
+///   the NDEF message does not decode.
+/// - [`Error::Unsupported`]: the NDEF TLV fits the declared data area but ends
+///   beyond [`NDEF_DATA_CAP`].
+/// - [`Error::Transport`] or [`Error::ShortResponse`]: any `READ`, including
+///   one partway through the message, failed or came back short. Nothing is
+///   decoded from a partial read.
 pub async fn read_ndef<T: Transceive>(
     t: &mut T,
 ) -> Result<Option<crate::ndef::Message>, Error<T::Error>> {
@@ -366,33 +424,39 @@ pub async fn read_ndef<T: Transceive>(
     if cc[0] != CC_NDEF_MAGIC {
         return Ok(None);
     }
-    let data_area_len = (usize::from(cc[2]) * 8).min(NDEF_DATA_CAP);
-    if data_area_len == 0 {
+    let declared_len = usize::from(cc[2]) * 8;
+    let area_len = declared_len.min(NDEF_DATA_CAP);
+    if area_len == 0 {
         return Ok(None);
     }
 
-    let mut buf: Vec<u8> = Vec::with_capacity(data_area_len);
-    let mut page = NDEF_DATA_START_PAGE;
-    // `data_area_len <= NDEF_DATA_CAP` and each pass appends up to 16 bytes,
-    // so this always terminates within `NDEF_DATA_CAP / 16` iterations.
-    while buf.len() < data_area_len {
-        let chunk = match read_pages(t, page).await {
-            Ok(chunk) => chunk,
-            Err(_) => break,
-        };
-        let remaining = data_area_len - buf.len();
-        let take = remaining.min(chunk.len());
-        buf.extend_from_slice(&chunk[..take]);
-        page = page.saturating_add(4);
-    }
-
-    let Some(value) = find_ndef_tlv(&buf) else {
-        return Ok(None);
+    // The CC read returned pages 3 to 6; pages 4 to 6 open the data area.
+    let mut area = DataArea {
+        bytes: cc[4..].to_vec(),
     };
-    if value.is_empty() {
+    let mut at = 0;
+    let (start, end) = loop {
+        match walk_tlvs(&area.bytes, at, area_len) {
+            Walk::Ndef { start, end } => break (start, end),
+            Walk::Absent => return Ok(None),
+            Walk::Overrun => return Err(Error::BadResponse),
+            Walk::More { at: resume, need } => {
+                at = resume;
+                area.fetch(t, need).await?;
+            }
+        }
+    };
+    if end > declared_len {
+        return Err(Error::BadResponse);
+    }
+    if end > area_len {
+        return Err(Error::Unsupported);
+    }
+    if start == end {
         return Ok(None);
     }
-    crate::ndef::decode(value)
+    area.fetch(t, end).await?;
+    crate::ndef::decode(&area.bytes[start..end])
         .map(Some)
         .map_err(|_| Error::BadResponse)
 }
@@ -460,7 +524,7 @@ pub async fn scan<T: Transceive>(t: &mut T) -> Result<Scan, Error<T::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Product, Version, find_ndef_tlv};
+    use super::{Product, Version, Walk, walk_tlvs};
 
     /// A representative NTAG213 `GET_VERSION` reply (header + 7 fields).
     const NTAG213_VERSION: [u8; 8] = [0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x0F, 0x03];
@@ -523,33 +587,427 @@ mod tests {
     fn finds_ndef_tlv_after_null_padding() {
         // NULL, NULL, NDEF TLV ("hi"), terminator.
         let data = [0x00, 0x00, 0x03, 0x02, b'h', b'i', 0xFE];
-        assert_eq!(find_ndef_tlv(&data), Some(&data[4..6]));
+        assert_eq!(
+            walk_tlvs(&data, 0, data.len()),
+            Walk::Ndef { start: 4, end: 6 }
+        );
     }
 
     #[test]
     fn skips_lock_control_tlv() {
         // Lock control TLV (3-byte value), then NDEF TLV ("x").
         let data = [0x01, 0x03, 0xAA, 0xBB, 0xCC, 0x03, 0x01, b'x', 0xFE];
-        assert_eq!(find_ndef_tlv(&data), Some(&data[7..8]));
+        assert_eq!(
+            walk_tlvs(&data, 0, data.len()),
+            Walk::Ndef { start: 7, end: 8 }
+        );
     }
 
     #[test]
     fn handles_three_byte_length_form() {
         // NDEF TLV with the 0xFF-prefixed 2-byte big-endian length, value len 2.
         let data = [0x03, 0xFF, 0x00, 0x02, b'a', b'b'];
-        assert_eq!(find_ndef_tlv(&data), Some(&data[4..6]));
+        assert_eq!(
+            walk_tlvs(&data, 0, data.len()),
+            Walk::Ndef { start: 4, end: 6 }
+        );
     }
 
     #[test]
     fn no_ndef_tlv_returns_none() {
         let data = [0x00, 0xFE];
-        assert_eq!(find_ndef_tlv(&data), None);
+        assert_eq!(walk_tlvs(&data, 0, data.len()), Walk::Absent);
     }
 
     #[test]
-    fn truncated_length_stops_without_panicking() {
-        // Claims a 10-byte value but only 2 bytes follow.
-        let data = [0x03, 0x0A, b'a', b'b'];
-        assert_eq!(find_ndef_tlv(&data), None);
+    fn asks_for_more_until_the_header_is_fetched() {
+        // A lock control TLV fills the 8 fetched bytes of a 16-byte area.
+        let data = [0x01, 0x06, 0, 0, 0, 0, 0, 0];
+        assert_eq!(walk_tlvs(&data, 0, 16), Walk::More { at: 8, need: 9 });
+        assert_eq!(
+            walk_tlvs(&[0x03, 0xFF, 0x01], 0, 16),
+            Walk::More { at: 0, need: 4 }
+        );
+    }
+
+    #[test]
+    fn header_past_the_area_is_an_overrun() {
+        assert_eq!(walk_tlvs(&[0x00, 0x03], 0, 2), Walk::Overrun);
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+
+    use super::{CMD_GET_VERSION, CMD_READ, CMD_READ_CNT, CMD_READ_SIG, read_ndef};
+    use crate::{Error, Transceive};
+
+    /// The tag NAKed, or the exchange failed below the card.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Nak;
+
+    /// A Type 2 Tag in memory, answering the way an NTAG21x does: `READ` rolls
+    /// over past the last page but NAKs a start page beyond it, and any NAK
+    /// halts the tag until the end of the test.
+    struct MockTag {
+        memory: Vec<u8>,
+        version: Option<[u8; 8]>,
+        signature: bool,
+        counter: bool,
+        halted: bool,
+        /// Exchanges left before the transport fails; `None` never fails.
+        exchanges_left: Option<usize>,
+        /// Answer a `READ` of this page with only 8 bytes.
+        short_read_page: Option<u8>,
+        log: Vec<[u8; 2]>,
+    }
+
+    impl MockTag {
+        fn new(memory: Vec<u8>) -> Self {
+            Self {
+                memory,
+                version: None,
+                signature: false,
+                counter: false,
+                halted: false,
+                exchanges_left: None,
+                short_read_page: None,
+                log: Vec::new(),
+            }
+        }
+
+        fn pages(&self) -> usize {
+            self.memory.len() / 4
+        }
+
+        fn read_starts(&self) -> Vec<u8> {
+            self.log
+                .iter()
+                .filter(|cmd| cmd[0] == CMD_READ)
+                .map(|cmd| cmd[1])
+                .collect()
+        }
+
+        /// The highest page any `READ` returned, counting the 4-page span.
+        fn highest_page_read(&self) -> usize {
+            self.read_starts()
+                .iter()
+                .map(|&p| usize::from(p) + 3)
+                .max()
+                .unwrap_or(0)
+        }
+
+        fn nak(&mut self) -> Result<usize, Nak> {
+            self.halted = true;
+            Err(Nak)
+        }
+    }
+
+    impl Transceive for MockTag {
+        type Error = Nak;
+
+        async fn transceive(&mut self, tx: &[u8], rx: &mut [u8]) -> Result<usize, Nak> {
+            self.log.push([tx[0], tx.get(1).copied().unwrap_or(0)]);
+            if let Some(left) = self.exchanges_left.as_mut() {
+                if *left == 0 {
+                    return Err(Nak);
+                }
+                *left -= 1;
+            }
+            if self.halted {
+                return Err(Nak);
+            }
+            match tx[0] {
+                CMD_READ => {
+                    let start = usize::from(tx[1]);
+                    if start >= self.pages() {
+                        return self.nak();
+                    }
+                    let n = if self.short_read_page == Some(tx[1]) {
+                        8
+                    } else {
+                        16
+                    };
+                    for (i, byte) in rx[..n].iter_mut().enumerate() {
+                        *byte = self.memory[(start * 4 + i) % self.memory.len()];
+                    }
+                    Ok(n)
+                }
+                CMD_GET_VERSION => match self.version {
+                    Some(version) => {
+                        rx[..8].copy_from_slice(&version);
+                        Ok(8)
+                    }
+                    None => self.nak(),
+                },
+                CMD_READ_SIG if self.signature => {
+                    rx[..32].fill(0x5A);
+                    Ok(32)
+                }
+                CMD_READ_CNT if self.counter => {
+                    rx[..3].copy_from_slice(&[0x07, 0x00, 0x00]);
+                    Ok(3)
+                }
+                _ => self.nak(),
+            }
+        }
+    }
+
+    /// Drive a future that never waits; the mock answers synchronously.
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = pin!(future);
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(output) => output,
+            Poll::Pending => panic!("the mock transport never pends"),
+        }
+    }
+
+    struct Layout {
+        total_pages: usize,
+        cc_size: u8,
+        version: Option<[u8; 8]>,
+    }
+
+    /// Total pages, CC data-area byte and `GET_VERSION` reply, per datasheet.
+    const NTAG213: Layout = Layout {
+        total_pages: 45,
+        cc_size: 0x12,
+        version: Some([0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x0F, 0x03]),
+    };
+    const NTAG215: Layout = Layout {
+        total_pages: 135,
+        cc_size: 0x3E,
+        version: Some([0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x11, 0x03]),
+    };
+    const NTAG216: Layout = Layout {
+        total_pages: 231,
+        cc_size: 0x6D,
+        version: Some([0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x13, 0x03]),
+    };
+    /// The original MIFARE Ultralight: 16 pages, no `GET_VERSION`.
+    const ULTRALIGHT: Layout = Layout {
+        total_pages: 16,
+        cc_size: 0x06,
+        version: None,
+    };
+
+    /// A tag of `layout` with `cc_size` in its CC and `tlvs` at page 4. Bytes
+    /// outside the TLV area are `0xEE`, so reading them shows up in a value.
+    fn tag_with_cc(layout: &Layout, cc_size: u8, tlvs: &[u8]) -> MockTag {
+        let mut memory = vec![0xEE; layout.total_pages * 4];
+        memory[12..16].copy_from_slice(&[0xE1, 0x10, cc_size, 0x00]);
+        memory[16..16 + tlvs.len()].copy_from_slice(tlvs);
+        let mut tag = MockTag::new(memory);
+        tag.version = layout.version;
+        tag
+    }
+
+    fn tag(layout: &Layout, tlvs: &[u8]) -> MockTag {
+        tag_with_cc(layout, layout.cc_size, tlvs)
+    }
+
+    /// A one-record NDEF message (a Text record) exactly `len` bytes long.
+    fn message(len: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(len);
+        if len - 4 <= 255 {
+            out.extend_from_slice(&[0xD1, 0x01, (len - 4) as u8, b'T']);
+        } else {
+            out.extend_from_slice(&[0xC1, 0x01]);
+            out.extend_from_slice(&((len - 7) as u32).to_be_bytes());
+            out.push(b'T');
+        }
+        out.extend_from_slice(&[0x02, b'e', b'n']);
+        out.resize(len, b'a');
+        out
+    }
+
+    /// An NDEF TLV around `value`, in the 3-byte length form when it must be.
+    fn ndef_tlv(value: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x03];
+        if value.len() < 0xFF {
+            out.push(value.len() as u8);
+        } else {
+            out.push(0xFF);
+            out.extend_from_slice(&(value.len() as u16).to_be_bytes());
+        }
+        out.extend_from_slice(value);
+        out
+    }
+
+    fn with_terminator(mut tlvs: Vec<u8>) -> Vec<u8> {
+        tlvs.push(0xFE);
+        tlvs
+    }
+
+    /// The text of the single Text record `read_ndef` returned.
+    fn text_len(tag: &mut MockTag) -> usize {
+        let message = block_on(read_ndef(tag))
+            .expect("read succeeds")
+            .expect("a message");
+        assert_eq!(message.records.len(), 1);
+        message.records[0]
+            .as_text()
+            .expect("a Text record")
+            .text
+            .len()
+    }
+
+    #[test]
+    fn reads_a_message_filling_an_ntag213() {
+        // 144-byte area: 2-byte TLV header + message + terminator.
+        let msg = message(141);
+        let mut tag = tag(&NTAG213, &with_terminator(ndef_tlv(&msg)));
+        assert_eq!(text_len(&mut tag), 141 - 7);
+        assert!(tag.highest_page_read() <= 39, "{:?}", tag.read_starts());
+    }
+
+    #[test]
+    fn reads_a_message_filling_an_ntag215() {
+        // 496-byte area: 4-byte TLV header + message + terminator.
+        let msg = message(491);
+        let mut tag = tag(&NTAG215, &with_terminator(ndef_tlv(&msg)));
+        assert_eq!(text_len(&mut tag), 491 - 10);
+        assert!(tag.highest_page_read() < 4 + 496 / 4);
+    }
+
+    #[test]
+    fn reads_a_message_filling_an_ntag216() {
+        // 872-byte area: 4-byte TLV header + message + terminator.
+        let msg = message(867);
+        let mut tag = tag(&NTAG216, &with_terminator(ndef_tlv(&msg)));
+        assert_eq!(text_len(&mut tag), 867 - 10);
+        assert!(tag.highest_page_read() < 4 + 872 / 4);
+    }
+
+    #[test]
+    fn three_byte_length_form_below_255() {
+        let msg = message(20);
+        let mut tlvs = vec![0x03, 0xFF, 0x00, 20];
+        tlvs.extend_from_slice(&msg);
+        let mut tag = tag(&NTAG213, &with_terminator(tlvs));
+        assert_eq!(text_len(&mut tag), 13);
+    }
+
+    #[test]
+    fn message_longer_than_the_cap_is_an_error() {
+        // A 2040-byte Type 2 Tag (CC 0xFF), larger than any chip in `Product`.
+        let layout = Layout {
+            total_pages: 4 + 2040 / 4 + 4,
+            cc_size: 0xFF,
+            version: None,
+        };
+        let msg = message(1200);
+        let mut tag = tag(&layout, &with_terminator(ndef_tlv(&msg)));
+        assert_eq!(block_on(read_ndef(&mut tag)), Err(Error::Unsupported));
+    }
+
+    #[test]
+    fn ndef_tlv_running_past_the_data_area_is_an_error() {
+        // A 200-byte value declared on a 144-byte data area.
+        let mut tlvs = vec![0x03, 200];
+        tlvs.extend_from_slice(&message(140));
+        let mut tag = tag(&NTAG213, &tlvs);
+        assert_eq!(block_on(read_ndef(&mut tag)), Err(Error::BadResponse));
+        assert!(tag.highest_page_read() <= 39);
+    }
+
+    #[test]
+    fn other_tlv_running_past_the_data_area_is_an_error() {
+        let mut tag = tag(&NTAG213, &[0x00, 0x01, 0xFF, 0x01, 0x00]);
+        assert_eq!(block_on(read_ndef(&mut tag)), Err(Error::BadResponse));
+    }
+
+    #[test]
+    fn skips_null_lock_and_memory_control_tlvs() {
+        let mut tlvs = vec![
+            0x00, 0x00, // NULL padding
+            0x01, 0x03, 0xA0, 0x10, 0x44, // lock control
+            0x02, 0x03, 0xB0, 0x02, 0x03, // memory control
+            0x00,
+        ];
+        tlvs.extend_from_slice(&ndef_tlv(&message(60)));
+        let mut tag = tag(&NTAG213, &with_terminator(tlvs));
+        assert_eq!(text_len(&mut tag), 53);
+    }
+
+    #[test]
+    fn ndef_tlv_filling_the_area_needs_no_terminator() {
+        let msg = message(142);
+        let mut tag = tag(&NTAG213, &ndef_tlv(&msg));
+        assert_eq!(text_len(&mut tag), 135);
+    }
+
+    #[test]
+    fn area_without_terminator_or_ndef_tlv_is_no_message() {
+        let mut tag = tag(&NTAG213, &[0x00; 144]);
+        assert_eq!(block_on(read_ndef(&mut tag)), Ok(None));
+        assert!(tag.highest_page_read() <= 39);
+    }
+
+    #[test]
+    fn terminator_before_any_ndef_tlv_is_no_message() {
+        let mut tlvs = vec![0x00, 0xFE];
+        tlvs.extend_from_slice(&ndef_tlv(&message(10)));
+        let mut tag = tag(&NTAG213, &tlvs);
+        assert_eq!(block_on(read_ndef(&mut tag)), Ok(None));
+    }
+
+    #[test]
+    fn reads_stop_at_the_end_of_the_ndef_tlv() {
+        // A 30-byte message ends in page 12; the CC claims all 144 bytes.
+        let mut tag = tag(&NTAG213, &with_terminator(ndef_tlv(&message(30))));
+        assert_eq!(text_len(&mut tag), 23);
+        assert_eq!(tag.highest_page_read(), 11, "{:?}", tag.read_starts());
+    }
+
+    #[test]
+    fn cc_claiming_more_than_the_chip_reads_only_what_the_tlvs_need() {
+        // An NTAG213 whose CC claims NTAG216's 872 bytes.
+        let msg = message(100);
+        let mut tag = tag_with_cc(&NTAG213, 0x6D, &with_terminator(ndef_tlv(&msg)));
+        assert_eq!(text_len(&mut tag), 93);
+        assert!(tag.highest_page_read() <= 39, "{:?}", tag.read_starts());
+        assert!(!tag.halted);
+    }
+
+    #[test]
+    fn blank_or_unformatted_cc_is_no_message() {
+        let mut blank = tag_with_cc(&NTAG213, 0x00, &[]);
+        blank.memory[12..16].fill(0x00);
+        assert_eq!(block_on(read_ndef(&mut blank)), Ok(None));
+
+        let mut empty_area = tag_with_cc(&NTAG213, 0x00, &[0x03, 0x00, 0xFE]);
+        assert_eq!(block_on(read_ndef(&mut empty_area)), Ok(None));
+    }
+
+    #[test]
+    fn transport_error_mid_read_is_an_error() {
+        let msg = message(120);
+        let mut tag = tag(&NTAG213, &with_terminator(ndef_tlv(&msg)));
+        tag.exchanges_left = Some(3);
+        assert_eq!(block_on(read_ndef(&mut tag)), Err(Error::Transport(Nak)));
+    }
+
+    #[test]
+    fn short_read_mid_area_is_an_error() {
+        let msg = message(120);
+        let mut tag = tag(&NTAG213, &with_terminator(ndef_tlv(&msg)));
+        tag.short_read_page = Some(11);
+        assert_eq!(block_on(read_ndef(&mut tag)), Err(Error::ShortResponse));
+    }
+
+    #[test]
+    fn ultralight_message_reads_with_plain_read_only() {
+        let msg = message(40);
+        let mut tag = tag(&ULTRALIGHT, &with_terminator(ndef_tlv(&msg)));
+        assert_eq!(text_len(&mut tag), 33);
+        assert!(tag.log.iter().all(|cmd| cmd[0] == CMD_READ));
     }
 }
