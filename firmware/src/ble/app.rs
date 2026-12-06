@@ -23,17 +23,17 @@ use crate::{metrics, status, wdt};
 /// Give up on a connection attempt if the dongle does not advertise within
 /// this window.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
-/// Scan duty cycle. trouble's `ScanConfig::default()` is `window == interval`
-/// — the receiver on 100% of the time — and under coex that starves Wi-Fi
-/// outright for the whole `SCAN_TIMEOUT`: measured on the C6, /metrics
-/// scrapes went from ~36 ms to 1–12 s (TCP SYN retransmits) whenever the
-/// machine was out of range and the scan loop was running. The classic BLE
-/// background-scan pairing (112.5 ms window every 1.28 s ≈ 9% duty) leaves
-/// Wi-Fi its airtime; the dongle advertises far more often than once per
-/// interval, so discovery still lands in the first window or two.
-const SCAN_INTERVAL: Duration = Duration::from_micros(1_280_000);
+/// Scan duty cycle: a 6.875 ms window every 80 ms (~9%), which encodes as
+/// 128 and 11 units of 0.625 ms in LE Set Scan Parameters. trouble's
+/// `ScanConfig::default()` is `window == interval`, the receiver on 100% of
+/// the time, and under coex that starves Wi-Fi for the whole
+/// `SCAN_TIMEOUT`: measured on the C6, /metrics scrapes went from ~36 ms to
+/// 1–12 s (TCP SYN retransmits) while the scan loop ran. These are the
+/// values that measurement validated, and short windows keep each Wi-Fi
+/// outage short. The dongle advertises far more often than every 80 ms.
+const SCAN_INTERVAL: Duration = Duration::from_micros(80_000);
 /// See [`SCAN_INTERVAL`].
-const SCAN_WINDOW: Duration = Duration::from_micros(112_500);
+const SCAN_WINDOW: Duration = Duration::from_micros(6_875);
 /// After a first matching report, how long to wait for a second one that may
 /// carry the other half of the data (name vs. manufacturer data).
 const MERGE_WINDOW: Duration = Duration::from_millis(800);
@@ -279,9 +279,13 @@ async fn attempt(
             max_event_length: Duration::from_secs(0),
             supervision_timeout: Duration::from_secs(5),
         },
+        // The initiator's scan: 62.5 ms window and interval (100 units of
+        // 0.625 ms), the values connections to the dongle were validated with.
         scan_config: ScanConfig {
             active: true,
             filter_accept_list: &accept_list,
+            interval: Duration::from_micros(62_500),
+            window: Duration::from_micros(62_500),
             ..Default::default()
         },
     };
