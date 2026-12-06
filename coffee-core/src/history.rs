@@ -2427,22 +2427,36 @@ impl History {
         let prefix = view.prefix();
         let entry = view.product_deltas().next()?;
         let timing = view.brew_timing();
-        let minute_unix = self.replay_unix(prefix);
-        let precision = match timing {
-            Some(_) if prefix.time_valid() => Precision::Second,
-            _ => Precision::Minute,
-        };
+        let (completed_unix, precision) = self.date_record(prefix, timing);
         Some(ReplayedEvent {
             code: entry.code,
             count: entry.delta,
             approx: prefix.flags.contains(Flags::APPROX),
-            completed_unix: minute_unix
-                .map(|unix| unix + timing.map_or(0, |t| i64::from(t.end_second()))),
+            completed_unix,
             precision,
             duration_secs: timing.and_then(BrewTiming::duration_secs),
             volume_ml: view.brew_volume_ml(),
             strength: view.brew_strength(),
         })
+    }
+
+    /// Unix seconds of a record's completion and how far they can be trusted,
+    /// as [`History::replayed_event`] dates an events-ring record: the prefix's
+    /// minute (through its boot's anchor when uptime-stamped) plus the timing's
+    /// second. `None` for an uptime stamp whose boot has no anchor.
+    pub fn date_record(
+        &self,
+        prefix: &Prefix,
+        timing: Option<BrewTiming>,
+    ) -> (Option<i64>, Precision) {
+        let precision = match timing {
+            Some(_) if prefix.time_valid() => Precision::Second,
+            _ => Precision::Minute,
+        };
+        let completed = self
+            .replay_unix(prefix)
+            .map(|unix| unix + timing.map_or(0, |t| i64::from(t.end_second())));
+        (completed, precision)
     }
 
     /// The records to write once this boot first learns what time it is.
