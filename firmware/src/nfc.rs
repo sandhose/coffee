@@ -636,7 +636,8 @@ fn log_desfire(report: &DesfireReport) {
             if let Some(data) = &file.data {
                 info!(
                     "nfc:       data {=[u8]:02x} truncated={=bool}",
-                    &data[..], file.data_truncated
+                    &data[..],
+                    file.data_truncated
                 );
             }
         }

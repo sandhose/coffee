@@ -175,7 +175,13 @@ where
 
     paper(target, 0, JIB_Y, JIB_W, JIB_H);
     paper(target, 0, JIB_Y + JIB_H, WEIGHT_W, WEIGHT_H);
-    paper(target, CABLE_X, JIB_Y + JIB_H, 1, HOOK_Y - JIB_Y - JIB_H + 1);
+    paper(
+        target,
+        CABLE_X,
+        JIB_Y + JIB_H,
+        1,
+        HOOK_Y - JIB_Y - JIB_H + 1,
+    );
 
     canvas.blit(target, HOOK, CABLE_X - 1, HOOK_Y);
     canvas.blit(

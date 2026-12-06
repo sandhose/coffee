@@ -203,16 +203,16 @@ use coffee_core::brew::Brew;
 use coffee_core::care::Programme;
 use coffee_core::clock::Uptime;
 use coffee_l10n::L10n;
-use defmt::{debug, info, warn};
-use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
-use embassy_futures::select::{Either4, Either6, select4, select6};
-use embassy_sync::blocking_mutex::raw::NoopRawMutex;
-use embassy_time::{Duration, Instant, Timer};
 use coffee_screens::view::{
     BREWING_TITLE, Band, BrewingView, CARE_TITLE, CareView, NFC_TITLE, NfcView, ProvisioningView,
     SETUP_TITLE, STATUS_TITLE, SetupReason,
 };
 use coffee_screens::{brewing, care, dashboard, nfc, provisioning, status};
+use defmt::{debug, info, warn};
+use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
+use embassy_futures::select::{Either4, Either6, select4, select6};
+use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use embassy_time::{Duration, Instant, Timer};
 use epd3in7::{BwFrame, Epd3in7, Gray4Frame, Mode, PartialFrame, RefreshMode, Rotation};
 use esp_hal::Async;
 use esp_hal::gpio::{Input, Output};
@@ -976,7 +976,10 @@ pub async fn run(mut panel: Panel) {
                             care_since = Some(now);
                             arm(&mut armed, now);
                             announce.send(screen);
-                            info!("display: care programme started, screen -> {}", screen.name());
+                            info!(
+                                "display: care programme started, screen -> {}",
+                                screen.name()
+                            );
                         }
                     }
                     // Already up: a step moved, and the frame saying so should
@@ -1158,7 +1161,10 @@ pub async fn run(mut panel: Panel) {
             return_at = None;
             arm(&mut armed, now);
             announce.send(screen);
-            debug!("display: care programme unheard from, back to {}", screen.name());
+            debug!(
+                "display: care programme unheard from, back to {}",
+                screen.name()
+            );
             continue;
         }
 
@@ -1207,7 +1213,14 @@ pub async fn run(mut panel: Panel) {
         let stamp = match screen {
             Screen::Dashboard => {
                 let view = build_dashboard(
-                    Band::of(None, connected, machine_age, band_now_unix, band_bars, band_sim),
+                    Band::of(
+                        None,
+                        connected,
+                        machine_age,
+                        band_now_unix,
+                        band_bars,
+                        band_sim,
+                    ),
                     held,
                     machine_total,
                 )

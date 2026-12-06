@@ -188,13 +188,21 @@ pub async fn feeder() {
         Timer::after(FEED_INTERVAL).await;
 
         let now = Instant::now().as_secs();
-        let net_stale = stale(NET_HEARTBEAT_SECS.load(Ordering::Relaxed), now, NET_GRACE_SECS);
+        let net_stale = stale(
+            NET_HEARTBEAT_SECS.load(Ordering::Relaxed),
+            now,
+            NET_GRACE_SECS,
+        );
         let http_stale = stale(
             HTTP_HEARTBEAT_SECS.load(Ordering::Relaxed),
             now,
             HTTP_GRACE_SECS,
         );
-        let ble_stale = stale(BLE_HEARTBEAT_SECS.load(Ordering::Relaxed), now, BLE_GRACE_SECS);
+        let ble_stale = stale(
+            BLE_HEARTBEAT_SECS.load(Ordering::Relaxed),
+            now,
+            BLE_GRACE_SECS,
+        );
         let setup_stale = stale(
             PROVISIONING_HEARTBEAT_SECS.load(Ordering::Relaxed),
             now,

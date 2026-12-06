@@ -646,11 +646,7 @@ impl BrewingView {
                 // The bean count as the caption draws it — the sum, not the two
                 // shots behind it, which is the resolution rule above applied to
                 // the one figure this screen composes rather than prints.
-                hash.word(
-                    self.brew
-                        .strength_half_beans()
-                        .map_or(u64::MAX, u64::from),
-                );
+                hash.word(self.brew.strength_half_beans().map_or(u64::MAX, u64::from));
             }
         }
         hash.word(self.elapsed());

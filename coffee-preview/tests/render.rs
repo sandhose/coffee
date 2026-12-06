@@ -321,7 +321,11 @@ fn the_care_window_moves_exactly_when_its_view_does() {
             assert!(
                 (window == another) == same_view,
                 "ticks {index} and {other} draw {} windows but {} views",
-                if window == another { "equal" } else { "different" },
+                if window == another {
+                    "equal"
+                } else {
+                    "different"
+                },
                 if same_view { "equal" } else { "different" },
             );
             moved += usize::from(!same_view);

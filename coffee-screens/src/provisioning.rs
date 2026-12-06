@@ -93,12 +93,8 @@ const QUIET: i32 = 4;
 /// name, once per boot; `None` means the encoder refused a payload and the
 /// text column below is the whole of the screen's answer.
 #[inline(never)]
-pub fn draw<D>(
-    frame: &mut D,
-    l10n: &L10n,
-    view: &ProvisioningView,
-    codes: Option<&Codes<'_>>,
-) where
+pub fn draw<D>(frame: &mut D, l10n: &L10n, view: &ProvisioningView, codes: Option<&Codes<'_>>)
+where
     D: DrawTarget,
     D::Color: ToneColor,
 {

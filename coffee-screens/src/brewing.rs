@@ -518,7 +518,13 @@ where
     );
 
     let figures_y = area.top_left.y + FIGURES_DY;
-    draw_figures(frame, theme, Point::new(text_x, figures_y), view.brew, stage);
+    draw_figures(
+        frame,
+        theme,
+        Point::new(text_x, figures_y),
+        view.brew,
+        stage,
+    );
 
     let mut elapsed = String::<FIELD_LEN>::new();
     let _ = write!(elapsed, "{} s", view.elapsed());

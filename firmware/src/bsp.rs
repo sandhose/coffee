@@ -245,7 +245,11 @@ pub fn spi_devices(spi: SpiPeripherals) -> (display::Panel, nfc::Reader) {
     // `nfc::Irq` reports as an absent reader rather than an await nothing can
     // cancel.
     let reader = nfc::Reader::new(
-        SpiDeviceWithConfig::new(bus, Output::new(spi.nfc_cs, Level::High, output), nfc_config),
+        SpiDeviceWithConfig::new(
+            bus,
+            Output::new(spi.nfc_cs, Level::High, output),
+            nfc_config,
+        ),
         nfc::Irq::new(Input::new(
             spi.nfc_irq,
             InputConfig::default().with_pull(Pull::Up),

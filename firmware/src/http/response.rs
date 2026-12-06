@@ -176,7 +176,8 @@ where
     let _ = headers.push(("Connection", "Close"));
     let _ = headers.extend_from_slice(response.extra_headers);
 
-    conn.initiate_response(status, Some(reason), &headers).await?;
+    conn.initiate_response(status, Some(reason), &headers)
+        .await?;
     if !head {
         conn.write_all(response.body.as_bytes()).await?;
     }

@@ -89,8 +89,8 @@ pub struct Published {
 
 /// Subscribes to accepted publishes. `None` once [`PUBLISHED_SLOTS`] receivers
 /// exist.
-pub fn published()
--> Option<Receiver<'static, CriticalSectionRawMutex, Published, PUBLISHED_SLOTS>> {
+pub fn published() -> Option<Receiver<'static, CriticalSectionRawMutex, Published, PUBLISHED_SLOTS>>
+{
     PUBLISHED.receiver()
 }
 

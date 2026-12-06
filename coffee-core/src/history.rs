@@ -585,10 +585,7 @@ impl Now {
 
     /// A moment before the first sync.
     pub const fn unsynced(uptime: Uptime) -> Self {
-        Self {
-            uptime,
-            unix: None,
-        }
+        Self { uptime, unix: None }
     }
 
     /// The record stamp for this moment: unix minutes when the clock is set,
@@ -1106,7 +1103,8 @@ impl Detail {
     pub fn peak_hour(&self) -> Option<(u8, u16)> {
         let mut best: Option<(u8, u16)> = None;
         for hour in 0..HOURS_PER_DAY {
-            let sum: u16 = self.typical
+            let sum: u16 = self
+                .typical
                 .iter()
                 .map(|day| day[hour])
                 .fold(0u16, |a, b| a.saturating_add(b));
@@ -1873,8 +1871,7 @@ impl History {
             // Real, but undatable: counted where it cannot lie about when —
             // the same treatment the counter path gives an unclocked delta.
             None => {
-                self.detail.unclocked_brews =
-                    self.detail.unclocked_brews.saturating_add(brews);
+                self.detail.unclocked_brews = self.detail.unclocked_brews.saturating_add(brews);
             }
         }
 
@@ -1929,8 +1926,7 @@ impl History {
             // a synthetic catch-up. Over-reporting the count, visibly, rather
             // than dropping the brew — and never double-subtracting, which
             // would lose one.
-            self.detail.unreconciled_dropped =
-                self.detail.unreconciled_dropped.saturating_add(1);
+            self.detail.unreconciled_dropped = self.detail.unreconciled_dropped.saturating_add(1);
         }
         self.unreconciled.push(Unreconciled {
             at_secs: u32::try_from(at.as_secs()).unwrap_or(u32::MAX),
@@ -2145,8 +2141,7 @@ impl History {
                 // The live entries drawn down above are dropped without being
                 // counted as an excess: it is the counter that is not believed
                 // here, and the brews it refuses to confirm were measured.
-                self.detail.implausible_deltas =
-                    self.detail.implausible_deltas.saturating_add(1);
+                self.detail.implausible_deltas = self.detail.implausible_deltas.saturating_add(1);
                 self.bucket.approx = true;
                 continue;
             }
@@ -3079,9 +3074,8 @@ impl History {
         let Some(index) = self.detail.touch_daily_slot(local_day) else {
             return;
         };
-        let day_total = self.detail.daily[index].saturating_add(
-            u16::try_from(brews).unwrap_or(u16::MAX),
-        );
+        let day_total =
+            self.detail.daily[index].saturating_add(u16::try_from(brews).unwrap_or(u16::MAX));
         self.detail.daily[index] = day_total;
 
         let weekday = usize::from(local.weekday() - 1);
@@ -3160,8 +3154,7 @@ impl History {
                 // module can tell. The absolute count still follows the
                 // machine (set above) — it is the *conclusion* that is
                 // withheld.
-                self.detail.implausible_deltas =
-                    self.detail.implausible_deltas.saturating_add(1);
+                self.detail.implausible_deltas = self.detail.implausible_deltas.saturating_add(1);
                 continue;
             }
             state.moved = true;
@@ -3260,7 +3253,6 @@ impl Deferred {
         }
     }
 }
-
 
 /// The record stamp for an instant known in both clocks.
 ///
@@ -3823,7 +3815,10 @@ mod tests {
         let summary = bridge.summary();
         assert_eq!(summary.today, None, "absent, not zero");
         assert_eq!(bridge.cell(utc_at(2026, 2, 2, 9, 0)), Some(0));
-        assert!(bridge.gap(utc_at(2026, 2, 2, 9, 0)), "the hour is only partly seen");
+        assert!(
+            bridge.gap(utc_at(2026, 2, 2, 9, 0)),
+            "the hour is only partly seen"
+        );
         assert!(bridge.events.is_empty());
         assert_eq!(bridge.history.detail().implausible_buckets(), 0);
         assert_eq!(bridge.history.generation(), 1);
@@ -4033,7 +4028,10 @@ mod tests {
         assert_eq!(summary.today, Some(1), "neither doubled nor withdrawn");
         assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 0));
         assert_eq!(bridge.events.len(), 1);
-        assert!(!summary.epoch_uncertain, "a disagreement is not a broken epoch");
+        assert!(
+            !summary.epoch_uncertain,
+            "a disagreement is not a broken epoch"
+        );
 
         // The baselines are intact: the very next real brew is one cup.
         bridge.advance(300);
@@ -4486,10 +4484,7 @@ mod tests {
         let quiet_hours = quiet.hourly.len();
         assert!(quiet_hours >= 4);
         assert!(
-            quiet
-                .hourly
-                .iter()
-                .all(|(_, deltas)| deltas.is_empty()),
+            quiet.hourly.iter().all(|(_, deltas)| deltas.is_empty()),
             "a quiet hour writes a real zero-delta record"
         );
         assert_eq!(quiet.cell(utc_at(2026, 2, 2, 2, 0)), Some(0));
@@ -4545,7 +4540,13 @@ mod tests {
         // The hour's record says so too, rather than reading as a precise hour.
         bridge.advance(utc_at(2026, 2, 2, 11, 0) - bridge.now);
         assert!(
-            bridge.hourly.last().unwrap().0.flags.contains(Flags::APPROX),
+            bridge
+                .hourly
+                .last()
+                .unwrap()
+                .0
+                .flags
+                .contains(Flags::APPROX),
             "the bucket spans the step, so its record is approximate"
         );
 
@@ -4580,8 +4581,14 @@ mod tests {
         bridge.step_clock_back(40 * 60);
         bridge.refresh();
 
-        assert!(bridge.gap(utc_at(2026, 2, 2, 10, 30)), "the hour stepped into");
-        assert!(bridge.gap(utc_at(2026, 2, 2, 11, 5)), "the hour stepped out of");
+        assert!(
+            bridge.gap(utc_at(2026, 2, 2, 10, 30)),
+            "the hour stepped into"
+        );
+        assert!(
+            bridge.gap(utc_at(2026, 2, 2, 11, 5)),
+            "the hour stepped out of"
+        );
         assert!(
             !bridge.gap(utc_at(2026, 2, 2, 9, 30)),
             "only the span between the two readings is in doubt; the hours \
@@ -4620,7 +4627,11 @@ mod tests {
             "a 23-hour day has 23 hours in it"
         );
         assert_eq!(summary.gap_hours_today, 1);
-        assert_eq!(bridge.history.detail().typical(6, 2), 0, "Sunday 02:00 local");
+        assert_eq!(
+            bridge.history.detail().typical(6, 2),
+            0,
+            "Sunday 02:00 local"
+        );
         assert_eq!(bridge.history.detail().typical(6, 10), 1);
 
         // The next local midnight is exactly 23 h later, and the day rolls.
@@ -4697,7 +4708,11 @@ mod tests {
             bridge.refresh();
         }
         assert_eq!(bridge.rejected, 3, "three rejects, then the escape hatch");
-        assert_eq!(bridge.events.len(), events_before, "no events across a break");
+        assert_eq!(
+            bridge.events.len(),
+            events_before,
+            "no events across a break"
+        );
         assert!(
             bridge.summary().cups_since_care.iter().all(Option::is_none),
             "a counter that changed with the machine has not been seen to move"
@@ -4889,9 +4904,18 @@ mod tests {
         let summary = bridge.summary();
         assert_eq!(summary.longest_streak, 3);
         assert_eq!(summary.current_streak, 1, "the idle day broke the run");
-        assert_eq!(bridge.history.detail().daily(local_day_number(midnight) + 3), Some(0));
         assert_eq!(
-            bridge.history.detail().daily(local_day_number(midnight) - 1),
+            bridge
+                .history
+                .detail()
+                .daily(local_day_number(midnight) + 3),
+            Some(0)
+        );
+        assert_eq!(
+            bridge
+                .history
+                .detail()
+                .daily(local_day_number(midnight) - 1),
             None,
             "a day the ring never wrote is absent, not zero"
         );
@@ -5015,7 +5039,11 @@ mod tests {
         let days: usize = profile.iter().map(|stat| usize::from(stat.days)).sum();
         assert_eq!(days, TYPICAL_WINDOW_DAYS);
         // Eight weeks divide evenly, so every column holds the same count.
-        assert!(profile.iter().all(|stat| usize::from(stat.days) == TYPICAL_WEEKS));
+        assert!(
+            profile
+                .iter()
+                .all(|stat| usize::from(stat.days) == TYPICAL_WEEKS)
+        );
     }
 
     /// A weekday nobody has watched yet has no average at all. During the
@@ -5125,9 +5153,18 @@ mod tests {
 
         let ticker: std::vec::Vec<_> = bridge.history.detail().ticker().copied().collect();
         assert_eq!(ticker.len(), 3);
-        assert_eq!((ticker[0].code, ticker[0].delta, ticker[0].approx), (ESPRESSO, 1, true));
-        assert_eq!((ticker[1].code, ticker[1].delta, ticker[1].approx), (COFFEE, 2, true));
-        assert_eq!((ticker[2].code, ticker[2].delta, ticker[2].approx), (RISTRETTO, 1, true));
+        assert_eq!(
+            (ticker[0].code, ticker[0].delta, ticker[0].approx),
+            (ESPRESSO, 1, true)
+        );
+        assert_eq!(
+            (ticker[1].code, ticker[1].delta, ticker[1].approx),
+            (COFFEE, 2, true)
+        );
+        assert_eq!(
+            (ticker[2].code, ticker[2].delta, ticker[2].approx),
+            (RISTRETTO, 1, true)
+        );
         assert!(ticker.iter().all(|t| t.volume_ml.is_none()));
 
         // The event records agree with the ticker, entry for entry.
@@ -5242,7 +5279,10 @@ mod tests {
         bridge.refresh();
 
         let entry = *bridge.history.detail().ticker().last().unwrap();
-        assert_eq!((entry.code, entry.delta, entry.approx), (descaling, 1, false));
+        assert_eq!(
+            (entry.code, entry.delta, entry.approx),
+            (descaling, 1, false)
+        );
         assert_eq!(care_kind(entry.code), Some(2));
         assert_eq!(bridge.events.len(), 2);
         let event = *bridge.events.last().unwrap();
@@ -5277,7 +5317,12 @@ mod tests {
         bridge.refresh();
         assert_eq!(bridge.events.len(), events, "rinses stay out of the ring");
         assert_eq!(
-            bridge.history.detail().ticker().copied().collect::<std::vec::Vec<_>>(),
+            bridge
+                .history
+                .detail()
+                .ticker()
+                .copied()
+                .collect::<std::vec::Vec<_>>(),
             ticker
         );
         assert!(!CARE_KIND_IS_EVENT[4] && care_code(4) == Some(rinse));
@@ -5304,7 +5349,15 @@ mod tests {
             (entry.code, entry.delta, entry.approx),
             (care_code(0).unwrap(), 2, true)
         );
-        assert!(bridge.events.last().unwrap().prefix.flags.contains(Flags::APPROX));
+        assert!(
+            bridge
+                .events
+                .last()
+                .unwrap()
+                .prefix
+                .flags
+                .contains(Flags::APPROX)
+        );
 
         // One filter change, but seen after a wide interval: the count is
         // certain, the timestamp is not.
@@ -5316,7 +5369,15 @@ mod tests {
             (entry.code, entry.delta, entry.approx),
             (care_code(1).unwrap(), 1, true)
         );
-        assert!(bridge.events.last().unwrap().prefix.flags.contains(Flags::APPROX));
+        assert!(
+            bridge
+                .events
+                .last()
+                .unwrap()
+                .prefix
+                .flags
+                .contains(Flags::APPROX)
+        );
     }
 
     /// A care event replays into both halves of what it is for: the ticker line,
@@ -5462,7 +5523,13 @@ mod tests {
 
         let replayed = replay_hourly(&bridge.hourly);
         let day = local_day_number(midnight);
-        let counted = assert_same_hours(bridge.history.detail(), replayed.detail(), midnight, end, end);
+        let counted = assert_same_hours(
+            bridge.history.detail(),
+            replayed.detail(),
+            midnight,
+            end,
+            end,
+        );
         assert_eq!(counted, 5, "otherwise this compares two empty heatmaps");
         assert_eq!(bridge.history.detail().daily(day), Some(5));
         assert_eq!(replayed.detail().daily(day), Some(5));
@@ -5506,7 +5573,13 @@ mod tests {
         bridge.poll_until(end);
 
         let replayed = replay_hourly(&bridge.hourly);
-        let counted = assert_same_hours(bridge.history.detail(), replayed.detail(), midnight, end, end);
+        let counted = assert_same_hours(
+            bridge.history.detail(),
+            replayed.detail(),
+            midnight,
+            end,
+            end,
+        );
         assert_eq!(counted, 8);
         assert_eq!(bridge.history.detail().daily(day), Some(8));
         assert_eq!(replayed.detail().daily(day), Some(8));
@@ -5654,14 +5727,9 @@ mod tests {
                 let mut buf = [0u8; 512];
                 let deltas = [ProductDelta::new(ESPRESSO, brews)];
                 let view = round_trip(&mut buf, |b| {
-                    HourlyDelta::new(
-                        Stamp::Unix((unix / 60) as u32),
-                        1,
-                        START_TOTAL,
-                        &deltas,
-                    )
-                    .encode(b)
-                    .unwrap()
+                    HourlyDelta::new(Stamp::Unix((unix / 60) as u32), 1, START_TOTAL, &deltas)
+                        .encode(b)
+                        .unwrap()
                 });
                 // Twice each: adjacent duplicates are what a re-read produces.
                 history.replay_record(Ring::Hourly, view);
@@ -5684,7 +5752,11 @@ mod tests {
                 // in: that hour had not happened yet when it was written.
                 let stamped = time::heatmap_slot(stamp);
                 assert_ne!(
-                    detail.heatmap_cell(stamped.index as usize, time::utc(stamp).hour as usize, now),
+                    detail.heatmap_cell(
+                        stamped.index as usize,
+                        time::utc(stamp).hour as usize,
+                        now
+                    ),
                     Some(brews),
                     "the delta belongs to the hour that ended at the stamp"
                 );
@@ -5696,7 +5768,10 @@ mod tests {
                 11
             ));
         }
-        assert_eq!(forwards.detail().daily(local_day_number(now)), backwards.detail().daily(local_day_number(now)));
+        assert_eq!(
+            forwards.detail().daily(local_day_number(now)),
+            backwards.detail().daily(local_day_number(now))
+        );
 
         // An APPROX hourly record still counts, but keeps its hour hedged.
         let unix = utc_at(2026, 2, 3, 6, 0);
@@ -5711,7 +5786,10 @@ mod tests {
         });
         forwards.replay_record(Ring::Hourly, view);
         let slot = time::heatmap_slot(covers);
-        assert_eq!(forwards.detail().heatmap_cell(slot.index as usize, 5, unix), Some(4));
+        assert_eq!(
+            forwards.detail().heatmap_cell(slot.index as usize, 5, unix),
+            Some(4)
+        );
         assert!(forwards.detail().is_gap(slot.index as usize, 5));
     }
 
@@ -5747,7 +5825,11 @@ mod tests {
         history.replay_record(Ring::Hourly, view);
         assert_eq!(history.detail().implausible_buckets(), 1);
         assert_eq!(history.detail().daily(local_day_number(now)), None);
-        assert!(history.detail().is_gap(time::heatmap_slot(unix).index as usize, 9));
+        assert!(
+            history
+                .detail()
+                .is_gap(time::heatmap_slot(unix).index as usize, 9)
+        );
     }
 
     /// Baseline and event records restore the per-product windows, the care
@@ -5804,7 +5886,11 @@ mod tests {
         });
         history.replay_record(Ring::Baseline, view);
         assert_eq!(history.detail().epoch_breaks(), 1);
-        assert!(history.detail().is_gap(time::heatmap_slot(unix).index as usize, 6));
+        assert!(
+            history
+                .detail()
+                .is_gap(time::heatmap_slot(unix).index as usize, 6)
+        );
     }
 
     /// After replay the live baseline comes from the current snapshot, never
@@ -5934,9 +6020,14 @@ mod tests {
         // 08:30, covering the hour that ended there).
         let mut buf = [0u8; 512];
         let view = round_trip(&mut buf, |b| {
-            Baseline::anchor(boot, 180, START_TOTAL, (utc_at(2026, 2, 2, 9, 0) / 60) as u32)
-                .encode(b)
-                .unwrap()
+            Baseline::anchor(
+                boot,
+                180,
+                START_TOTAL,
+                (utc_at(2026, 2, 2, 9, 0) / 60) as u32,
+            )
+            .encode(b)
+            .unwrap()
         });
         history.replay_record(Ring::Baseline, view);
         assert_eq!(history.detail().daily(day), Some(3));
@@ -5945,9 +6036,14 @@ mod tests {
         // with the first — same boot, same clock — it just speaks for less.
         let mut buf = [0u8; 512];
         let view = round_trip(&mut buf, |b| {
-            Baseline::anchor(boot, 60, START_TOTAL, (utc_at(2026, 2, 2, 7, 0) / 60) as u32)
-                .encode(b)
-                .unwrap()
+            Baseline::anchor(
+                boot,
+                60,
+                START_TOTAL,
+                (utc_at(2026, 2, 2, 7, 0) / 60) as u32,
+            )
+            .encode(b)
+            .unwrap()
         });
         history.replay_record(Ring::Baseline, view);
 
@@ -6125,7 +6221,10 @@ mod tests {
         let (ring, anchor) = records.next().unwrap();
         assert_eq!(ring, Ring::Baseline);
         assert!(anchor.prefix().flags.contains(Flags::ANCHOR));
-        assert!(!anchor.prefix().time_valid(), "the stamp is this boot's uptime");
+        assert!(
+            !anchor.prefix().time_valid(),
+            "the stamp is this boot's uptime"
+        );
         assert_eq!(anchor.prefix().stamp(), Stamp::Uptime(180));
 
         let (_, boot) = records.next().unwrap();
@@ -6149,7 +6248,11 @@ mod tests {
         let later = Now::synced(now + 1800, Uptime::from_secs(210 * 60));
         let batch = bridge.history.on_clock_sync(later, &bridge.snapshot, None);
         assert_eq!(batch.len(), 1);
-        assert!(batch.records().all(|(_, r)| r.prefix().flags.contains(Flags::ANCHOR)));
+        assert!(
+            batch
+                .records()
+                .all(|(_, r)| r.prefix().flags.contains(Flags::ANCHOR))
+        );
 
         // An hour on, it writes one again.
         let later = Now::synced(now + 3600, Uptime::from_secs(240 * 60));
@@ -6182,7 +6285,11 @@ mod tests {
         // 30 minutes after the replayed one: too soon for another.
         let at = Now::synced(utc_at(2026, 2, 2, 9, 0), Uptime::from_secs(60));
         let batch = bridge.history.on_clock_sync(at, &bridge.snapshot, Some(3));
-        assert_eq!(batch.len(), 1, "only the anchor, the boot record is rate-limited");
+        assert_eq!(
+            batch.len(),
+            1,
+            "only the anchor, the boot record is rate-limited"
+        );
 
         // The floor the clock gets is the newest record the rings held.
         assert_eq!(
@@ -6384,9 +6491,15 @@ mod tests {
         let mut deltas = DeltaSet::<2>::new();
         deltas.add(1, 200);
         deltas.add(1, 200);
-        assert_eq!(deltas.iter().collect::<std::vec::Vec<_>>(), std::vec![(1, 255)]);
+        assert_eq!(
+            deltas.iter().collect::<std::vec::Vec<_>>(),
+            std::vec![(1, 255)]
+        );
         deltas.add(2, u32::from(u8::MAX) + 5);
-        assert_eq!(deltas.iter().collect::<std::vec::Vec<_>>(), std::vec![(1, 255), (2, 255)]);
+        assert_eq!(
+            deltas.iter().collect::<std::vec::Vec<_>>(),
+            std::vec![(1, 255), (2, 255)]
+        );
         deltas.add(3, 1);
         assert_eq!(deltas.dropped(), 1);
     }
@@ -6399,7 +6512,10 @@ mod tests {
             ring.push(i);
         }
         assert_eq!(ring.len(), 3);
-        assert_eq!(ring.iter().copied().collect::<std::vec::Vec<_>>(), std::vec![3, 4, 5]);
+        assert_eq!(
+            ring.iter().copied().collect::<std::vec::Vec<_>>(),
+            std::vec![3, 4, 5]
+        );
         assert_eq!(ring.newest(), Some(&5));
     }
 

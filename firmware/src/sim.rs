@@ -302,18 +302,25 @@ fn is_water(code: u8) -> bool {
 /// only the 115 ml Coffee matches the captures.
 fn plausible_target_5ml(code: u8) -> u8 {
     match code {
-        0x01 => 5,          // Ristretto, 25 ml
-        0x02 => 8,          // Espresso, 40 ml
-        0x13 => 46,         // 2 Coffee, 230 ml
-        0x0D | 0x2D => 40,  // Hotwater Portion, 200 ml
-        _ => 23,            // Coffee, 115 ml — the captured value
+        0x01 => 5,         // Ristretto, 25 ml
+        0x02 => 8,         // Espresso, 40 ml
+        0x13 => 46,        // 2 Coffee, 230 ml
+        0x0D | 0x2D => 40, // Hotwater Portion, 200 ml
+        _ => 23,           // Coffee, 115 ml — the captured value
     }
 }
 
 /// Decoded PROGRESS bytes (post [`jura_protocol::codec`], see
 /// `jura_protocol::progress`'s module docs for the layout) for a brew that is
 /// actively dispensing.
-fn dispensing_progress(phase: u8, product: u8, water: bool, dispensed: u8, target: u8, percent: u8) -> [u8; 20] {
+fn dispensing_progress(
+    phase: u8,
+    product: u8,
+    water: bool,
+    dispensed: u8,
+    target: u8,
+    percent: u8,
+) -> [u8; 20] {
     let strength = if water { 0xff } else { 0x08 };
     // Byte 4: see `demo::dispensing`.
     let strength2 = if is_double_shot_ef562(product) {
@@ -388,8 +395,7 @@ async fn script_brew(code: u8, fill_water_nag: bool) {
         let percent = (((t * 100 / BREW_DISPENSE_SECS) / 10) * 10).min(90) as u8;
 
         let bytes = dispensing_progress(phase, code, water, dispensed, target, percent);
-        let progress =
-            BrewProgress::parse(&bytes).expect("a fixed 20-byte payload always parses");
+        let progress = BrewProgress::parse(&bytes).expect("a fixed 20-byte payload always parses");
 
         metrics::publish_alerts(mask);
         crate::brew::observe(mask, Some(&progress));

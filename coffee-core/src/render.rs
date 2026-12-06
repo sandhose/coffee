@@ -530,7 +530,11 @@ pub fn render_into(
          anchor that survived a soft reset; 1 = the device knows the time.\n\
          # TYPE jura_time_synced gauge\n",
     );
-    let _ = writeln!(out, "jura_time_synced {}", u8::from(diagnostics.time_synced));
+    let _ = writeln!(
+        out,
+        "jura_time_synced {}",
+        u8::from(diagnostics.time_synced)
+    );
 
     if let Some(age) = diagnostics.clock_last_sync_age_seconds {
         let _ = out.write_str(
@@ -1398,7 +1402,10 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
                 ..Replay::default()
             });
             let body = render(&full(), &timed);
-            assert!(body.contains(expected), "{millis} ms rendered wrong:\n{body}");
+            assert!(
+                body.contains(expected),
+                "{millis} ms rendered wrong:\n{body}"
+            );
         }
     }
 

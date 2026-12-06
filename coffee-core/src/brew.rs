@@ -1124,11 +1124,15 @@ mod tests {
 
         // Shot 1, with the strength knob turned mid-grind.
         sim.tick(&shot(0x07, 0x08, 0x39, 0x00, 0)).expect("a start");
-        sim.tick(&shot(0x02, 0x08, 0x39, 0x00, 10)).expect("the knob");
-        sim.tick(&shot(0x02, 0x08, 0x3c, 0x09, 50)).expect("pouring");
+        sim.tick(&shot(0x02, 0x08, 0x39, 0x00, 10))
+            .expect("the knob");
+        sim.tick(&shot(0x02, 0x08, 0x3c, 0x09, 50))
+            .expect("pouring");
         // Shot 2: the step volume resets and byte 4 follows the knob down too.
-        sim.tick(&shot(0x02, 0x02, 0x39, 0x00, 50)).expect("shot two");
-        sim.tick(&shot(0x02, 0x02, 0x3c, 0x09, 90)).expect("pouring");
+        sim.tick(&shot(0x02, 0x02, 0x39, 0x00, 50))
+            .expect("shot two");
+        sim.tick(&shot(0x02, 0x02, 0x3c, 0x09, 90))
+            .expect("pouring");
 
         let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
         assert!(matches!(
@@ -1262,7 +1266,13 @@ mod tests {
         let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
 
         // 100 banked plus 100 in the last step: the two cups, counted once each.
-        assert!(matches!(done, Brew::Done { volume_ml: Some(200), .. }));
+        assert!(matches!(
+            done,
+            Brew::Done {
+                volume_ml: Some(200),
+                ..
+            }
+        ));
     }
 
     /// The last line of the same defence: whatever the shots say, the total that
@@ -1316,7 +1326,8 @@ mod tests {
         sim.tick(&brewing(0x3c, 0x03, 0x30, 10)).expect("a start");
         // 240 ml down to 120 ml, as captured, while the pour goes on.
         sim.tick(&brewing(0x3c, 0x09, 0x18, 40)).expect("the knob");
-        sim.tick(&brewing(0x3c, 0x0f, 0x18, 80)).expect("pouring on");
+        sim.tick(&brewing(0x3c, 0x0f, 0x18, 80))
+            .expect("pouring on");
 
         let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
         assert!(matches!(

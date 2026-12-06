@@ -142,7 +142,6 @@ impl Ring {
     const fn index(self) -> usize {
         self as usize
     }
-
 }
 
 // The two orderings that must never drift: this module's `Ring` and

@@ -857,7 +857,9 @@ pub fn brewing(
             since,
             at: NOW,
             product: Some(product.code()),
-            volume_ml: Some(TARGET_ML * u16::from(jura_protocol::stats::cup_count_ef562(product.code()))),
+            volume_ml: Some(
+                TARGET_ML * u16::from(jura_protocol::stats::cup_count_ef562(product.code())),
+            ),
             strength: product.shots().0,
             strength2: product.shots().1,
         },
@@ -942,7 +944,13 @@ pub fn care(
 /// elapsed time and the ETA have something to say, which is the only state of
 /// this screen where the two lines are read against each other.
 pub fn care_descaling_solution() -> CareView {
-    care(CareKind::Descaling, CareStep::Solution, 14 * 60, Some(26 * 60), 0)
+    care(
+        CareKind::Descaling,
+        CareStep::Solution,
+        14 * 60,
+        Some(26 * 60),
+        0,
+    )
 }
 
 /// The same descale, stopped dead waiting for somebody to empty the tray.
@@ -951,7 +959,13 @@ pub fn care_descaling_solution() -> CareView {
 /// as it is left waiting. What the caption says instead is the whole reason
 /// this state has a fixture.
 pub fn care_descaling_waiting() -> CareView {
-    care(CareKind::Descaling, CareStep::TrayAndWater, 21 * 60, None, 4)
+    care(
+        CareKind::Descaling,
+        CareStep::TrayAndWater,
+        21 * 60,
+        None,
+        4,
+    )
 }
 
 /// A clean on its last leg: three steps behind it and the rinse running.

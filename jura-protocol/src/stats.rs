@@ -170,7 +170,9 @@ pub fn validate_lifetime(decoded: &[u8]) -> Result<(), BlobError> {
     // somewhere in the middle, which no length or padding test can see.
     if total_agrees(decoded) == Some(false) {
         return Err(BlobError::TotalMismatch {
-            block0: counters(decoded).find(|&(code, _)| code == 0).map_or(0, |(_, v)| v),
+            block0: counters(decoded)
+                .find(|&(code, _)| code == 0)
+                .map_or(0, |(_, v)| v),
             product_sum: product_sum(decoded),
         });
     }
@@ -718,7 +720,10 @@ mod tests {
         let mut padded = blob.clone();
         padded.extend_from_slice(&[0x00; CAPTURE_LEN - LIFETIME_LEN]);
         assert_eq!(validate_lifetime(&padded), Ok(()));
-        assert_eq!(counters(&padded).collect::<Vec<_>>(), vec![(0, 334), (1, 334)]);
+        assert_eq!(
+            counters(&padded).collect::<Vec<_>>(),
+            vec![(0, 334), (1, 334)]
+        );
     }
 
     #[test]

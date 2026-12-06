@@ -584,7 +584,13 @@ impl Canvas {
         D: DrawTarget,
         D::Color: ToneColor,
     {
-        cells(target, grid, self.at(x, y), self.side(), Some(self.bounds()));
+        cells(
+            target,
+            grid,
+            self.at(x, y),
+            self.side(),
+            Some(self.bounds()),
+        );
     }
 
     /// Wash `w` by `h` art pixels from `(x, y)` at half density, clipped to
@@ -641,15 +647,8 @@ impl Canvas {
     /// [`Tone::Paper`], so the one tone [`Canvas::fill`] can paint is the one
     /// tone it cannot see.
     #[inline(never)]
-    pub(crate) fn fill_tone<D>(
-        self,
-        target: &mut D,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        tone: Tone,
-    ) where
+    pub(crate) fn fill_tone<D>(self, target: &mut D, x: i32, y: i32, w: i32, h: i32, tone: Tone)
+    where
         D: DrawTarget,
         D::Color: ToneColor,
     {

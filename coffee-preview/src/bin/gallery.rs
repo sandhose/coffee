@@ -44,11 +44,11 @@ use std::path::{Path, PathBuf};
 
 use coffee_preview::{
     self as preview, GOLDEN, LINEAR, NATIVE_SCALE, PANEL, Palette, SCALE, brew_timeline,
-    brewing_matrix, bw_frame, bw_to_image, care_timeline, draw_screen, gray4_frame,
-    gray4_to_image, l10n, screens, stage_window, window_to_image,
+    brewing_matrix, bw_frame, bw_to_image, care_timeline, draw_screen, gray4_frame, gray4_to_image,
+    l10n, screens, stage_window, window_to_image,
 };
-use coffee_screens::{brewing, care, fixtures};
 use coffee_screens::fixtures::{BrewVariant, Scene};
+use coffee_screens::{brewing, care, fixtures};
 // `RgbColor`'s channel accessors, for the contact sheet's separator colour.
 use embedded_graphics::prelude::RgbColor;
 use image::codecs::gif::{GifEncoder, Repeat};

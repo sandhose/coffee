@@ -717,7 +717,10 @@ async fn verify(
     // first: a `len` under a digest's worth would wrap this subtraction and
     // walk the loop over the whole partition before a read ran off the end.
     let Some(body) = len.checked_sub(DIGEST_LEN as u32) else {
-        warn!("ota: {=u32} B is shorter than the digest it must end with", len);
+        warn!(
+            "ota: {=u32} B is shorter than the digest it must end with",
+            len
+        );
         return Err(Reject::BadLength);
     };
     let mut hasher = sha.start::<Sha256>();

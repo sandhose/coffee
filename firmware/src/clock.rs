@@ -452,7 +452,10 @@ pub fn set_floor(unix_minute: u32) {
     }
     let previous = FLOOR_MINUTE.fetch_max(unix_minute, Ordering::Relaxed);
     if unix_minute > previous {
-        info!("clock: sync floor raised to unix minute {=u32}", unix_minute);
+        info!(
+            "clock: sync floor raised to unix minute {=u32}",
+            unix_minute
+        );
     }
 }
 
@@ -563,7 +566,10 @@ pub async fn sync(stack: Stack<'static>) {
             backoff_secs = INITIAL_BACKOFF_SECS;
             Timer::after(RESYNC_INTERVAL).await;
         } else {
-            warn!("clock: sync attempt failed, retrying in {=u64} s", backoff_secs);
+            warn!(
+                "clock: sync attempt failed, retrying in {=u64} s",
+                backoff_secs
+            );
             Timer::after(Duration::from_secs(backoff_secs)).await;
             backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
         }
@@ -655,7 +661,11 @@ async fn query(stack: &Stack<'static>, buffers: &mut SocketBuffers, address: IpA
             return false;
         }
         Err(_) => {
-            warn!("clock: {} did not answer within {} s", address, QUERY_TIMEOUT.as_secs());
+            warn!(
+                "clock: {} did not answer within {} s",
+                address,
+                QUERY_TIMEOUT.as_secs()
+            );
             return false;
         }
     };

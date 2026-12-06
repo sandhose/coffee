@@ -826,7 +826,10 @@ where
         );
     }
 
-    let base = Point::new(area.top_left.x + HOURS_INSET, area.top_left.y + HOURS_BASE_DY);
+    let base = Point::new(
+        area.top_left.x + HOURS_INSET,
+        area.top_left.y + HOURS_BASE_DY,
+    );
     // The axis is what gives the row its rhythm, which is what lets an hour
     // draw *nothing* and still be countable.
     row_axis(frame, base, HOUR_BARS, view.hours.len());
@@ -1257,7 +1260,10 @@ mod tests {
     #[test]
     fn the_today_figure_is_the_count_and_nothing_else() {
         let mut view = fixtures::dashboard_busy();
-        assert!(view.gap_hours > 0, "the fixture stopped having a hole in it");
+        assert!(
+            view.gap_hours > 0,
+            "the fixture stopped having a hole in it"
+        );
         assert_eq!(today_metric(&view).as_str(), "31");
 
         view.gap_hours = 0;

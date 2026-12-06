@@ -160,8 +160,8 @@ pub use keyvalue::{KeyValue, KeyValueList};
 pub use list::ListRow;
 pub use rule::Rule;
 pub use schedule::{
-    Agenda, DayColumn, Event, NextEvent, RoomBanner, RoomState, Timeline, format_clock, format_span,
-    room_state,
+    Agenda, DayColumn, Event, NextEvent, RoomBanner, RoomState, Timeline, format_clock,
+    format_span, room_state,
 };
 pub use signal::SignalBars;
 pub use sparkline::Sparkline;

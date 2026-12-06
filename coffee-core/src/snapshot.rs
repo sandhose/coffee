@@ -724,7 +724,11 @@ mod tests {
         let loaner = &[(0u8, 12u32), (0x02, 4), (0x03, 8)];
         for _ in 0..MAX_CONSECUTIVE_REJECTS {
             let verdict = snapshot.publish(candidate(loaner), None, Uptime::from_secs(320));
-            assert_eq!(verdict.outcome(), None, "a rejected publish is not an event");
+            assert_eq!(
+                verdict.outcome(),
+                None,
+                "a rejected publish is not an event"
+            );
         }
         // ... and then taken, as the one outcome that means "do not difference
         // across this".

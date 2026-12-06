@@ -229,9 +229,8 @@ const _: () = assert!(SCENE_W < STAGE_W as i32 && TEXT_X >= SCENE_W);
 const _: () = assert!(BODY_H + HEADLINE_H == STAGE_H as i32);
 const _: () = assert!(TEXT_X - HALO >= SCENE_W);
 const _: () = assert!(LIST_DY - HALO > CAPTION_DY);
-const _: () = assert!(
-    LIST_DY + ROW_H * (CareStep::ALL.len() as i32 - 1) + MARKER + HALO <= STAGE_H as i32
-);
+const _: () =
+    assert!(LIST_DY + ROW_H * (CareStep::ALL.len() as i32 - 1) + MARKER + HALO <= STAGE_H as i32);
 
 /// Bytes a figure may compose into.
 ///
@@ -255,10 +254,7 @@ const fn stage() -> Rectangle {
 /// with `new_landscape(STAGE_X, STAGE_Y, ...)` draws with its origin at the
 /// top-left of the window.
 const fn window() -> Rectangle {
-    Rectangle::new(
-        Point::zero(),
-        Size::new(STAGE_W as u32, STAGE_H as u32),
-    )
+    Rectangle::new(Point::zero(), Size::new(STAGE_W as u32, STAGE_H as u32))
 }
 
 /// Paint the whole screen into `frame`.
@@ -447,7 +443,11 @@ where
         // Words in the display face's smaller cut, a figure in the metric one:
         // `just started` set at the size `18 min` is set at is 175 px of
         // headline saying nothing a reader can act on.
-        if mins == 0 { theme.subtitle } else { theme.metric },
+        if mins == 0 {
+            theme.subtitle
+        } else {
+            theme.metric
+        },
         elapsed.as_str(),
         area.top_left + Point::new(TEXT_X, ELAPSED_DY),
         HorizontalAlignment::Left,
@@ -474,8 +474,8 @@ where
     let here = view.step.index();
     for step in CareStep::ALL {
         let index = step.index();
-        let top = area.top_left
-            + Point::new(TEXT_X, LIST_DY + ROW_H * i32::try_from(index).unwrap_or(0));
+        let top =
+            area.top_left + Point::new(TEXT_X, LIST_DY + ROW_H * i32::try_from(index).unwrap_or(0));
 
         if index < here {
             marker_done(target, top);
@@ -647,7 +647,10 @@ mod tests {
     #[test]
     fn the_label_fits_its_band() {
         let width = text_width(SERIF.label, NOT_AVAILABLE) + 2 * LABEL_PAD;
-        assert!(width < GLASS_W - 2 * MARGIN_X, "the sign is {width} px wide");
+        assert!(
+            width < GLASS_W - 2 * MARGIN_X,
+            "the sign is {width} px wide"
+        );
         let (rise, drop) = line_extent(SERIF.label);
         assert!(LABEL_BASELINE_DY >= rise);
         assert!(LABEL_BASELINE_DY + drop <= HAZARD_H - 2 * LABEL_INSET);
@@ -705,7 +708,11 @@ mod tests {
         let room = GLASS_W - MARGIN_X - TEXT_X;
         for mins in [0, 1, 14, 999] {
             let figure = elapsed_figure(mins);
-            let font = if mins == 0 { SERIF.subtitle } else { SERIF.metric };
+            let font = if mins == 0 {
+                SERIF.subtitle
+            } else {
+                SERIF.metric
+            };
             let width = text_width(font, figure.as_str());
             assert!(width <= room, "{figure:?} is {width} px wide");
         }
@@ -736,19 +743,42 @@ mod tests {
     /// of its picture — but the blink is every tick, and that is the floor.
     #[test]
     fn the_content_hash_moves_with_what_is_drawn() {
-        let base = view(CareKind::Descaling, CareStep::Solution, 14 * 60, Some(26 * 60));
+        let base = view(
+            CareKind::Descaling,
+            CareStep::Solution,
+            14 * 60,
+            Some(26 * 60),
+        );
         let mut same = base;
         // A second inside the same minute, on the same beat, is the same glass.
         same.elapsed_secs += 1;
         assert_eq!(base.content(), same.content());
 
         for changed in [
-            CareView { elapsed_secs: 15 * 60, ..base },
-            CareView { eta_secs: Some(25 * 60), ..base },
-            CareView { step: CareStep::Rinse, ..base },
-            CareView { kind: CareKind::Cleaning, ..base },
-            CareView { beat: base.beat + 1, ..base },
-            CareView { beat: base.beat + CARE_TICKS_PER_FRAME * 2, ..base },
+            CareView {
+                elapsed_secs: 15 * 60,
+                ..base
+            },
+            CareView {
+                eta_secs: Some(25 * 60),
+                ..base
+            },
+            CareView {
+                step: CareStep::Rinse,
+                ..base
+            },
+            CareView {
+                kind: CareKind::Cleaning,
+                ..base
+            },
+            CareView {
+                beat: base.beat + 1,
+                ..base
+            },
+            CareView {
+                beat: base.beat + CARE_TICKS_PER_FRAME * 2,
+                ..base
+            },
         ] {
             assert_ne!(base.content(), changed.content());
         }
