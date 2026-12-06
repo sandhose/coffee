@@ -126,7 +126,7 @@ use crate::snapshot::{Rejected, Snapshot, Trigger};
 /// copy only proves the mirror. The firmware's static reads this constant.
 ///
 /// 14.5 KiB: the test's worst case (24 products, a care programme running, the
-/// network info series with their longest label values) renders 13,615 bytes,
+/// network info series with their longest label values) renders 13,680 bytes,
 /// and the test insists on 1 KiB to spare. A realistic three-product machine
 /// renders ~11.7 KiB. The stats blob can carry 63 products, which this does not
 /// cover. Running out produces a silently incomplete exposition rather than an
@@ -779,7 +779,8 @@ pub fn render_into(
 
     let _ = out.write_str(
         "# HELP jura_ipv6_default_route Whether the Wi-Fi station has an IPv6 default route; 0 \
-         next to a global address means hosts on other subnets cannot reach it over IPv6.\n\
+         next to a global address means hosts on other subnets cannot reach it over IPv6 (a \
+         stack bug unless a lifetime=\"zero\" advertisement withdrew it).\n\
          # TYPE jura_ipv6_default_route gauge\n",
     );
     let _ = writeln!(
@@ -1533,7 +1534,7 @@ jura_ipv6_router_advertisements_total{lifetime=\"nonzero\"} 14
 # HELP jura_ipv6_global_address Whether the Wi-Fi station has a global IPv6 address.
 # TYPE jura_ipv6_global_address gauge
 jura_ipv6_global_address 1
-# HELP jura_ipv6_default_route Whether the Wi-Fi station has an IPv6 default route; 0 next to a global address means hosts on other subnets cannot reach it over IPv6.
+# HELP jura_ipv6_default_route Whether the Wi-Fi station has an IPv6 default route; 0 next to a global address means hosts on other subnets cannot reach it over IPv6 (a stack bug unless a lifetime=\"zero\" advertisement withdrew it).
 # TYPE jura_ipv6_default_route gauge
 jura_ipv6_default_route 0
 # HELP jura_wifi_info The Wi-Fi station's association: SSID, access point BSSID, channel, the station's MAC and its IPv6 link-local address; always 1, absent while the link is down.

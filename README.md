@@ -227,10 +227,19 @@ On a LAN with no router advertisements the two IPv6 lines become
 `net: no global IPv6 address (no router advertisements?), IPv4 only` and the
 mDNS line loses its second address; nothing else changes.
 
-A rising `jura_ipv6_router_advertisements_total{lifetime="zero"}` next to
-`jura_ipv6_default_route` 0 means the router has withdrawn itself as the
-board's default gateway, so hosts on other subnets cannot reach it over IPv6;
-the fix is in the router's advertisement settings, not on the board.
+Without an IPv6 default route, hosts on other subnets cannot reach the board
+over IPv6 even when it has a global address. `/metrics` tells the two causes
+apart:
+
+- A rising `jura_ipv6_router_advertisements_total{lifetime="zero"}` next to
+  `jura_ipv6_default_route` 0: the router has withdrawn itself as the board's
+  default gateway. The fix is in the router's advertisement settings, not on
+  the board.
+- `jura_ipv6_global_address` 1 and `jura_ipv6_default_route` 0 with no
+  zero-lifetime advertisement: the stack did not install the route the router
+  offered ([smoltcp#1191](https://github.com/smoltcp-rs/smoltcp/issues/1191),
+  fixed in the patched copy under `vendor/smoltcp`). If it shows up anyway, a
+  reboot restores the route; it is a bug to report.
 
 What was negotiated is on `/metrics` too, as info series (value 1, the facts
 in the labels):
@@ -309,7 +318,7 @@ Useful queries:
   coffee machine cannot
 - IPv6 router advertisements: `jura_ipv6_router_advertisements_total{lifetime="zero"|"nonzero"}` counts the RAs the station received, by router lifetime
 - IPv6 address: `jura_ipv6_global_address` (0/1, always present) is 1 while the station has a SLAAC global address
-- IPv6 route: `jura_ipv6_default_route` (0/1, always present) is 1 while the station has an IPv6 default route (see [IPv6](#ipv6))
+- IPv6 route: `jura_ipv6_default_route` (0/1, always present) is 1 while the station has an IPv6 default route; `jura_ipv6_global_address == 1 and jura_ipv6_default_route == 0` is a board other subnets cannot reach over IPv6, and the `lifetime="zero"` count says whether the router withdrew itself or the stack failed to install the route (see [IPv6](#ipv6))
 - Network configuration: `jura_wifi_info{ssid,bssid,channel,mac,ipv6_link_local}`, `jura_ipv4_info{address,prefix,gateway,dns}` and `jura_ipv6_info{address,prefix,gateway,dns}` (always 1, absent while there is nothing to describe) say what the station associated with and negotiated; `count by (bssid, channel) (count_over_time(jura_wifi_info[1d]))` lists the access points it was on that day (see [IPv6](#ipv6))
 - Scrape-side liveness: `up{job="jura"} == 0` (ESP off/WiFi down)
 
