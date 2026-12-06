@@ -1,7 +1,7 @@
-# OTA feasibility notes (ESP32-C6, esp-hal 1.1.1)
+# OTA feasibility notes (ESP32-C6, esp-hal 1.2.3)
 
 Research notes on adding over-the-air updates, verified against pinned crate
-sources (esp-bootloader-esp-idf 0.5.0, esp-storage 0.9.0, edge-http 0.8.0,
+sources (esp-bootloader-esp-idf 0.6.0, esp-storage 0.10.0, edge-http 0.9.0,
 espflash 4.5.0, ESP-IDF v5.5 bootloader). **Shipped** — see `firmware/src/ota.rs`
 and `./ota.sh`.
 
@@ -44,14 +44,16 @@ Use `PartitionTable::booted_partition()` (MMU-register based) for identity.
 
 ## Crates
 
-- `esp-storage = { version = "0.9.0", features = ["defmt", "esp32c6"] }` —
-  matches esp-hal 1.1.1, **zero new transitive deps** (esp-sync 0.2.1 and
-  esp-rom-sys 0.1.4 already in the lock). `FlashStorage::new(peripherals.FLASH)`.
-- `esp-bootloader-esp-idf` 0.5.0 is already a dependency; its `OtaUpdater`
+- `esp-storage = { version = "0.10.0", features = ["defmt", "esp32c6"] }` —
+  matches esp-hal 1.2.3, **zero new transitive deps** (esp-sync 0.3.0 and
+  esp-rom-sys 0.1.5 already in the lock). `FlashStorage::new(peripherals.FLASH)`.
+- `esp-bootloader-esp-idf` 0.6.0 is already a dependency; its `OtaUpdater`
   provides `next_partition()`, `activate_next_partition()`,
-  `set_current_ota_state()`. It's generic over `embedded_storage` — no
-  hard dep on esp-storage. It has **no image-verify helper** in 0.5.0; roll
-  your own read-back SHA-256 via the C6's `esp_hal::sha` peripheral (~1 s).
+  `set_current_ota_state()`. Since 0.6 it takes a concrete
+  `&mut esp_storage::FlashStorage` rather than being generic over
+  `embedded_storage`. Its only image-verify helper is the synchronous
+  `PartitionEntry::sha256`; the read-back SHA-256 that yields between chunks is
+  rolled by hand via the C6's `esp_hal::sha` peripheral (~1 s).
 
 ## Partition table (8 MB flash, release image is 0.93 MiB)
 
@@ -96,7 +98,7 @@ command (script or cargo alias):
 
 ```sh
 # ota.sh — build, image, push
-cargo build --release -p firmware
+(cd firmware && cargo build --release)
 espflash save-image --chip esp32c6 -s 8mb target/riscv32imac-unknown-none-elf/release/firmware firmware.bin
 curl -f -H "Authorization: Bearer $OTA_TOKEN" --data-binary @firmware.bin http://coffee.local/update
 ```
@@ -121,7 +123,7 @@ sectors ≈ 10–13 s cumulative interrupts-off.
   esp-storage hangs were dual-core ESP32/S3 problems). Measure first with a
   debug endpoint writing N sectors of the inactive slot.
 
-## HTTP upload path (edge-http 0.8.0)
+## HTTP upload path (edge-http 0.9.0)
 
 - `Connection` implements `embedded_io_async::Read` for the request body
   (Content-Length and chunked both handled) — streaming into the 4 KiB staging
@@ -164,7 +166,7 @@ sectors ≈ 10–13 s cumulative interrupts-off.
 
 Implemented in `firmware/src/ota.rs` (engine + fail-safe), `http.rs` (routes)
 and `ota.sh` (build → image → push). Everything above held up; these are the
-corrections, all verified against the 0.5.0 sources rather than paraphrased.
+corrections, all verified against the esp-bootloader-esp-idf sources (0.5.0, rechecked on 0.6.0) rather than paraphrased.
 
 - **`OtaUpdater` is not usable for activation, and not only because of
   `current_app_partition`.** `next_ota_part()` derives the target from the
@@ -180,9 +182,10 @@ corrections, all verified against the 0.5.0 sources rather than paraphrased.
   crate's own reader and ESP-IDF's bootloader evaluate `(0 - 1) % 2` on
   unsigned. Fix: select `Ota0` first (sequence 1), then the real target
   (sequence 2). Both steps are well defined in both implementations.
-- **`Ota` is generic over the *synchronous* `embedded_storage::Storage`**, and
-  `embassy-embedded-hal`'s `BlockingAsync`/`YieldingAsync` do not expose what
-  they wrap — so a `MutexGuard` over the storage singleton could not reach it.
+- **`Ota` works on a `FlashRegion` that borrows the `&mut FlashStorage`
+  itself** (the *synchronous* flash), and `embassy-embedded-hal`'s
+  `BlockingAsync`/`YieldingAsync` do not expose what they wrap — so a
+  `MutexGuard` over the storage singleton could not reach it.
   `storage::Flash` is now a ~40-line hand-rolled equivalent of those two
   adapters (identical yields) that keeps the sync handle reachable inside the
   module. The alternative was hand-rolling otadata's 32-byte entry format and
