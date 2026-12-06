@@ -1,7 +1,7 @@
 [package]
-edition      = "2024"
+edition.workspace = true
 name         = "coffee-l10n"
-rust-version = "1.100"
+rust-version.workspace = true
 version      = "0.1.0"
 description  = "Every human-readable date, time, age and number the e-paper panel draws, formatted by ICU4X against baked en-GB data"
 
@@ -9,7 +9,7 @@ description  = "Every human-readable date, time, age and number the e-paper pane
 # The civil-calendar and CET/CEST engine. ICU4X ships no timezone transition
 # rules on purpose, so the unix -> local-wall-clock step stays ours and only
 # the *rendering* of the result is ICU's.
-coffee-core = { path = "../coffee-core" }
+coffee-core = { workspace = true }
 
 # ICU4X 2.4. `default-features = false` is what turns *off* `compiled_data`,
 # i.e. the full CLDR blob every one of these crates would otherwise link in;

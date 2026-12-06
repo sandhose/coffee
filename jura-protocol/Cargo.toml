@@ -1,12 +1,12 @@
 [package]
-edition      = "2024"
+edition.workspace = true
 name         = "jura-protocol"
-rust-version = "1.100"
+rust-version.workspace = true
 version      = "0.1.0"
 description  = "Jura BlueFrog BLE protocol: obfuscation codec, advertisement and statistics parsing"
 
 [dependencies]
-defmt = { version = "1.1.1", optional = true }
+defmt = { workspace = true, optional = true }
 
 [features]
 defmt = ["dep:defmt"]

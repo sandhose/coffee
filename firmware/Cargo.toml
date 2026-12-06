@@ -1,7 +1,7 @@
 [package]
-edition      = "2024"
+edition.workspace = true
 name         = "firmware"
-rust-version = "1.100"
+rust-version.workspace = true
 version      = "0.1.0"
 
 [lib]
@@ -32,7 +32,7 @@ esp-rtos = { version = "0.4.0", features = [
   "esp32c6",
 ] }
 
-defmt                  = "1.1.1"
+defmt                  = { workspace = true }
 esp-hal-smartled       = { version = "0.18.0", features = ["defmt"] }
 smart-leds-trait       = "0.3.2"
 esp-bootloader-esp-idf = { version = "0.6.0", features = ["defmt", "esp32c6"] }
@@ -256,8 +256,8 @@ sntpc-time-embassy = "0.6.0"
 # Not gated on the feature: cargo has no way to make a path dependency
 # conditional on one without also gating every `use` of it, and both crates
 # compile to nothing when the module that references them is not built.
-epd3in7 = { path = "../drivers/epd3in7", features = ["defmt"] }
-epd-ui  = { path = "../epd-ui" }
+epd3in7 = { workspace = true, features = ["defmt"] }
+epd-ui  = { workspace = true }
 
 # The NFC half of the same tree (WIRING.md), joining the panel on SPI2.
 #
@@ -276,8 +276,8 @@ epd-ui  = { path = "../epd-ui" }
 # `firmware::nfc` does call the `desfire` module, but only for its keyless probe
 # on the first sight of a DESFire card, and only into the log — see that
 # module's "Exploration mode" for the scope and what it costs.
-pn532-async = { path = "../drivers/pn532-async" }
-nfc-cards   = { path = "../drivers/nfc-cards" }
+pn532-async = { workspace = true }
+nfc-cards   = { workspace = true }
 # Needed in scope to *implement* the two GPIO traits `firmware::nfc`'s bounded
 # IRQ line wraps: `Wait` is async, but its `ErrorType` supertrait (and the
 # `Error`/`ErrorKind` vocabulary an error type has to satisfy) is in the
@@ -292,24 +292,24 @@ embedded-hal-async = { workspace = true }
 embedded-graphics = { workspace = true }
 embedded-iconoir  = { workspace = true }
 
-jura-protocol = { path = "../jura-protocol", features = ["defmt"] }
+jura-protocol = { workspace = true, features = ["defmt"] }
 # The host-tested half of this firmware: the counter snapshot and its sanity
 # window, the Prometheus exposition, civil-time math, the record codec. Pure
 # `core` on purpose — this crate cannot host-test anything (`[lib] test =
 # false`), so anything with an edge case worth arguing about lives there and is
 # reached through a thin adapter here (see `metrics`).
-coffee-core = { path = "../coffee-core", features = ["defmt"] }
+coffee-core = { workspace = true, features = ["defmt"] }
 # Every string on the glass that is a date, a time, an age or a counter, in
 # en-GB, out of ICU4X against baked single-locale data. It brings the `icu_*`
 # family into the image (~62 KiB of .text, ~6 KiB of .rodata, measured) and no
 # other transitive dependency; `alloc` is the only thing it needs from the
 # firmware, which the binary's `esp_alloc::heap_allocator!` already provides.
-coffee-l10n = { path = "../coffee-l10n" }
+coffee-l10n = { workspace = true }
 # The screens themselves: the layout each one draws and the view models that
 # are the whole of what reaches the glass. No `defmt` feature to take — the
 # crate does not depend on it at all, being generic over `D: DrawTarget`
 # rather than over anything this firmware alone knows.
-coffee-screens = { path = "../coffee-screens" }
+coffee-screens = { workspace = true }
 
 # mDNS responder (`coffee.local`) and the `/metrics` HTTP server, both from the
 # edge-net project. `edge-nal` is the trait layer, `edge-nal-embassy` the
@@ -386,7 +386,7 @@ edge-captive = { version = "0.8.1", default-features = false, features = [
 # Known sharp edge: 1.8.1's `QrCode::error_correction_level()` getter decodes
 # the format bits through a permuted table and reports the wrong level. The
 # drawn code is correct — only the getter lies — so nothing here calls it.
-qrcodegen-no-heap = "1.8.1"
+qrcodegen-no-heap = { workspace = true }
 
 # The MQTT v5 client behind `mqtt`, i.e. the push half of this firmware's
 # output (`/metrics` is the pull half). Chosen because its whole dependency set
@@ -411,7 +411,7 @@ qrcodegen-no-heap = "1.8.1"
 minimq = "0.13.0"
 
 critical-section = "1.2.0"
-heapless         = "0.9.3"
+heapless         = { workspace = true }
 static_cell      = "2.1.1"
 # Only for its `AtomicU32`: `esp_hal::ram(unstable(persistent))` requires
 # `esp_hal::Persistable`, which is implemented for `portable_atomic`'s atomics

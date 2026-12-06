@@ -1,8 +1,8 @@
 [package]
 description  = "Async driver for the Waveshare 3.7\" e-Paper HAT (SSD1677 controller)"
-edition      = "2024"
+edition.workspace = true
 name         = "epd3in7"
-rust-version = "1.100"
+rust-version.workspace = true
 version      = "0.1.0"
 
 [features]

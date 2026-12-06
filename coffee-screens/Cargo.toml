@@ -1,7 +1,7 @@
 [package]
-edition      = "2024"
+edition.workspace = true
 name         = "coffee-screens"
-rust-version = "1.100"
+rust-version.workspace = true
 version      = "0.1.0"
 description  = "The e-paper panel's screens: the layout each one draws, and the view models that are the whole of what reaches the glass"
 
@@ -18,19 +18,18 @@ fixtures = []
 # the brew tracker, the card reader's published record, civil-time helpers and
 # the label formatting (signal bars, shouted alert names). Pure `core`, which
 # is what keeps this crate `no_std` without dragging in defmt or an allocator.
-coffee-core = { path = "../coffee-core" }
+coffee-core = { workspace = true }
 # Every date, time, age and number a screen writes onto the glass.
-coffee-l10n = { path = "../coffee-l10n" }
+coffee-l10n = { workspace = true }
 # Product names, maintenance kinds and the EF562 alert table the dashboard's
 # footer and the brewing screen's headline draw from.
-jura-protocol = { path = "../jura-protocol" }
+jura-protocol = { workspace = true }
 # The widget kit every screen composes with: cards, gauges, badges, the status
-# bar. Not workspace-pinned here — it is a path dependency of one repository
-# version, same as it is for `firmware` — but `embedded-graphics` and
-# `embedded-iconoir` below are, for the reason firmware pins them: a screen
-# and the kit it draws with must resolve to the same `embedded-graphics` types
-# as `epd-ui` was built against.
-epd-ui = { path = "../epd-ui" }
+# bar. `embedded-graphics` and `embedded-iconoir` below are pinned by the
+# workspace table for the reason firmware pins them: a screen and the kit it
+# draws with must resolve to the same `embedded-graphics` types as `epd-ui` was
+# built against.
+epd-ui = { workspace = true }
 
 embedded-graphics = { workspace = true }
 embedded-iconoir  = { workspace = true }
@@ -39,4 +38,4 @@ heapless          = { workspace = true }
 # The setup screen's two QR codes. An allocation-free port of Nayuki's
 # generator; see firmware/Cargo.toml for the one sharp edge in its
 # `error_correction_level()` getter, which nothing here calls.
-qrcodegen-no-heap = "1.8.1"
+qrcodegen-no-heap = { workspace = true }

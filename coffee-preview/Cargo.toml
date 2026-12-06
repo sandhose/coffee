@@ -1,8 +1,8 @@
 [package]
-edition      = "2024"
+edition.workspace = true
 name         = "coffee-preview"
 publish      = false
-rust-version = "1.100"
+rust-version.workspace = true
 version      = "0.1.0"
 description  = "Host-side preview harness: every screen of `coffee-screens` rendered to a PNG, at both of the panel's depths"
 
@@ -10,20 +10,20 @@ description  = "Host-side preview harness: every screen of `coffee-screens` rend
 # The screens themselves, with the fixture views switched on — this crate is
 # the reason that feature exists, and the only thing in the workspace that
 # turns it on.
-coffee-screens = { path = "../coffee-screens", features = ["fixtures"] }
+coffee-screens = { workspace = true, features = ["fixtures"] }
 # The same `L10n` the firmware's display task builds, so a date, a clock or an
 # age in a PNG is the one that would have been on the glass.
-coffee-l10n = { path = "../coffee-l10n" }
+coffee-l10n = { workspace = true }
 # The brew phases the brewing fixtures sweep, and the view types they carry.
-coffee-core = { path = "../coffee-core" }
+coffee-core = { workspace = true }
 # The real framebuffers. Not a stand-in target: the whole value of a preview is
 # that the pixels went through the same rotation, the same 1bpp packing and the
 # same partial-window arithmetic the panel gets, so the only thing this crate
 # adds is a way to look at them.
-epd3in7 = { path = "../drivers/epd3in7" }
+epd3in7 = { workspace = true }
 # Only for `ToneColor`: the bound every screen's `draw` carries. Nothing here
 # names a tone or composes a widget.
-epd-ui = { path = "../epd-ui" }
+epd-ui = { workspace = true }
 
 embedded-graphics = { workspace = true }
 

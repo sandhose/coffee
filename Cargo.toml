@@ -13,18 +13,31 @@ members = [
 ]
 resolver = "3"
 
-# Shared by the drivers/ and epd-ui/ crates imported from the esp32-epaper
-# playground, which were already written against `workspace = true` deps
-# there, and by coffee-screens, which draws with epd-ui and must resolve to
-# the same `embedded-graphics` types it does. firmware/coffee-core/jura-protocol
-# keep their own inline version strings rather than switching to this table.
+# Every dependency that more than one workspace crate uses is declared once
+# here; members refer to it with `workspace = true` and add their own
+# `features`/`optional`. `embedded-graphics` and `embedded-iconoir` must resolve
+# to one version across epd-ui, coffee-screens, epd3in7 and the firmware so
+# their types match. Dependencies used by a single crate stay in that crate.
+[workspace.package]
+edition      = "2024"
+rust-version = "1.100"
+
 [workspace.dependencies]
+coffee-core        = { path = "coffee-core" }
+coffee-l10n        = { path = "coffee-l10n" }
+coffee-screens     = { path = "coffee-screens" }
 defmt              = "1.1.1"
 embedded-graphics  = "0.8.2"
 embedded-hal       = "1.0.0"
 embedded-hal-async = "1.0.0"
 embedded-iconoir   = { version = "0.2.3", default-features = false, features = ["12px"] }
+epd-ui             = { path = "epd-ui" }
+epd3in7            = { path = "drivers/epd3in7" }
 heapless           = "0.9.3"
+jura-protocol      = { path = "jura-protocol" }
+nfc-cards          = { path = "drivers/nfc-cards" }
+pn532-async        = { path = "drivers/pn532-async" }
+qrcodegen-no-heap  = "1.8.1"
 u8g2-fonts         = "0.9.1"
 
 # Profiles live at the workspace root (cargo ignores them in member manifests).
