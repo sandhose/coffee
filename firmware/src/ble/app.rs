@@ -199,6 +199,9 @@ async fn find_dongle(central: &mut BleCentral, sink: &'static AdvSink) -> Option
             active: true,
             interval: SCAN_INTERVAL,
             window: SCAN_WINDOW,
+            // trouble-host's default is off, which hands the host every
+            // advertising report of every device in range.
+            filter_duplicates: bt_hci::param::FilterDuplicates::Enabled,
             ..Default::default()
         })
         .await
