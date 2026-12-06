@@ -33,6 +33,8 @@ esp-rtos = { version = "0.4.0", features = [
 ] }
 
 defmt                  = "1.1.1"
+esp-hal-smartled       = { version = "0.18.0", features = ["defmt"] }
+smart-leds-trait       = "0.3.2"
 esp-bootloader-esp-idf = { version = "0.6.0", features = ["defmt", "esp32c6"] }
 
 # Raw SPI-flash access (`FlashStorage`) for the `storage` module: the partition

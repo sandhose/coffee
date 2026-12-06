@@ -11,7 +11,7 @@ use defmt::info;
 use embassy_executor::Spawner;
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
-use esp_hal::rmt::{Rmt, TxChannelConfig, TxChannelCreator};
+use esp_hal::rmt::Rmt;
 use esp_hal::timer::timg::TimerGroup;
 use esp_println as _;
 use esp_radio::ble::controller::BleConnector;
@@ -282,19 +282,16 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(firmware::sim::run().expect("Failed to spawn the synthetic publisher"));
 
     // -------------------------------------------------------------------
-    // Status LED (WS2812 on GPIO8): a hand-rolled RMT driver (see
-    // `firmware::led`'s module docs). `firmware::status` is what feeds it;
-    // BLE/net code below only ever calls `firmware::status::set`.
+    // Status LED (WS2812 on GPIO8), see `firmware::led`. `firmware::status`
+    // is what feeds it; BLE/net code below only ever calls
+    // `firmware::status::set`.
     // -------------------------------------------------------------------
     let rmt = Rmt::new(peripherals.RMT, firmware::led::RMT_FREQUENCY)
         .expect("Failed to initialize RMT")
         .into_async();
-    let led_channel = rmt
-        .channel0
-        .configure_tx(&TxChannelConfig::default().with_clk_divider(1))
-        .expect("Failed to configure the status LED's RMT TX channel")
-        .with_pin(peripherals.GPIO8);
-    spawner.spawn(firmware::led::led_task(led_channel).expect("Failed to spawn the LED task"));
+    let led = firmware::led::driver(rmt.channel0, peripherals.GPIO8)
+        .expect("Failed to configure the status LED's RMT TX channel");
+    spawner.spawn(firmware::led::led_task(led).expect("Failed to spawn the LED task"));
     spawner
         .spawn(firmware::led::status_bridge().expect("Failed to spawn the status/LED bridge task"));
 

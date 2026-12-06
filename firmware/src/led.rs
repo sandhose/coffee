@@ -1,14 +1,11 @@
-//! Status LED: a WS2812 (NeoPixel) on GPIO8, driven over RMT.
-//!
-//! WS2812's bit-banged protocol is hand-rolled directly on top of
-//! [`esp_hal::rmt`] — see the module-level RMT docs for the general shape of
-//! this (`Channel<Async, Tx>::transmit` is directly awaitable in esp-hal 1.2).
+//! Status LED: a WS2812 (NeoPixel) on GPIO8, driven over RMT by
+//! [`esp_hal_smartled`].
 //!
 //! # Design
 //!
 //! Two tasks:
 //!
-//! - [`led_task`] owns the RMT channel and is the only thing that ever
+//! - [`led_task`] owns the LED driver and is the only thing that ever
 //!   touches it. It renders whatever [`LedCmd`] was last received — a solid
 //!   color, or a two-phase blink — and does so with a single `select`
 //!   between "a new command arrived" and "the current animation's next
@@ -32,33 +29,39 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Timer};
 use esp_hal::Async;
-use esp_hal::rmt::{PulseCode, Tx};
+use esp_hal::gpio::interconnect::PeripheralOutput;
+use esp_hal::rmt::TxChannelCreator;
+use esp_hal_smartled::{RmtSmartLeds, Timing, buffer_size, color_order};
+use smart_leds_trait::{RGB8, SmartLedsWriteAsync};
 
 use crate::status::SystemStatus;
 
-/// The RMT TX channel type [`led_task`] takes ownership of, once configured
-/// and pinned to GPIO8 in `main.rs`.
-pub type WsChannel = esp_hal::rmt::Channel<'static, Async, Tx>;
+/// The one-LED driver [`led_task`] takes ownership of. WS2812 wire order is
+/// GRB.
+pub type StatusLed =
+    RmtSmartLeds<'static, { buffer_size::<RGB8>(1) }, Async, RGB8, color_order::Grb>;
 
-/// RMT tick length assumed by [`T0H`]/[`T0L`]/[`T1H`]/[`T1L`] below: 80 MHz
-/// with a `clk_divider` of 1, i.e. 12.5 ns/tick.
+/// RMT source clock handed to both `Rmt::new` and the driver, which converts
+/// [`TIMING`] into ticks at this rate.
 pub const RMT_FREQUENCY: esp_hal::time::Rate = esp_hal::time::Rate::from_mhz(80);
 
-// WS2812 bit timings, in RMT ticks at 12.5 ns/tick. The datasheet's nominal
-// values are T0H=350ns/T0L=900ns/T1H=900ns/T1L=350ns (each bit period totals
-// exactly 100 ticks = 1.25 us, matching the datasheet's period).
-const T0H: u16 = 28;
-const T0L: u16 = 72;
-const T1H: u16 = 72;
-const T1L: u16 = 28;
+/// WS2812 datasheet bit timings: each bit period is 1.25 us, i.e. 100 ticks at
+/// [`RMT_FREQUENCY`]. The reset gap after a frame must be at least 50 us.
+const TIMING: Timing = Timing {
+    time_0_high: 350,
+    time_0_low: 900,
+    time_1_high: 900,
+    time_1_low: 350,
+    reset_us: 60,
+};
 
-/// Bits per color (24) plus the RMT end marker.
-const PULSE_LEN: usize = 25;
-
-/// Minimum idle time after a frame before the next one is taken as new data
-/// rather than a continuation of the same frame. WS2812's datasheet asks for
-/// >=50 us; kept with a little margin.
-const LATCH_GAP: Duration = Duration::from_micros(60);
+/// Builds the [`StatusLed`] driver on `channel`, driving `pin`.
+pub fn driver(
+    channel: impl TxChannelCreator<'static, Async>,
+    pin: impl PeripheralOutput<'static>,
+) -> Result<StatusLed, esp_hal_smartled::Error> {
+    RmtSmartLeds::new(TIMING, channel, pin, RMT_FREQUENCY)
+}
 
 const BLACK: [u8; 3] = [0, 0, 0];
 const WHITE: [u8; 3] = [255, 255, 255];
@@ -113,36 +116,12 @@ fn scale(channel: u8, brightness: u8) -> u8 {
     (u16::from(channel) * u16::from(brightness) / 255) as u8
 }
 
-/// Encodes `color` (scaled by `brightness`) into `buf` as WS2812 pulse
-/// codes, wire order GRB.
-fn encode(buf: &mut [PulseCode; PULSE_LEN], color: [u8; 3], brightness: u8) {
+/// Renders one frame: `color` at `brightness`, followed by the reset gap.
+async fn render(led: &mut StatusLed, color: [u8; 3], brightness: u8) {
     let [r, g, b] = color.map(|c| scale(c, brightness));
-    let mut i = 0;
-    for byte in [g, r, b] {
-        for bit in (0..8).rev() {
-            buf[i] = if (byte >> bit) & 1 == 1 {
-                PulseCode::new(esp_hal::gpio::Level::High, T1H, esp_hal::gpio::Level::Low, T1L)
-            } else {
-                PulseCode::new(esp_hal::gpio::Level::High, T0H, esp_hal::gpio::Level::Low, T0L)
-            };
-            i += 1;
-        }
-    }
-    buf[i] = PulseCode::end_marker();
-}
-
-/// Renders one frame (`color` at `brightness`) and waits out the latch gap.
-async fn render(
-    channel: &mut WsChannel,
-    buf: &mut [PulseCode; PULSE_LEN],
-    color: [u8; 3],
-    brightness: u8,
-) {
-    encode(buf, color, brightness);
-    if let Err(e) = channel.transmit(&buf[..]).await {
+    if let Err(e) = led.write([RGB8::new(r, g, b)]).await {
         warn!("led: rmt transmit failed: {:?}", e);
     }
-    Timer::after(LATCH_GAP).await;
 }
 
 /// Renders [`LedCmd`]s received on [`LED_CMDS`]: a solid color idles forever
@@ -150,8 +129,7 @@ async fn render(
 /// period, alternating `color` and off. See the module docs for the overall
 /// shape.
 #[embassy_executor::task]
-pub async fn led_task(mut channel: WsChannel) {
-    let mut buf = [PulseCode::end_marker(); PULSE_LEN];
+pub async fn led_task(mut led: StatusLed) {
     let mut cmd = LedCmd::Solid {
         color: BLACK,
         brightness: 0,
@@ -172,7 +150,7 @@ pub async fn led_task(mut channel: WsChannel) {
                 }
             }
         };
-        render(&mut channel, &mut buf, color, brightness).await;
+        render(&mut led, color, brightness).await;
 
         let deadline = async {
             match cmd {
