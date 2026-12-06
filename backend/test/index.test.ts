@@ -6,7 +6,7 @@ const READ = "Bearer test-read-token";
 const BASE = "https://coffee-log.test";
 
 // 2026-12-06T10:00Z in unix minutes.
-const T0 = 29_420_520;
+const T0 = 29_942_520;
 const TIME_VALID = 1;
 const APPROX = 8;
 
