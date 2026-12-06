@@ -1,0 +1,27 @@
+# Host proof of the pusher's TLS connector and request path (docs in
+# src/main.rs). Its own workspace: neither the root workspace's build and
+# tests nor the firmware's cross build include it.
+[workspace]
+
+[package]
+name    = "tls-proof"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# The firmware's crates and features for `push::tls`, minus `force-soft-compact`
+# (an x86/ARM host has SHA extensions; the result is the same), plus std-only
+# helpers for sockets and randomness.
+coffee-core       = { path = "../../coffee-core" }
+rustls            = { version = "0.23.48", default-features = false }
+p256              = { version = "0.13.2", default-features = false, features = ["arithmetic", "ecdh", "ecdsa"] }
+p384              = { version = "0.13.1", default-features = false, features = ["arithmetic", "ecdsa"] }
+sha2              = { version = "0.10.9", default-features = false }
+hmac              = { version = "0.12.1", default-features = false }
+aes-gcm           = { version = "0.10.3", default-features = false, features = ["aes"] }
+rand_core         = { version = "0.6.4", default-features = false }
+critical-section  = { version = "1.2.0", features = ["std"] }
+embedded-io-async = "0.7.0"
+embassy-futures   = "0.1.2"
+getrandom         = "0.3"
