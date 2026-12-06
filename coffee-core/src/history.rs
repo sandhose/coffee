@@ -649,7 +649,9 @@ pub struct TickerEntry {
 }
 
 impl TickerEntry {
-    /// The zero value the ticker ring is initialised with.
+    /// The value the ticker ring is initialised with; never read, since
+    /// nothing past `len` is. All-zero bytes, so the firmware's `static`
+    /// holding the history lands in `.bss`: a `.data` copy costs image flash.
     const EMPTY: Self = Self {
         at_unix: None,
         uptime: Uptime::ZERO,
@@ -657,7 +659,7 @@ impl TickerEntry {
         delta: 0,
         approx: false,
         volume_ml: None,
-        strength_half_beans: STRENGTH_UNKNOWN,
+        strength_half_beans: 0,
     };
 
     /// Ground coffee in half-bean units, or `None` when nothing measured it.
@@ -1819,13 +1821,13 @@ struct ReplayKey {
 }
 
 impl ReplayKey {
-    /// The value the memo ring is initialised with; never matches a real
-    /// record, whose ring index is always below [`Ring::ALL`]'s length.
+    /// The value the memo ring is initialised with; never read, since nothing
+    /// past `len` is. All-zero for the reason given on [`TickerEntry::EMPTY`].
     const EMPTY: Self = Self {
         time: 0,
         total: 0,
         boot_id: 0,
-        ring: u8::MAX,
+        ring: 0,
     };
 }
 
