@@ -1,0 +1,208 @@
+// Request-body validation for POST /v1/events. Everything the firmware sends
+// is checked here; the SQL layer only ever sees values that passed.
+
+export const MAX_BODY_BYTES = 64 * 1024;
+export const MAX_EVENTS = 256;
+export const MAX_SIGNALS = 64;
+export const MAX_ANCHORS = 16;
+
+// 2024-01-01T00:00Z in unix minutes. A TIME_VALID stamp below this is a
+// corrupt record or an unsynced clock mislabelled as synced.
+export const MIN_UNIX_MINUTE = 28_401_120;
+
+export const FLAG_TIME_VALID = 1 << 0;
+export const FLAG_APPROX = 1 << 3;
+
+const U16 = 0xffff;
+const U32 = 0xffff_ffff;
+
+export interface EventRow {
+  machine: number;
+  boot: number;
+  clock: 0 | 1;
+  t: number;
+  total: number;
+  code: number;
+  n: number;
+  flags: number;
+  volume_ml: number | null;
+  strength: number | null;
+  sec: number | null;
+  duration_s: number | null;
+}
+
+export interface SignalRow {
+  boot: number;
+  seq: number;
+  machine: number | null;
+  clock: 0 | 1;
+  t: number;
+  sec: number | null;
+  kind: "alert" | "status";
+  bit: number | null;
+  active: 0 | 1 | null;
+  status: string | null;
+}
+
+export interface AnchorRow {
+  boot: number;
+  up: number;
+  unix: number;
+}
+
+export interface Batch {
+  machine: number | null;
+  events: EventRow[];
+  signals: SignalRow[];
+  anchors: AnchorRow[];
+}
+
+export class ValidationError extends Error {
+  constructor(
+    readonly code: string,
+    readonly at: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+type Obj = Record<string, unknown>;
+
+function isObj(v: unknown): v is Obj {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function onlyKeys(o: Obj, allowed: readonly string[], at: string): void {
+  for (const k of Object.keys(o)) {
+    if (!allowed.includes(k)) {
+      throw new ValidationError("unknown_field", at ? `${at}.${k}` : k, `unknown field "${k}"`);
+    }
+  }
+}
+
+function int(o: Obj, key: string, min: number, max: number, at: string): number {
+  const v = o[key];
+  const path = at ? `${at}.${key}` : key;
+  if (v === undefined) throw new ValidationError("missing_field", path, `${key} is required`);
+  if (typeof v !== "number" || !Number.isInteger(v)) {
+    throw new ValidationError("bad_type", path, `${key} must be an integer`);
+  }
+  if (v < min || v > max) {
+    throw new ValidationError("out_of_range", path, `${key} must be in ${min}..${max}`);
+  }
+  return v;
+}
+
+function optInt(o: Obj, key: string, min: number, max: number, at: string): number | null {
+  return o[key] === undefined ? null : int(o, key, min, max, at);
+}
+
+function stamp(flags: number, t: number, at: string): 0 | 1 {
+  const clock = flags & FLAG_TIME_VALID ? 1 : 0;
+  if (clock === 1 && t < MIN_UNIX_MINUTE) {
+    throw new ValidationError("out_of_range", `${at}.t`, "TIME_VALID stamp before 2024-01-01");
+  }
+  return clock;
+}
+
+const EVENT_KEYS = ["boot", "flags", "t", "total", "code", "n", "ml", "strength", "sec", "dur"] as const;
+const SIGNAL_KEYS = ["boot", "seq", "flags", "t", "sec", "alert", "on", "status"] as const;
+const ANCHOR_KEYS = ["boot", "up", "unix"] as const;
+const STATUS_RE = /^[a-z][a-z0-9_]{0,31}$/;
+
+function list(body: Obj, key: string, max: number): unknown[] {
+  const v = body[key];
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) throw new ValidationError("bad_type", key, `${key} must be an array`);
+  if (v.length > max) throw new ValidationError("too_many", key, `at most ${max} ${key} per batch`);
+  return v;
+}
+
+export function parseBatch(body: unknown): Batch {
+  if (!isObj(body)) throw new ValidationError("bad_type", "", "body must be a JSON object");
+  onlyKeys(body, ["machine", "events", "signals", "anchors"], "");
+
+  const machine = body.machine === undefined ? null : int(body, "machine", 0, U16, "");
+  const rawEvents = list(body, "events", MAX_EVENTS);
+  const rawSignals = list(body, "signals", MAX_SIGNALS);
+  const rawAnchors = list(body, "anchors", MAX_ANCHORS);
+
+  if (rawEvents.length > 0 && machine === null) {
+    throw new ValidationError("missing_field", "machine", "machine is required when events are present");
+  }
+
+  const events = rawEvents.map((e, i): EventRow => {
+    const at = `events[${i}]`;
+    if (!isObj(e)) throw new ValidationError("bad_type", at, "event must be an object");
+    onlyKeys(e, EVENT_KEYS, at);
+    const flags = int(e, "flags", 0, 0xff, at);
+    const t = int(e, "t", 0, U32, at);
+    return {
+      machine: machine as number,
+      boot: int(e, "boot", 0, U16, at),
+      clock: stamp(flags, t, at),
+      t,
+      total: int(e, "total", 0, U32, at),
+      code: int(e, "code", 1, 0xff, at),
+      n: int(e, "n", 1, 0xff, at),
+      flags,
+      volume_ml: optInt(e, "ml", 0, U16 - 1, at),
+      strength: optInt(e, "strength", 0, 0xfe, at),
+      sec: optInt(e, "sec", 0, 59, at),
+      duration_s: optInt(e, "dur", 0, U16, at),
+    };
+  });
+
+  const signals = rawSignals.map((s, i): SignalRow => {
+    const at = `signals[${i}]`;
+    if (!isObj(s)) throw new ValidationError("bad_type", at, "signal must be an object");
+    onlyKeys(s, SIGNAL_KEYS, at);
+    const flags = int(s, "flags", 0, 0xff, at);
+    const t = int(s, "t", 0, U32, at);
+    const base = {
+      boot: int(s, "boot", 0, U16, at),
+      seq: int(s, "seq", 0, U32, at),
+      machine,
+      clock: stamp(flags, t, at),
+      t,
+      sec: optInt(s, "sec", 0, 59, at),
+    };
+    const hasAlert = s.alert !== undefined;
+    const hasStatus = s.status !== undefined;
+    if (hasAlert === hasStatus) {
+      throw new ValidationError("bad_signal", at, 'a signal carries exactly one of "alert" or "status"');
+    }
+    if (hasAlert) {
+      const bit = int(s, "alert", 0, 63, at);
+      if (typeof s.on !== "boolean") {
+        throw new ValidationError("bad_type", `${at}.on`, "on must be a boolean");
+      }
+      return { ...base, kind: "alert", bit, active: s.on ? 1 : 0, status: null };
+    }
+    if (s.on !== undefined) {
+      throw new ValidationError("unknown_field", `${at}.on`, '"on" only applies to an alert');
+    }
+    if (typeof s.status !== "string" || !STATUS_RE.test(s.status)) {
+      throw new ValidationError("bad_type", `${at}.status`, "status must match [a-z][a-z0-9_]{0,31}");
+    }
+    return { ...base, kind: "status", bit: null, active: null, status: s.status };
+  });
+
+  const anchors = rawAnchors.map((a, i): AnchorRow => {
+    const at = `anchors[${i}]`;
+    if (!isObj(a)) throw new ValidationError("bad_type", at, "anchor must be an object");
+    onlyKeys(a, ANCHOR_KEYS, at);
+    return {
+      boot: int(a, "boot", 0, U16, at),
+      up: int(a, "up", 0, U32, at),
+      unix: int(a, "unix", MIN_UNIX_MINUTE, U32, at),
+    };
+  });
+
+  if (events.length + signals.length + anchors.length === 0) {
+    throw new ValidationError("empty_batch", "", "batch carries no events, signals or anchors");
+  }
+
+  return { machine, events, signals, anchors };
+}
