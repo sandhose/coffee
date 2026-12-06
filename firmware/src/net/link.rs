@@ -1,0 +1,355 @@
+//! The station link supervisor: [`connection_task`], the switch to the setup
+//! access point, and the RSSI and IPv4 readings taken while the link is up.
+
+use core::net::Ipv4Addr;
+use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+
+use defmt::{info, warn};
+use embassy_futures::select::{Either, select};
+use embassy_net::Stack;
+use embassy_time::{Duration, Instant, Timer};
+use esp_radio::wifi::sta::DisconnectedInfo;
+use esp_radio::wifi::{WifiController, WifiError};
+
+use super::ap::{
+    AP_ADDRESS, PROVISIONING_AFTER, Provisioning, ap_ssid, entered_provisioning, provisioning,
+    provisioning_config,
+};
+#[cfg(doc)]
+use super::wait_for_ip;
+use super::{WifiConfig, station_config};
+use crate::status::{self, SystemStatus};
+use crate::{ota, wdt};
+
+/// Keeps the Wi-Fi station connected: configures the connection, connects, and reconnects with
+/// exponential backoff whenever it drops.
+///
+/// The backoff covers both failure shapes, which is the point: a refused association *and* an
+/// association that comes straight back down. An AP that accepts us and then deauthenticates a
+/// second later (a flapping mesh node, a full association table, a WPA handshake the far side
+/// gives up on) used to reset the backoff on `connect_async`'s `Ok` and then reconnect with no
+/// delay at all, so the "success" path was the one that could spin. Only a link that has *held*
+/// for [`STABLE_LINK`] counts as a success now; anything shorter is treated exactly like a
+/// failed connect.
+///
+/// That same test is what makes a *run* of failures countable, and this is therefore also where
+/// the setup access point is brought up: once one run has lasted [`PROVISIONING_AFTER`] the
+/// controller moves to `AccessPointStation` and the loop carries on retrying the station beside
+/// the hotspot. See the module docs for why that switch is safe here and nowhere else.
+#[embassy_executor::task]
+pub(super) async fn connection_task(
+    mut controller: WifiController<'static>,
+    config: WifiConfig,
+    stack: Stack<'static>,
+) {
+    const INITIAL_BACKOFF_SECS: u64 = 1;
+    const MAX_BACKOFF_SECS: u64 = 30;
+
+    let mut backoff_secs = INITIAL_BACKOFF_SECS;
+    // When the current run of consecutive *connect* failures began, or `None` while the
+    // station is associating at all. Cleared on any `connect_async` success, which is a
+    // weaker condition than the one that resets the backoff — see `PROVISIONING_AFTER`
+    // for why the two tests differ.
+    let mut failing_since: Option<Instant> = None;
+
+    loop {
+        wdt::stamp_net();
+        info!("net: connecting to Wi-Fi SSID {}", config.ssid);
+
+        // `true` once the attempt is over and the next one should wait `backoff_secs` first.
+        let back_off = match controller.connect_async().await {
+            Ok(connected) => {
+                info!(
+                    "net: Wi-Fi connected (channel {=u8}, aid {=u16})",
+                    connected.channel, connected.aid
+                );
+                // The association itself ends the failure run, before anything asks how
+                // long the link went on to last: a network that lets us in is not a
+                // "which network?" problem, which is the only problem the setup access
+                // point solves (see `PROVISIONING_AFTER`).
+                failing_since = None;
+                let up_since = Instant::now();
+
+                // Block here until the link drops, then loop back around to reconnect. See the
+                // module docs for why this stamps the watchdog heartbeat periodically rather
+                // than just once.
+                match hold_link(&controller, &stack).await {
+                    Ok(info) => {
+                        warn!(
+                            "net: Wi-Fi disconnected (reason {:?}), reconnecting...",
+                            info.reason
+                        );
+                    }
+                    Err(e) => {
+                        warn!(
+                            "net: wait_for_disconnect_async errored: {:?}, reconnecting anyway",
+                            e
+                        );
+                    }
+                }
+                status::set(SystemStatus::WifiDown);
+
+                let held = up_since.elapsed();
+                if held >= STABLE_LINK {
+                    // A link that lasted this long was a real one; whatever took it down is
+                    // unrelated to the last connect attempt, so start over from 1 s. The
+                    // failure run was already cleared by the association above.
+                    backoff_secs = INITIAL_BACKOFF_SECS;
+                    false
+                } else {
+                    warn!(
+                        "net: the link held only {=u64} s (under {=u64}), backing off {} s",
+                        held.as_secs(),
+                        STABLE_LINK.as_secs(),
+                        backoff_secs
+                    );
+                    true
+                }
+            }
+            Err(e) => {
+                warn!(
+                    "net: Wi-Fi connect failed: {:?}, retrying in {} s",
+                    e, backoff_secs
+                );
+                status::set(SystemStatus::WifiDown);
+                true
+            }
+        };
+
+        if back_off {
+            // The *first* failure of this run is what the threshold is measured from, so this
+            // records rather than overwrites. A link that came up and did not hold lands here
+            // too, but its run was cleared by the association a moment ago, so it can only
+            // ever be one attempt long.
+            let since = *failing_since.get_or_insert_with(Instant::now);
+            if provisioning().is_none() && since.elapsed() >= PROVISIONING_AFTER {
+                // Retried on every iteration until it takes, which is what a `set_config`
+                // that failed needs: it leaves the radio stopped, and `start_access_point`
+                // puts the station back before returning. `provisioning()` is what stops
+                // this from running twice once it has worked.
+                start_access_point(&mut controller, &config);
+            }
+            Timer::after(Duration::from_secs(backoff_secs)).await;
+            backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
+        }
+    }
+}
+
+/// Adds the setup access point beside the (failing) station.
+///
+/// Synchronous and quick — `set_config` stops the driver, applies both halves and starts it
+/// again, all without awaiting — which matters because [`connection_task`] must not outlast
+/// `wdt::NET_GRACE_SECS` between stamps.
+///
+/// Only ever reached with no association to lose: see the module docs.
+///
+/// # Failure
+///
+/// A failed `set_config` is not "nothing happened": esp-radio's own guard sets the mode to
+/// `WIFI_MODE_NULL` and stops the driver on the way out, so what it leaves behind is a radio
+/// that is neither an access point nor a station. Hence the second `set_config` here, which
+/// puts the station back — and if *that* fails too there is nothing left to try from inside
+/// this call, so it says so and returns. [`connection_task`] then fails its next
+/// `connect_async` (there is no station to connect with), backs off, and comes straight back
+/// here, which is the retry.
+pub(super) fn start_access_point(controller: &mut WifiController<'static>, config: &WifiConfig) {
+    warn!(
+        "net: {} has been unreachable for {=u64} s; bringing up the setup access point '{}' on \
+         {} and carrying on retrying",
+        config.ssid,
+        PROVISIONING_AFTER.as_secs(),
+        ap_ssid().as_str(),
+        AP_ADDRESS
+    );
+    let Err(e) = controller.set_config(&provisioning_config(config)) else {
+        apply_tx_power(controller);
+        // Deliberately after the call: the panel must never claim a hotspot the radio refused.
+        entered_provisioning(Provisioning::Unreachable);
+        return;
+    };
+
+    warn!(
+        "net: could not add the setup access point: {:?}; the radio is stopped and in no mode \
+         at all, putting the station back",
+        e
+    );
+    match controller.set_config(&station_config(config)) {
+        Ok(()) => {
+            apply_tx_power(controller);
+            warn!("net: station restored, retrying the access point after the next backoff")
+        }
+        Err(e) => warn!(
+            "net: could not restore the station either: {:?}; the radio is down until the next \
+             attempt (BLE is unaffected)",
+            e
+        ),
+    }
+}
+
+/// Maximum Wi-Fi TX power in 0.25 dBm units: 20 dBm, the PHY init data limit ESP-IDF runs at.
+///
+/// `WifiController::new` caps the power at 20 units (5 dBm), too low for the station's frames to
+/// reach the access point reliably. The cap only applies to a started driver, and `set_config`
+/// restarts the driver on a mode change, so it is applied after every successful `set_config`.
+pub(crate) const MAX_TX_POWER: i8 = 80;
+
+/// Applies [`MAX_TX_POWER`]. A refusal is logged and leaves the radio at whatever cap it had.
+pub(super) fn apply_tx_power(controller: &mut WifiController<'static>) {
+    if let Err(e) = controller.set_max_tx_power(MAX_TX_POWER) {
+        warn!("net: could not set the Wi-Fi TX power: {:?}", e);
+    }
+}
+
+/// How long an association has to hold before [`connection_task`] treats it as a success and
+/// resets its backoff.
+///
+/// Thirty seconds: long enough to be past association, the WPA handshake and the DHCP exchange
+/// (i.e. past everything that legitimately drops a brand-new link), short enough that a normal
+/// day's roaming never pays the backoff. `MAX_BACKOFF_SECS` is the same 30 s, so the worst case
+/// for a genuinely flapping AP is a 50 % duty cycle of connect attempts rather than a spin —
+/// and comfortably inside `wdt::NET_GRACE_SECS`, which the loop must not outlast.
+pub(super) const STABLE_LINK: Duration = Duration::from_secs(30);
+
+/// Cadence at which [`wait_for_disconnect_with_heartbeat`] re-stamps
+/// [`wdt::stamp_net`] while the link sits connected and idle. Comfortably
+/// inside `wdt::NET_GRACE_SECS`.
+const NET_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Sentinel for "no reading": the link is down, or the controller refused.
+///
+/// A sentinel rather than an `Option` in a mutex because the only writer is
+/// [`wait_for_disconnect_with_heartbeat`] and the only reader is the display
+/// task — one `i32` of shared state does not need a lock, and `i32::MIN` is
+/// not a dBm figure any radio will ever report.
+const RSSI_NONE: i32 = i32::MIN;
+
+/// Last RSSI reading of the station link, in dBm (see [`rssi_dbm`]).
+static RSSI_DBM: AtomicI32 = AtomicI32::new(RSSI_NONE);
+
+/// Signal strength of the Wi-Fi link in dBm, or `None` while it is down.
+///
+/// Sampled every [`NET_HEARTBEAT_INTERVAL`] from the connection manager, which
+/// is the one task holding the [`WifiController`] — `esp_radio` only exposes
+/// the figure through it, and it is the reason this reading exists at all
+/// rather than the display inventing bars from "the link is up".
+///
+/// Up to one heartbeat stale, which is far fresher than the panel that reads
+/// it (see `crate::display`'s refresh policy).
+pub fn rssi_dbm() -> Option<i32> {
+    match RSSI_DBM.load(Ordering::Relaxed) {
+        RSSI_NONE => None,
+        dbm => Some(dbm),
+    }
+}
+
+/// Sentinel for "no address": no lease, or the link is down.
+///
+/// `0.0.0.0` is the unspecified address and can never be a host's own, so it
+/// doubles as the empty value without an `Option` beside it — the same bargain
+/// [`RSSI_NONE`] strikes, and for the same reason: one word of shared state
+/// with one writer and one reader does not need a lock.
+const IP_NONE: u32 = 0;
+
+/// Last DHCPv4 address of the station link (see [`ip_v4`]).
+static IP_V4: AtomicU32 = AtomicU32::new(IP_NONE);
+
+/// The board's IPv4 address, or `None` while there is no lease.
+///
+/// IPv4 only, because IPv4 is the primary path (see the module docs): it is
+/// what the DHCP reservation, the router's client list and the scrape config
+/// are built on, and it is the one a person standing at the board would type.
+///
+/// Sampled every [`NET_HEARTBEAT_INTERVAL`] alongside [`rssi_dbm`] and cleared
+/// the moment the link drops, so it degrades the same way the signal does
+/// rather than leaving a plausible-looking address on the glass after the
+/// network has gone. [`wait_for_ip`] is not the writer, deliberately: it
+/// returns after the first lease and would never see a renewal that changed
+/// the address.
+pub fn ip_v4() -> Option<Ipv4Addr> {
+    match IP_V4.load(Ordering::Relaxed) {
+        IP_NONE => None,
+        bits => Some(Ipv4Addr::from_bits(bits)),
+    }
+}
+
+/// Waits for the Wi-Fi link to drop — and, while the setup access point is up, asks for a
+/// reboot as soon as the link has *held* for [`STABLE_LINK`].
+///
+/// That is the second of provisioning's two exits (the first is the form saving credentials).
+/// It has to be measured here rather than after the fact, in [`connection_task`]'s `held`
+/// branch, because a link that recovers and then stays up never reaches that branch at all —
+/// which is precisely the case worth reacting to.
+///
+/// A reboot rather than another `set_config` back to station-only: provisioning is one-way by
+/// design (see the module docs), and a boot is also what puts a freshly stored hostname or
+/// token into effect.
+async fn hold_link(
+    controller: &WifiController<'static>,
+    stack: &Stack<'static>,
+) -> Result<DisconnectedInfo, WifiError> {
+    if provisioning().is_none() {
+        return wait_for_disconnect_with_heartbeat(controller, stack).await;
+    }
+
+    match select(
+        wait_for_disconnect_with_heartbeat(controller, stack),
+        Timer::after(STABLE_LINK),
+    )
+    .await
+    {
+        Either::First(result) => result,
+        Either::Second(()) => {
+            info!(
+                "net: the station has been back for {=u64} s while provisioning; rebooting out \
+                 of setup mode",
+                STABLE_LINK.as_secs()
+            );
+            ota::request_reset("wifi recovered during provisioning");
+            // The reset lands in `ota::RESET_DELAY`. Going back into the ordinary wait is what
+            // keeps the watchdog stamped until it does — the disconnect future dropped above
+            // could have missed an event in that window, which is the same trade the module
+            // docs already accept for the heartbeat's own recreation of it, once instead of
+            // every five seconds.
+            wait_for_disconnect_with_heartbeat(controller, stack).await
+        }
+    }
+}
+
+/// Waits for the Wi-Fi link to drop, like [`WifiController::wait_for_disconnect_async`], but
+/// stamps the net watchdog heartbeat every [`NET_HEARTBEAT_INTERVAL`] while waiting. See the
+/// module docs for why a healthy, idle connection otherwise never revisits a checkpoint.
+pub(super) async fn wait_for_disconnect_with_heartbeat(
+    controller: &WifiController<'static>,
+    stack: &Stack<'static>,
+) -> Result<DisconnectedInfo, WifiError> {
+    loop {
+        wdt::stamp_net();
+        // Free to take here and nowhere else: this is the only place the
+        // controller sits idle with a live station link. Any error (including
+        // the "not a station" one) reads as no signal rather than as a stale
+        // number.
+        RSSI_DBM.store(controller.rssi().unwrap_or(RSSI_NONE), Ordering::Relaxed);
+        // Cheap: `config_v4` copies the stack's current configuration out from
+        // behind its own lock. Up to one heartbeat behind the lease, which is
+        // fresher than anything that reads it.
+        IP_V4.store(
+            stack
+                .config_v4()
+                .map_or(IP_NONE, |config| config.address.address().to_bits()),
+            Ordering::Relaxed,
+        );
+        match select(
+            controller.wait_for_disconnect_async(),
+            Timer::after(NET_HEARTBEAT_INTERVAL),
+        )
+        .await
+        {
+            Either::First(result) => {
+                RSSI_DBM.store(RSSI_NONE, Ordering::Relaxed);
+                IP_V4.store(IP_NONE, Ordering::Relaxed);
+                return result;
+            }
+            Either::Second(()) => continue,
+        }
+    }
+}
