@@ -140,6 +140,7 @@ where
         }
 
         metrics::publish_alerts(mask);
+        crate::push::observe_alerts(mask);
         // Every status poll also reads PROGRESS when this dongle serves it
         // (see `STATUS_INTERVAL` on the rate). A dongle that doesn't serve
         // it, or a poll whose read/decode fails, falls back to the status

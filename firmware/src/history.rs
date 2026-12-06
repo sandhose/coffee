@@ -65,7 +65,10 @@
 //!
 //! [`History::on_brew`], [`History::on_publish`], [`History::on_boundary`] and
 //! [`History::on_clock_sync`] return the records that should be written, and
-//! [`write`] pushes them into [`crate::storage`]'s rings.
+//! [`write`] pushes them into [`crate::storage`]'s rings and hands each to
+//! [`crate::push::note_written`], which wakes the pusher for an event record.
+//! The boot replay feeds every record to [`crate::push::note_replayed`] too,
+//! for the machine serials the Baseline ring carries.
 //!
 //! [`History::on_shutdown`] is the fifth. It is requested by the graceful-reboot
 //! path ([`flush_shutdown`], reached from [`crate::ota::rebooter`]), and it
@@ -155,7 +158,10 @@ pub async fn replay(rings: Option<Rings>) {
 
     let mut history = DETAIL.lock().await;
     let replayed = rings
-        .replay(|ring, view| history.replay_record(ring, view))
+        .replay(|ring, view| {
+            history.replay_record(ring, view);
+            crate::push::note_replayed(ring, view);
+        })
         .await;
     let floor = history.newest_record_unix_minute();
     drop(history);
@@ -489,6 +495,7 @@ async fn write(rings: Option<Rings>, batch: &Batch) {
         // The error is already logged and counted inside `push_record`; there
         // is nothing useful to do with it here.
         let _ = rings.push_record(&record).await;
+        crate::push::note_written(&record);
     }
 }
 

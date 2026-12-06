@@ -381,6 +381,7 @@ pub fn render(buf: &mut [u8]) -> usize {
 
     let mut out = BufWriter::new(buf);
     render_into(&mut out, &snapshot, summary.as_ref(), &diagnostics);
+    crate::push::render_metrics(&mut out);
 
     if out.overflowed() {
         warn!(
