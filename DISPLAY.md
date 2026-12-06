@@ -340,7 +340,7 @@ NFC → dashboard:
   screen is a flash about every two minutes rather than a backstop it
   never reaches.
 
-Mechanics, all of them in `firmware/src/display.rs`:
+Mechanics, all of them in `firmware/src/display.rs` and `display/`:
 
 - A press is queued by `firmware::button` (a depth-4 channel, so a press
   landing during a two-second refresh is not lost) and folded by the
@@ -422,7 +422,7 @@ the outer `select4` takes that arm, the clock, the button and the deadline:
   is read from the screen that is up *right now*, not the one that was
   up when the publish fired — a screen switch between the two can only
   move the deadline earlier, never later (see `arm`'s earliest-wins
-  rule, `firmware/src/display.rs`).
+  rule, `firmware/src/display/schedule.rs`).
 - **Reader path**: a change in `firmware::nfc`'s published state arms a
   redraw ~1 s out — short because whoever is looking at a card screen is
   standing at the board, not zero like a press because a reader-state
@@ -459,8 +459,8 @@ the outer `select4` takes that arm, the clock, the button and the deadline:
 
 Exactly WIRING.md: shared SPI2 (SCK 6, MOSI 7, MISO 2) as a mutexed
 `SpiDma` in a `StaticCell`, e-paper as `SpiDeviceWithConfig` (mode 0,
-MSB-first, 10 MHz, CS 18) — the bus shape the PN532 will join later
-without rework. DC 19, RST 20, BUSY 21. `display::run` is an ordinary
+MSB-first, 10 MHz, CS 18) — the bus the PN532 shares
+(WIRING.md). DC 19, RST 20, BUSY 21. `display::run` is an ordinary
 spawned task taking the device + pins `firmware::bsp` builds; main.rs only
 wires.
 
@@ -591,14 +591,14 @@ in.
 
 ## As built
 
-Implemented in `firmware/src/display.rs` (task: locks, watches, refresh
+Implemented in `firmware/src/display.rs` and `display/` (task: locks, watches, refresh
 policy, and each screen's `build_*` view-model constructor) and
 `coffee-screens` (the screens themselves — `band`, `dashboard`, `status`,
 `nfc`, `provisioning`, `brewing` — and their view-model types; extracted
 into their own no_std crate once every module there stopped touching
 anything only the firmware knows, see coffee-screens/src/lib.rs and
-"Previewing on the host" below), behind firmware's `display` feature
-(default on, requires `history`). Everything above holds; what follows is
+"Previewing on the host" below), always on in the firmware (no
+feature flag). Everything above holds; what follows is
 where the code deviates from it, and why — including a few notes below
 that predate the crate split and still say `display/…` for what is now
 `coffee-screens/src/…`.
