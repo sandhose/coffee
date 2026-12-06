@@ -21,7 +21,7 @@ const STACK_FLOOR: u32 = 48 * 1024;
 ///
 /// esp-hal's `stack.x` places `.stack` last in RWDATA and lets it take whatever
 /// `.bss` did not — so growing a `static` (most sharply, the `heap_allocator!`
-/// sizes in `main`) silently shortens the stack instead of failing to link. The
+/// sizes in `bsp::init`) silently shortens the stack instead of failing to link. The
 /// failure mode that buys is a stack that overflows into the top of `.bss` at
 /// runtime and corrupts whatever lives there, which in this firmware surfaced
 /// as a fault deep inside the Wi-Fi blob with no visible connection to the
@@ -36,7 +36,7 @@ fn stack_floor() {
         "ASSERT(_stack_start - _stack_end >= {STACK_FLOOR}, \"\
 the CPU0 stack has been squeezed under {} KiB. esp-hal gives .stack whatever \
 RWDATA is left after .bss, so something static grew - most likely one of the \
-heap_allocator! sizes in src/bin/main.rs, which trade against the stack byte \
+heap_allocator! sizes in src/bsp.rs, which trade against the stack byte \
 for byte. See the table in that file before raising STACK_FLOOR in build.rs.\")\n",
         STACK_FLOOR / 1024,
     );

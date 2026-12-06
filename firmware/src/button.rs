@@ -1,6 +1,6 @@
 //! The BOOT button, and nothing else.
 //!
-//! One task owns GPIO9 outright and does one thing with it: turn a press into
+//! One task owns the button's pin outright and does one thing with it: turn a press into
 //! an entry in a queue. It never waits on anything else, so the pin has a
 //! waiter on it at every instant — including the two seconds of an
 //! uninterruptible panel refresh, which is exactly when a press used to be
@@ -96,8 +96,8 @@ pub fn holds() -> &'static Signal<CriticalSectionRawMutex, ()> {
 
 /// Turns edges on the BOOT button into queued presses, forever.
 ///
-/// Spawn once with GPIO9 configured as in `main` ([`esp_hal::gpio::Pull::Up`],
-/// input only). Needs nothing else and blocks nothing.
+/// Spawn once with the pin [`crate::bsp::boot_button`] configures
+/// ([`esp_hal::gpio::Pull::Up`], input only). Needs nothing else and blocks nothing.
 #[embassy_executor::task]
 pub async fn run(mut button: Input<'static>) {
     loop {

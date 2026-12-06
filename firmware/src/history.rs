@@ -318,7 +318,7 @@ pub async fn run(rings: Option<Rings>) {
         // it is its own slot in this task's generator — a [`Batch`] plus the push
         // it is handed to, measured at ~630 bytes — and `.bss` on this chip comes
         // straight off the CPU0 stack (`build.rs`'s floor, and the table above
-        // `main`'s `heap_allocator!` calls). Four arms that write for themselves
+        // `bsp::init`'s `heap_allocator!` calls). Four arms that write for themselves
         // are four slots; four arms that decide and one line that writes is one.
         // The two arms that write nothing say so by diverging, exactly as they
         // did when they had nothing to write.

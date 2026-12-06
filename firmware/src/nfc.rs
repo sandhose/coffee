@@ -155,7 +155,7 @@ const IRQ_TIMEOUT: Duration = Duration::from_secs(2);
 /// name, because the *configuration* is the opposite of the panel's in the one
 /// way that matters: 1 MHz and **LSB-first in both directions**, against the
 /// panel's 10 MHz MSB-first. That per-transaction re-apply is the entire reason
-/// the bus was mutexed from the first line of display wiring (see `main`).
+/// the bus was mutexed from the first line of display wiring (see `crate::bsp`).
 pub type Device =
     SpiDeviceWithConfig<'static, NoopRawMutex, SpiDma<'static, Async>, Output<'static>>;
 
@@ -209,7 +209,8 @@ impl DigitalError for IrqTimeout {
 pub struct Irq(Input<'static>);
 
 impl Irq {
-    /// Wrap the pin. `input` is GPIO23 with a pull-up, as `main` configures it.
+    /// Wrap the pin. `input` is the IRQ line with a pull-up, as
+    /// [`crate::bsp::spi_devices`] configures it.
     #[must_use]
     pub const fn new(input: Input<'static>) -> Self {
         Self(input)

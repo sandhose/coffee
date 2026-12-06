@@ -16,10 +16,10 @@ Peripherals:
 Both share SPI2 (SCK + MOSI common, one CS each). Only the PN532 uses MISO —
 the e-paper is write-only. Everything is 3.3 V; no level shifters.
 
-**Status: as built.** Both peripherals are wired and driven. `main.rs` does the
-wiring and nothing else; `firmware::display` owns the panel (DISPLAY.md) and
-`firmware::nfc` owns the reader. See "As built" at the bottom for what the
-board taught us.
+**Status: as built.** Both peripherals are wired and driven. `firmware::bsp`
+is the pin map below in code and builds both devices, `main.rs` spawns their
+tasks; `firmware::display` owns the panel (DISPLAY.md) and `firmware::nfc`
+owns the reader. See "As built" at the bottom for what the board taught us.
 
 ## Pin map
 
@@ -105,12 +105,12 @@ so the background duty cycle is a couple of percent.
 
 ## As built
 
-**The reader is not load-bearing, by construction.** `main.rs` *constructs* the
-PN532 and nothing more: `SAMConfiguration` and the firmware-version read happen
-inside `firmware::nfc`'s task, on the far side of the first display paint. A
-chip that is unplugged, in I2C mode or dead costs the glass nothing, and the
-reader task is not on the watchdog's list — an absent reader must not reboot a
-board whose actual job is the BLE bridge.
+**The reader is not load-bearing, by construction.** `firmware::bsp`
+*constructs* the PN532 and nothing more: `SAMConfiguration` and the
+firmware-version read happen inside `firmware::nfc`'s task, on the far side of
+the first display paint. A chip that is unplugged, in I2C mode or dead costs
+the glass nothing, and the reader task is not on the watchdog's list — an
+absent reader must not reboot a board whose actual job is the BLE bridge.
 
 **IRQ gets a bound, and the bound is on the pin.** `pn532-async` has no
 host-side timeouts on purpose, and bounds *the chip's* search instead. That does

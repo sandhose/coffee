@@ -461,7 +461,8 @@ Exactly WIRING.md: shared SPI2 (SCK 6, MOSI 7, MISO 2) as a mutexed
 `SpiDma` in a `StaticCell`, e-paper as `SpiDeviceWithConfig` (mode 0,
 MSB-first, 10 MHz, CS 18) — the bus shape the PN532 will join later
 without rework. DC 19, RST 20, BUSY 21. `display::run` is an ordinary
-spawned task taking the constructed device + pins; main.rs only wires.
+spawned task taking the device + pins `firmware::bsp` builds; main.rs only
+wires.
 
 The display (like the history it draws) is always-on — the former
 `display`/`history` feature flags were collapsed in 2026-08-09's
@@ -473,7 +474,7 @@ per-render churn), against the 152 KiB heap.
 That heap is 152 KiB (64 + 88) and not 128 because of the `Gray4Frame`: the
 pre-4-gray firmware measured ~89 KiB of steady-state use, and 32.8 KiB
 more would have left ~6 KiB free. Raising it is not free, though —
-`main.rs` explains why at the `heap_allocator!` calls, and `build.rs`
+`firmware::bsp` explains why at the `heap_allocator!` calls, and `build.rs`
 now fails the link rather than let the stack pay for it silently.
 
 Stack discipline carried over from epd-ui: one `#[inline(never)]` draw

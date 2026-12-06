@@ -10,12 +10,8 @@
 use defmt::info;
 use embassy_executor::Spawner;
 use esp_backtrace as _;
-use esp_hal::clock::CpuClock;
-use esp_hal::rmt::Rmt;
 use esp_hal::timer::timg::TimerGroup;
 use esp_println as _;
-use esp_radio::ble::controller::BleConnector;
-use firmware::ble::BleController;
 
 extern crate alloc;
 
@@ -47,8 +43,9 @@ async fn main(spawner: Spawner) -> ! {
     // generator version: 1.3.0
     // generator parameters: --chip esp32c6 -o unstable-hal -o alloc -o embassy -o wifi -o ble-trouble -o defmt -o esp-backtrace
 
-    let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
-    let peripherals = esp_hal::init(config);
+    // The HAL, the heap, and the peripherals under the names of their jobs
+    // (see `firmware::bsp`, and WIRING.md for the pin map).
+    let board = firmware::bsp::init();
 
     // Boot diagnostics: why did we come up, and how many times has that
     // happened? Both are cheap boot-time facts exposed on `/metrics` (see
@@ -62,48 +59,13 @@ async fn main(spawner: Spawner) -> ! {
     );
     firmware::status::set(firmware::status::SystemStatus::Booting);
 
-    esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 65536);
-    // COEX needs more RAM - so we've added some more.
-    //
-    // READ THIS BEFORE CHANGING THE NUMBER. This one is not free RAM: it is a
-    // `static` array in `.bss`, and esp-hal's `stack.x` gives the CPU0 stack
-    // *whatever is left* of RWDATA after `.bss`, checked only against an 8 KiB
-    // link-time minimum by default, far below what `main` needs. Every byte added here is a byte taken off the stack, one for
-    // one. The two together are a constant 146.6 KiB on this chip:
-    //
-    // |  this size | `.bss`  |   stack  |
-    // |------------|---------|----------|
-    // |     64 KiB | 240 KiB | 82.6 KiB |
-    // |     88 KiB | 264 KiB | 58.6 KiB |  <- here
-    // |     96 KiB | 272 KiB | 50.6 KiB |
-    // |    128 KiB | 304 KiB | 18.6 KiB |  crashes: see below
-    //
-    // 128 KiB was tried (OTA, 2026-08-10) and rolled itself back: an 18.6 KiB
-    // stack against `main`'s own measured 8–12 KiB frame overflowed into the
-    // top of `.bss`, and the corruption surfaced as a `Store/AMO access fault`
-    // inside the Wi-Fi blob's `cnx_auth_done` — nowhere near the actual bug.
-    // esp-hal's stack-guard watchpoint does not catch it, because a frame that
-    // big steps straight over the 4-byte guard word.
-    //
-    // 96 KiB was sized from the measurement in PROVISIONING.md — ~89 KiB of
-    // steady-state use before the display's 4-gray buffer, plus that buffer's
-    // 32.8 KiB, is ~122 KiB — so 64 + 96 = 160 KiB kept the ~38 KiB of free
-    // heap the pre-4-gray firmware ran on, and left the stack 4× `main`'s
-    // frame. `build.rs` now fails the link if that stack floor is ever crossed
-    // again, so the next person to raise this gets a build error, not a
-    // rollback at the office.
-    //
-    // At 88 KiB, free heap is ~30 KiB over the ~122 KiB of measured
-    // steady-state use; 96 KiB gives ~38 KiB free for 8 KiB of stack.
-    esp_alloc::heap_allocator!(size: 88 * 1024);
-
-    let timg0 = TimerGroup::new(peripherals.TIMG0);
+    let timg0 = TimerGroup::new(board.timg0);
     // Armed before `esp_rtos::start`: a panic or a wedged task during Wi-Fi/BLE
     // bring-up should reboot too, not just once the feeder task itself is
     // running (see `firmware::wdt`). The timer stays in that module from here
     // on, so that the OTA writer can feed it synchronously.
     firmware::wdt::arm(timg0.wdt);
-    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
+    esp_rtos::start(timg0.timer0, board.sw_interrupt);
 
     info!("Embassy initialized!");
 
@@ -116,7 +78,7 @@ async fn main(spawner: Spawner) -> ! {
     // does. Every flash ROM call masks *all* interrupts on the core, and a
     // first boot after the `stats` partition appeared erases half a megabyte in
     // ~30–45 ms windows; doing that while nothing is transmitting costs
-    // nobody anything. `peripherals.FLASH` is consumed here and only here,
+    // nobody anything. `board.flash` is consumed here and only here,
     // because `FlashStorage::new` panics if it is ever constructed twice.
     //
     // The handle it returns is a `Copy` reference to the three ring queues,
@@ -124,7 +86,7 @@ async fn main(spawner: Spawner) -> ! {
     // here is not fatal by design: no `stats` partition means no history,
     // nothing more — every consumer treats it as "storage is off" and carries
     // on.
-    let flash = firmware::storage::init(peripherals.FLASH).await;
+    let flash = firmware::storage::init(board.flash).await;
     let rings = flash.rings;
 
     // OTA, and — first thing, before anything slow — the boot-time fail-safe:
@@ -135,7 +97,7 @@ async fn main(spawner: Spawner) -> ! {
     // above the replay, the clock and both radios rather than next to the
     // task spawns below. Consumes the SHA accelerator, which nothing else
     // uses; it is what verifies an uploaded image against its own digest.
-    let updater = firmware::ota::init(flash.slots, peripherals.SHA).await;
+    let updater = firmware::ota::init(flash.slots, board.sha).await;
 
     // Runtime configuration: the hostname, the Wi-Fi credentials and the
     // bearer token, read off the `nvs` partition and merged over the values
@@ -168,28 +130,17 @@ async fn main(spawner: Spawner) -> ! {
     // that must happen before anything asks what time it is. A true power
     // cycle finds no anchor and simply waits for the network (see
     // `firmware::clock`).
-    firmware::clock::init(esp_hal::rtc_cntl::Rtc::new(peripherals.RTC_TIMER));
+    firmware::clock::init(esp_hal::rtc_cntl::Rtc::new(board.rtc));
 
-    // The BLE controller comes up before the Wi-Fi controller, the order
-    // esp-radio's coex examples use. On this chip's combo PHY, only Wi-Fi's own
-    // PHY enable switches Wi-Fi RX on, so it should be the last PHY bring-up.
-    let transport = BleConnector::new(peripherals.BT, Default::default())
-        .expect("Failed to initialize the BLE controller/transport");
-
-    // Modem power save while disconnected stays off. The default follows the
-    // blobs' `CONFIG_ESP_WIFI_STA_DISCONNECTED_PM_ENABLE`, which is on.
-    let wifi_controller = esp_radio::wifi::WifiController::new(
-        peripherals.WIFI,
-        esp_radio::wifi::ControllerConfig::default().with_sta_disconnected_pm(false),
-    )
-    .expect("Failed to initialize Wi-Fi controller");
+    // Both radio controllers, in the order `firmware::bsp::radios` documents.
+    let radios = firmware::bsp::radios(board.radio);
 
     // Two stacks come back: the station's, which everything below uses, and the setup
     // hotspot's, which is idle until the board finds it cannot join a network at all (see
     // `firmware::net`'s access-point docs and PROVISIONING.md).
     let stacks = firmware::net::start(
         &spawner,
-        wifi_controller,
+        radios.wifi,
         esp_radio::wifi::Interface::station(),
         esp_radio::wifi::Interface::access_point(),
         firmware::net::WifiConfig::from_config(),
@@ -273,15 +224,10 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(firmware::sim::run().expect("Failed to spawn the synthetic publisher"));
 
     // -------------------------------------------------------------------
-    // Status LED (WS2812 on GPIO8), see `firmware::led`. `firmware::status`
-    // is what feeds it; BLE/net code below only ever calls
-    // `firmware::status::set`.
+    // Status LED, see `firmware::led`. `firmware::status` is what feeds it;
+    // BLE/net code below only ever calls `firmware::status::set`.
     // -------------------------------------------------------------------
-    let rmt = Rmt::new(peripherals.RMT, firmware::led::RMT_FREQUENCY)
-        .expect("Failed to initialize RMT")
-        .into_async();
-    let led = firmware::led::driver(rmt.channel0, peripherals.GPIO8)
-        .expect("Failed to configure the status LED's RMT TX channel");
+    let led = firmware::bsp::status_led(board.led);
     spawner.spawn(firmware::led::led_task(led).expect("Failed to spawn the LED task"));
     spawner
         .spawn(firmware::led::status_bridge().expect("Failed to spawn the status/LED bridge task"));
@@ -289,153 +235,33 @@ async fn main(spawner: Spawner) -> ! {
     // -------------------------------------------------------------------
     // E-paper stats display (Waveshare 3.7", SSD1677) and PN532 card reader,
     // both on SPI2 — DISPLAY.md for the screens, WIRING.md for the pin map.
-    // Only the wiring lives here; `firmware::display` owns the panel and every
+    // `firmware::bsp` builds them; `firmware::display` owns the panel and every
     // decision about when the glass is refreshed, and `firmware::nfc` owns the
     // reader and every decision about when the RF field is up.
-    //
-    // The bus was mutexed and shared from the very first line of display
-    // wiring, on the argument that the PN532 would join it on the same
-    // SCK/MOSI/MISO. It has: `SpiDeviceWithConfig` re-applies its device's
-    // `Config` on every transaction, which is what lets a 10 MHz MSB-first
-    // panel and a 1 MHz LSB-first reader interleave without either knowing
-    // about the other, and adding the second tenant really was a
-    // `SpiDeviceWithConfig` and a CS pin with nothing here reworked.
     //
     // Nothing above waits for either of these and nothing below depends on
     // them. Neither task is on the watchdog's list: a wedged panel or an
     // absent reader must not reboot a board whose actual job is the BLE
     // bridge.
     // -------------------------------------------------------------------
-    {
-        use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
-        use embassy_sync::mutex::Mutex;
-        use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
-        use esp_hal::spi::master::{Config as SpiConfig, Spi};
-        use esp_hal::spi::{BitOrder, Mode as SpiMode};
-        use esp_hal::time::Rate;
-        use esp_hal::{dma_rx_buffer, dma_tx_buffer};
-        use static_cell::StaticCell;
+    let (panel, nfc) = firmware::bsp::spi_devices(board.spi);
+    spawner.spawn(firmware::display::run(panel).expect("Failed to spawn the display task"));
+    spawner.spawn(firmware::nfc::run(nfc).expect("Failed to spawn the card reader task"));
 
-        // The panel is write-only, so the RX half exists only because the
-        // buffers come in pairs; 512 bytes is the smallest useful size and is
-        // already what the PN532's longest reply will want. 8 KiB of TX is
-        // plenty for a 16.8 KiB frame — `SpiDma::write_async` chunks
-        // anything larger by itself.
-        let dma_rx_buf = dma_rx_buffer!(512).expect("Failed to build the SPI2 RX DMA buffer");
-        let dma_tx_buf = dma_tx_buffer!(8192).expect("Failed to build the SPI2 TX DMA buffer");
-
-        // Whatever config goes on the bus itself is overwritten by the first
-        // device transaction, so the meaningful one is `epd_config` below.
-        let spi = Spi::new(peripherals.SPI2, SpiConfig::default())
-            .expect("Failed to initialize SPI2")
-            .with_sck(peripherals.GPIO6)
-            .with_mosi(peripherals.GPIO7)
-            // Unused by the panel, wired now because the bus is shared.
-            .with_miso(peripherals.GPIO2)
-            .with_dma(peripherals.DMA_CH0)
-            .with_buffers(dma_rx_buf, dma_tx_buf)
-            .into_async();
-
-        static SPI_BUS: StaticCell<firmware::display::Bus> = StaticCell::new();
-        let bus = SPI_BUS.init(Mutex::new(spi));
-
-        // The panel: 10 MHz, mode 0, MSB-first (the default bit order).
-        let epd_config = SpiConfig::default()
-            .with_frequency(Rate::from_mhz(10))
-            .with_mode(SpiMode::_0);
-        // The reader: mode 0 as well, but **LSB-first in both directions** —
-        // they are separate fields, and getting only one of them right produces
-        // perfectly plausible garbage (pn532-async's module docs). 1 MHz
-        // against the chip's 5 MHz ceiling, because nothing here is in a hurry
-        // and a slower clock is also what covers the module's want of a little
-        // dead time between transactions: the driver adds no explicit delay,
-        // on the argument that at 1 MHz the gap the executor leaves between
-        // operations is enough, and this board is not the exception it reserves
-        // that judgement for.
-        let nfc_config = SpiConfig::default()
-            .with_frequency(Rate::from_mhz(1))
-            .with_mode(SpiMode::_0)
-            .with_read_bit_order(BitOrder::LsbFirst)
-            .with_write_bit_order(BitOrder::LsbFirst);
-
-        let output = OutputConfig::default();
-        let cs = Output::new(peripherals.GPIO18, Level::High, output);
-        let dc = Output::new(peripherals.GPIO19, Level::Low, output);
-        let rst = Output::new(peripherals.GPIO20, Level::High, output);
-        // BUSY is active *high*, and the driver's wait for it deliberately has
-        // no timeout — a panel that never releases it is a wiring fault, and
-        // silently continuing would only produce garbage. The pull-down is
-        // what keeps that from being a trap on a board with no panel attached
-        // (which is every board running this build until the HAT is wired): a
-        // floating input would read busy forever and park the display task in
-        // an await nothing can cancel.
-        let busy = Input::new(
-            peripherals.GPIO21,
-            InputConfig::default().with_pull(Pull::Down),
-        );
-
-        let panel = firmware::display::Panel::new(
-            SpiDeviceWithConfig::new(bus, cs, epd_config),
-            busy,
-            dc,
-            rst,
-        );
-        spawner.spawn(firmware::display::run(panel).expect("Failed to spawn the display task"));
-
-        // The PN532, second tenant of the same bus. Idle-high CS on GPIO22 and
-        // an IRQ input on GPIO23 with a pull-up: the chip pulls IRQ *low* while
-        // it has a frame waiting and releases it as the host reads, so the
-        // pull-up is what keeps the line defined while it is not driving —
-        // and, on a board with no reader attached, what makes "no frame ever"
-        // the state `firmware::nfc`'s bounded IRQ line reports as an absent
-        // reader rather than an await nothing can cancel.
-        //
-        // Deliberately only *constructed* here. `SAMConfiguration` and the
-        // firmware-version read happen inside the task, on the far side of the
-        // first paint, so a slow or dead chip costs the glass nothing — the
-        // ordering `esp32-epaper` learned the hard way and the reason this
-        // spawn can sit next to the display's without qualification.
-        let nfc = firmware::nfc::Reader::new(
-            SpiDeviceWithConfig::new(
-                bus,
-                Output::new(peripherals.GPIO22, Level::High, output),
-                nfc_config,
-            ),
-            firmware::nfc::Irq::new(Input::new(
-                peripherals.GPIO23,
-                InputConfig::default().with_pull(Pull::Up),
-            )),
-        );
-        spawner.spawn(firmware::nfc::run(nfc).expect("Failed to spawn the card reader task"));
-
-        // The BOOT button (GPIO9), which cycles the display's screens. A
-        // strapping pin — it is what the ROM samples at reset to decide
-        // between the download loader and the app — and therefore off
-        // WIRING.md's list of pins to give a peripheral. That restriction is
-        // about *reset*: once the app is running the pin is an ordinary input
-        // with an onboard pull-up and a button to ground, and reading it costs
-        // nothing and changes nothing. This code never drives it.
-        //
-        // `Pull::Up` all the same, so a devkit whose button is not populated
-        // reads high (released) rather than floating into a stream of phantom
-        // presses.
-        spawner.spawn(
-            firmware::button::run(Input::new(
-                peripherals.GPIO9,
-                InputConfig::default().with_pull(Pull::Up),
-            ))
+    // The BOOT button, which cycles the display's screens.
+    spawner.spawn(
+        firmware::button::run(firmware::bsp::boot_button(board.boot_button))
             .expect("Failed to spawn the BOOT button task"),
-        );
+    );
 
-        // The other half of that button: a press held for a second and a half
-        // plays a demo brew through the tracker, so the now-brewing screen's
-        // animations can be looked at on the glass without making coffee (see
-        // `firmware::demo`). Nothing synthetic reaches `/metrics` or the
-        // history, and a real brew always wins the tracker back. Spawned here
-        // rather than beside the sim task because it is not a build-time mode
-        // — it is what the button does.
-        spawner.spawn(firmware::demo::run().expect("Failed to spawn the demo brew task"));
-    }
+    // The other half of that button: a press held for a second and a half
+    // plays a demo brew through the tracker, so the now-brewing screen's
+    // animations can be looked at on the glass without making coffee (see
+    // `firmware::demo`). Nothing synthetic reaches `/metrics` or the
+    // history, and a real brew always wins the tracker back. Spawned here
+    // rather than beside the sim task because it is not a build-time mode
+    // — it is what the button does.
+    spawner.spawn(firmware::demo::run().expect("Failed to spawn the demo brew task"));
 
     // find more examples https://github.com/embassy-rs/trouble/tree/main/examples/esp32
     // The host's resources, its stack and the runner driving it all live in
@@ -443,7 +269,7 @@ async fn main(spawner: Spawner) -> ! {
     // rather than in this frame. That is what lets the application loop below
     // be a task too, instead of a future stitched onto `main` by a `select`:
     // a task's arguments have to be `'static`, and these used to be locals.
-    let (stack, central, sink) = firmware::ble::start(BleController::new(transport), spawner);
+    let (stack, central, sink) = firmware::ble::start(radios.ble, spawner);
     spawner.spawn(
         firmware::ble::app::run(stack, central, sink)
             .expect("Failed to spawn the BLE application task"),

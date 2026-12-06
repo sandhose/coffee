@@ -1,4 +1,4 @@
-//! Status LED: a WS2812 (NeoPixel) on GPIO8, driven over RMT by
+//! Status LED: the devkit's WS2812 (NeoPixel), driven over RMT by
 //! [`esp_hal_smartled`].
 //!
 //! # Design

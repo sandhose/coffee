@@ -260,7 +260,7 @@ AP-mode statics. Nothing new goes on the heap: `esp-radio` allocates internally
 for AP mode through `esp-alloc`, and the 128 KiB heap was measured at ~89 KiB
 steady state before this.
 
-Worth watching: the two `heap_allocator!` blocks in `main.rs` are linked
+Worth watching: the two `heap_allocator!` blocks in `bsp.rs` are linked
 sections, so the 48 KiB of new `.bss` comes straight out of HP SRAM headroom.
 The link still succeeds with room; the next feature that wants 48 KiB of `.bss`
 should measure before assuming.
