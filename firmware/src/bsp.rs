@@ -37,7 +37,7 @@ pub struct Board {
     /// SPI flash, for `crate::storage`. Constructed once only:
     /// `FlashStorage::new` panics on a second instance.
     pub flash: FLASH<'static>,
-    /// SHA accelerator, for `crate::ota`'s image digest.
+    /// SHA accelerator, for `crate::push::tls::hw::sha`'s work queue.
     pub sha: SHA<'static>,
     /// RTC timer, for `crate::clock`'s anchor across soft resets.
     pub rtc: RTC_TIMER<'static>,

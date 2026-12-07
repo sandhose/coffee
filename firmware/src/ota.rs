@@ -111,11 +111,11 @@ use embedded_io_async::Read;
 use embedded_storage_async::nor_flash::{NorFlash as _, ReadNorFlash as _};
 use esp_bootloader_esp_idf::ota::OtaImageState;
 use esp_bootloader_esp_idf::partitions::{AppPartitionSubType, Error as PartitionsError};
-use esp_hal::peripherals::SHA;
-use esp_hal::sha::{Sha, Sha256};
 use esp_hal::system::software_reset;
+use sha2::Digest as _;
 use static_cell::StaticCell;
 
+use crate::push::tls::hw::sha::Sha256;
 use crate::storage::{FlashError, FlashPartition, SECTOR_SIZE, Slot, Slots};
 use crate::{history, http, wdt};
 
@@ -308,9 +308,7 @@ static TRIAL: AtomicBool = AtomicBool::new(false);
 static RESET: Signal<CriticalSectionRawMutex, &'static str> = Signal::new();
 
 /// Holds [`Engine`] for the rest of the program's life. A `StaticCell` because
-/// it borrows the flash singleton (via [`Slots`]) and owns the SHA peripheral,
-/// neither of which exists before `main` hands them over, and because a
-/// `Mutex<NoopRawMutex, _>` is not `Sync`.
+/// a `Mutex<NoopRawMutex, _>` is not `Sync`.
 static ENGINE: StaticCell<Mutex<NoopRawMutex, Engine>> = StaticCell::new();
 
 /// The staging buffer an uploaded image passes through, one sector at a time.
@@ -323,15 +321,11 @@ static ENGINE: StaticCell<Mutex<NoopRawMutex, Engine>> = StaticCell::new();
 #[repr(align(4))]
 struct Stage([u8; SECTOR_SIZE as usize]);
 
-/// The resources only one update may have at a time: the staging buffer and
-/// the SHA accelerator.
+/// What only one update may have at a time: the staging buffer.
 ///
 /// The slot geometry is not in here: it is `Copy` and needed by callers that
 /// must never block on an update in progress (see [`Updater::slots`]).
 struct Engine {
-    /// The SHA-256 accelerator, used only by [`verify`]. Owned here rather
-    /// than created per update because `Sha::new` consumes the peripheral.
-    sha: Sha<'static>,
     buf: Stage,
 }
 
@@ -357,12 +351,11 @@ pub struct Update {
 ///
 /// Call exactly once, straight after [`crate::storage::init`] and before
 /// anything slow: the `Invalid` write below must happen before there is any
-/// way to hang. Consumes the SHA peripheral, which nothing else in this
-/// firmware uses.
+/// way to hang.
 ///
 /// Returns `None`, with `jura_ota_state` at [`State::Unreadable`], when there
 /// are no OTA slots at all, which takes `/update` off the routing table.
-pub async fn init(slots: Option<Slots>, sha: SHA<'static>) -> Option<Updater> {
+pub async fn init(slots: Option<Slots>) -> Option<Updater> {
     let Some(slots) = slots else {
         warn!("ota: no OTA slots, updates disabled");
         return None;
@@ -372,7 +365,6 @@ pub async fn init(slots: Option<Slots>, sha: SHA<'static>) -> Option<Updater> {
 
     Some(Updater {
         engine: ENGINE.init(Mutex::new(Engine {
-            sha: Sha::new(sha),
             buf: Stage([0; SECTOR_SIZE as usize]),
         })),
         slots,
@@ -567,9 +559,7 @@ impl Update {
 
         let started = Instant::now();
         let slots = self.slots;
-        // Destructured so the staging buffer and the SHA peripheral can be
-        // borrowed at once.
-        let Engine { sha, buf } = &mut *self.engine;
+        let Engine { buf } = &mut *self.engine;
         let mut partition = slots.partition(target);
 
         info!(
@@ -618,7 +608,7 @@ impl Update {
             started.elapsed().as_millis()
         );
 
-        verify(&mut partition, sha, buf, len).await?;
+        verify(&mut partition, buf, len).await?;
 
         info!(
             "ota: {} verified in {=u64} ms total, activating",
@@ -699,19 +689,15 @@ fn check_header(image: &[u8]) -> Result<(), Reject> {
 /// synchronous software pass with nowhere to yield or feed the watchdog. This
 /// loop yields and feeds the watchdog per chunk, like the write loop.
 ///
-/// The hardware accelerator (otherwise unused on this board) is roughly a
-/// second faster over a megabyte than a software SHA-256. Nothing in
+/// The hash runs on the SHA accelerator, through the work queue it shares
+/// with the TLS provider (see [`Sha256`]); each sector is hashed
+/// synchronously, between the loop's yields. Nothing in
 /// `esp-radio` 1.0.0-beta.1's sources touches that peripheral (its WPA crypto
 /// is in the blobs' own software), but that is not a guarantee: if a digest
 /// mismatches for no reason while Wi-Fi is (re)associating, suspect this and
 /// swap in a software hash. The failure mode is a refused update, never a bad
 /// one.
-async fn verify(
-    partition: &mut FlashPartition,
-    sha: &mut Sha<'static>,
-    buf: &mut Stage,
-    len: u32,
-) -> Result<(), Reject> {
+async fn verify(partition: &mut FlashPartition, buf: &mut Stage, len: u32) -> Result<(), Reject> {
     // The image without its trailing digest, and the only bound on the
     // read-back loop below. Checked even though `apply` runs `check_length`
     // first: a `len` under a digest's worth would wrap this subtraction and
@@ -723,7 +709,7 @@ async fn verify(
         );
         return Err(Reject::BadLength);
     };
-    let mut hasher = sha.start::<Sha256>();
+    let mut hasher = Sha256::new();
 
     let mut at = 0u32;
     while at < body {
@@ -733,22 +719,14 @@ async fn verify(
             .await
             .map_err(|e| flash_failed("read-back", at, e))?;
 
-        let mut rest: &[u8] = &buf.0[..chunk];
-        while !rest.is_empty() {
-            // The only error the SHA accelerator can report is `WouldBlock`;
-            // its inner error type is `Infallible`.
-            if let Ok(remaining) = hasher.update(rest) {
-                rest = remaining;
-            }
-        }
+        hasher.update(&buf.0[..chunk]);
 
         at += chunk as u32;
         wdt::feed_now();
         yield_now().await;
     }
 
-    let mut computed = [0u8; DIGEST_LEN];
-    while hasher.finish(&mut computed).is_err() {}
+    let computed = hasher.finalize();
 
     let stored = &mut buf.0[..DIGEST_LEN];
     partition
@@ -756,10 +734,11 @@ async fn verify(
         .await
         .map_err(|e| flash_failed("digest read-back", body, e))?;
 
-    if computed != stored[..] {
+    if computed[..] != stored[..] {
         error!(
             "ota: digest mismatch — flash says {=[u8]:02x}, the image claims {=[u8]:02x}",
-            computed, stored
+            computed[..],
+            stored
         );
         return Err(Reject::Digest);
     }

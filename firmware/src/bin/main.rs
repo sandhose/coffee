@@ -33,6 +33,8 @@ async fn main(spawner: Spawner) -> ! {
     // The HAL, the heap, and the peripherals under the names of their jobs
     // (see `firmware::bsp`, and WIRING.md for the pin map).
     let board = firmware::bsp::init();
+    // Before anything hashes; see `firmware::push::tls::hw::sha::start`.
+    firmware::push::tls::hw::sha::start(board.sha);
 
     // Boot diagnostics: why did we come up, and how many times has that
     // happened? Both are cheap boot-time facts exposed on `/metrics` (see
@@ -80,10 +82,8 @@ async fn main(spawner: Spawner) -> ! {
     // here, so that every reset from this point on lands back on the previous
     // slot until `ota::self_test` says otherwise (see `firmware::ota` and
     // OTA.md), so this sits above the replay, the clock and both radios rather
-    // than next to the task spawns below. Consumes the SHA accelerator, which
-    // nothing else uses; it is what verifies an uploaded image against its own
-    // digest.
-    let updater = firmware::ota::init(flash.slots, board.sha).await;
+    // than next to the task spawns below.
+    let updater = firmware::ota::init(flash.slots).await;
 
     // Runtime configuration: the hostname, the Wi-Fi credentials and the
     // bearer token, read off the `nvs` partition (see `firmware::config` and
