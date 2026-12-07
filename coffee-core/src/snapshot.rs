@@ -182,6 +182,9 @@ pub struct Snapshot {
     /// Maintenance counters in [`jura::stats::MAINTENANCE_KINDS`] order;
     /// `None` until the first successful maintenance read.
     pub care: Option<[u16; 6]>,
+    /// When [`Snapshot::care`] was read. Maintenance is a separate query from
+    /// the lifetime counters, so this is not [`Snapshot::last_success`].
+    pub care_at: Option<Uptime>,
     /// Machine alert bitfield (bit `i` = alert `i` of
     /// [`jura::status::alert_ef562`]); `None` until the first successful status
     /// read.
@@ -220,6 +223,7 @@ impl Snapshot {
             total: None,
             counters: Vec::new(),
             care: None,
+            care_at: None,
             alerts: None,
             machine: None,
             last_success: None,
@@ -276,6 +280,12 @@ impl Snapshot {
             accepted: true,
             anomaly,
         }
+    }
+
+    /// Stores freshly read maintenance counters and when they were read.
+    pub fn record_care(&mut self, values: [u16; 6], at: Uptime) {
+        self.care = Some(values);
+        self.care_at = Some(at);
     }
 
     /// Counts one statistics read thrown away before it reached the counters.

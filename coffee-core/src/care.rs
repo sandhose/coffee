@@ -353,6 +353,13 @@ impl Tracker {
         self.state
     }
 
+    /// Whether the current [`Programme::Done`] came from [`MAX_PROGRAMME_SECS`]
+    /// rather than from the machine, in which case its `at` is the backstop
+    /// firing and not the end of anything.
+    pub const fn timed_out(&self) -> bool {
+        self.stalled
+    }
+
     /// Drop whatever was being tracked and go idle, for a lost link.
     ///
     /// The alert history survives: which bits the machine was raising is a fact
@@ -966,6 +973,7 @@ mod tests {
                 ..
             }
         ));
+        assert!(!sim.tracker.timed_out());
         sim.hold(DONE_LINGER_SECS + 60, 0, Some(&ended));
         assert_eq!(sim.tracker.programme(), Programme::Idle);
     }
@@ -980,7 +988,9 @@ mod tests {
 
         sim.hold(MAX_PROGRAMME_SECS - 2, 0, Some(&soak()));
         assert!(sim.tracker.programme().running());
+        assert!(!sim.tracker.timed_out());
         assert!(matches!(sim.tick(0, Some(&soak())), Programme::Done { .. }));
+        assert!(sim.tracker.timed_out());
 
         sim.hold(DONE_LINGER_SECS + 30, 0, Some(&soak()));
         assert_eq!(sim.tracker.programme(), Programme::Idle);

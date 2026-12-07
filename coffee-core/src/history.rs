@@ -26,6 +26,10 @@
 //! nothing can go missing), and the live path supplies the precision they never
 //! had.
 //!
+//! Maintenance splits the same way: the counters decide how many operations
+//! there were, and [`History::on_care_done`] remembers a watched programme end
+//! that the next single step of that counter is dated at.
+//!
 //! # Honesty rules
 //!
 //! * **Absent is not zero.** A day slot the rolling year has not written this
@@ -98,8 +102,11 @@
 //! *return* the records that should be written; whether anyone writes them is
 //! the caller's business.
 
+use core::num::NonZeroU32;
+
 use heapless::Vec;
 
+use crate::care;
 use crate::clock::Uptime;
 use crate::event::{BrewEvent, BrewSource};
 use crate::record::{
@@ -273,6 +280,24 @@ pub const CARE_KIND_IS_EVENT: [bool; CARE_KINDS] = [
     true,  // cappuccino_clean
 ];
 
+/// Index of `cleaning` in `jura_protocol::stats::MAINTENANCE_KINDS`.
+pub const CLEANING_KIND: usize = 0;
+
+/// Index of `descaling` in `jura_protocol::stats::MAINTENANCE_KINDS`.
+pub const DESCALING_KIND: usize = 2;
+
+/// The maintenance kinds a watched programme end can date, one
+/// [`History::care_done`] slot each, in slot order.
+const WATCHED_CARE: [usize; 2] = [CLEANING_KIND, DESCALING_KIND];
+
+/// How long a watched programme end stays eligible to date its counter's
+/// movement.
+///
+/// Every end pulls a maintenance read in within seconds and the fallback
+/// re-reads the counters every ~20 minutes, so a completion normally resolves
+/// long before this; the bound only matters when those reads keep failing.
+pub const CARE_DONE_MAX_AGE_SECS: u64 = 3600;
+
 /// The instant that stands for a delta interval ending at `stamp`.
 ///
 /// The one rule both the live path and replay bucket by, so they cannot drift
@@ -345,6 +370,29 @@ impl<T: Copy, const N: usize> Recent<T, N> {
         self.next = (self.next + 1) % N as u8;
         if (self.len as usize) < N {
             self.len += 1;
+        }
+    }
+
+    /// Appends, then moves the new entry back past every entry `earlier` says
+    /// it precedes. A full ring drops an entry that precedes its oldest one
+    /// rather than evicting anything for it.
+    pub fn push_ordered(&mut self, item: T, earlier: impl Fn(&T, &T) -> bool) {
+        if self.len as usize == N
+            && self
+                .iter()
+                .next()
+                .is_some_and(|oldest| earlier(&item, oldest))
+        {
+            return;
+        }
+        self.push(item);
+        let start = (self.next as usize + N - self.len as usize) % N;
+        for i in (1..self.len as usize).rev() {
+            let (here, before) = ((start + i) % N, (start + i - 1) % N);
+            if !earlier(&self.items[here], &self.items[before]) {
+                break;
+            }
+            self.items.swap(here, before);
         }
     }
 
@@ -662,6 +710,12 @@ impl TickerEntry {
         strength_half_beans: 0,
     };
 
+    /// The ticker's order: whether `self` is dated before `other`. Undated
+    /// entries are never reordered, since nothing places them.
+    fn dated_before(&self, other: &Self) -> bool {
+        matches!((self.at_unix, other.at_unix), (Some(a), Some(b)) if a < b)
+    }
+
     /// Ground coffee in half-bean units, or `None` when nothing measured it.
     ///
     /// The accessor exists so that [`TickerEntry::strength_half_beans`]'s
@@ -812,7 +866,9 @@ pub struct CareState {
     /// The machine's total counter when this kind last moved — the number
     /// "cups since the last descale" is measured from.
     pub total_then: u32,
-    /// When it last moved, or `None` if the clock was not set then.
+    /// When it last moved, or `None` if the clock was not set then: the
+    /// watched end of the programme when there was one (see
+    /// [`History::on_care_done`]), otherwise the reading that revealed it.
     pub at_unix: Option<i64>,
 }
 
@@ -1638,9 +1694,10 @@ impl Bucket {
 /// The brew-history state machine.
 ///
 /// One instance per device. The firmware's `history` task owns it behind an
-/// async mutex and calls four methods: [`History::on_brew`] when a brew was
-/// watched from start to finish, [`History::on_publish`] when the BLE loop
-/// published counters, [`History::on_boundary`] on every UTC hour tick, and
+/// async mutex and calls five methods: [`History::on_brew`] when a brew was
+/// watched from start to finish, [`History::on_care_done`] for a care programme
+/// watched to its end, [`History::on_publish`] when the BLE loop published
+/// counters, [`History::on_boundary`] on every UTC hour tick, and
 /// [`History::summary`] to republish the small view.
 ///
 /// # Live first, counters to reconcile
@@ -1670,6 +1727,12 @@ pub struct History {
     seeded: bool,
     /// Maintenance counters at the last folded-in publish.
     live_care: Option<[u16; CARE_KINDS]>,
+    /// Whole seconds of uptime at which [`History::live_care`] was read, when
+    /// the snapshot said.
+    live_care_at: Option<u32>,
+    /// Watched programme ends waiting for the maintenance counter that will
+    /// report them, one slot per [`WATCHED_CARE`] entry.
+    care_done: [Option<CareDone>; WATCHED_CARE.len()],
     /// The machine's serial, for the records' forensics section.
     machine_serial: Option<u16>,
     /// When the last publish landed, in each clock.
@@ -1735,6 +1798,26 @@ impl Unreconciled {
         at_secs: 0,
         code: 0,
     };
+}
+
+/// A care programme watched to its end, waiting for the counter read that
+/// will report it. Whole seconds in both clocks, for [`Unreconciled`]'s reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CareDone {
+    /// Whole seconds of uptime at which the programme ended.
+    at_secs: u32,
+    /// Unix seconds of the same instant, or `None` when the clock was not set.
+    at_unix: Option<NonZeroU32>,
+}
+
+impl CareDone {
+    /// The instant in both clocks, as a [`Movement`] carries it.
+    fn instant(self) -> (Option<i64>, Uptime) {
+        (
+            self.at_unix.map(|unix| i64::from(unix.get())),
+            Uptime::from_secs(u64::from(self.at_secs)),
+        )
+    }
 }
 
 /// One boot's `(uptime, unix)` mapping, as an anchor record carries it.
@@ -1845,6 +1928,8 @@ impl History {
             live_counters: CounterSet::new(),
             seeded: false,
             live_care: None,
+            live_care_at: None,
+            care_done: [None; WATCHED_CARE.len()],
             machine_serial: None,
             last_publish_unix: None,
             last_publish_uptime: None,
@@ -2027,6 +2112,47 @@ impl History {
             self.unreconciled.push(entry);
         }
         (matured, total)
+    }
+
+    // -- care ---------------------------------------------------------------
+
+    /// Remembers that a care programme of `kind` was watched ending at `at`.
+    ///
+    /// Writes no record and credits nothing: the maintenance counter still
+    /// decides whether an operation happened. What this supplies is the
+    /// instant, which [`History::on_publish`] uses when that kind's counter
+    /// next moves by exactly one. [`care::Kind::Unknown`] names no counter
+    /// and is ignored; a second end of the same kind replaces the first.
+    ///
+    /// The completion is forgotten, without effect, when any of these comes
+    /// first:
+    ///
+    /// * A discontinuity or the first publish of a session, for the reason
+    ///   the brews awaiting reconciliation are dropped there.
+    /// * A maintenance read taken at or after `at` in which the counter did not
+    ///   move. The counter ticks during the closing rinse, before the end phase,
+    ///   so such a read has already been folded with the movement or will never
+    ///   see one.
+    /// * [`CARE_DONE_MAX_AGE_SECS`] passing.
+    pub fn on_care_done(&mut self, now: Now, kind: care::Kind, at: Uptime) {
+        let index = match kind {
+            care::Kind::Cleaning => CLEANING_KIND,
+            care::Kind::Descaling => DESCALING_KIND,
+            care::Kind::Unknown => return,
+        };
+        let Some(slot) = WATCHED_CARE.iter().position(|&k| k == index) else {
+            return;
+        };
+        let lag = i64::try_from(now.uptime.saturating_secs_since(at)).unwrap_or(0);
+        let at_unix = now
+            .unix
+            .map(|unix| unix.saturating_sub(lag))
+            .and_then(|unix| u32::try_from(unix).ok())
+            .and_then(NonZeroU32::new);
+        self.care_done[slot] = Some(CareDone {
+            at_secs: u32::try_from(at.as_secs()).unwrap_or(u32::MAX),
+            at_unix,
+        });
     }
 
     // -- publish ------------------------------------------------------------
@@ -2700,7 +2826,10 @@ impl History {
     fn apply_deferred(&mut self, entry: Deferred, unix: i64) {
         match entry.ring {
             Ring::Hourly => self.credit_hour(unix, u32::from(entry.count), entry.approx),
-            Ring::Events => self.detail.ticker.push(entry.ticker(Some(unix))),
+            Ring::Events => self
+                .detail
+                .ticker
+                .push_ordered(entry.ticker(Some(unix)), TickerEntry::dated_before),
             Ring::Baseline => {}
         }
     }
@@ -2737,20 +2866,23 @@ impl History {
             }
             Ring::Events => {
                 for delta in view.product_deltas() {
-                    self.detail.ticker.push(TickerEntry {
-                        at_unix: Some(unix),
-                        uptime: Uptime::ZERO,
-                        code: delta.code,
-                        delta: delta.delta,
-                        approx: prefix.flags.contains(Flags::APPROX),
-                        // Absent on every version 1 record and on every event
-                        // nothing measured, which is the same answer.
-                        volume_ml: view.brew_volume_ml(),
-                        // The record stores the same across-shots total the live
-                        // path put in the ticker, so a replayed line reads
-                        // exactly as the line it replaces did.
-                        strength_half_beans: TickerEntry::code_of(view.brew_strength()),
-                    });
+                    self.detail.ticker.push_ordered(
+                        TickerEntry {
+                            at_unix: Some(unix),
+                            uptime: Uptime::ZERO,
+                            code: delta.code,
+                            delta: delta.delta,
+                            approx: prefix.flags.contains(Flags::APPROX),
+                            // Absent on every version 1 record and on every event
+                            // nothing measured, which is the same answer.
+                            volume_ml: view.brew_volume_ml(),
+                            // The record stores the same across-shots total the live
+                            // path put in the ticker, so a replayed line reads
+                            // exactly as the line it replaces did.
+                            strength_half_beans: TickerEntry::code_of(view.brew_strength()),
+                        },
+                        TickerEntry::dated_before,
+                    );
                     // A care event dates the maintenance it records, and its
                     // prefix carries the absolute total at that instant — which
                     // is exactly what "cups since the last descale" is a
@@ -3082,15 +3214,16 @@ impl History {
         }
     }
 
-    /// Appends one ticker entry and its event record, from a counter movement.
+    /// Appends one ticker entry and its event record, from a counter movement
+    /// dated at the publish instant.
     ///
     /// `approx` is the caller's, because the two callers mean different things
-    /// by it. A care movement is fuzzy exactly when it caught up more than one
-    /// operation or the interval was widened, since maintenance has no live
-    /// path to be more precise than. A brew reconciled out of a counter is
-    /// fuzzy always: since a watched brew is dated to the second, a brew
-    /// located only to "somewhere in the last refresh interval" must not render
-    /// as though it were.
+    /// by it. A brew reconciled out of a counter is fuzzy always: since a
+    /// watched brew is dated to the second, a brew located only to "somewhere
+    /// in the last refresh interval" must not render as though it were. A care
+    /// movement reaches this only when no watched end could date it (see
+    /// [`History::fold_care`]), and is fuzzy when it caught up more than one
+    /// operation or the interval was widened.
     fn push_event(
         &mut self,
         now: Now,
@@ -3124,15 +3257,18 @@ impl History {
     /// flagged or in what a reboot recovers of them.
     fn push_movement(&mut self, batch: &mut Batch, movement: Movement) {
         let delta = u8::try_from(movement.delta).unwrap_or(u8::MAX);
-        self.detail.ticker.push(TickerEntry {
-            at_unix: movement.at_unix,
-            uptime: movement.uptime,
-            code: movement.code,
-            delta,
-            approx: movement.approx,
-            volume_ml: movement.volume_ml,
-            strength_half_beans: TickerEntry::code_of(movement.strength),
-        });
+        self.detail.ticker.push_ordered(
+            TickerEntry {
+                at_unix: movement.at_unix,
+                uptime: movement.uptime,
+                code: movement.code,
+                delta,
+                approx: movement.approx,
+                volume_ml: movement.volume_ml,
+                strength_half_beans: TickerEntry::code_of(movement.strength),
+            },
+            TickerEntry::dated_before,
+        );
         let mut event = Event::new(
             movement.stamp,
             self.boot_id,
@@ -3221,6 +3357,12 @@ impl History {
     ///   descale performed while the bridge was down is real, and "cups since
     ///   the last descale" would otherwise measure from the wrong place until
     ///   the next one — months, for a descale.
+    ///
+    /// A movement of exactly one with a watched end of its kind
+    /// ([`History::on_care_done`]) later than the previous maintenance read is
+    /// that programme: it is dated at the watched end and is exact whatever the
+    /// interval. Any other movement is dated at the publish and is fuzzy when it
+    /// caught up more than one operation or the interval was widened.
     fn fold_care(
         &mut self,
         now: Now,
@@ -3229,27 +3371,51 @@ impl History {
         outcome: Accepted,
         batch: &mut Batch,
     ) {
+        let comparable = outcome == Accepted::Normal;
+        let events = comparable && self.seeded;
+        if !events {
+            self.care_done = [None; WATCHED_CARE.len()];
+        }
+        let now_secs = now.uptime.as_secs();
+        for slot in &mut self.care_done {
+            if slot.is_some_and(|done| {
+                now_secs.saturating_sub(u64::from(done.at_secs)) > CARE_DONE_MAX_AGE_SECS
+            }) {
+                *slot = None;
+            }
+        }
+
         let Some(care) = snapshot.care else {
             return;
         };
-        let comparable = outcome == Accepted::Normal;
-        let events = comparable && self.seeded;
         let previous = self.live_care;
+        let previous_at = self.live_care_at;
+        let read_at = snapshot
+            .care_at
+            .map(|at| u32::try_from(at.as_secs()).unwrap_or(u32::MAX));
         // Written before the loop: `push_event` reads the live total, and a care
         // event's absolute total is what "cups since the last descale" is
         // measured from after the next reboot.
         self.live_care = Some(care);
+        self.live_care_at = read_at;
 
         for (i, &count) in care.iter().enumerate() {
-            let state = &mut self.detail.care[i];
-            state.count = count;
-            let Some(previous) = previous.map(|p| p[i]).filter(|_| comparable) else {
-                continue;
+            self.detail.care[i].count = count;
+            let slot = WATCHED_CARE.iter().position(|&k| k == i);
+            let watched = slot.and_then(|s| self.care_done[s].take());
+            let delta = match previous.map(|p| p[i]).filter(|_| comparable) {
+                // Saturating, so a counter that went *backwards* is not a
+                // maintenance operation either — it is a number from somewhere
+                // else.
+                Some(previous) => u32::from(count.saturating_sub(previous)),
+                None => 0,
             };
-            // Saturating, so a counter that went *backwards* is not a
-            // maintenance operation either — it is a number from somewhere else.
-            let delta = u32::from(count.saturating_sub(previous));
             if delta == 0 {
+                if let (Some(s), Some(done)) = (slot, watched)
+                    && read_at.is_none_or(|read| read < done.at_secs)
+                {
+                    self.care_done[s] = Some(done);
+                }
                 continue;
             }
             if delta > MAX_PLAUSIBLE_COUNTER_DELTA {
@@ -3264,22 +3430,45 @@ impl History {
                 self.detail.implausible_deltas = self.detail.implausible_deltas.saturating_add(1);
                 continue;
             }
+            let watched = watched.filter(|done| {
+                delta == 1 && previous_at.is_none_or(|previous| done.at_secs > previous)
+            });
+            let state = &mut self.detail.care[i];
             state.moved = true;
             state.total_then = snapshot.total.unwrap_or(state.total_then);
-            state.at_unix = now.unix;
+            state.at_unix = match watched {
+                Some(done) => done.instant().0,
+                None => now.unix,
+            };
 
             if !events || !CARE_KIND_IS_EVENT[i] {
                 // The countdown still moves; only the ticker line is withheld.
                 continue;
             }
             // Unwrap-free: `i` indexes an array of exactly CARE_KINDS entries.
-            if let Some(code) = care_code(i) {
-                // Maintenance is fuzzy when it caught up more than one
-                // operation or the interval was widened. Unlike a
-                // brew, it has no live path to be more precise than, so a single
-                // descale inside one refresh interval is as exact as this device
-                // will ever know it.
-                self.push_event(now, snapshot, batch, code, delta, widened || delta > 1);
+            let Some(code) = care_code(i) else {
+                continue;
+            };
+            match watched {
+                Some(done) => {
+                    let (at_unix, uptime) = done.instant();
+                    self.push_movement(
+                        batch,
+                        Movement {
+                            code,
+                            delta,
+                            approx: false,
+                            at_unix,
+                            uptime,
+                            stamp: stamp_at(at_unix, uptime),
+                            total: snapshot.total.or(self.live_total).unwrap_or(0),
+                            volume_ml: None,
+                            strength: None,
+                            timing: None,
+                        },
+                    );
+                }
+                None => self.push_event(now, snapshot, batch, code, delta, widened || delta > 1),
             }
         }
     }
@@ -3530,7 +3719,7 @@ mod tests {
             };
             let uptime = self.at().uptime;
             let verdict = self.snapshot.publish(candidate, Some(machine), uptime);
-            self.snapshot.care = Some(self.machine.care);
+            self.snapshot.record_care(self.machine.care, uptime);
             match verdict.outcome() {
                 Some(outcome) => {
                     let at = self.at();
@@ -3553,7 +3742,7 @@ mod tests {
             let candidate = Candidate::from_counters(blob.into_iter());
             let uptime = Uptime::from_secs((read_at - self.boot_unix).max(0) as u64);
             let verdict = self.snapshot.publish(candidate, None, uptime);
-            self.snapshot.care = Some(self.machine.care);
+            self.snapshot.record_care(self.machine.care, uptime);
             match verdict.outcome() {
                 Some(outcome) => {
                     let at = self.at();
@@ -3562,6 +3751,36 @@ mod tests {
                 }
                 None => self.rejected += 1,
             }
+        }
+
+        /// A maintenance read on its own: the firmware stores it in the
+        /// snapshot and nothing reaches the history until the next lifetime
+        /// publish.
+        fn read_care(&mut self) {
+            let uptime = self.at().uptime;
+            self.snapshot.record_care(self.machine.care, uptime);
+        }
+
+        /// A lifetime publish that carries whatever maintenance read the
+        /// snapshot already holds.
+        fn publish_counters(&mut self) {
+            let candidate = Candidate::from_counters(self.machine.blob().into_iter());
+            let uptime = self.at().uptime;
+            let verdict = self.snapshot.publish(candidate, None, uptime);
+            match verdict.outcome() {
+                Some(outcome) => {
+                    let at = self.at();
+                    let batch = self.history.on_publish(at, &self.snapshot, outcome);
+                    self.record(batch);
+                }
+                None => self.rejected += 1,
+            }
+        }
+
+        /// The care tracker saw a programme of `kind` end now.
+        fn care_done(&mut self, kind: care::Kind) {
+            let at = self.at();
+            self.history.on_care_done(at, kind, at.uptime);
         }
 
         /// A brew the session watched happening: the machine counts it *and* the
@@ -3763,7 +3982,7 @@ mod tests {
         // rather than an `Uptime`: sixteen of the wider entry would put this
         // over the budget below on its own, and the comparison it exists for is
         // only accurate to the several seconds a statistics handshake takes.
-        assert_eq!(history, 18_384, "History is no longer 18 384 B");
+        assert_eq!(history, 18_416, "History is no longer 18 416 B");
         assert!(history <= 18 * 1024, "History is over its 18 KiB budget");
 
         // The Summary crosses a critical section on every republish and is
@@ -5798,6 +6017,302 @@ mod tests {
         assert_eq!(history.detail().ticker().count(), 2);
     }
 
+    /// The care events `bridge` wrote, by maintenance kind.
+    fn care_events(bridge: &Bridge, kind: usize) -> std::vec::Vec<Event> {
+        let code = care_code(kind).unwrap();
+        bridge
+            .events
+            .iter()
+            .filter(|e| e.entry.code == code)
+            .copied()
+            .collect()
+    }
+
+    /// The ticker's care lines, oldest first.
+    fn care_lines(bridge: &Bridge) -> std::vec::Vec<TickerEntry> {
+        bridge
+            .history
+            .detail()
+            .ticker()
+            .filter(|e| is_care_code(e.code))
+            .copied()
+            .collect()
+    }
+
+    #[test]
+    fn watched_care_kinds_match_the_protocol_table() {
+        use jura_protocol::stats::MAINTENANCE_KINDS;
+        assert_eq!(MAINTENANCE_KINDS[CLEANING_KIND], "cleaning");
+        assert_eq!(MAINTENANCE_KINDS[DESCALING_KIND], "descaling");
+        assert!(WATCHED_CARE.iter().all(|&kind| CARE_KIND_IS_EVENT[kind]));
+    }
+
+    /// 2026-12-07: a descale, then the clean it asked for, with no statistics
+    /// publish in between. One publish carries both counter steps, and each is
+    /// dated at the end the tracker watched rather than at the publish.
+    #[test]
+    fn watched_care_ends_date_their_counter_steps() {
+        let mut bridge = Bridge::new(utc_at(2026, 12, 7, 9, 50));
+        bridge.refresh();
+        bridge.advance(utc_at(2026, 12, 7, 9, 59) + 18 - bridge.now);
+        bridge.live_brew(COFFEE);
+        bridge.advance(10);
+        bridge.refresh();
+        let before = bridge.events.len();
+
+        // The descaling counter ticks in the rinse; the end follows it, and the
+        // maintenance read it pulls in lands in the snapshot only.
+        let descaled = utc_at(2026, 12, 7, 10, 52) + 58;
+        bridge.advance(descaled - bridge.now);
+        bridge.machine.care[DESCALING_KIND] += 1;
+        bridge.care_done(care::Kind::Descaling);
+        bridge.advance(10);
+        bridge.read_care();
+
+        let cleaned = utc_at(2026, 12, 7, 11, 4) + 48;
+        bridge.advance(cleaned - bridge.now);
+        bridge.machine.care[CLEANING_KIND] += 1;
+        bridge.care_done(care::Kind::Cleaning);
+        bridge.advance(10);
+        bridge.read_care();
+
+        bridge.advance(utc_at(2026, 12, 7, 11, 6) - bridge.now);
+        bridge.publish_counters();
+
+        assert_eq!(bridge.events.len(), before + 2);
+        for (kind, at) in [(DESCALING_KIND, descaled), (CLEANING_KIND, cleaned)] {
+            let events = care_events(&bridge, kind);
+            assert_eq!(events.len(), 1);
+            let prefix = events[0].prefix;
+            assert!(prefix.time_valid());
+            assert_eq!(i64::from(prefix.time), at / 60);
+            assert!(!prefix.flags.contains(Flags::APPROX));
+            assert_eq!(bridge.history.detail().care()[kind].at_unix, Some(at));
+        }
+        let lines = care_lines(&bridge);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|e| (e.code, e.at_unix, e.approx))
+                .collect::<std::vec::Vec<_>>(),
+            std::vec![
+                (care_code(DESCALING_KIND).unwrap(), Some(descaled), false),
+                (care_code(CLEANING_KIND).unwrap(), Some(cleaned), false),
+            ]
+        );
+    }
+
+    /// Without a watched end, a single step in a widened interval is what it
+    /// always was: certain in count, dated at the publish, flagged.
+    #[test]
+    fn an_unwatched_care_step_in_a_widened_interval_stays_approximate() {
+        let mut bridge = Bridge::new(utc_at(2026, 12, 7, 9, 0));
+        bridge.refresh();
+        bridge.advance(MAX_OBSERVATION_GAP_SECS + 60);
+        bridge.machine.care[DESCALING_KIND] += 1;
+        bridge.refresh();
+
+        let events = care_events(&bridge, DESCALING_KIND);
+        assert_eq!(events.len(), 1);
+        assert!(events[0].prefix.flags.contains(Flags::APPROX));
+        assert_eq!(i64::from(events[0].prefix.time), bridge.now / 60);
+        let line = care_lines(&bridge)[0];
+        assert_eq!((line.at_unix, line.approx), (Some(bridge.now), true));
+    }
+
+    /// Two descales in one interval cannot both be the one that was watched,
+    /// so the step stays a catch-up and the watched end is spent on it.
+    #[test]
+    fn a_watched_end_does_not_date_a_catch_up() {
+        let mut bridge = Bridge::new(utc_at(2026, 12, 7, 9, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.machine.care[DESCALING_KIND] += 2;
+        bridge.care_done(care::Kind::Descaling);
+        bridge.advance(60);
+        bridge.refresh();
+
+        let line = care_lines(&bridge)[0];
+        assert_eq!(
+            (line.delta, line.at_unix, line.approx),
+            (2, Some(bridge.now), true)
+        );
+
+        bridge.advance(300);
+        bridge.machine.care[DESCALING_KIND] += 1;
+        bridge.refresh();
+        let line = *care_lines(&bridge).last().unwrap();
+        assert_eq!(line.at_unix, Some(bridge.now), "the end was spent");
+    }
+
+    /// The counter ticks in the rinse, so a read can report the step before
+    /// the end phase is seen. That publish dates it; the end that follows
+    /// changes nothing and is not kept for the next descale.
+    #[test]
+    fn a_care_step_published_before_its_end_is_not_dated_twice() {
+        let mut bridge = Bridge::new(utc_at(2026, 12, 7, 9, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.refresh();
+
+        bridge.advance(200);
+        bridge.machine.care[DESCALING_KIND] += 1;
+        bridge.refresh();
+        let published = bridge.now;
+        let events = bridge.events.len();
+        let lines = care_lines(&bridge);
+        assert_eq!(lines.len(), 1);
+
+        bridge.advance(40);
+        bridge.care_done(care::Kind::Descaling);
+        // A lifetime publish with no newer maintenance read decides nothing ...
+        bridge.advance(20);
+        bridge.publish_counters();
+        // ... and one with a read after the end retires it.
+        bridge.advance(20);
+        bridge.refresh();
+        assert_eq!(bridge.events.len(), events);
+        assert_eq!(care_lines(&bridge), lines);
+        assert_eq!(
+            bridge.history.detail().care()[DESCALING_KIND].at_unix,
+            Some(published)
+        );
+
+        bridge.advance(MAX_OBSERVATION_GAP_SECS + 60);
+        bridge.machine.care[DESCALING_KIND] += 1;
+        bridge.refresh();
+        let line = *care_lines(&bridge).last().unwrap();
+        assert_eq!((line.at_unix, line.approx), (Some(bridge.now), true));
+    }
+
+    /// A watched end does not survive a discontinuity: the counters after it
+    /// belong to another machine.
+    #[test]
+    fn a_discontinuity_drops_a_watched_end() {
+        let mut bridge = Bridge::new(utc_at(2026, 12, 7, 9, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.care_done(care::Kind::Descaling);
+        bridge.advance(30);
+        bridge.read_care();
+        let at = bridge.at();
+        let batch = bridge
+            .history
+            .on_publish(at, &bridge.snapshot, Accepted::Discontinuity);
+        bridge.record(batch);
+
+        bridge.advance(MAX_OBSERVATION_GAP_SECS + 60);
+        bridge.machine.care[DESCALING_KIND] += 1;
+        bridge.refresh();
+        let line = *care_lines(&bridge).last().unwrap();
+        assert_eq!((line.at_unix, line.approx), (Some(bridge.now), true));
+    }
+
+    /// A watched end nothing has confirmed for longer than
+    /// [`CARE_DONE_MAX_AGE_SECS`] dates nothing.
+    #[test]
+    fn a_watched_end_expires() {
+        let mut bridge = Bridge::new(utc_at(2026, 12, 7, 9, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.care_done(care::Kind::Cleaning);
+        bridge.advance(CARE_DONE_MAX_AGE_SECS as i64 + 60);
+        bridge.machine.care[CLEANING_KIND] += 1;
+        bridge.refresh();
+        let line = *care_lines(&bridge).last().unwrap();
+        assert_eq!((line.at_unix, line.approx), (Some(bridge.now), true));
+    }
+
+    /// An end whose programme nothing could name dates nothing.
+    #[test]
+    fn an_unknown_programme_end_dates_nothing() {
+        let mut bridge = Bridge::new(utc_at(2026, 12, 7, 9, 0));
+        bridge.refresh();
+        bridge.advance(MAX_OBSERVATION_GAP_SECS + 60);
+        bridge.machine.care[CLEANING_KIND] += 1;
+        bridge.care_done(care::Kind::Unknown);
+        bridge.advance(60);
+        bridge.refresh();
+        let line = *care_lines(&bridge).last().unwrap();
+        assert_eq!((line.at_unix, line.approx), (Some(bridge.now), true));
+    }
+
+    /// Before the first sync a watched end is still exact, in uptime.
+    #[test]
+    fn an_unclocked_watched_end_is_stamped_by_uptime() {
+        let mut bridge = Bridge::unsynced();
+        bridge.refresh();
+        bridge.advance(MAX_OBSERVATION_GAP_SECS + 60);
+        bridge.machine.care[DESCALING_KIND] += 1;
+        bridge.care_done(care::Kind::Descaling);
+        let ended = bridge.at().uptime;
+        bridge.advance(120);
+        bridge.refresh();
+
+        let events = care_events(&bridge, DESCALING_KIND);
+        assert_eq!(events.len(), 1);
+        let prefix = events[0].prefix;
+        assert!(!prefix.time_valid());
+        assert_eq!(prefix.time, Stamp::from_uptime(ended).raw());
+        assert!(!prefix.flags.contains(Flags::APPROX));
+        let line = care_lines(&bridge)[0];
+        assert_eq!(
+            (line.at_unix, line.uptime, line.approx),
+            (None, ended, false)
+        );
+    }
+
+    /// A brew made between a programme's end and the publish that dates it is
+    /// written to the ring first. The ticker still reads in time order, live
+    /// and after a replay of the same records.
+    #[test]
+    fn a_back_dated_care_event_keeps_the_ticker_in_time_order() {
+        let mut bridge = Bridge::new(utc_at(2026, 12, 7, 9, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.refresh();
+
+        bridge.advance(100);
+        bridge.machine.care[DESCALING_KIND] += 1;
+        bridge.care_done(care::Kind::Descaling);
+        let descaled = bridge.now;
+        bridge.advance(120);
+        bridge.live_brew(COFFEE);
+        bridge.advance(60);
+        bridge.refresh();
+
+        let codes = |history: &History| {
+            history
+                .detail()
+                .ticker()
+                .map(|e| e.code)
+                .collect::<std::vec::Vec<_>>()
+        };
+        let descaling = care_code(DESCALING_KIND).unwrap();
+        assert_eq!(codes(&bridge.history), std::vec![descaling, COFFEE]);
+        assert_eq!(
+            bridge
+                .events
+                .iter()
+                .map(|e| e.entry.code)
+                .collect::<std::vec::Vec<_>>(),
+            std::vec![COFFEE, descaling],
+            "ring order is write order"
+        );
+        assert_eq!(
+            bridge.history.detail().ticker().next().unwrap().at_unix,
+            Some(descaled)
+        );
+
+        let mut replayed = History::new();
+        for event in &bridge.events {
+            let mut buf = [0u8; 512];
+            let view = round_trip(&mut buf, |b| event.encode(b).unwrap());
+            replayed.replay_record(Ring::Events, view);
+        }
+        assert_eq!(codes(&replayed), codes(&bridge.history));
+    }
+
     // -----------------------------------------------------------------------
     // Round trip: live aggregation against a replay of its own records
     // -----------------------------------------------------------------------
@@ -7035,6 +7550,26 @@ mod tests {
             std::vec![3, 4, 5]
         );
         assert_eq!(ring.newest(), Some(&5));
+    }
+
+    #[test]
+    fn an_ordered_push_lands_in_place_across_the_wrap() {
+        let earlier = |a: &u8, b: &u8| a < b;
+        let mut ring = Recent::<u8, 3>::new(0);
+        for i in [10, 20, 30, 40, 25] {
+            ring.push_ordered(i, earlier);
+        }
+        assert_eq!(
+            ring.iter().copied().collect::<std::vec::Vec<_>>(),
+            std::vec![25, 30, 40]
+        );
+        // Older than everything a full ring holds: not kept.
+        ring.push_ordered(5, earlier);
+        assert_eq!(
+            ring.iter().copied().collect::<std::vec::Vec<_>>(),
+            std::vec![25, 30, 40]
+        );
+        assert_eq!(ring.newest(), Some(&40));
     }
 
     /// The record stamp follows the clock, not the caller: `TIME_VALID` is
