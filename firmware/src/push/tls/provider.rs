@@ -9,7 +9,7 @@
 //! cipher under AES-GCM come from `super::backend`, a sibling module each
 //! includer declares: the board's `hw`, or `soft` on the host, with the trait
 //! contracts documented in `soft`. SHA-384 and the P-384 arithmetic
-//! are RustCrypto's directly.
+//! are RustCrypto's directly. RSA verification is the sibling `super::rsa`.
 //!
 //! Every P-256 scalar multiplication goes through `backend::p256_mul`: the key
 //! exchange's two, and the two of each P-256 ECDSA verification, which
@@ -24,7 +24,10 @@
 //! - ECDSA verification over P-256 and P-384 with SHA-256 and SHA-384, which
 //!   covers every ECDSA chain Cloudflare's CAs issue: a P-256 leaf key signs
 //!   CertificateVerify, and intermediates and roots are P-256 or P-384.
-//!   There is no RSA and no Ed25519: an RSA-only chain fails verification.
+//! - RSA verification, 2048 to 4096 bits: PKCS#1 v1.5 and PSS with SHA-256
+//!   and SHA-384, for chains to the CAs' RSA roots. ECDSA schemes are
+//!   advertised first, so a server holding both kinds of certificate picks
+//!   ECDSA. There is no Ed25519.
 //!
 //! Every key exchange and signature verification calls
 //! [`Platform::before_op`] first: rustls runs the whole chain verification
@@ -69,6 +72,7 @@ use rustls::{
 use sha2::{Digest, Sha384};
 
 use super::backend::{Aes128, Sha256};
+use super::rsa;
 
 type Aes128Gcm = AesGcm<Aes128, U12>;
 
@@ -101,7 +105,7 @@ fn platform() -> &'static Platform {
     unsafe { &*ptr }
 }
 
-fn before_op<T>(f: impl FnOnce() -> T) -> T {
+pub(super) fn before_op<T>(f: impl FnOnce() -> T) -> T {
     (platform().before_op)();
     f()
 }
@@ -537,8 +541,13 @@ static ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
         &ECDSA_P256_SHA384,
         &ECDSA_P384_SHA256,
         &ECDSA_P384_SHA384,
+        &rsa::RSA_PKCS1_SHA256,
+        &rsa::RSA_PKCS1_SHA384,
+        &rsa::RSA_PSS_SHA256,
+        &rsa::RSA_PSS_SHA384,
     ],
-    // TLS 1.3 binds the curve to the scheme for CertificateVerify.
+    // TLS 1.3 binds the curve to the scheme for CertificateVerify. The order
+    // is the order of preference advertised to the server.
     mapping: &[
         (
             SignatureScheme::ECDSA_NISTP256_SHA256,
@@ -548,10 +557,14 @@ static ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
             SignatureScheme::ECDSA_NISTP384_SHA384,
             &[&ECDSA_P384_SHA384],
         ),
+        (SignatureScheme::RSA_PSS_SHA256, &[&rsa::RSA_PSS_SHA256]),
+        (SignatureScheme::RSA_PSS_SHA384, &[&rsa::RSA_PSS_SHA384]),
+        (SignatureScheme::RSA_PKCS1_SHA256, &[&rsa::RSA_PKCS1_SHA256]),
+        (SignatureScheme::RSA_PKCS1_SHA384, &[&rsa::RSA_PKCS1_SHA384]),
     ],
 };
 
-/// The provider: one suite, two groups, ECDSA-only verification.
+/// The provider: one suite, two groups, ECDSA and RSA verification.
 pub fn provider() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: vec![SupportedCipherSuite::Tls13(&TLS13_AES_128_GCM_SHA256)],

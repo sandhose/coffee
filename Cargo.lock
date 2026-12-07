@@ -1787,6 +1787,7 @@ dependencies = [
  "coffee-l10n",
  "coffee-screens",
  "critical-section",
+ "crypto-bigint",
  "defmt 1.1.1",
  "edge-captive",
  "edge-dhcp",

@@ -33,3 +33,97 @@ pub fn p256_mul(k: &[u8; 32], point: &[u8; 64]) -> Option<[u8; 64]> {
     out[32..].copy_from_slice(q.y()?);
     Some(out)
 }
+
+extern crate alloc;
+
+use alloc::vec;
+
+use crypto_bigint::modular::montgomery_reduction;
+use crypto_bigint::{Limb, U4096, Uint, Word};
+
+/// The RSA public operation: writes `s^e mod n` to `out`, big-endian and
+/// `n.len()` bytes long.
+///
+/// The caller guarantees: `n` is odd, 2048 to 4096 bits, without a leading
+/// zero byte; `s` and `out` are `n.len()` bytes and `s < n`; `e` is odd and
+/// at least 3. Other inputs leave `out` unspecified.
+pub fn rsa_public(n: &[u8], e: u32, s: &[u8], out: &mut [u8]) {
+    if n.last().is_none_or(|b| b & 1 == 0) || e < 3 {
+        return;
+    }
+    // 512 bytes each, so on the heap.
+    let mut v = vec![U4096::ZERO; 3];
+    let [m, base, acc] = &mut v[..] else {
+        return;
+    };
+    load_be(n, m);
+    load_be(s, acc);
+    let neg_inv = montgomery_params(m, base);
+    // Into Montgomery form: s·R²·R⁻¹ = s·R.
+    mont_mul_assign(acc, base, m, neg_inv);
+    base.clone_from(acc);
+    for i in (0..u32::BITS - 1 - e.leading_zeros()).rev() {
+        mont_square_assign(acc, m, neg_inv);
+        if (e >> i) & 1 == 1 {
+            mont_mul_assign(acc, base, m, neg_inv);
+        }
+    }
+    mont_mul_assign(acc, &U4096::ONE, m, neg_inv);
+    store_be(acc, out);
+}
+
+/// Montgomery constants of an odd modulus `m` for R = 2^`Uint::<LIMBS>::BITS`:
+/// writes R² mod m to `r2` and returns -m⁻¹ mod 2^`Limb::BITS`.
+pub fn montgomery_params<const LIMBS: usize>(m: &Uint<LIMBS>, r2: &mut Uint<LIMBS>) -> Limb {
+    let low = Uint::<1>::from_words([m.as_words()[0]]);
+    let neg_inv = Limb(low.inv_mod2k_vartime(Limb::BITS).as_words()[0]).wrapping_neg();
+
+    // R mod m = (R - 1) mod m + 1, since an odd m > 1 does not divide R.
+    *r2 = Uint::MAX.const_rem(m).0.wrapping_add(&Uint::ONE);
+    // With BITS = c·2^j, c doublings give 2^c·R, and each Montgomery squaring
+    // maps 2^k·R to 2^(2k)·R, so j of them reach 2^BITS·R = R².
+    let j = Uint::<LIMBS>::BITS.trailing_zeros();
+    for _ in 0..Uint::<LIMBS>::BITS >> j {
+        *r2 = r2.add_mod(r2, m);
+    }
+    for _ in 0..j {
+        mont_square_assign(r2, m, neg_inv);
+    }
+    neg_inv
+}
+
+/// `x = x·y·R⁻¹ mod m`, for `x, y < m`.
+#[inline(never)]
+fn mont_mul_assign<const LIMBS: usize>(
+    x: &mut Uint<LIMBS>,
+    y: &Uint<LIMBS>,
+    m: &Uint<LIMBS>,
+    neg_inv: Limb,
+) {
+    *x = montgomery_reduction(&x.mul_wide(y), m, neg_inv);
+}
+
+/// `x = x²·R⁻¹ mod m`, for `x < m`.
+#[inline(never)]
+fn mont_square_assign<const LIMBS: usize>(x: &mut Uint<LIMBS>, m: &Uint<LIMBS>, neg_inv: Limb) {
+    *x = montgomery_reduction(&x.square_wide(), m, neg_inv);
+}
+
+const WORD_BYTES: usize = core::mem::size_of::<Word>();
+
+/// Reads a big-endian integer into `u`; bytes beyond its width are dropped.
+fn load_be<const LIMBS: usize>(bytes: &[u8], u: &mut Uint<LIMBS>) {
+    let words = u.as_words_mut();
+    words.fill(0);
+    for (i, b) in bytes.iter().rev().take(LIMBS * WORD_BYTES).enumerate() {
+        words[i / WORD_BYTES] |= Word::from(*b) << (8 * (i % WORD_BYTES));
+    }
+}
+
+/// Writes the low `out.len()` bytes of `u`, big-endian.
+fn store_be<const LIMBS: usize>(u: &Uint<LIMBS>, out: &mut [u8]) {
+    let words = u.as_words();
+    for (i, b) in out.iter_mut().rev().take(LIMBS * WORD_BYTES).enumerate() {
+        *b = (words[i / WORD_BYTES] >> (8 * (i % WORD_BYTES))) as u8;
+    }
+}

@@ -12,6 +12,9 @@
 //! # `GET /v1/cursor?machine=1` with an empty bearer token; expects 401.
 //! cargo run --release -- tls <host>
 //!
+//! # Known-answer tests of the RSA verifier and the software modexp.
+//! cargo test
+//!
 //! # Plain HTTP against `wrangler dev`: one keep-alive connection carrying a
 //! # cursor read, a batch of BATCH_EVENTS events and a second cursor read.
 //! cargo run --release -- plain <host:port> <token>
@@ -41,6 +44,10 @@ mod backend;
 #[allow(dead_code)]
 #[path = "../../../firmware/src/push/tls/provider.rs"]
 mod provider;
+#[path = "../../../firmware/src/push/tls/rsa.rs"]
+mod rsa;
+#[cfg(test)]
+mod rsa_tests;
 #[path = "../../../firmware/src/push/tls/stream.rs"]
 mod stream;
 #[cfg(test)]

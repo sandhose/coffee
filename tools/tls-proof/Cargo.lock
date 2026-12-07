@@ -531,6 +531,7 @@ dependencies = [
  "aes-gcm",
  "coffee-core",
  "critical-section",
+ "crypto-bigint",
  "embassy-futures",
  "embedded-io-async",
  "getrandom 0.3.4",

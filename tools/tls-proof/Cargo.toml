@@ -21,6 +21,7 @@ sha2              = { version = "0.10.9", default-features = false }
 hmac              = { version = "0.12.1", default-features = false }
 aes-gcm           = { version = "0.10.3", default-features = false, features = ["aes"] }
 rand_core         = { version = "0.6.4", default-features = false }
+crypto-bigint     = { version = "0.5.5", default-features = false }
 critical-section  = { version = "1.2.0", features = ["std"] }
 embedded-io-async = "0.7.0"
 embassy-futures   = "0.1.2"

@@ -311,3 +311,6 @@ sha2      = { version = "0.10.9", default-features = false, features = ["force-s
 hmac      = { version = "0.12.1", default-features = false }
 aes-gcm   = { version = "0.10.3", default-features = false, features = ["aes"] }
 rand_core = { version = "0.6.4", default-features = false }
+# RSA verification (`push::tls::rsa`): the software modexp, and the Montgomery
+# constants the RSA accelerator needs. Already in the tree through `p256`.
+crypto-bigint = { version = "0.5.5", default-features = false }

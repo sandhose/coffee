@@ -10,6 +10,8 @@ pub use aes::Aes128;
 pub use ecc::p256_mul;
 pub use sha::Sha256;
 
+pub use super::soft::rsa_public;
+
 /// Checks each accelerated primitive against `soft` at boot, under
 /// the `crypto-selftest` feature.
 pub fn selftest() {
