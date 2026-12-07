@@ -132,4 +132,25 @@ describe("status segments", () => {
       { from: 300, to: 350, status: "connected" },
     ]);
   });
+  it("keeps each step of a care programme as its own segment", () => {
+    const segs = statusSegments(
+      [
+        { ts: 0, status: "connected" },
+        { ts: 100, status: "care" },
+        { ts: 820, status: "descaling" },
+        { ts: 2500, status: "cleaning" },
+        { ts: 3100, status: "connected" },
+      ],
+      0,
+      4000,
+      3200,
+    );
+    expect(segs.map((s) => [s.from, s.status])).toEqual([
+      [0, "connected"],
+      [100, "care"],
+      [820, "descaling"],
+      [2500, "cleaning"],
+      [3100, "connected"],
+    ]);
+  });
 });

@@ -401,7 +401,8 @@ function Legend({ zoom }: { zoom: Zoom }) {
       <span className="flex items-center gap-1.5">
         <Swatch color="" shape="diamond" /> care
       </span>
-      {(Object.keys(STATUS_LABEL) as MachineStatus[]).map((s) => (
+      {/* The care programme statuses share one colour, listed once as `care`. */}
+      {(Object.keys(STATUS_LABEL) as MachineStatus[]).filter((s) => s !== "descaling" && s !== "cleaning").map((s) => (
         <span key={s} className="flex items-center gap-1.5">
           <Swatch color={STATUS_COLOR[s]} shape="bar" /> {STATUS_LABEL[s]}
         </span>

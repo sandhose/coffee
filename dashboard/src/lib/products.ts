@@ -79,12 +79,16 @@ export function alertLabel(bit: number): string {
 }
 
 /** Board status names that describe the machine; anything else is ignored. */
-export const MACHINE_STATUSES = ["booting", "away", "connected", "machine_alert"] as const;
+export const MACHINE_STATUSES = ["booting", "away", "connected", "machine_alert", "descaling", "cleaning", "care"] as const;
 export type MachineStatus = (typeof MACHINE_STATUSES)[number];
 
+/** `care` is a running care programme whose kind the board does not know yet. */
 export const STATUS_LABEL: Record<MachineStatus, string> = {
   connected: "Connected",
   away: "Out of reach",
   machine_alert: "Needs attention",
+  care: "Care programme",
+  descaling: "Descaling",
+  cleaning: "Cleaning",
   booting: "Monitor starting",
 };

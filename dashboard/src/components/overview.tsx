@@ -29,6 +29,9 @@ export const STATUS_COLOR: Record<MachineStatus, string> = {
   connected: "var(--status-good)",
   away: "var(--chart-other)",
   machine_alert: "var(--status-critical)",
+  care: "var(--seq-6)",
+  descaling: "var(--seq-6)",
+  cleaning: "var(--seq-6)",
   booting: "var(--baseline)",
 };
 
