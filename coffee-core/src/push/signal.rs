@@ -18,6 +18,7 @@
 
 use heapless::Deque;
 
+use crate::care::Kind;
 use crate::clock::Uptime;
 
 /// What changed.
@@ -184,9 +185,25 @@ pub enum PushedStatus {
     Connected,
     /// A session is up and the machine reports a blocking alert.
     MachineAlert,
+    /// A session is up and the machine is running a descale.
+    Descaling,
+    /// A session is up and the machine is running a clean.
+    Cleaning,
+    /// A session is up and the machine is running a care programme whose kind
+    /// is not known yet; it may later turn out to be a descale.
+    Care,
 }
 
 impl PushedStatus {
+    /// The status for a running programme of this kind.
+    pub const fn programme(kind: Kind) -> Self {
+        match kind {
+            Kind::Descaling => Self::Descaling,
+            Kind::Cleaning => Self::Cleaning,
+            Kind::Unknown => Self::Care,
+        }
+    }
+
     /// The name the backend stores (`[a-z][a-z0-9_]{0,31}`).
     pub const fn wire_name(self) -> &'static str {
         match self {
@@ -194,6 +211,9 @@ impl PushedStatus {
             Self::Away => "away",
             Self::Connected => "connected",
             Self::MachineAlert => "machine_alert",
+            Self::Descaling => "descaling",
+            Self::Cleaning => "cleaning",
+            Self::Care => "care",
         }
     }
 }
@@ -262,25 +282,80 @@ impl StatusFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::care::{Programme, Step};
     use crate::status::SystemStatus::{self, *};
     use std::vec::Vec;
 
-    /// Feeds `(second, status)` pairs through a filter that has already sent
-    /// `start` (nothing when `None`); returns `(second it began, wire name)`
-    /// for each transition queued.
+    /// Feeds `(second, status)` pairs, with no care programme, through a
+    /// filter that has already sent `start` (nothing when `None`); returns
+    /// `(second it began, wire name)` for each transition queued.
     fn filtered(
         start: Option<SystemStatus>,
         statuses: impl IntoIterator<Item = (u64, SystemStatus)>,
     ) -> Vec<(u64, &'static str)> {
+        filtered_care(
+            start,
+            statuses
+                .into_iter()
+                .map(|(secs, status)| (secs, status, Programme::Idle)),
+        )
+    }
+
+    /// [`filtered`] with the care tracker's state alongside each status.
+    fn filtered_care(
+        start: Option<SystemStatus>,
+        statuses: impl IntoIterator<Item = (u64, SystemStatus, Programme)>,
+    ) -> Vec<(u64, &'static str)> {
         let mut filter = StatusFilter::new();
         if let Some(start) = start {
-            assert!(filter.observe(Uptime::ZERO, start.pushed()).is_some());
+            let first = filter.observe(Uptime::ZERO, start.pushed(Programme::Idle));
+            assert!(first.is_some());
         }
         statuses
             .into_iter()
-            .filter_map(|(secs, status)| filter.observe(Uptime::from_secs(secs), status.pushed()))
+            .filter_map(|(secs, status, programme)| {
+                filter.observe(Uptime::from_secs(secs), status.pushed(programme))
+            })
             .map(|(at, pushed)| (at.as_secs(), pushed.wire_name()))
             .collect()
+    }
+
+    fn running(kind: Kind) -> Programme {
+        Programme::Running {
+            since: Uptime::ZERO,
+            kind,
+            step: Step::Solution,
+        }
+    }
+
+    fn done(kind: Kind) -> Programme {
+        Programme::Done {
+            since: Uptime::ZERO,
+            at: Uptime::ZERO,
+            kind,
+        }
+    }
+
+    /// A live session's status poll during a programme, once a second: the
+    /// programme's prompts raise a blocking alert for 20 s of every 60.
+    fn programme_polls(
+        programme: Programme,
+        from: u64,
+        secs: u64,
+    ) -> impl Iterator<Item = (u64, SystemStatus, Programme)> {
+        (from..from + secs).map(move |t| {
+            let status = if t % 60 < 20 { MachineAlert } else { Connected };
+            (t, status, programme)
+        })
+    }
+
+    /// [`polls`] with no programme running.
+    fn idle_polls(
+        status: SystemStatus,
+        from: u64,
+        secs: u64,
+    ) -> impl Iterator<Item = (u64, SystemStatus, Programme)> {
+        polls(status, from, secs).map(|(t, s)| (t, s, Programme::Idle))
     }
 
     /// The BLE task with the machine switched off: a 20 s scan, `no_dongle`,
@@ -378,12 +453,82 @@ mod tests {
     }
 
     #[test]
+    fn a_programme_outranks_its_blocking_prompts() {
+        let statuses = idle_polls(Connected, 1, 100)
+            .chain(programme_polls(running(Kind::Descaling), 101, 1800))
+            .chain((1901..1961).map(|t| (t, Connected, done(Kind::Descaling))))
+            .chain(idle_polls(Connected, 1961, 300));
+        assert_eq!(
+            filtered_care(Some(Connected), statuses),
+            [(101, "descaling"), (1901, "connected")]
+        );
+    }
+
+    #[test]
+    fn an_unknown_programme_that_turns_out_a_descale() {
+        let statuses = idle_polls(Connected, 1, 100)
+            .chain(programme_polls(running(Kind::Unknown), 101, 720))
+            .chain(programme_polls(running(Kind::Descaling), 821, 1200));
+        assert_eq!(
+            filtered_care(Some(Connected), statuses),
+            [(101, "care"), (821, "descaling")]
+        );
+    }
+
+    #[test]
+    fn a_descale_then_its_follow_on_clean_then_connected() {
+        // The 2026-10-13 shape: the descale ends, the clean's prompt stands for
+        // 24 s, the clean runs, and its Done lingers a minute.
+        let statuses = programme_polls(running(Kind::Descaling), 10, 2340)
+            .chain((2350..2374).map(|t| (t, MachineAlert, done(Kind::Descaling))))
+            .chain(programme_polls(running(Kind::Cleaning), 2374, 626))
+            .chain((3000..3060).map(|t| (t, Connected, done(Kind::Cleaning))))
+            .chain(idle_polls(Connected, 3060, 300));
+        assert_eq!(
+            filtered_care(Some(Connected), statuses),
+            [(10, "descaling"), (2374, "cleaning"), (3000, "connected")]
+        );
+    }
+
+    #[test]
+    fn a_session_lost_mid_programme() {
+        // The tracker is reset with the session, so the programme reads Idle
+        // until the next session picks it up again, with its kind unknown.
+        let long_drop = programme_polls(running(Kind::Descaling), 10, 600)
+            .chain(machine_off(610, 600).map(|(t, s)| (t, s, Programme::Idle)))
+            .chain([
+                (1210, Connecting, Programme::Idle),
+                (1212, Connected, Programme::Idle),
+            ])
+            .chain(programme_polls(running(Kind::Unknown), 1230, 600));
+        assert_eq!(
+            filtered_care(Some(Connected), long_drop),
+            [(10, "descaling"), (610, "away"), (1230, "care")]
+        );
+
+        let short_drop = programme_polls(running(Kind::Descaling), 10, 600)
+            .chain([
+                (610, Scanning, Programme::Idle),
+                (640, Connecting, Programme::Idle),
+                (642, Connected, Programme::Idle),
+            ])
+            .chain(programme_polls(running(Kind::Unknown), 655, 600));
+        assert_eq!(
+            filtered_care(Some(Connected), short_drop),
+            [(10, "descaling"), (655, "care")]
+        );
+    }
+
+    #[test]
     fn pushed_names_fit_the_backend() {
         for status in [
             PushedStatus::Booting,
             PushedStatus::Away,
             PushedStatus::Connected,
             PushedStatus::MachineAlert,
+            PushedStatus::Descaling,
+            PushedStatus::Cleaning,
+            PushedStatus::Care,
         ] {
             let name = status.wire_name();
             assert!((1..=32).contains(&name.len()));

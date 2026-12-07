@@ -1,7 +1,8 @@
 //! The board's system status: one level at a time, set by the network and BLE
 //! tasks, rendered by the LED and the display, and reduced for the coffee-log
-//! backend by [`SystemStatus::pushed`].
+//! backend, together with the care programme, by [`SystemStatus::pushed`].
 
+use crate::care::Programme;
 use crate::push::signal::PushedStatus;
 
 /// What the board is doing right now, coarse enough to render as a single
@@ -66,22 +67,28 @@ impl SystemStatus {
         )
     }
 
-    /// What the coffee-log backend is told about this status, or `None` when
-    /// it is not told anything.
+    /// What the coffee-log backend is told about this status while the care
+    /// tracker reads `programme`, or `None` when it is not told anything.
     ///
-    /// The backend's log answers "was the machine reachable, and was it
-    /// blocked", so the BLE task's scan/connect cycle is one `Away`, and a
-    /// stale refresh is still `Connected`. `WifiDown` is a board fact the
-    /// backend cannot hear live and that the BLE task's next status overwrites.
-    /// `BleDown` is followed by a reset within seconds, which the next boot's
-    /// `Booting` records.
-    pub const fn pushed(self) -> Option<PushedStatus> {
-        match self {
-            Self::Booting => Some(PushedStatus::Booting),
-            Self::WifiDown | Self::BleDown => None,
-            Self::Scanning | Self::NoDongle | Self::Connecting => Some(PushedStatus::Away),
-            Self::Connected | Self::Degraded => Some(PushedStatus::Connected),
-            Self::MachineAlert => Some(PushedStatus::MachineAlert),
+    /// The backend's log answers "was the machine reachable, was it blocked,
+    /// and was it running a care programme", so the BLE task's scan/connect
+    /// cycle is one `Away`, and a stale refresh is still `Connected`. A running
+    /// programme outranks both session statuses, because its own prompts raise
+    /// blocking alerts; [`Programme::Done`] does not count as running.
+    /// `WifiDown` is a board fact the backend cannot hear live and that the BLE
+    /// task's next status overwrites. `BleDown` is followed by a reset within
+    /// seconds, which the next boot's `Booting` records.
+    pub const fn pushed(self, programme: Programme) -> Option<PushedStatus> {
+        match (self, programme) {
+            (Self::Booting, _) => Some(PushedStatus::Booting),
+            (Self::WifiDown | Self::BleDown, _) => None,
+            (Self::Scanning | Self::NoDongle | Self::Connecting, _) => Some(PushedStatus::Away),
+            (
+                Self::Connected | Self::Degraded | Self::MachineAlert,
+                Programme::Running { kind, .. },
+            ) => Some(PushedStatus::programme(kind)),
+            (Self::Connected | Self::Degraded, _) => Some(PushedStatus::Connected),
+            (Self::MachineAlert, _) => Some(PushedStatus::MachineAlert),
         }
     }
 }

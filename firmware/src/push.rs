@@ -173,10 +173,14 @@ pub fn observe_alerts(mask: u64) {
 
 /// Queues the status transition [`StatusFilter`] reports, if any. Called by
 /// [`crate::status::set`] on every publish.
+///
+/// A session feeds the care tracker and then publishes its status from the
+/// same poll, so [`crate::care::snapshot`] is current here every second.
 pub fn observe_status(status: SystemStatus) {
     let now = clock::now_uptime();
+    let pushed = status.pushed(crate::care::snapshot());
     let queued = critical_section::with(|cs| {
-        let (at, pushed) = STATUS.borrow_ref_mut(cs).observe(now, status.pushed())?;
+        let (at, pushed) = STATUS.borrow_ref_mut(cs).observe(now, pushed)?;
         SIGNALS
             .borrow_ref_mut(cs)
             .push(at, SignalKind::Status(pushed.wire_name()));

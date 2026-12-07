@@ -122,7 +122,7 @@ There is no separate seconds field: an exact `at` already carries the second.
 | `at`     | integer ≥ 1704067200 | no | wall-clock unix seconds of the transition; omit when the clock is not synced |
 | `alert`  | integer 0..63    | one of `alert`/`status` | alert bit index (`jura_protocol::status::alert_ef562`) |
 | `on`     | boolean          | with `alert` | new level of that bit |
-| `status` | string `[a-z][a-z0-9_]{0,31}` | one of `alert`/`status` | the board sends `booting` at once, once per boot, then `away` (no session with the machine), `connected` and `machine_alert` (a blocking alert) once each has held for 60 s, dated when it began. Any name matching the pattern is stored. |
+| `status` | string `[a-z][a-z0-9_]{0,31}` | one of `alert`/`status` | the board sends `booting` at once, once per boot, then `away` (no session with the machine), `connected`, `machine_alert` (a blocking alert), `descaling`, `cleaning` and `care` (a care programme of a kind not yet known, which may later turn into `descaling`) once each has held for 60 s, dated when it began. A running programme outranks `connected` and `machine_alert`. Any name matching the pattern is stored. |
 
 The batch's `machine`, if present, is stored with the signal.
 

@@ -13,8 +13,9 @@
 //! colors, blink patterns or RMT — see [`crate::led`] for the bridge task
 //! that maps a [`SystemStatus`] to what actually lights up.
 //!
-//! The coffee-log pusher sees every [`set`] too, and reduces the stream to
-//! what the backend stores ([`crate::push::observe_status`]).
+//! The coffee-log pusher sees every [`set`] too, and reduces the stream, with
+//! the care programme, to what the backend stores
+//! ([`crate::push::observe_status`]).
 
 pub use coffee_core::status::{SystemStatus, session_status};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
