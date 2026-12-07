@@ -1,9 +1,15 @@
 //! The rustls crypto provider and client configuration of the pusher's TLS
-//! connector, written against RustCrypto crates only.
+//! connector.
 //!
 //! Portable: no esp-hal, no defmt, no `crate::` paths, so the host proof in
 //! `tools/tls-proof` includes this file by path and runs the provider,
 //! verifier and roots the firmware links.
+//!
+//! SHA-256 (transcript, HMAC, HKDF, ECDSA prehash) and the AES-128 block
+//! cipher under AES-GCM come from `super::backend`, a sibling module each
+//! includer declares: the board's `hw`, or `soft` on the host, with the trait
+//! contracts documented in `soft`. SHA-384 and the P-256/P-384 arithmetic
+//! are RustCrypto's directly.
 //!
 //! What it offers, and why that is enough for Cloudflare's edge:
 //!
@@ -29,7 +35,8 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 use aes_gcm::aead::AeadInPlace;
-use aes_gcm::{Aes128Gcm, KeyInit};
+use aes_gcm::aead::consts::U12;
+use aes_gcm::{AesGcm, KeyInit};
 use coffee_core::push::ticket::TicketSlot;
 use rustls::client::{
     ClientSessionStore, Resumption, Tls12ClientSessionValue, Tls13ClientSessionValue,
@@ -53,7 +60,11 @@ use rustls::{
     PeerMisbehaved, ProtocolVersion, RootCertStore, SignatureScheme, SupportedCipherSuite,
     Tls13CipherSuite,
 };
-use sha2::{Digest, Sha256, Sha384};
+use sha2::{Digest, Sha384};
+
+use super::backend::{Aes128, Sha256};
+
+type Aes128Gcm = AesGcm<Aes128, U12>;
 
 /// What the provider needs from the machine it runs on.
 pub struct Platform {
@@ -183,7 +194,7 @@ struct HmacSha256;
 impl hmac::Hmac for HmacSha256 {
     fn with_key(&self, key: &[u8]) -> Box<dyn hmac::Key> {
         Box::new(HmacSha256Key(
-            <::hmac::Hmac<Sha256> as ::hmac::Mac>::new_from_slice(key)
+            <::hmac::SimpleHmac<Sha256> as ::hmac::Mac>::new_from_slice(key)
                 .expect("HMAC takes any key length"),
         ))
     }
@@ -192,7 +203,7 @@ impl hmac::Hmac for HmacSha256 {
     }
 }
 
-struct HmacSha256Key(::hmac::Hmac<Sha256>);
+struct HmacSha256Key(::hmac::SimpleHmac<Sha256>);
 
 impl hmac::Key for HmacSha256Key {
     fn sign_concat(&self, first: &[u8], middle: &[&[u8]], last: &[u8]) -> hmac::Tag {

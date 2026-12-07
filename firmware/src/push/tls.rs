@@ -1,9 +1,10 @@
 //! The pusher's `https://` connector: rustls's unbuffered client over an
 //! embassy-net TCP socket, with every buffer carved from the scratch buffer.
 //!
-//! [`provider`] and [`stream`] are portable and shared with the host proof in
-//! `tools/tls-proof`; this module is the board's side: the RNG, the clock,
-//! the watchdog, the heap check and the `/metrics` figures.
+//! [`provider`], `soft` and [`stream`] are portable and shared with the host
+//! proof in `tools/tls-proof`; this module is the board's side: the RNG, the
+//! clock, the watchdog, the heap check and the `/metrics` figures. The
+//! provider's primitives come from `backend`, which here is [`hw`].
 //!
 //! # What runs where
 //!
@@ -39,8 +40,12 @@
 //! allocation panics, and the panic handler's spin lets the watchdog reboot
 //! the board.
 
+pub mod hw;
 pub mod provider;
+mod soft;
 pub mod stream;
+
+use hw as backend;
 
 extern crate alloc;
 

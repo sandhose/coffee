@@ -1,7 +1,8 @@
 //! Host proof of the pusher's connection path.
 //!
 //! Runs the firmware's TLS provider, verifier, pinned roots and stream
-//! (`firmware/src/push/tls/{provider,stream}.rs`, included by path), with the
+//! (`firmware/src/push/tls/{provider,stream}.rs`, included by path, over the
+//! software backend `soft.rs`), with the
 //! record buffer sizes of `coffee_core::push::arena`, and coffee-core's own
 //! request renderer and response parser, over a blocking `TcpStream`. A
 //! counting global allocator reports the heap the TLS side takes.
@@ -35,6 +36,8 @@ use coffee_core::push::signal::{SignalItem, SignalKind};
 use embedded_io_async::{Read, Write};
 use rustls::pki_types::ServerName;
 
+#[path = "../../../firmware/src/push/tls/soft.rs"]
+mod backend;
 #[allow(dead_code)]
 #[path = "../../../firmware/src/push/tls/provider.rs"]
 mod provider;

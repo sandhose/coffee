@@ -20,6 +20,9 @@ default = []
 # in range, through the real `metrics::publish` seam (see `sim`). Off by
 # default: it makes `/metrics` report coffee nobody drank.
 sim = []
+# Known-answer checks of the TLS backend's accelerated primitives against the
+# software ones, once at boot (see `push::tls::hw::selftest`).
+crypto-selftest = []
 
 [dependencies]
 esp-hal = { version = "~1.2.3", features = ["defmt", "esp32c6", "unstable"] }

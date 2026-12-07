@@ -45,6 +45,8 @@ async fn main(spawner: Spawner) -> ! {
         defmt::Debug2Format(&reset_reason)
     );
     firmware::status::set(firmware::status::SystemStatus::Booting);
+    #[cfg(feature = "crypto-selftest")]
+    firmware::push::tls::hw::selftest();
 
     let timg0 = TimerGroup::new(board.timg0);
     // Armed before `esp_rtos::start`: a panic or a wedged task during Wi-Fi/BLE
