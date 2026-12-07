@@ -1725,8 +1725,18 @@ pub struct History {
     live_counters: CounterSet<MAX_PRODUCTS>,
     /// Whether [`History::live_counters`] holds a real reading.
     seeded: bool,
-    /// Maintenance counters at the last folded-in publish.
+    /// Maintenance counters at the last folded-in publish, or as the newest
+    /// baseline on flash left them until this boot folds a reading of its own.
     live_care: Option<[u16; CARE_KINDS]>,
+    /// Whether [`History::live_care`] is a reading this boot folded in, rather
+    /// than one restored from flash.
+    care_read: bool,
+    /// Whether a widened interval lies between [`History::live_care`]'s read
+    /// and the latest publish.
+    care_widened: bool,
+    /// Unix minute of the baseline record [`History::live_care`] was restored
+    /// from, when it was dated.
+    restored_care_minute: Option<u32>,
     /// Whole seconds of uptime at which [`History::live_care`] was read, when
     /// the snapshot said.
     live_care_at: Option<u32>,
@@ -1890,7 +1900,10 @@ struct Movement {
 ///
 /// `total` is in the key because it is absolute: two records from the same boot
 /// stamped in the same minute with the same lifetime counter cannot describe
-/// two different things.
+/// two different things, unless they are events for different codes. One
+/// publish writes an event per product and care kind that moved, all with the
+/// same stamp and total, so an event's code is in the key too, as it is in the
+/// backend's event id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ReplayKey {
     /// The prefix's `time` field, whatever it means.
@@ -1901,6 +1914,8 @@ struct ReplayKey {
     boot_id: u16,
     /// [`Ring::index`], since hourly and event records are byte-identical.
     ring: u8,
+    /// An event record's code; 0 for the other rings.
+    code: u8,
 }
 
 impl ReplayKey {
@@ -1911,6 +1926,7 @@ impl ReplayKey {
         total: 0,
         boot_id: 0,
         ring: 0,
+        code: 0,
     };
 }
 
@@ -1928,6 +1944,9 @@ impl History {
             live_counters: CounterSet::new(),
             seeded: false,
             live_care: None,
+            care_read: false,
+            care_widened: false,
+            restored_care_minute: None,
             live_care_at: None,
             care_done: [None; WATCHED_CARE.len()],
             machine_serial: None,
@@ -2041,10 +2060,10 @@ impl History {
                 uptime: event.at,
                 stamp: stamp_at(at_unix, event.at),
                 // The last counter reading plus the brews credited since it,
-                // an estimate. `live_total` alone would
-                // stamp every brew of a busy five minutes with the same total,
-                // and a replay's duplicate suppression keys on `(time, total)`:
-                // two cups in one minute would come back as one.
+                // an estimate. `live_total` alone would stamp every brew of a
+                // busy five minutes with the same total, and a replay's
+                // duplicate suppression keys on `(time, total, code)`: two cups
+                // of one product in one minute would come back as one.
                 total: self
                     .live_total
                     .unwrap_or(0)
@@ -2490,7 +2509,7 @@ impl History {
             return;
         }
 
-        if self.replay_duplicate(ring, &prefix) {
+        if self.replay_duplicate(ring, &prefix, view) {
             return;
         }
 
@@ -2673,7 +2692,7 @@ impl History {
     /// Mutates nothing, so calling it twice (a shutdown path that runs then gets
     /// cancelled, then runs again) is exactly as safe as calling it once — the
     /// two records are identical, and replay's duplicate window keys on
-    /// `(stamp, total, boot_id, ring)` and folds the second one away.
+    /// `(stamp, total, boot_id, ring, code)` and folds the second one away.
     ///
     /// Empty batch when the clock was never set: an uptime-stamped record cannot
     /// raise the wall-clock bound the next seed compares against (only an
@@ -2804,7 +2823,7 @@ impl History {
             // A baseline is far too big to hold, and its dated half (the daily
             // window, the epoch break's gap) is the half that needs a clock.
             // The rest of it does not, so it is kept rather than lost.
-            Ring::Baseline => self.restore_machine_state(view),
+            Ring::Baseline => self.restore_machine_state(view, None),
         }
     }
 
@@ -2851,7 +2870,7 @@ impl History {
                 if prefix.flags.contains(Flags::BOOT) {
                     self.last_boot_unix = Some(self.last_boot_unix.map_or(unix, |l| l.max(unix)));
                 }
-                self.restore_machine_state(view);
+                self.restore_machine_state(view, Some(unix));
                 let mut counters = CounterSet::<WINDOW_PRODUCTS>::new();
                 for c in view.absolute_counters() {
                     counters.set(c.code, c.count);
@@ -2903,16 +2922,31 @@ impl History {
 
     /// The parts of a baseline record that need no clock: the machine's
     /// identity and its maintenance counters.
-    fn restore_machine_state(&mut self, view: RecordView<'_>) {
+    ///
+    /// The maintenance counters come from the newest dated baseline, since
+    /// replay sees records in no order; an undated one (`unix` is `None`) only
+    /// fills them while no baseline has.
+    fn restore_machine_state(&mut self, view: RecordView<'_>, unix: Option<i64>) {
         if let Some(serial) = view.machine_serial() {
             self.machine_serial = Some(serial);
         }
-        if let Some(care) = view.care() {
-            for (state, count) in self.detail.care.iter_mut().zip(care) {
-                state.count = count;
-            }
-            self.live_care = Some(care);
+        let Some(care) = view.care() else {
+            return;
+        };
+        let minute = unix.and_then(|unix| u32::try_from(unix / 60).ok());
+        let newer = match (minute, self.restored_care_minute) {
+            (Some(minute), Some(held)) => minute >= held,
+            (Some(_), None) => true,
+            (None, _) => self.live_care.is_none(),
+        };
+        if !newer {
+            return;
         }
+        for (state, count) in self.detail.care.iter_mut().zip(care) {
+            state.count = count;
+        }
+        self.live_care = Some(care);
+        self.restored_care_minute = minute.or(self.restored_care_minute);
     }
 
     /// Credits one hourly record's brews to the hour it covers.
@@ -3352,17 +3386,22 @@ impl History {
     /// * Across a [`Accepted::Discontinuity`] nothing is *comparable* — the new
     ///   numbers belong to another machine — so the counters are stored and
     ///   nothing is concluded from the difference.
-    /// * On the first publish of a session there is no interval anybody watched,
-    ///   so no event is emitted. The state does follow the counter there: a
-    ///   descale performed while the bridge was down is real, and "cups since
-    ///   the last descale" would otherwise measure from the wrong place until
-    ///   the next one — months, for a descale.
+    /// * Events come only from differencing two maintenance readings this boot
+    ///   took. The first reading of a boot is compared
+    ///   with the counters restored from the newest baseline on flash, and that
+    ///   baseline can predate care events also on flash. So no event is emitted
+    ///   there. The state does follow the counter, since a descale performed
+    ///   while the bridge was down is real and "cups since the last descale"
+    ///   would otherwise measure from the wrong place for months. A kind whose
+    ///   replayed care event is no older than that baseline keeps the event's
+    ///   instant and total, because the event already accounts for the step.
     ///
     /// A movement of exactly one with a watched end of its kind
     /// ([`History::on_care_done`]) later than the previous maintenance read is
     /// that programme: it is dated at the watched end and is exact whatever the
     /// interval. Any other movement is dated at the publish and is fuzzy when it
-    /// caught up more than one operation or the interval was widened.
+    /// caught up more than one operation or when any publish interval since the
+    /// previous maintenance read was widened.
     fn fold_care(
         &mut self,
         now: Now,
@@ -3372,10 +3411,11 @@ impl History {
         batch: &mut Batch,
     ) {
         let comparable = outcome == Accepted::Normal;
-        let events = comparable && self.seeded;
+        let events = comparable && self.seeded && self.care_read;
         if !events {
             self.care_done = [None; WATCHED_CARE.len()];
         }
+        let stale = self.care_widened || widened;
         let now_secs = now.uptime.as_secs();
         for slot in &mut self.care_done {
             if slot.is_some_and(|done| {
@@ -3386,18 +3426,25 @@ impl History {
         }
 
         let Some(care) = snapshot.care else {
+            self.care_widened = stale;
             return;
         };
         let previous = self.live_care;
         let previous_at = self.live_care_at;
+        let first = !self.care_read;
         let read_at = snapshot
             .care_at
             .map(|at| u32::try_from(at.as_secs()).unwrap_or(u32::MAX));
+        // A publish can carry a maintenance read an earlier publish already
+        // folded, and the widened intervals since that read still apply to it.
+        let fresh = read_at.is_none() || read_at != previous_at || first;
+        self.care_widened = stale && !fresh;
         // Written before the loop: `push_event` reads the live total, and a care
         // event's absolute total is what "cups since the last descale" is
         // measured from after the next reboot.
         self.live_care = Some(care);
         self.live_care_at = read_at;
+        self.care_read = true;
 
         for (i, &count) in care.iter().enumerate() {
             self.detail.care[i].count = count;
@@ -3434,6 +3481,13 @@ impl History {
                 delta == 1 && previous_at.is_none_or(|previous| done.at_secs > previous)
             });
             let state = &mut self.detail.care[i];
+            let replayed = self
+                .restored_care_minute
+                .zip(state.at_unix)
+                .is_some_and(|(minute, at)| at >= i64::from(minute) * 60);
+            if first && replayed {
+                continue;
+            }
             state.moved = true;
             state.total_then = snapshot.total.unwrap_or(state.total_then);
             state.at_unix = match watched {
@@ -3468,7 +3522,7 @@ impl History {
                         },
                     );
                 }
-                None => self.push_event(now, snapshot, batch, code, delta, widened || delta > 1),
+                None => self.push_event(now, snapshot, batch, code, delta, stale || delta > 1),
             }
         }
     }
@@ -3514,12 +3568,17 @@ impl History {
     /// A sliding window of the last [`REPLAY_MEMO`] records rather than a set of
     /// all of them: see that constant for why a window is the right shape, and
     /// what it does not catch.
-    fn replay_duplicate(&mut self, ring: Ring, prefix: &Prefix) -> bool {
+    fn replay_duplicate(&mut self, ring: Ring, prefix: &Prefix, view: RecordView<'_>) -> bool {
+        let code = match ring {
+            Ring::Events => view.product_deltas().next().map_or(0, |delta| delta.code),
+            Ring::Hourly | Ring::Baseline => 0,
+        };
         let key = ReplayKey {
             time: prefix.time,
             total: prefix.total,
             boot_id: prefix.boot_id,
             ring: ring.index() as u8,
+            code,
         };
         if self.replayed.iter().any(|&seen| seen == key) {
             return true;
@@ -3982,7 +4041,7 @@ mod tests {
         // rather than an `Uptime`: sixteen of the wider entry would put this
         // over the budget below on its own, and the comparison it exists for is
         // only accurate to the several seconds a statistics handshake takes.
-        assert_eq!(history, 18_416, "History is no longer 18 416 B");
+        assert_eq!(history, 18_424, "History is no longer 18 424 B");
         assert!(history <= 18 * 1024, "History is over its 18 KiB budget");
 
         // The Summary crosses a critical section on every republish and is
@@ -6311,6 +6370,177 @@ mod tests {
             replayed.replay_record(Ring::Events, view);
         }
         assert_eq!(codes(&replayed), codes(&bridge.history));
+    }
+
+    /// Replays one record into `history` through the codec.
+    fn replay_into(history: &mut History, ring: Ring, record: Record<'_>) {
+        let mut buf = [0u8; 512];
+        let view = round_trip(&mut buf, |b| record.encode(b).unwrap());
+        history.replay_record(ring, view);
+    }
+
+    /// A baseline record carrying only maintenance counters, stamped `unix`.
+    fn replay_care_baseline(history: &mut History, unix: i64, care: [u16; CARE_KINDS]) {
+        let baseline =
+            Baseline::new(Stamp::Unix((unix / 60) as u32), 1, START_TOTAL, &[]).with_care(care);
+        replay_into(history, Ring::Baseline, Record::Baseline(baseline));
+    }
+
+    /// 2026-12-07: a descale and a clean were recorded at 11:06, after the
+    /// newest baseline on flash, and the board rebooted at 11:35. The first
+    /// maintenance read of the new boot differs from that baseline by the very
+    /// steps the two events record, and must not record them again.
+    #[test]
+    fn a_reboot_does_not_record_replayed_care_steps_again() {
+        let recorded = utc_at(2026, 12, 7, 11, 6);
+        let mut bridge = Bridge::new(utc_at(2026, 12, 7, 11, 35) + 11);
+        let before = bridge.machine.care;
+        replay_care_baseline(&mut bridge.history, utc_at(2026, 12, 7, 10, 0), before);
+        for kind in [DESCALING_KIND, CLEANING_KIND] {
+            let event = Event::new(
+                Stamp::Unix((recorded / 60) as u32),
+                1,
+                START_TOTAL + 3,
+                ProductDelta::new(care_code(kind).unwrap(), 1),
+            );
+            replay_into(&mut bridge.history, Ring::Events, Record::Event(event));
+            bridge.machine.care[kind] += 1;
+        }
+        let at = bridge.at();
+        bridge.history.finish_replay(at, &bridge.snapshot);
+        bridge.machine.total = START_TOTAL + 5;
+
+        // The lifetime counters publish first; maintenance arrives ~15 s later
+        // and reaches the history with the next lifetime publish.
+        bridge.publish_counters();
+        bridge.advance(15);
+        bridge.read_care();
+        bridge.advance(300);
+        bridge.publish_counters();
+
+        assert!(bridge.events.is_empty(), "{:?}", bridge.events);
+        for kind in [DESCALING_KIND, CLEANING_KIND] {
+            let state = bridge.history.detail().care()[kind];
+            assert_eq!(state.count, before[kind] + 1);
+            assert_eq!(
+                (state.at_unix, state.total_then),
+                (Some(recorded), START_TOTAL + 3)
+            );
+        }
+        assert_eq!(bridge.summary().cups_since_care[DESCALING_KIND], Some(2));
+
+        // A programme after this boot's first maintenance read is recorded.
+        bridge.advance(600);
+        bridge.machine.care[DESCALING_KIND] += 1;
+        bridge.care_done(care::Kind::Descaling);
+        let descaled = bridge.now;
+        bridge.advance(10);
+        bridge.read_care();
+        bridge.advance(60);
+        bridge.publish_counters();
+        let events = care_events(&bridge, DESCALING_KIND);
+        assert_eq!(events.len(), 1);
+        assert_eq!(i64::from(events[0].prefix.time), descaled / 60);
+        assert!(!events[0].prefix.flags.contains(Flags::APPROX));
+    }
+
+    /// One publish writes an event per code that moved, all with one stamp and
+    /// one total; replay keeps every one of them and still folds a re-read copy.
+    #[test]
+    fn replay_tells_events_of_one_publish_apart() {
+        let unix = utc_at(2026, 12, 7, 11, 6);
+        let mut history = History::new();
+        for code in [ESPRESSO, COFFEE, ESPRESSO] {
+            let event = Event::new(
+                Stamp::Unix((unix / 60) as u32),
+                1,
+                START_TOTAL,
+                ProductDelta::new(code, 1),
+            );
+            replay_into(&mut history, Ring::Events, Record::Event(event));
+        }
+        assert_eq!(
+            history
+                .detail()
+                .ticker()
+                .map(|e| e.code)
+                .collect::<std::vec::Vec<_>>(),
+            std::vec![ESPRESSO, COFFEE]
+        );
+    }
+
+    /// A step nothing on flash records, seen by a boot's first maintenance read:
+    /// the countdown moves to the reading, and no event claims an instant.
+    #[test]
+    fn a_care_step_before_the_boot_moves_the_countdown_silently() {
+        let mut bridge = Bridge::new(utc_at(2026, 12, 7, 12, 0));
+        let before = bridge.machine.care;
+        replay_care_baseline(&mut bridge.history, utc_at(2026, 12, 7, 9, 0), before);
+        bridge.machine.care[DESCALING_KIND] += 1;
+        let at = bridge.at();
+        bridge.history.finish_replay(at, &bridge.snapshot);
+
+        bridge.publish_counters();
+        bridge.advance(15);
+        bridge.read_care();
+        bridge.advance(300);
+        bridge.publish_counters();
+
+        assert!(bridge.events.is_empty());
+        let state = bridge.history.detail().care()[DESCALING_KIND];
+        assert!(state.moved);
+        assert_eq!(state.at_unix, Some(bridge.now));
+    }
+
+    /// Replay sees records in no order, so the maintenance counters come from
+    /// the newest baseline whichever is read last.
+    #[test]
+    fn replay_restores_the_newest_care_baseline() {
+        let mut bridge = Bridge::new(utc_at(2026, 12, 7, 12, 0));
+        let mut older = bridge.machine.care;
+        older[DESCALING_KIND] -= 1;
+        replay_care_baseline(
+            &mut bridge.history,
+            utc_at(2026, 12, 7, 11, 0),
+            bridge.machine.care,
+        );
+        replay_care_baseline(&mut bridge.history, utc_at(2026, 12, 6, 0, 0), older);
+        let at = bridge.at();
+        bridge.history.finish_replay(at, &bridge.snapshot);
+        assert_eq!(
+            bridge.history.detail().care()[DESCALING_KIND].count,
+            bridge.machine.care[DESCALING_KIND]
+        );
+
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.refresh();
+        assert!(!bridge.history.detail().care()[DESCALING_KIND].moved);
+    }
+
+    /// A link outage inside a boot: the maintenance read after it reports a
+    /// step that happened somewhere in the outage, so its event is a catch-up,
+    /// even though the lifetime publish that carries it closes a short interval.
+    #[test]
+    fn a_care_step_across_an_outage_is_approximate() {
+        let mut bridge = Bridge::new(utc_at(2026, 12, 7, 9, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.refresh();
+
+        bridge.advance(MAX_OBSERVATION_GAP_SECS * 2);
+        bridge.machine.care[DESCALING_KIND] += 1;
+        bridge.publish_counters();
+        assert!(care_events(&bridge, DESCALING_KIND).is_empty());
+        bridge.advance(15);
+        bridge.read_care();
+        bridge.advance(300);
+        bridge.publish_counters();
+
+        let events = care_events(&bridge, DESCALING_KIND);
+        assert_eq!(events.len(), 1);
+        assert!(events[0].prefix.flags.contains(Flags::APPROX));
+        assert_eq!(i64::from(events[0].prefix.time), bridge.now / 60);
     }
 
     // -----------------------------------------------------------------------
