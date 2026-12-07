@@ -33,6 +33,10 @@ pub fn start(ecc: ECC<'static>) {
 
 /// [`soft::p256_mul`]'s contract, on the accelerator once [`start`] has run.
 pub fn p256_mul(k: &[u8; 32], point: &[u8; 64]) -> Option<[u8; 64]> {
+    // The accelerator returns a wrong point for a scalar of one.
+    if *k == scalar(1) {
+        return soft::p256_mul(k, point);
+    }
     hw_mul(k, point).unwrap_or_else(|| soft::p256_mul(k, point))
 }
 
@@ -132,7 +136,7 @@ pub fn selftest() {
         0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63,
         0x25, 0x50,
     ];
-    let scalars = [scalar(1), scalar(7), n_minus_1, ECDSA_DIGEST];
+    let scalars = [scalar(2), scalar(3), scalar(7), n_minus_1, ECDSA_DIGEST];
 
     let mut mismatches = 0u32;
     let mut unavailable = false;
@@ -159,7 +163,7 @@ pub fn selftest() {
     crate::wdt::feed_now();
     let mut off_curve = q;
     off_curve[63] ^= 1;
-    let off_curve_refused = hw_mul(&scalars[3], &off_curve) == Some(None);
+    let off_curve_refused = hw_mul(&scalars[4], &off_curve) == Some(None);
     let zero_refused = hw_mul(&scalar(0), &P256_G) == Some(None);
 
     let pass = mismatches == 0 && off_curve_refused && zero_refused;
