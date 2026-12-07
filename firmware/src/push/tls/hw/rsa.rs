@@ -194,6 +194,7 @@ pub fn selftest() {
         s[0] &= 0x7f;
 
         let mut soft_out = vec![0u8; len];
+        crate::wdt::feed_now();
         let (soft_us, ()) = timed(|| soft::rsa_public(&n, 65537, &s, &mut soft_out));
         let soft_ok = sha2::Sha256::digest(&soft_out)[..] == expected;
         info!(
@@ -208,6 +209,7 @@ pub fn selftest() {
         }
         for fast in [true, false] {
             let mut hw_out = vec![0u8; len];
+            crate::wdt::feed_now();
             let (hw_us, ran) = timed(|| accelerated(&n, 65537, &s, &mut hw_out, fast));
             let verdict = match (ran, hw_out == soft_out && soft_ok) {
                 (false, _) => "NOT RUN",
@@ -241,9 +243,11 @@ pub fn selftest() {
     ];
     for (name, alg, key, sig) in verifications {
         let (key, mut sig) = (unhex(key), unhex(sig));
+        crate::wdt::feed_now();
         let (us, good) = timed(|| alg.verify(&key, b"", &sig).is_ok());
         let mid = sig.len() / 2;
         sig[mid] ^= 1;
+        crate::wdt::feed_now();
         let bad = alg.verify(&key, b"", &sig).is_ok();
         info!(
             "crypto selftest: rsa verify {} {}: {=u64}.{=u64:03} ms",

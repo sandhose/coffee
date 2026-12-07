@@ -136,6 +136,7 @@ pub fn selftest() {
     let mut unavailable = false;
     for point in [&P256_G, &q] {
         for k in &scalars {
+            crate::wdt::feed_now();
             match hw_mul(k, point) {
                 None => unavailable = true,
                 Some(hw) => {
@@ -152,6 +153,7 @@ pub fn selftest() {
         return;
     }
 
+    crate::wdt::feed_now();
     let mut off_curve = q;
     off_curve[63] ^= 1;
     let off_curve_refused = hw_mul(&scalars[3], &off_curve) == Some(None);
@@ -166,8 +168,11 @@ pub fn selftest() {
         );
     }
 
+    crate::wdt::feed_now();
     let (_, hw_ms) = elapsed_ms(|| hw_mul(&ECDSA_DIGEST, &q).is_some());
+    crate::wdt::feed_now();
     let (_, sw_ms) = elapsed_ms(|| soft::p256_mul(&ECDSA_DIGEST, &q).is_some());
+    crate::wdt::feed_now();
     let (verified, verify_ms) =
         elapsed_ms(|| p256_verify_prehash(&ECDSA_KEY, &ECDSA_DIGEST, &ECDSA_SIG).is_ok());
     info!(

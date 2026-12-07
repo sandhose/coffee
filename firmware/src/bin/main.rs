@@ -33,12 +33,6 @@ async fn main(spawner: Spawner) -> ! {
     // The HAL, the heap, and the peripherals under the names of their jobs
     // (see `firmware::bsp`, and WIRING.md for the pin map).
     let board = firmware::bsp::init();
-    // The crypto accelerators, before anything uses them (see
-    // `firmware::push::tls::hw`).
-    firmware::push::tls::hw::sha::start(board.sha);
-    firmware::push::tls::hw::aes::start(board.aes);
-    firmware::push::tls::hw::ecc::start(board.ecc);
-    firmware::push::tls::hw::rsa::start(board.rsa);
 
     // Boot diagnostics: why did we come up, and how many times has that
     // happened? Both are cheap boot-time facts exposed on `/metrics` (see
@@ -51,8 +45,6 @@ async fn main(spawner: Spawner) -> ! {
         defmt::Debug2Format(&reset_reason)
     );
     firmware::status::set(firmware::status::SystemStatus::Booting);
-    #[cfg(feature = "crypto-selftest")]
-    firmware::push::tls::hw::selftest();
 
     let timg0 = TimerGroup::new(board.timg0);
     // Armed before `esp_rtos::start`: a panic or a wedged task during Wi-Fi/BLE
@@ -88,6 +80,21 @@ async fn main(spawner: Spawner) -> ! {
     // OTA.md), so this sits above the replay, the clock and both radios rather
     // than next to the task spawns below.
     let updater = firmware::ota::init(flash.slots).await;
+
+    // The crypto accelerators (see `firmware::push::tls::hw`). Their drivers
+    // busy-wait on the hardware, so they start only once the watchdog is armed
+    // and a trial boot is marked `Invalid`: a wait that never ends then resets
+    // onto the previous slot. Before the HTTP server (OTA's image digest) and
+    // the pusher (TLS), whose SHA and AES operations spin forever on a work
+    // queue that has no driver yet.
+    firmware::push::tls::hw::sha::start(board.sha);
+    firmware::push::tls::hw::aes::start(board.aes);
+    firmware::push::tls::hw::ecc::start(board.ecc);
+    firmware::push::tls::hw::rsa::start(board.rsa);
+    // Holds the executor for a few seconds, feeding the watchdog between its
+    // checks.
+    #[cfg(feature = "crypto-selftest")]
+    firmware::push::tls::hw::selftest();
 
     // Runtime configuration: the hostname, the Wi-Fi credentials and the
     // bearer token, read off the `nvs` partition (see `firmware::config` and
