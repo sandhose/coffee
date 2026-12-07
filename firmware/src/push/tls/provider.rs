@@ -8,8 +8,13 @@
 //! SHA-256 (transcript, HMAC, HKDF, ECDSA prehash) and the AES-128 block
 //! cipher under AES-GCM come from `super::backend`, a sibling module each
 //! includer declares: the board's `hw`, or `soft` on the host, with the trait
-//! contracts documented in `soft`. SHA-384 and the P-256/P-384 arithmetic
+//! contracts documented in `soft`. SHA-384 and the P-384 arithmetic
 //! are RustCrypto's directly.
+//!
+//! Every P-256 scalar multiplication goes through `backend::p256_mul`: the key
+//! exchange's two, and the two of each P-256 ECDSA verification, which
+//! [`p256_verify_prehash`] composes with RustCrypto's DER and SEC1 parsing,
+//! scalar arithmetic and point addition.
 //!
 //! What it offers, and why that is enough for Cloudflare's edge:
 //!
@@ -38,6 +43,7 @@ use aes_gcm::aead::AeadInPlace;
 use aes_gcm::aead::consts::U12;
 use aes_gcm::{AesGcm, KeyInit};
 use coffee_core::push::ticket::TicketSlot;
+use p256::elliptic_curve::zeroize::Zeroizing;
 use rustls::client::{
     ClientSessionStore, Resumption, Tls12ClientSessionValue, Tls13ClientSessionValue,
 };
@@ -320,16 +326,26 @@ static TLS13_AES_128_GCM_SHA256: Tls13CipherSuite = Tls13CipherSuite {
 
 // ----------------------------------------------------------- key exchange
 
+/// The P-256 generator's affine coordinates, x then y, big-endian.
+pub const P256_G: [u8; 64] = [
+    0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4, 0x40, 0xf2,
+    0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8, 0x98, 0xc2, 0x96,
+    0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a, 0x7c, 0x0f, 0x9e, 0x16,
+    0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40, 0x68, 0x37, 0xbf, 0x51, 0xf5,
+];
+
+/// ECDH over P-256 with both scalar multiplications on `backend::p256_mul`.
 #[derive(Debug)]
 struct P256;
 
 impl SupportedKxGroup for P256 {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-        let (secret, public) = before_op(|| {
-            let secret = p256::ecdh::EphemeralSecret::random(&mut Rng);
-            let public = p256::EncodedPoint::from(secret.public_key());
-            (secret, public)
-        });
+        let secret = p256::SecretKey::random(&mut Rng);
+        let k = Zeroizing::new(<[u8; 32]>::from(secret.to_bytes()));
+        let xy = before_op(|| super::backend::p256_mul(&k, &P256_G))
+            .ok_or_else(|| Error::General("P-256 key generation failed".into()))?;
+        let mut public = [0x04; 65];
+        public[1..].copy_from_slice(&xy);
         Ok(Box::new(P256Active { secret, public }))
     }
     fn name(&self) -> NamedGroup {
@@ -338,19 +354,30 @@ impl SupportedKxGroup for P256 {
 }
 
 struct P256Active {
-    secret: p256::ecdh::EphemeralSecret,
-    public: p256::EncodedPoint,
+    /// Zeroized on drop.
+    secret: p256::SecretKey,
+    /// SEC1 uncompressed.
+    public: [u8; 65],
 }
 
 impl ActiveKeyExchange for P256Active {
     fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, Error> {
+        use p256::elliptic_curve::sec1::ToEncodedPoint;
+
+        // Rejects points off the curve and the point at infinity.
         let peer = p256::PublicKey::from_sec1_bytes(peer)
             .map_err(|_| Error::from(PeerMisbehaved::InvalidKeyShare))?;
-        let shared = before_op(|| self.secret.diffie_hellman(&peer));
-        Ok(SharedSecret::from(&shared.raw_secret_bytes()[..]))
+        let peer = peer.to_encoded_point(false);
+        let peer: &[u8; 64] = peer.as_bytes()[1..]
+            .try_into()
+            .map_err(|_| Error::from(PeerMisbehaved::InvalidKeyShare))?;
+        let k = Zeroizing::new(<[u8; 32]>::from(self.secret.to_bytes()));
+        let shared = before_op(|| super::backend::p256_mul(&k, peer).map(Zeroizing::new))
+            .ok_or(Error::from(PeerMisbehaved::InvalidKeyShare))?;
+        Ok(SharedSecret::from(&shared[..32]))
     }
     fn pub_key(&self) -> &[u8] {
-        self.public.as_bytes()
+        &self.public
     }
     fn group(&self) -> NamedGroup {
         NamedGroup::secp256r1
@@ -380,7 +407,7 @@ impl SignatureVerificationAlgorithm for Ecdsa {
         message: &[u8],
         signature: &[u8],
     ) -> Result<(), InvalidSignature> {
-        use p256::ecdsa::signature::hazmat::PrehashVerifier;
+        use p384::ecdsa::signature::hazmat::PrehashVerifier;
 
         before_op(|| {
             let mut digest = [0u8; 48];
@@ -392,14 +419,7 @@ impl SignatureVerificationAlgorithm for Ecdsa {
                 &digest[..32]
             };
             match self.curve {
-                Curve::P256 => {
-                    let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(public_key)
-                        .map_err(|_| InvalidSignature)?;
-                    let sig = p256::ecdsa::Signature::from_der(signature)
-                        .map_err(|_| InvalidSignature)?;
-                    key.verify_prehash(digest, &sig)
-                        .map_err(|_| InvalidSignature)
-                }
+                Curve::P256 => p256_verify_prehash(public_key, digest, signature),
                 Curve::P384 => {
                     let key = p384::ecdsa::VerifyingKey::from_sec1_bytes(public_key)
                         .map_err(|_| InvalidSignature)?;
@@ -425,6 +445,72 @@ impl SignatureVerificationAlgorithm for Ecdsa {
         } else {
             alg_id::ECDSA_SHA256
         }
+    }
+}
+
+/// ECDSA P-256 verification of a prehashed message, with both scalar
+/// multiplications of `u1·G + u2·Q` on `backend::p256_mul` and the rest in
+/// software. Accepts exactly what `p256::ecdsa::VerifyingKey::verify_prehash`
+/// does, high-s signatures included; `signature` is ASN.1 DER and
+/// `public_key` SEC1.
+pub fn p256_verify_prehash(
+    public_key: &[u8],
+    prehash: &[u8],
+    signature: &[u8],
+) -> Result<(), InvalidSignature> {
+    use p256::elliptic_curve::Field;
+    use p256::elliptic_curve::group::Group;
+    use p256::elliptic_curve::ops::Reduce;
+    use p256::elliptic_curve::point::AffineCoordinates;
+    use p256::elliptic_curve::sec1::{FromEncodedPoint, ToEncodedPoint};
+    use p256::{AffinePoint, FieldBytes, ProjectivePoint, Scalar, U256};
+
+    let key = p256::PublicKey::from_sec1_bytes(public_key).map_err(|_| InvalidSignature)?;
+    // Rejects r or s outside [1, n-1].
+    let sig = p256::ecdsa::Signature::from_der(signature).map_err(|_| InvalidSignature)?;
+
+    // bits2field, as the `ecdsa` crate does it: the leftmost 256 bits of a
+    // longer hash, a shorter one left-padded, under 128 bits refused.
+    let mut z = FieldBytes::default();
+    match prehash.len() {
+        0..16 => return Err(InvalidSignature),
+        n @ 16..32 => z[32 - n..].copy_from_slice(prehash),
+        _ => z.copy_from_slice(&prehash[..32]),
+    }
+    let z = <Scalar as Reduce<U256>>::reduce_bytes(&z);
+
+    let (r, s) = sig.split_scalars();
+    let w = Option::<Scalar>::from(s.as_ref().invert()).ok_or(InvalidSignature)?;
+    let u1 = z * w;
+    let u2 = *r * w;
+
+    let mul = |k: &Scalar, point: &[u8; 64]| -> Result<ProjectivePoint, InvalidSignature> {
+        let xy = super::backend::p256_mul(&k.to_bytes().into(), point).ok_or(InvalidSignature)?;
+        let encoded =
+            p256::EncodedPoint::from_affine_coordinates(xy[..32].into(), xy[32..].into(), false);
+        Option::<AffinePoint>::from(AffinePoint::from_encoded_point(&encoded))
+            .map(ProjectivePoint::from)
+            .ok_or(InvalidSignature)
+    };
+    let q = key.to_encoded_point(false);
+    let q: &[u8; 64] = q.as_bytes()[1..].try_into().map_err(|_| InvalidSignature)?;
+    // u1 is zero when z is a multiple of n; u2 never is, r and w being units.
+    let p1 = if bool::from(u1.is_zero()) {
+        ProjectivePoint::IDENTITY
+    } else {
+        mul(&u1, &P256_G)?
+    };
+    // Complete addition: correct for u1·G == u2·Q, and the identity for
+    // u1·G == -u2·Q.
+    let big_r = p1 + mul(&u2, q)?;
+    if bool::from(big_r.is_identity()) {
+        return Err(InvalidSignature);
+    }
+    let x = big_r.to_affine().x();
+    if <Scalar as Reduce<U256>>::reduce_bytes(&x) == *r {
+        Ok(())
+    } else {
+        Err(InvalidSignature)
     }
 }
 

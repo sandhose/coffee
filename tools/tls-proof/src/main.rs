@@ -43,6 +43,10 @@ mod backend;
 mod provider;
 #[path = "../../../firmware/src/push/tls/stream.rs"]
 mod stream;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod wycheproof;
 
 struct Counting;
 

@@ -3,9 +3,11 @@
 //! documented there.
 
 pub mod aes;
+pub mod ecc;
 pub mod sha;
 
 pub use aes::Aes128;
+pub use ecc::p256_mul;
 pub use sha::Sha256;
 
 /// Checks each accelerated primitive against `soft` at boot, under
@@ -13,4 +15,5 @@ pub use sha::Sha256;
 pub fn selftest() {
     sha::selftest();
     aes::selftest();
+    ecc::selftest();
 }

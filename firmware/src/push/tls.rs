@@ -10,15 +10,18 @@
 //!
 //! The handshake's public-key operations are synchronous and run inside the
 //! pusher's `poll`, so every other task on the executor waits for them. A
-//! full handshake measured 801 ms on the board, 633 ms of it in three
-//! signature verifications that rustls runs within one `process_tls_records`
-//! call: that call, roughly 0.65 to 0.8 s, is the longest the executor is
-//! held. The BLE controller runs in the radio's own higher-priority thread,
-//! so its 5 s supervision timeout is not at stake; the HTTP server, the
-//! display and the BLE host just run late. The watchdog is fed before each
+//! full handshake runs three signature verifications within one
+//! `process_tls_records` call, the longest the executor is held: two over
+//! P-256, whose scalar multiplications run on the ECC accelerator
+//! ([`hw::ecc`]) and the rest in software, and one over P-384, entirely in
+//! software. The BLE controller runs in the radio's own higher-priority
+//! thread, so its 5 s supervision timeout is not at stake; the HTTP server,
+//! the display and the BLE host just run late. The watchdog is fed before each
 //! public-key operation ([`crate::wdt::feed_now`]), and the stream yields
-//! after every `process_tls_records` call. A resumed handshake costs one key
-//! exchange, about 130 ms.
+//! after every `process_tls_records` call. A resumed handshake costs one P-256
+//! key exchange, two multiplications on the accelerator. The
+//! `crypto-selftest` feature logs the time of one multiplication on each
+//! backend and of one P-256 verification at boot.
 //!
 //! # Preconditions
 //!

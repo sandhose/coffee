@@ -13,8 +13,8 @@ use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::peripherals::AES;
 use esp_hal::peripherals::{
-    BT, DMA_CH0, FLASH, FROM_CPU_INTR0, GPIO2, GPIO6, GPIO7, GPIO8, GPIO9, GPIO18, GPIO19, GPIO20,
-    GPIO21, GPIO22, GPIO23, RMT, RTC_TIMER, SHA, SPI2, TIMG0, WIFI,
+    BT, DMA_CH0, ECC, FLASH, FROM_CPU_INTR0, GPIO2, GPIO6, GPIO7, GPIO8, GPIO9, GPIO18, GPIO19,
+    GPIO20, GPIO21, GPIO22, GPIO23, RMT, RTC_TIMER, SHA, SPI2, TIMG0, WIFI,
 };
 use esp_hal::rmt::Rmt;
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
@@ -44,6 +44,8 @@ pub struct Board {
     pub aes: AES<'static>,
     /// RTC timer, for `crate::clock`'s anchor across soft resets.
     pub rtc: RTC_TIMER<'static>,
+    /// ECC accelerator, for `crate::push::tls::hw::ecc`.
+    pub ecc: ECC<'static>,
     /// Both radios. See [`radios`].
     pub radio: RadioPeripherals,
     /// The onboard WS2812. See [`status_led`].
@@ -123,6 +125,7 @@ pub fn init() -> Board {
         sha: p.SHA,
         aes: p.AES,
         rtc: p.RTC_TIMER,
+        ecc: p.ECC,
         radio: RadioPeripherals {
             bt: p.BT,
             wifi: p.WIFI,
