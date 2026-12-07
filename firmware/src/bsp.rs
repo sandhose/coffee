@@ -11,6 +11,7 @@ use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
 use embassy_sync::mutex::Mutex;
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
+use esp_hal::peripherals::AES;
 use esp_hal::peripherals::{
     BT, DMA_CH0, FLASH, FROM_CPU_INTR0, GPIO2, GPIO6, GPIO7, GPIO8, GPIO9, GPIO18, GPIO19, GPIO20,
     GPIO21, GPIO22, GPIO23, RMT, RTC_TIMER, SHA, SPI2, TIMG0, WIFI,
@@ -39,6 +40,8 @@ pub struct Board {
     pub flash: FLASH<'static>,
     /// SHA accelerator, for `crate::push::tls::hw::sha`'s work queue.
     pub sha: SHA<'static>,
+    /// AES accelerator, for `crate::push::tls::hw::aes`'s work queue.
+    pub aes: AES<'static>,
     /// RTC timer, for `crate::clock`'s anchor across soft resets.
     pub rtc: RTC_TIMER<'static>,
     /// Both radios. See [`radios`].
@@ -118,6 +121,7 @@ pub fn init() -> Board {
         sw_interrupt: p.FROM_CPU_INTR0,
         flash: p.FLASH,
         sha: p.SHA,
+        aes: p.AES,
         rtc: p.RTC_TIMER,
         radio: RadioPeripherals {
             bt: p.BT,

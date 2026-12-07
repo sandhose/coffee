@@ -2,13 +2,15 @@
 //! accelerator or re-exported from `soft`, with the contract
 //! documented there.
 
+pub mod aes;
 pub mod sha;
 
-pub use super::soft::Aes128;
+pub use aes::Aes128;
 pub use sha::Sha256;
 
 /// Checks each accelerated primitive against `soft` at boot, under
 /// the `crypto-selftest` feature.
 pub fn selftest() {
     sha::selftest();
+    aes::selftest();
 }

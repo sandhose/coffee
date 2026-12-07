@@ -33,8 +33,10 @@ async fn main(spawner: Spawner) -> ! {
     // The HAL, the heap, and the peripherals under the names of their jobs
     // (see `firmware::bsp`, and WIRING.md for the pin map).
     let board = firmware::bsp::init();
-    // Before anything hashes; see `firmware::push::tls::hw::sha::start`.
+    // The crypto accelerators' work queues, before anything posts to them
+    // (see `firmware::push::tls::hw`).
     firmware::push::tls::hw::sha::start(board.sha);
+    firmware::push::tls::hw::aes::start(board.aes);
 
     // Boot diagnostics: why did we come up, and how many times has that
     // happened? Both are cheap boot-time facts exposed on `/metrics` (see
