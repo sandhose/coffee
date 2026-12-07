@@ -8,17 +8,19 @@
 //! tracker, the `Instant` -> `Uptime` conversion, and the log lines a forty
 //! minute programme is worth.
 //!
-//! The same shape as [`crate::brew`], except that a care programme is only a
-//! level, with no event queue: the machine's own maintenance counters already
-//! record every programme that ran ([`crate::history`] reads them on each
-//! refresh), and a programme watched over a link that dropped mid-way would
-//! otherwise be double-counted.
+//! The same shape as [`crate::brew`], except that nothing here counts a
+//! programme: the machine's own maintenance counters already record every one
+//! that ran ([`crate::history`] reads them on each refresh), and a programme
+//! watched over a link that dropped mid-way would otherwise be double-counted.
 //!
-//! What a completion *does* trigger is that refresh: see [`take_finished`].
+//! A watched end supplies two other things: the instant its counter step is
+//! dated at ([`take_ends`]), and an early maintenance refresh
+//! ([`take_finished`]).
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
-use coffee_core::care::{Programme, Tracker};
+use coffee_core::care::{Kind, Programme, Tracker};
+use coffee_core::clock::Uptime;
 use critical_section::Mutex;
 use defmt::info;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -40,6 +42,10 @@ static TRACKER: Mutex<RefCell<Tracker>> = Mutex::new(RefCell::new(Tracker::new()
 /// Set on the edge into [`Programme::Done`], cleared by [`take_finished`].
 static FINISHED: AtomicBool = AtomicBool::new(false);
 
+/// Programme ends watched and not yet taken by [`take_ends`]: descaling, then
+/// cleaning. A second end of a kind replaces the first.
+static ENDS: Mutex<Cell<[Option<Uptime>; 2]>> = Mutex::new(Cell::new([None; 2]));
+
 /// Feeds one sample to the tracker and publishes the result. Never blocks,
 /// never fails.
 ///
@@ -50,15 +56,18 @@ static FINISHED: AtomicBool = AtomicBool::new(false);
 pub fn observe(mask: u64, progress: Option<&BrewProgress>) -> Programme {
     let now = crate::clock::uptime(Instant::now());
     let before = critical_section::with(|cs| TRACKER.borrow_ref(cs).programme());
-    let after =
-        critical_section::with(|cs| TRACKER.borrow_ref_mut(cs).observe(mask, progress, now));
+    let (after, timed_out) = critical_section::with(|cs| {
+        let mut tracker = TRACKER.borrow_ref_mut(cs);
+        let after = tracker.observe(mask, progress, now);
+        (after, tracker.timed_out())
+    });
 
     if after == before {
         return after;
     }
 
     CARE.sender().send(after);
-    on_transition(before, after);
+    on_transition(before, after, timed_out);
     after
 }
 
@@ -90,8 +99,22 @@ pub fn take_finished() -> bool {
     FINISHED.swap(false, Ordering::AcqRel)
 }
 
+/// The programme ends watched since this was last asked, by kind, clearing
+/// them.
+///
+/// [`crate::history`] takes these on every publish, before folding the publish
+/// in, so an end reaches [`coffee_core::history::History::on_care_done`] ahead
+/// of any counter reading that can report its step.
+pub fn take_ends() -> [(Kind, Option<Uptime>); 2] {
+    let [descaling, cleaning] = critical_section::with(|cs| ENDS.borrow(cs).replace([None; 2]));
+    [(Kind::Descaling, descaling), (Kind::Cleaning, cleaning)]
+}
+
 /// Logs a transition worth somebody's attention, and latches the completion.
-fn on_transition(before: Programme, after: Programme) {
+///
+/// A programme the tracker closed by timing out latches the refresh but no
+/// end: its `at` is when the backstop fired.
+fn on_transition(before: Programme, after: Programme, timed_out: bool) {
     match (before, after) {
         (Programme::Idle | Programme::Done { .. }, Programme::Running { kind, step, .. }) => {
             info!("[care] {} started ({})", kind.label(), step.label());
@@ -113,6 +136,19 @@ fn on_transition(before: Programme, after: Programme) {
         }
         (Programme::Running { .. }, Programme::Done { since, at, kind }) => {
             FINISHED.store(true, Ordering::Release);
+            let slot = match kind {
+                Kind::Descaling => Some(0),
+                Kind::Cleaning => Some(1),
+                Kind::Unknown => None,
+            };
+            if let Some(slot) = slot.filter(|_| !timed_out) {
+                critical_section::with(|cs| {
+                    let ends = ENDS.borrow(cs);
+                    let mut held = ends.get();
+                    held[slot] = Some(at);
+                    ends.set(held);
+                });
+            }
             info!(
                 "[care] {} done after {=u32} s",
                 kind.label(),

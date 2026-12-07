@@ -45,6 +45,10 @@
 //! reconciles the counters against what it was told and synthesises the
 //! difference.
 //!
+//! A care programme's end is not a wakeup: it writes nothing and only matters to
+//! the publish whose maintenance counters report it, so the publish arm takes
+//! the ends [`crate::care::take_ends`] latched before folding the publish in.
+//!
 //! # Reading, once, before anything else
 //!
 //! [`replay`] is called from `main`, not from this task, between
@@ -93,10 +97,10 @@ use embassy_sync::pubsub::WaitResult;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 
-use crate::brew;
 use crate::clock::{self, now_uptime, uptime};
 use crate::metrics;
 use crate::storage::{self, Health, Rings};
+use crate::{brew, care};
 
 /// Seconds in an hour, as an `embassy_time` duration.
 const HOUR: Duration = Duration::from_secs(3600);
@@ -314,7 +318,13 @@ pub async fn run(rings: Option<Rings>) {
             Either5::First(published) => {
                 let snapshot = metrics::snapshot();
                 let mut history = DETAIL.lock().await;
-                let batch = history.on_publish(now(), &snapshot, published.accepted);
+                let now = now();
+                for (kind, at) in care::take_ends() {
+                    if let Some(at) = at {
+                        history.on_care_done(now, kind, at);
+                    }
+                }
+                let batch = history.on_publish(now, &snapshot, published.accepted);
                 drop(history);
                 debug!(
                     "history: publish #{=u32} ({}), {=usize} records to write",

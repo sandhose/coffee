@@ -166,14 +166,14 @@ where
     Some(accepted)
 }
 
-/// Stores freshly read maintenance counters.
+/// Stores freshly read maintenance counters, read at `at`.
 ///
 /// Separate from [`publish`] so a round whose maintenance query fails still
 /// delivers its product counters (and vice versa keeps the last good care
 /// values).
-pub fn publish_care(values: [u16; 6]) {
+pub fn publish_care(values: [u16; 6], at: Instant) {
     critical_section::with(|cs| {
-        SNAPSHOT.borrow_ref_mut(cs).care = Some(values);
+        SNAPSHOT.borrow_ref_mut(cs).record_care(values, uptime(at));
     });
 }
 

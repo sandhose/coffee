@@ -257,7 +257,7 @@ pub async fn run() {
         if published.is_none() {
             warn!("sim: the sanity window turned a synthetic snapshot down");
         }
-        metrics::publish_care(machine.care);
+        metrics::publish_care(machine.care, embassy_time::Instant::now());
         metrics::record_round(published.is_some());
         metrics::record_refresh(metrics::Trigger::Interval);
 

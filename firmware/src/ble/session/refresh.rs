@@ -277,7 +277,7 @@ where
                         for (kind, count) in jura::stats::maintenance_counters(&values) {
                             info!("[care] {} = {=u16}", kind, count);
                         }
-                        metrics::publish_care(values);
+                        metrics::publish_care(values, Instant::now());
                         published = true;
                         break;
                     }
