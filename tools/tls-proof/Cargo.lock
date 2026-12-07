@@ -540,6 +540,7 @@ dependencies = [
  "p384",
  "rand_core",
  "rustls",
+ "rustls-webpki",
  "sha2",
 ]
 

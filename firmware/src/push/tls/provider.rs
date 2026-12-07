@@ -577,19 +577,34 @@ pub fn provider() -> CryptoProvider {
 
 // ------------------------------------------------------------------- roots
 
-/// The ECDSA roots of the CAs Cloudflare issues edge certificates from
-/// (Google Trust Services, Let's Encrypt, SSL.com), all P-384. A chain to any
-/// other root, or an RSA chain, does not validate.
-pub const ROOTS: &[(&str, &[u8])] = &[
-    ("GTS Root R4", include_bytes!("roots/gts-root-r4.der")),
-    ("ISRG Root X2", include_bytes!("roots/isrg-root-x2.der")),
+/// The roots of the CAs Cloudflare issues edge certificates from: the ECDSA
+/// roots (Google Trust Services, Let's Encrypt, SSL.com), all P-384, and the
+/// RSA 4096 roots of Google Trust Services and Let's Encrypt. A chain to any
+/// other root does not validate.
+pub static ROOTS: &[(&str, CertificateDer<'static>)] = &[
+    (
+        "GTS Root R4",
+        CertificateDer::from_slice(include_bytes!("roots/gts-root-r4.der")),
+    ),
+    (
+        "ISRG Root X2",
+        CertificateDer::from_slice(include_bytes!("roots/isrg-root-x2.der")),
+    ),
     (
         "SSL.com Root Certification Authority ECC",
-        include_bytes!("roots/sslcom-root-ecc.der"),
+        CertificateDer::from_slice(include_bytes!("roots/sslcom-root-ecc.der")),
     ),
     (
         "SSL.com TLS ECC Root CA 2022",
-        include_bytes!("roots/sslcom-tls-ecc-root-2022.der"),
+        CertificateDer::from_slice(include_bytes!("roots/sslcom-tls-ecc-root-2022.der")),
+    ),
+    (
+        "GTS Root R1",
+        CertificateDer::from_slice(include_bytes!("roots/gts-root-r1.der")),
+    ),
+    (
+        "ISRG Root X1",
+        CertificateDer::from_slice(include_bytes!("roots/isrg-root-x1.der")),
     ),
 ];
 
@@ -661,16 +676,18 @@ impl ClientSessionStore for TicketStore {
 /// Builds a client configuration: the provider above, the pinned roots
 /// through full webpki path validation, and `store` for resumption.
 ///
-/// About 2 KiB of heap, kept for as long as tickets should resume: rustls
+/// About 1.3 KiB of heap, kept for as long as tickets should resume: rustls
 /// resumes a ticket only under the verifier that issued it, compared by
 /// pointer, so a configuration built per connection never resumes.
 pub fn client_config(store: Arc<TicketStore>) -> Result<Arc<ClientConfig>, Error> {
-    let mut roots = RootCertStore::empty();
-    let (added, _ignored) =
-        roots.add_parsable_certificates(ROOTS.iter().map(|(_, der)| CertificateDer::from(*der)));
-    if added != ROOTS.len() {
-        return Err(Error::General("a pinned root failed to parse".into()));
-    }
+    // Borrowed from the `'static` DER; `RootCertStore::add` would copy each
+    // root's subject and key to the heap.
+    let roots = ROOTS
+        .iter()
+        .map(|(_, der)| webpki::anchor_from_trusted_cert(der))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| Error::General("a pinned root failed to parse".into()))?;
+    let roots = RootCertStore { roots };
 
     let mut config = ClientConfig::builder_with_details(Arc::new(provider()), Arc::new(Clock))
         .with_protocol_versions(&[&rustls::version::TLS13])?

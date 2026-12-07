@@ -12,6 +12,10 @@
 //! # `GET /v1/cursor?machine=1` with an empty bearer token; expects 401.
 //! cargo run --release -- tls <host>
 //!
+//! # The same, advertising only the RSA signature schemes, against any host
+//! # with an RSA chain to a pinned root; prints the status without checking it.
+//! cargo run --release -- tls <host> rsa
+//!
 //! # Known-answer tests of the RSA verifier and the software modexp.
 //! cargo test
 //!
@@ -208,11 +212,60 @@ impl Write for Tls<'_> {
     }
 }
 
-fn tls(host: &str) {
+#[derive(Debug)]
+struct HostClock;
+
+impl rustls::time_provider::TimeProvider for HostClock {
+    fn current_time(&self) -> Option<rustls::pki_types::UnixTime> {
+        (PLATFORM.unix_now)()
+            .map(|secs| rustls::pki_types::UnixTime::since_unix_epoch(Duration::from_secs(secs)))
+    }
+}
+
+/// `provider::client_config` with only the RSA schemes in the client's
+/// `signature_algorithms`.
+fn rsa_only_config(
+    store: Arc<provider::TicketStore>,
+) -> Result<Arc<rustls::ClientConfig>, rustls::Error> {
+    let mut provider = provider::provider();
+    let algs = &mut provider.signature_verification_algorithms;
+    algs.mapping = algs
+        .mapping
+        .iter()
+        .filter(|(scheme, _)| {
+            !matches!(
+                scheme,
+                rustls::SignatureScheme::ECDSA_NISTP256_SHA256
+                    | rustls::SignatureScheme::ECDSA_NISTP384_SHA384
+            )
+        })
+        .copied()
+        .collect::<Vec<_>>()
+        .leak();
+    let roots = provider::ROOTS
+        .iter()
+        .map(|(_, der)| webpki::anchor_from_trusted_cert(der).expect("root parses"))
+        .collect();
+    let mut config =
+        rustls::ClientConfig::builder_with_details(Arc::new(provider), Arc::new(HostClock))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_root_certificates(rustls::RootCertStore { roots })
+            .with_no_client_auth();
+    config.resumption = rustls::client::Resumption::store(store);
+    config.alpn_protocols = Vec::from([b"http/1.1".to_vec()]);
+    Ok(Arc::new(config))
+}
+
+fn tls(host: &str, rsa_only: bool) {
     provider::install(&PLATFORM);
     let store = Arc::new(provider::TicketStore::default());
     let base = CUR.load(Relaxed);
-    let config = provider::client_config(store.clone()).expect("config");
+    let config = if rsa_only {
+        rsa_only_config(store.clone())
+    } else {
+        provider::client_config(store.clone())
+    }
+    .expect("config");
     let config_heap = CUR.load(Relaxed) - base;
     let url = format!("https://{host}");
     let endpoint = Endpoint::parse(&url).expect("endpoint");
@@ -260,11 +313,13 @@ fn tls(host: &str) {
             parser.status(),
             store.has_ticket(),
         );
-        assert_eq!(
-            parser.status(),
-            401,
-            "a request without a token must be refused"
-        );
+        if !rsa_only {
+            assert_eq!(
+                parser.status(),
+                401,
+                "a request without a token must be refused"
+            );
+        }
     }
 }
 
@@ -361,10 +416,11 @@ fn main() {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["tls", host] => tls(host),
+        ["tls", host] => tls(host, false),
+        ["tls", host, "rsa"] => tls(host, true),
         ["plain", authority, token] => plain(authority, token),
         _ => {
-            eprintln!("usage: tls-proof tls <host> | tls-proof plain <host:port> <token>");
+            eprintln!("usage: tls-proof tls <host> [rsa] | tls-proof plain <host:port> <token>");
             std::process::exit(2);
         }
     }

@@ -35,7 +35,7 @@
 //! # Heap
 //!
 //! Kept from the first connection on: the client configuration with the
-//! parsed roots (1.8 KiB on a 64-bit host) and the session store with at
+//! roots (1.3 KiB on a 64-bit host) and the session store with at
 //! most one ticket (3 KiB, since a ticket keeps a copy of the server's
 //! certificate chain). Per connection, rustls's own state on top: 12.2 KiB at
 //! the peak of a full handshake on the host and 9.1 KiB resumed, measured by

@@ -314,3 +314,6 @@ rand_core = { version = "0.6.4", default-features = false }
 # RSA verification (`push::tls::rsa`): the software modexp, and the Montgomery
 # constants the RSA accelerator needs. Already in the tree through `p256`.
 crypto-bigint = { version = "0.5.5", default-features = false }
+# `anchor_from_trusted_cert`, to borrow the pinned roots from flash rather than
+# copy them to the heap. The same version as rustls's own, so no second copy.
+rustls-webpki = { version = "0.103.17", default-features = false }
