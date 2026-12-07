@@ -38,6 +38,7 @@ async fn main(spawner: Spawner) -> ! {
     firmware::push::tls::hw::sha::start(board.sha);
     firmware::push::tls::hw::aes::start(board.aes);
     firmware::push::tls::hw::ecc::start(board.ecc);
+    firmware::push::tls::hw::rsa::start(board.rsa);
 
     // Boot diagnostics: why did we come up, and how many times has that
     // happened? Both are cheap boot-time facts exposed on `/metrics` (see
