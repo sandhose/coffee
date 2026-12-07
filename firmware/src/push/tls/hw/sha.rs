@@ -83,6 +83,7 @@ pub fn selftest() {
     use sha2::Digest;
 
     use super::super::soft;
+    use super::report::{self, Backend, Primitive};
 
     let pattern: Vec<u8> = (0..1024u32).map(|i| (i * 31 + 7) as u8).collect();
     let mut pass = true;
@@ -145,6 +146,9 @@ pub fn selftest() {
     let sw_digest = sw.finalize();
     let sw_us = started.elapsed().as_micros();
     pass &= hw_digest == sw_digest;
+    report::record_pass(Primitive::Sha256, pass);
+    report::record_micros(Primitive::Sha256, Backend::Hw, hw_us);
+    report::record_micros(Primitive::Sha256, Backend::Soft, sw_us);
 
     defmt::info!(
         "crypto selftest: SHA-256 {=str}; 16 KiB in {=u64} us on the accelerator, {=u64} us in software",

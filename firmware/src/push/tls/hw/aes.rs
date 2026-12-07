@@ -117,10 +117,11 @@ pub fn selftest() {
     use esp_hal::time::Instant;
 
     use super::super::soft;
+    use super::report::{self, Backend, Primitive};
 
     type U12 = aes_gcm::aead::consts::U12;
 
-    let mut pass = true;
+    let mut blocks = true;
 
     // Nine blocks: one eight-block batch, then a single block.
     for seed in [0u8, 0x5a, 0xff] {
@@ -135,12 +136,12 @@ pub fn selftest() {
         let mut sw = hw;
         Aes128::new(&key).encrypt_blocks(&mut hw);
         soft::Aes128::new(&key).encrypt_blocks(&mut sw);
-        pass &= hw == sw;
+        blocks &= hw == sw;
         let mut one = hw[0];
         let mut one_sw = hw[0];
         Aes128::new(&key).encrypt_block(&mut one);
         soft::Aes128::new(&key).encrypt_block(&mut one_sw);
-        pass &= one == one_sw;
+        blocks &= one == one_sw;
     }
 
     let key = GenericArray::from(*b"coffee selftest!");
@@ -160,17 +161,22 @@ pub fn selftest() {
     let sw_tag = sw_gcm.encrypt_in_place_detached(&nonce, aad, &mut sw_buf);
     let sw_us = started.elapsed().as_micros();
 
-    pass &= hw_tag.is_ok() && hw_tag == sw_tag && hw_buf == sw_buf;
+    let mut gcm = hw_tag.is_ok() && hw_tag == sw_tag && hw_buf == sw_buf;
     if let Ok(tag) = hw_tag {
-        pass &= hw_gcm
+        gcm &= hw_gcm
             .decrypt_in_place_detached(&nonce, aad, &mut hw_buf, &tag)
             .is_ok()
             && hw_buf == plaintext;
     }
 
+    report::record_pass(Primitive::Aes128, blocks);
+    report::record_pass(Primitive::Aes128Gcm, gcm);
+    report::record_micros(Primitive::Aes128Gcm, Backend::Hw, hw_us);
+    report::record_micros(Primitive::Aes128Gcm, Backend::Soft, sw_us);
+
     defmt::info!(
         "crypto selftest: AES-128 {=str}; GCM seal of 1 KiB in {=u64} us on the accelerator, {=u64} us in software",
-        if pass { "pass" } else { "FAIL" },
+        if blocks && gcm { "pass" } else { "FAIL" },
         hw_us,
         sw_us
     );

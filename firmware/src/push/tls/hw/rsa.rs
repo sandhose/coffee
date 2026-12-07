@@ -183,7 +183,14 @@ pub fn selftest() {
     use defmt::info;
     use sha2::Digest;
 
+    use super::report::{self, Backend, Primitive};
+
     for (bits, expected) in MODEXP_KAT {
+        let primitive = match bits {
+            2048 => Primitive::Rsa2048,
+            3072 => Primitive::Rsa3072,
+            _ => Primitive::Rsa4096,
+        };
         let len = bits / 8;
         let mut n = vec![0u8; len];
         pattern(bits as u32, &mut n);
@@ -197,6 +204,7 @@ pub fn selftest() {
         crate::wdt::feed_now();
         let (soft_us, ()) = timed(|| soft::rsa_public(&n, 65537, &s, &mut soft_out));
         let soft_ok = sha2::Sha256::digest(&soft_out)[..] == expected;
+        report::record_micros(primitive, Backend::Soft, soft_us);
         info!(
             "crypto selftest: rsa {=usize}-bit soft {}: {=u64}.{=u64:03} ms",
             bits,
@@ -205,8 +213,10 @@ pub fn selftest() {
             soft_us % 1000
         );
         if len > 384 {
+            report::record_pass(primitive, soft_ok);
             continue;
         }
+        let mut pass = soft_ok;
         for fast in [true, false] {
             let mut hw_out = vec![0u8; len];
             crate::wdt::feed_now();
@@ -216,6 +226,11 @@ pub fn selftest() {
                 (true, true) => "pass",
                 (true, false) => "FAIL",
             };
+            pass &= ran && hw_out == soft_out;
+            if ran {
+                let backend = if fast { Backend::Hw } else { Backend::HwCt };
+                report::record_micros(primitive, backend, hw_us);
+            }
             info!(
                 "crypto selftest: rsa {=usize}-bit hw ({}) {}: {=u64}.{=u64:03} ms",
                 bits,
@@ -225,23 +240,26 @@ pub fn selftest() {
                 hw_us % 1000
             );
         }
+        report::record_pass(primitive, pass);
     }
 
     let verifications = [
         (
+            Primitive::RsaPkcs1,
             "PKCS#1 v1.5 2048",
             &super::super::rsa::RSA_PKCS1_SHA256,
             PKCS1_KEY,
             PKCS1_SIG,
         ),
         (
+            Primitive::RsaPss,
             "PSS 3072",
             &super::super::rsa::RSA_PSS_SHA256,
             PSS_KEY,
             PSS_SIG,
         ),
     ];
-    for (name, alg, key, sig) in verifications {
+    for (primitive, name, alg, key, sig) in verifications {
         let (key, mut sig) = (unhex(key), unhex(sig));
         crate::wdt::feed_now();
         let (us, good) = timed(|| alg.verify(&key, b"", &sig).is_ok());
@@ -249,6 +267,8 @@ pub fn selftest() {
         sig[mid] ^= 1;
         crate::wdt::feed_now();
         let bad = alg.verify(&key, b"", &sig).is_ok();
+        report::record_pass(primitive, good && !bad);
+        report::record_micros(primitive, Backend::Hw, us);
         info!(
             "crypto selftest: rsa verify {} {}: {=u64}.{=u64:03} ms",
             name,

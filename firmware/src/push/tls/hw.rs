@@ -4,6 +4,7 @@
 
 pub mod aes;
 pub mod ecc;
+pub mod report;
 pub mod rsa;
 pub mod sha;
 
@@ -13,7 +14,8 @@ pub use rsa::rsa_public;
 pub use sha::Sha256;
 
 /// Checks each accelerated primitive against `soft` at boot, under
-/// the `crypto-selftest` feature.
+/// the `crypto-selftest` feature, and records the outcomes and timings in
+/// [`report`] for `/metrics`.
 ///
 /// Call after every `start` and after `crate::wdt::arm`. It feeds the
 /// watchdog between checks and never inside one, so a check that hangs resets

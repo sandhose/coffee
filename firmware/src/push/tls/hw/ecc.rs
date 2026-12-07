@@ -111,10 +111,10 @@ fn scalar(low: u8) -> [u8; 32] {
     k
 }
 
-fn elapsed_ms(f: impl FnOnce() -> bool) -> (bool, f32) {
+fn elapsed_us(f: impl FnOnce() -> bool) -> (bool, u64) {
     let started = esp_hal::time::Instant::now();
     let ok = f();
-    (ok, started.elapsed().as_micros() as f32 / 1000.0)
+    (ok, started.elapsed().as_micros())
 }
 
 /// Compares the accelerator with [`soft::p256_mul`] on fixed operands, checks
@@ -122,6 +122,8 @@ fn elapsed_ms(f: impl FnOnce() -> bool) -> (bool, f32) {
 /// multiplication on each and of one P-256 ECDSA verification.
 pub fn selftest() {
     use defmt::{info, warn};
+
+    use super::report::{self, Backend, Primitive};
 
     let mut q = [0; 64];
     q.copy_from_slice(&ECDSA_KEY[1..]);
@@ -149,6 +151,7 @@ pub fn selftest() {
         }
     }
     if unavailable {
+        report::record_pass(Primitive::P256Mul, false);
         warn!("crypto selftest: P-256 FAIL, the ECC accelerator is not started");
         return;
     }
@@ -159,7 +162,9 @@ pub fn selftest() {
     let off_curve_refused = hw_mul(&scalars[3], &off_curve) == Some(None);
     let zero_refused = hw_mul(&scalar(0), &P256_G) == Some(None);
 
-    if mismatches == 0 && off_curve_refused && zero_refused {
+    let pass = mismatches == 0 && off_curve_refused && zero_refused;
+    report::record_pass(Primitive::P256Mul, pass);
+    if pass {
         info!("crypto selftest: P-256 multiplication pass");
     } else {
         warn!(
@@ -169,17 +174,22 @@ pub fn selftest() {
     }
 
     crate::wdt::feed_now();
-    let (_, hw_ms) = elapsed_ms(|| hw_mul(&ECDSA_DIGEST, &q).is_some());
+    let (_, hw_us) = elapsed_us(|| hw_mul(&ECDSA_DIGEST, &q).is_some());
     crate::wdt::feed_now();
-    let (_, sw_ms) = elapsed_ms(|| soft::p256_mul(&ECDSA_DIGEST, &q).is_some());
+    let (_, sw_us) = elapsed_us(|| soft::p256_mul(&ECDSA_DIGEST, &q).is_some());
     crate::wdt::feed_now();
-    let (verified, verify_ms) =
-        elapsed_ms(|| p256_verify_prehash(&ECDSA_KEY, &ECDSA_DIGEST, &ECDSA_SIG).is_ok());
+    let (verified, verify_us) =
+        elapsed_us(|| p256_verify_prehash(&ECDSA_KEY, &ECDSA_DIGEST, &ECDSA_SIG).is_ok());
+    report::record_micros(Primitive::P256Mul, Backend::Hw, hw_us);
+    report::record_micros(Primitive::P256Mul, Backend::Soft, sw_us);
+    report::record_pass(Primitive::P256Verify, verified);
+    report::record_micros(Primitive::P256Verify, Backend::Hw, verify_us);
+    let ms = |us: u64| us as f32 / 1000.0;
     info!(
         "crypto selftest: P-256 mul {=f32} ms on the accelerator, {=f32} ms in software; ECDSA verify {} in {=f32} ms",
-        hw_ms,
-        sw_ms,
+        ms(hw_us),
+        ms(sw_us),
         if verified { "pass" } else { "FAIL" },
-        verify_ms
+        ms(verify_us)
     );
 }
