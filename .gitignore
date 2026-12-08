@@ -28,3 +28,13 @@ target/
 # The host-radio probing scripts import each other, so running one leaves
 # bytecode behind that jj's auto-snapshot would otherwise pick up.
 **/__pycache__/
+
+# Local secrets loaded by direnv.
+.envrc
+
+# Worker builds (backend/ and dashboard/ ignore these too).
+node_modules/
+.wrangler/
+dist/
+.dev.vars*
+!.dev.vars.example
