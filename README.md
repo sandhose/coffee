@@ -1,5 +1,12 @@
 # coffee
 
+> [!WARNING]
+> This project is vibecoded. Essentially all of its code, documentation and
+> commit messages were written by AI coding agents (Claude Code) under the
+> owner's direction. It is a personal hobby project, it has not been reviewed
+> line by line by a human, and it comes with no guarantees of any kind. Read
+> and test anything you take from it before relying on it.
+
 Tracking coffee consumption at the co-working space, by talking BLE to the
 Jura X300's "TT214H BlueFrog" dongle from an ESP32-C6 and pushing the brew
 counters over WiFi. Protocol details and firmware-path research:
