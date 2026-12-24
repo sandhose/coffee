@@ -255,7 +255,7 @@ the length, so that's always safe).
 prefix (12 B, all records, all rings):
   version:  u8
   flags:    u8    bit 0 TIME_VALID  bit 1 BOOT   bit 2 EPOCH_BREAK
-                  bit 3 APPROX      bit 4 ANCHOR
+                  bit 3 APPROX      bit 4 ANCHOR  bit 5 PARTIAL
   boot_id:  u16   truncated persistent boot counter
   time:     u32   unix_minute if TIME_VALID, else uptime_minutes
   total:    u32   machine total counter, absolute, always
@@ -272,6 +272,9 @@ sections (tag u8, len u8, payload):
   0x08 brew timing       end_second u8 (0..=59), duration_secs u16 (0xFFFF
                          unknown): completion second within the prefix's
                          minute, in the prefix's clock               (version 3)
+  0x09 brew recipe       strength_byte u8 (0xFF not applicable), target_ml
+                         u16 (0xFFFF unknown): PROGRESS byte 3 undecoded,
+                         and the brew's first target volume          (version 4)
 ```
 
 The section list and version history in `coffee-core/src/record.rs`'s module

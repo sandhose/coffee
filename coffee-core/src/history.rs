@@ -113,8 +113,8 @@ use crate::clock::Uptime;
 use crate::event::{BrewEvent, BrewSource};
 use crate::record::{
     Baseline, BrewTiming, CARE_KINDS, Event, Flags, HourlyDelta, MAX_PRODUCTS, Prefix,
-    ProductCount, ProductDelta, Record, RecordView, Ring, STRENGTH_UNKNOWN, Stamp, TOTAL_CODE,
-    care_code, care_kind, is_care_code,
+    ProductCount, ProductDelta, RecipeDetail, Record, RecordView, Ring, STRENGTH_UNKNOWN, Stamp,
+    TOTAL_CODE, care_code, care_kind, is_care_code,
 };
 use crate::snapshot::{Accepted, Snapshot};
 use crate::time::{
@@ -1914,6 +1914,10 @@ struct Movement {
     /// Completion second and duration, for a brew watched happening. In the
     /// clock `stamp` is in.
     timing: Option<BrewTiming>,
+    /// The recipe the machine reported, likewise.
+    recipe: RecipeDetail,
+    /// Whether a watched brew was already pouring when it was first seen.
+    partial: bool,
 }
 
 /// What makes a replayed record the same record as another one.
@@ -2096,6 +2100,8 @@ impl History {
                 // A synthetic event's instant is the counter read, not the brew.
                 timing: live
                     .then(|| BrewTiming::new(end_secs_at(at_unix, event.at), event.duration_secs)),
+                recipe: event.recipe,
+                partial: event.partial,
             },
         );
 
@@ -3450,6 +3456,8 @@ impl History {
                 volume_ml: None,
                 strength: None,
                 timing: None,
+                recipe: RecipeDetail::NONE,
+                partial: false,
             },
         );
     }
@@ -3479,12 +3487,16 @@ impl History {
             movement.total,
             ProductDelta::new(movement.code, delta),
         )
-        .with_brew_detail(movement.volume_ml, movement.strength);
+        .with_brew_detail(movement.volume_ml, movement.strength)
+        .with_recipe(movement.recipe);
         if let Some(timing) = movement.timing {
             event = event.with_timing(timing);
         }
         if movement.approx {
             event = event.approx();
+        }
+        if movement.partial {
+            event = event.partial();
         }
         // Past [`MAX_EVENTS_PER_PUBLISH`] there is no room in the batch, and
         // the record is lost — the ticker entry above is not, so the movement
@@ -3689,6 +3701,8 @@ impl History {
                             volume_ml: None,
                             strength: None,
                             timing: None,
+                            recipe: RecipeDetail::NONE,
+                            partial: false,
                         },
                     );
                 }
@@ -5000,6 +5014,28 @@ mod tests {
         let synthetic = *bridge.events.last().unwrap();
         assert_eq!(synthetic.entry.code, ESPRESSO);
         assert_eq!(synthetic.timing, None);
+    }
+
+    /// What the machine reported about a watched brew reaches its record beside
+    /// the measurements, and a counted catch-up carries none of it.
+    #[test]
+    fn a_watched_brew_writes_its_recipe_and_its_partial_flag() {
+        let at = Now::synced(utc_at(2026, 2, 2, 6, 0), Uptime::from_secs(120));
+        let mut watched = BrewEvent::synthetic(0x13, 1, at.uptime);
+        watched.source = BrewSource::Live;
+        watched.recipe = RecipeDetail::new(0x80, 100);
+        watched.partial = true;
+
+        let mut history = History::new();
+        let event = history.on_brew(at, &watched).events[0];
+        assert_eq!(event.recipe, watched.recipe);
+        assert_eq!(event.strength, None);
+        assert!(event.prefix.flags.contains(Flags::PARTIAL));
+
+        let counted = BrewEvent::synthetic(0x13, 1, at.uptime);
+        let event = history.on_brew(at, &counted).events[0];
+        assert_eq!(event.recipe, RecipeDetail::NONE);
+        assert!(!event.prefix.flags.contains(Flags::PARTIAL));
     }
 
     /// The completion second counts from the minute the stamp names, so a

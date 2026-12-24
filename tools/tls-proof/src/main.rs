@@ -358,6 +358,7 @@ fn plain(authority: &str, token: &str) {
             ml: Some(115),
             strength: Some(16),
             timing: None,
+            recipe: Default::default(),
             at: Some((i64::from(minute - BATCH_EVENTS as u32 + i) * 60, false)),
         })
         .collect();

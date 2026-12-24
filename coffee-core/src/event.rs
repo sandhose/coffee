@@ -23,6 +23,7 @@
 
 use crate::brew::Brew;
 use crate::clock::Uptime;
+use crate::record::RecipeDetail;
 
 /// How a [`BrewEvent`] came to be known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +75,13 @@ pub struct BrewEvent {
     /// [`crate::history::History`]'s job, and it may have no clock to do it
     /// with.
     pub at: Uptime,
+    /// The recipe as the machine reported it. [`crate::brew::Tracker::completed`]
+    /// fills it in: [`Brew::Done`] does not carry it.
+    pub recipe: RecipeDetail,
+    /// Whether the brew was already pouring when it was first seen, which makes
+    /// [`BrewEvent::duration_secs`] a lower bound. Filled in like
+    /// [`BrewEvent::recipe`].
+    pub partial: bool,
 }
 
 impl BrewEvent {
@@ -110,6 +118,8 @@ impl BrewEvent {
             duration_secs: Some(u16::try_from(at.saturating_secs_since(since)).unwrap_or(u16::MAX)),
             started: Some(since),
             at,
+            recipe: RecipeDetail::NONE,
+            partial: false,
         })
     }
 
@@ -128,6 +138,8 @@ impl BrewEvent {
             duration_secs: None,
             started: None,
             at,
+            recipe: RecipeDetail::NONE,
+            partial: false,
         }
     }
 }
@@ -160,6 +172,8 @@ mod tests {
                 duration_secs: Some(31),
                 started: Some(Uptime::from_secs(100)),
                 at: Uptime::from_secs(131),
+                recipe: RecipeDetail::NONE,
+                partial: false,
             }
         );
     }

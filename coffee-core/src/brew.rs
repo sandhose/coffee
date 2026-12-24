@@ -54,6 +54,8 @@ use jura_protocol::stats::{cup_count_ef562, strength2_is_genuine_ef562};
 use jura_protocol::status::{BREW_EVENT_BITS, mask_has_blocking};
 
 use crate::clock::Uptime;
+use crate::event::BrewEvent;
+use crate::record::{RecipeDetail, STRENGTH_UNKNOWN};
 
 /// How long a finished brew stays celebratory before falling back to
 /// [`Brew::Idle`].
@@ -351,6 +353,14 @@ pub struct Tracker {
     /// question, not this latch's.
     strength: Option<u8>,
     strength2: Option<u8>,
+    /// Byte 3 as the current brew last reported it, for a value `strength` has
+    /// no reading for. [`STRENGTH_UNKNOWN`] until one arrives.
+    strength_byte: u8,
+    /// The target volume of the current brew's first sample, before the volume
+    /// knob could move it. `None` for a brew that began in fallback mode.
+    first_target_ml: Option<u16>,
+    /// Whether the current brew's first sample was already pouring.
+    partial: bool,
 }
 
 impl Default for Tracker {
@@ -377,12 +387,29 @@ impl Tracker {
             step_target_ml: 0,
             strength: None,
             strength2: None,
+            strength_byte: STRENGTH_UNKNOWN,
+            first_target_ml: None,
+            partial: false,
         }
     }
 
     /// The current published state.
     pub const fn state(&self) -> Brew {
         self.state
+    }
+
+    /// The event the brew in [`Brew::Done`] stands for, with the recipe detail
+    /// that state leaves out. `None` exactly when [`BrewEvent::from_done`] is.
+    ///
+    /// Ask right after the [`Tracker::observe`] that finished the brew: the next
+    /// one may start another.
+    pub fn completed(&self) -> Option<BrewEvent> {
+        let mut event = BrewEvent::from_done(self.state)?;
+        if let Some(target_ml) = self.first_target_ml {
+            event.recipe = RecipeDetail::new(self.strength_byte, target_ml);
+            event.partial = self.partial;
+        }
+        Some(event)
     }
 
     /// Feed one sample: the alert mask, the PROGRESS payload if it could be
@@ -526,6 +553,13 @@ impl Tracker {
         self.step_target_ml = payload.step_target_ml();
         self.strength = payload.strength1;
         self.strength2 = payload.strength2;
+        self.strength_byte = payload.raw_strength1;
+        self.first_target_ml = Some(payload.step_target_ml());
+        // A doppio's second grind has nothing dispensed in its step yet, but its
+        // percent carries the first shot.
+        self.partial = payload.phase == ProgressPhase::Pouring
+            || payload.step_dispensed != 0
+            || payload.percent != 0;
     }
 
     /// Fold one active sample into the running whole-product volume.
@@ -558,6 +592,9 @@ impl Tracker {
         }
         if payload.strength2.is_some() {
             self.strength2 = payload.strength2;
+        }
+        if payload.raw_strength1 != STRENGTH_UNKNOWN {
+            self.strength_byte = payload.raw_strength1;
         }
     }
 
@@ -764,6 +801,7 @@ impl Tracker {
                         self.step_target_ml = 0;
                         self.strength = None;
                         self.strength2 = None;
+                        self.first_target_ml = None;
                         self.state = Brew::Active {
                             since,
                             phase: status_phase(mask),
@@ -810,7 +848,6 @@ const fn secs_between(from: Uptime, to: Uptime) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::STRENGTH_UNKNOWN;
     use jura_protocol::progress::MAX_PLAUSIBLE_STRENGTH_HALF_BEANS;
 
     /// The real coffee-pouring capture from `jura_protocol::progress`'s tests
@@ -850,14 +887,27 @@ mod tests {
     /// the ones whose byte 4 is a real second shot rather than the phantom the
     /// machine repeats on a single (see [`Tracker::measurements`]).
     fn brewing_of(product: u8, phase: u8, dispensed: u8, target: u8, percent: u8) -> BrewProgress {
+        let mut bytes = brewing_bytes(phase, dispensed, target, percent);
+        bytes[2] = product;
+        parse(&bytes)
+    }
+
+    /// [`brewing`]'s payload before parsing, for a test that sets more of it.
+    fn brewing_bytes(phase: u8, dispensed: u8, target: u8, percent: u8) -> [u8; 20] {
         let mut bytes = COFFEE_POURING;
         bytes[1] = phase;
-        bytes[2] = product;
         bytes[5] = dispensed;
         bytes[6] = target;
         bytes[15] = 0x00;
         bytes[16] = percent;
-        BrewProgress::parse(&bytes).expect("the captured payload parses")
+        bytes
+    }
+
+    /// `bytes` parsed with `value` in both strength bytes.
+    fn strength_byte(value: u8, mut bytes: [u8; 20]) -> BrewProgress {
+        bytes[3] = value;
+        bytes[4] = value;
+        parse(&bytes)
     }
 
     fn parse(bytes: &[u8]) -> BrewProgress {
@@ -1933,5 +1983,83 @@ mod tests {
         // The characteristic goes away; the button is pressed.
         assert_eq!(sim.tick_mask(0), None);
         assert!(sim.tick_mask(0).expect("a start").active());
+    }
+
+    /// A brew watched from its grind keeps the recipe size it opened with while
+    /// the knob moves the target, and the strength byte it ended with.
+    #[test]
+    fn a_completed_brew_carries_its_first_target_and_its_last_strength_byte() {
+        let mut sim = Sim::new();
+        sim.tick(&strength_byte(0x05, brewing_bytes(0x39, 0, 20, 0)));
+        assert_eq!(sim.tracker.completed(), None, "nothing has completed yet");
+        sim.tick(&strength_byte(0x08, brewing_bytes(0x3c, 2, 26, 10)));
+        sim.tick(&strength_byte(0xff, brewing_bytes(0x3c, 25, 26, 90)));
+        sim.tick(&parse(&TERMINAL));
+
+        let event = sim.tracker.completed().expect("a completed brew");
+        assert_eq!(event.volume_ml, Some(130));
+        assert_eq!(event.strength, Some(8));
+        assert_eq!(event.recipe, RecipeDetail::new(0x08, 100));
+        assert!(!event.partial);
+    }
+
+    /// A pair's marker travels as the raw byte and never as a strength, and the
+    /// target is one cup's.
+    #[test]
+    fn a_pair_marker_is_carried_raw_and_leaves_the_strength_unknown() {
+        for marker in [0x80, 0xa0, 0xfd] {
+            let mut sim = Sim::new();
+            let mut bytes = brewing_bytes(0x39, 0, 20, 0);
+            bytes[2] = 0x13;
+            sim.tick(&strength_byte(marker, bytes));
+            sim.tick(&parse(&TERMINAL));
+
+            let event = sim.tracker.completed().expect("a completed brew");
+            assert_eq!(event.strength, None, "{marker:#04x} is not a strength");
+            assert_eq!(event.recipe.strength_byte(), Some(marker));
+            assert_eq!(event.recipe.target_ml(), Some(100));
+            assert_eq!(event.volume_ml, Some(200));
+        }
+    }
+
+    /// A brew first seen pouring, or at a doppio's second grind, is partial; one
+    /// first seen grinding or heating is not, even after an earlier partial one.
+    #[test]
+    fn a_brew_first_seen_past_its_opening_is_partial() {
+        let mut sim = Sim::new();
+        for (first, partial) in [
+            (brewing(0x3c, 0, 20, 0), true),
+            (brewing(0x39, 0, 20, 0), false),
+            (brewing(0x41, 3, 20, 10), true),
+            (brewing(0x40, 0, 20, 0), false),
+            (brewing_of(0x30, 0x39, 0, 9, 50), true),
+        ] {
+            sim.tick(&first);
+            sim.tick(&brewing(0x3c, 10, 20, 50));
+            sim.tick(&parse(&TERMINAL));
+            let event = sim.tracker.completed().expect("a completed brew");
+            assert_eq!(event.partial, partial, "{first:?}");
+        }
+    }
+
+    /// A brew the status bits started has no first sample to take a recipe from,
+    /// and nothing of the brew before it leaks into its event.
+    #[test]
+    fn a_brew_begun_in_fallback_mode_has_no_recipe() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing(0x3c, 10, 20, 50));
+        sim.tick(&parse(&TERMINAL));
+        sim.hold(DONE_LINGER_SECS, READY_BIT, None);
+        sim.hold(u64::from(START_CONFIRM_POLLS), 0, None);
+        assert!(sim.tracker.state().active());
+        sim.tick(&brewing(0x3c, 10, 20, 50));
+        sim.tick(&parse(&TERMINAL));
+
+        let event = sim
+            .tracker
+            .completed()
+            .expect("the payload named a product");
+        assert_eq!(event.recipe, RecipeDetail::NONE);
+        assert!(!event.partial);
     }
 }

@@ -44,7 +44,7 @@ use crate::record::RecordView;
 /// [`WORST_BODY`] bytes. Bounded by the request region of the borrowed buffer
 /// ([`super::arena::REQUEST_LEN`]), well under the backend's 256 events and
 /// 64 KiB; each batch costs one pass over the Events ring.
-pub const BATCH_EVENTS: usize = 30;
+pub const BATCH_EVENTS: usize = 25;
 
 /// Signals per request.
 pub const BATCH_SIGNALS: usize = 4;
@@ -54,7 +54,7 @@ pub const CURSOR_MACHINES: usize = 4;
 
 /// The longest body [`super::json::render_batch`] can produce for one batch;
 /// [`super::arena`] sizes the request region from it.
-pub const WORST_BODY: usize = 4984;
+pub const WORST_BODY: usize = 4859;
 
 /// First retry delay.
 pub const BACKOFF_BASE_SECS: u32 = 5;
@@ -580,7 +580,7 @@ mod tests {
     use crate::push::json::render_batch;
     use crate::push::ledger::Ledger;
     use crate::push::signal::{SignalKind, SignalQueue};
-    use crate::record::{Baseline, BrewTiming, Event, ProductDelta, Ring, Stamp};
+    use crate::record::{Baseline, BrewTiming, Event, ProductDelta, RecipeDetail, Ring, Stamp};
     use std::collections::BTreeSet;
     use std::vec::Vec as StdVec;
 
@@ -1216,6 +1216,7 @@ mod tests {
             ml: Some(65_534),
             strength: Some(254),
             timing: Some(BrewTiming::new(59, Some(65_534))),
+            recipe: RecipeDetail::new(254, 65_534),
             at: Some((i64::from(u32::MAX) * 60 + 59, false)),
         };
         let signal = SignalItem {

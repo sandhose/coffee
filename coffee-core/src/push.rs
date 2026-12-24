@@ -53,7 +53,7 @@ pub mod ticket;
 pub mod tls;
 
 use crate::history::{History, Precision};
-use crate::record::{BrewTiming, Flags, Prefix, RecordView, VERSION};
+use crate::record::{BrewTiming, Flags, Prefix, RecipeDetail, RecordView, VERSION};
 
 /// 2024-01-01T00:00Z in unix minutes: the backend refuses a `TIME_VALID` stamp
 /// below this.
@@ -96,6 +96,8 @@ pub struct EventItem {
     pub strength: Option<u8>,
     /// The record's timing section.
     pub timing: Option<BrewTiming>,
+    /// The record's recipe section.
+    pub recipe: RecipeDetail,
     /// Unix seconds of completion and whether they are exact to the second, as
     /// [`EventItem::date`] found them. `None` until dated, and for a record
     /// nothing can date.
@@ -124,6 +126,7 @@ impl EventItem {
             ml: view.brew_volume_ml(),
             strength: view.brew_strength(),
             timing: view.brew_timing(),
+            recipe: view.brew_recipe(),
             at: None,
         })
     }
@@ -178,7 +181,9 @@ mod tests {
             ProductDelta::new(3, 1),
         )
         .with_brew_detail(Some(115), Some(16))
-        .with_timing(BrewTiming::new(42, Some(31)));
+        .with_timing(BrewTiming::new(42, Some(31)))
+        .with_recipe(RecipeDetail::new(0x80, 100))
+        .partial();
         let mut item = item(&event).unwrap();
         assert_eq!(
             item.identity(),
@@ -190,11 +195,12 @@ mod tests {
                 code: 3
             }
         );
-        assert_eq!(item.flags, 1);
+        assert_eq!(item.flags, 0b10_0001);
         assert_eq!(item.n, 1);
         assert_eq!(item.ml, Some(115));
         assert_eq!(item.strength, Some(16));
         assert_eq!(item.timing.unwrap().duration_secs(), Some(31));
+        assert_eq!(item.recipe, RecipeDetail::new(0x80, 100));
 
         item.date(&History::new());
         assert_eq!(item.at, Some((29_942_520 * 60 + 42, true)));

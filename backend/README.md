@@ -70,7 +70,7 @@ Content-Type: application/json
 
 {"machine":4660,
  "events":[
-  {"boot":17,"flags":1,"t":29942520,"total":10234,"code":3,"n":1,"ml":115,"strength":16,"dur":31,"at":1796551242,"exact":true},
+  {"boot":17,"flags":1,"t":29942520,"total":10234,"code":3,"n":1,"ml":115,"strength":16,"dur":31,"raw":16,"target":100,"at":1796551242,"exact":true},
   {"boot":17,"flags":9,"t":29942583,"total":10235,"code":2,"n":1,"at":1796554980,"exact":false},
   {"boot":1,"flags":0,"t":4,"total":10236,"code":130,"n":1}],
  "signals":[

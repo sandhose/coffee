@@ -115,6 +115,12 @@ fn write_event(out: &mut Out<'_>, e: &EventItem) -> fmt::Result {
     if let Some(dur) = e.timing.and_then(|t| t.duration_secs()) {
         write!(out, ",\"dur\":{dur}")?;
     }
+    if let Some(raw) = e.recipe.strength_byte() {
+        write!(out, ",\"raw\":{raw}")?;
+    }
+    if let Some(target) = e.recipe.target_ml() {
+        write!(out, ",\"target\":{target}")?;
+    }
     if let Some((at, exact)) = e.at
         && at >= MIN_AT
     {
@@ -295,7 +301,7 @@ impl<'a> Parser<'a> {
 mod tests {
     use super::*;
     use crate::push::signal::SignalKind;
-    use crate::record::BrewTiming;
+    use crate::record::{BrewTiming, RecipeDetail};
 
     fn strip(s: &str) -> std::string::String {
         s.chars().filter(|c| !c.is_whitespace()).collect()
@@ -322,6 +328,7 @@ mod tests {
             ml: Some(115),
             strength: Some(16),
             timing: Some(BrewTiming::new(42, Some(31))),
+            recipe: RecipeDetail::new(16, 100),
             at: Some((29_942_520 * 60 + 42, true)),
         };
         [
@@ -334,6 +341,7 @@ mod tests {
                 ml: None,
                 strength: None,
                 timing: None,
+                recipe: RecipeDetail::NONE,
                 at: Some((29_942_583 * 60, false)),
                 ..base
             },
@@ -346,6 +354,7 @@ mod tests {
                 ml: None,
                 strength: None,
                 timing: None,
+                recipe: RecipeDetail::NONE,
                 at: None,
                 ..base
             },
@@ -398,7 +407,7 @@ mod tests {
         early.timing = Some(BrewTiming::new(42, None));
         assert_eq!(
             render(Some(1), &[early], &[]),
-            r#"{"machine":1,"events":[{"boot":17,"flags":1,"t":29942520,"total":10234,"code":3,"n":1,"ml":115,"strength":16}]}"#
+            r#"{"machine":1,"events":[{"boot":17,"flags":1,"t":29942520,"total":10234,"code":3,"n":1,"ml":115,"strength":16,"raw":16,"target":100}]}"#
         );
     }
 

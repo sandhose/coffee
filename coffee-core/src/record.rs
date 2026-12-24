@@ -7,7 +7,7 @@
 //! prefix (12 B, every record, every ring):
 //!   version  u8
 //!   flags    u8    bit 0 TIME_VALID  bit 1 BOOT  bit 2 EPOCH_BREAK
-//!                  bit 3 APPROX      bit 4 ANCHOR
+//!                  bit 3 APPROX      bit 4 ANCHOR    bit 5 PARTIAL
 //!   boot_id  u16   truncated persistent boot counter
 //!   time     u32   unix_minute if TIME_VALID, else uptime_minutes
 //!   total    u32   machine total counter, absolute, always
@@ -25,6 +25,9 @@
 //!                          unknown): the brew completed at second `end_second`
 //!                          of the prefix's minute, in the prefix's clock, and
 //!                          started `duration_secs` before that
+//!   0x09 brew recipe       strength_byte u8 (0xFF not applicable), target_ml
+//!                          u16 (0xFFFF unknown): PROGRESS byte 3 undecoded, and
+//!                          the first target volume the brew showed
 //! ```
 //!
 //! Everything is little-endian and decoded with `from_le_bytes` on slices: the
@@ -62,6 +65,9 @@
 //!   unchanged and have no timing, which is also the answer for a version 3
 //!   event nothing watched (a synthetic or care event). See [`BrewTiming`] for
 //!   what the seconds mean on a record stamped with uptime.
+//! * **4** — adds `0x09` (brew recipe, see [`RecipeDetail`]) and the flag
+//!   [`Flags::PARTIAL`]. Earlier records have no recipe, and never set the flag
+//!   whatever the start of the brew looked like.
 //!
 //! # Robustness
 //!
@@ -76,7 +82,7 @@ use core::num::NonZeroU8;
 use crate::clock::Uptime;
 
 /// Version written by this implementation. See the module's version history.
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 4;
 
 /// Length of the fixed prefix every record starts with.
 pub const PREFIX_LEN: usize = 12;
@@ -219,15 +225,20 @@ pub const BREW_TIMING_LEN: usize = 3;
 /// section.
 pub const DURATION_UNKNOWN: u16 = 0xFFFF;
 
+/// Bytes of a brew-recipe payload: `strength_byte` u8 then `target_ml` u16.
+pub const BREW_RECIPE_LEN: usize = 3;
+
 /// Worst-case encoded length of an event record: the delta entry plus the brew
-/// detail and timing a live brew carries.
+/// detail, timing and recipe a live brew carries.
 pub const EVENT_MAX_LEN: usize = PREFIX_LEN
     + SECTION_HEADER_LEN
     + DELTA_ENTRY_LEN
     + SECTION_HEADER_LEN
     + BREW_DETAIL_LEN
     + SECTION_HEADER_LEN
-    + BREW_TIMING_LEN;
+    + BREW_TIMING_LEN
+    + SECTION_HEADER_LEN
+    + BREW_RECIPE_LEN;
 
 /// Worst-case encoded length of any record this crate writes.
 pub const MAX_LEN: usize = BASELINE_MAX_LEN;
@@ -255,6 +266,10 @@ pub mod tag {
     /// within the prefix's minute, and how long it ran. Version 3; see
     /// [`super::BrewTiming`].
     pub const BREW_TIMING: u8 = 0x08;
+    /// `strength_byte u8, target_ml u16` — what the machine reported about a
+    /// live-observed brew's recipe, undecoded. Version 4; see
+    /// [`super::RecipeDetail`].
+    pub const BREW_RECIPE: u8 = 0x09;
 }
 
 /// Prefix flag bits.
@@ -279,6 +294,10 @@ impl Flags {
     /// Carries an [`tag::ANCHOR`] section mapping this boot's uptime to unix
     /// time, which retroactively dates the boot's unsynced records.
     pub const ANCHOR: Self = Self(1 << 4);
+    /// On an event record: the brew was already pouring when it was first seen,
+    /// so its duration is a lower bound, and its first target may postdate a
+    /// turn of the volume knob.
+    pub const PARTIAL: Self = Self(1 << 5);
 
     /// Raw bits.
     pub const fn bits(self) -> u8 {
@@ -837,6 +856,77 @@ impl BrewTiming {
     }
 }
 
+/// What the machine reported about a live-observed brew's recipe, kept as
+/// reported: the payload of the [`tag::BREW_RECIPE`] section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct RecipeDetail {
+    /// The wire value, [`STRENGTH_UNKNOWN`] included.
+    strength_raw: u8,
+    /// The wire value, [`VOLUME_UNKNOWN`] included.
+    target_raw: u16,
+}
+
+impl RecipeDetail {
+    /// Nothing reported.
+    pub const NONE: Self = Self {
+        strength_raw: STRENGTH_UNKNOWN,
+        target_raw: VOLUME_UNKNOWN,
+    };
+
+    /// From PROGRESS byte 3 and a target volume in millilitres. The byte's own
+    /// 0xFF, "not applicable", reads back as `None`.
+    pub const fn new(strength_byte: u8, target_ml: u16) -> Self {
+        Self {
+            strength_raw: strength_byte,
+            target_raw: target_ml,
+        }
+    }
+
+    /// The last strength byte the brew reported, undecoded: a half-bean count on
+    /// single products, a marker on the pairs
+    /// ([`jura_protocol::progress::KNOB_MIN_MARKER_PAIR`]).
+    ///
+    /// Not a strength. [`Event::strength`] is the decoded one.
+    pub const fn strength_byte(self) -> Option<u8> {
+        match self.strength_raw {
+            STRENGTH_UNKNOWN => None,
+            byte => Some(byte),
+        }
+    }
+
+    /// The target volume in the first sample of the brew: the machine's stored
+    /// recipe size, unless [`Flags::PARTIAL`] is set.
+    ///
+    /// For one cup of a pair and one shot of a doppio, unlike
+    /// [`Event::volume_ml`], which covers the whole product.
+    pub const fn target_ml(self) -> Option<u16> {
+        match self.target_raw {
+            VOLUME_UNKNOWN => None,
+            ml => Some(ml),
+        }
+    }
+
+    const fn is_none(self) -> bool {
+        self.strength_raw == STRENGTH_UNKNOWN && self.target_raw == VOLUME_UNKNOWN
+    }
+
+    /// Decode a section payload. `None` if it is shorter than
+    /// [`BREW_RECIPE_LEN`]; bytes past it are ignored.
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let [strength, lo, hi, ..] = *payload else {
+            return None;
+        };
+        Some(Self::new(strength, u16::from_le_bytes([lo, hi])))
+    }
+}
+
+impl Default for RecipeDetail {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
 /// An events-ring record: one brew (or one care operation) for the ticker.
 ///
 /// Garnish, not backbone: the ring misses everything brewed while the bridge was
@@ -846,7 +936,8 @@ impl BrewTiming {
 /// are `None` on every event a counter delta produced and on every care event —
 /// nothing measured those — and `None` is also what a version 1 record decodes
 /// to, since it predates the section that carries them. The timing follows the
-/// same rule, with version 2 records also predating its section.
+/// same rule, with version 2 records also predating its section, and so does the
+/// recipe, with version 3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
     /// The record prefix.
@@ -871,6 +962,8 @@ pub struct Event {
     pub strength: Option<u8>,
     /// Completion second and duration, for a brew watched happening.
     pub timing: Option<BrewTiming>,
+    /// The recipe as the machine reported it, for a brew watched happening.
+    pub recipe: RecipeDetail,
 }
 
 impl Event {
@@ -882,7 +975,20 @@ impl Event {
             volume_ml: None,
             strength: None,
             timing: None,
+            recipe: RecipeDetail::NONE,
         }
+    }
+
+    /// Attach the recipe a live observation saw the machine report.
+    pub const fn with_recipe(mut self, recipe: RecipeDetail) -> Self {
+        self.recipe = recipe;
+        self
+    }
+
+    /// Mark the brew as already pouring when it was first seen.
+    pub const fn partial(mut self) -> Self {
+        self.prefix.flags = self.prefix.flags.with(Flags::PARTIAL);
+        self
     }
 
     /// Attach when a live observation saw the brew complete and how long it
@@ -930,6 +1036,11 @@ impl Event {
             w.section(tag::BREW_TIMING, BREW_TIMING_LEN)?;
             w.u8(timing.end_second())?;
             w.u16(timing.duration_raw)?;
+        }
+        if !self.recipe.is_none() {
+            w.section(tag::BREW_RECIPE, BREW_RECIPE_LEN)?;
+            w.u8(self.recipe.strength_raw)?;
+            w.u16(self.recipe.target_raw)?;
         }
         Ok(w.used)
     }
@@ -1194,6 +1305,14 @@ impl<'a> RecordView<'a> {
         BrewTiming::decode(self.section(tag::BREW_TIMING)?)
     }
 
+    /// The recipe the machine reported for the event's brew, or
+    /// [`RecipeDetail::NONE`] if the record does not say.
+    pub fn brew_recipe(self) -> RecipeDetail {
+        self.section(tag::BREW_RECIPE)
+            .and_then(RecipeDetail::decode)
+            .unwrap_or_default()
+    }
+
     /// The anchor's unix minute, if present.
     pub fn anchor_unix_minute(self) -> Option<u32> {
         let p = self.section(tag::ANCHOR)?;
@@ -1220,7 +1339,7 @@ mod tests {
     /// Hourly record: two products moved in the 09:00 UTC hour.
     #[rustfmt::skip]
     const GOLDEN_HOURLY: [u8; 18] = [
-        0x03,                    // version 3
+        0x04,                    // version 4
         0x01,                    // flags: TIME_VALID
         0x23, 0x01,              // boot_id 0x0123
         0xBC, 0x3F, 0xC6, 0x01,  // time  = unix minute 29_769_660
@@ -1233,7 +1352,7 @@ mod tests {
     /// Baseline record: three absolute counters, care, serial, boot + reason.
     #[rustfmt::skip]
     const GOLDEN_BASELINE: [u8; 50] = [
-        0x03,                    // version 3
+        0x04,                    // version 4
         0x03,                    // flags: TIME_VALID | BOOT
         0x23, 0x01,              // boot_id 0x0123
         0xBC, 0x3F, 0xC6, 0x01,  // time  = unix minute 29_769_660
@@ -1256,7 +1375,7 @@ mod tests {
     /// Event record: a catch-up entry, so APPROX is set.
     #[rustfmt::skip]
     const GOLDEN_EVENT: [u8; 16] = [
-        0x03,                    // version 3
+        0x04,                    // version 4
         0x09,                    // flags: TIME_VALID | APPROX
         0x23, 0x01,              // boot_id 0x0123
         0xBC, 0x3F, 0xC6, 0x01,  // time  = unix minute 29_769_660
@@ -1266,9 +1385,31 @@ mod tests {
     ];
 
     /// A live brew's event record: one cup, measured and timed, so the brew
-    /// detail and brew timing sections are both there.
+    /// detail, brew timing and recipe sections are all there.
     #[rustfmt::skip]
-    const GOLDEN_LIVE_EVENT: [u8; 26] = [
+    const GOLDEN_LIVE_EVENT: [u8; 31] = [
+        0x04,                    // version 4
+        0x01,                    // flags: TIME_VALID (a measured cup is exact)
+        0x23, 0x01,              // boot_id 0x0123
+        0xBC, 0x3F, 0xC6, 0x01,  // time  = unix minute 29_769_660
+        0x06, 0x16, 0x00, 0x00,  // total = 5638
+        0x01, 0x02,              // section 0x01, 2 bytes
+        0x02, 0x01,              //   Espresso ×1
+        0x07, 0x03,              // section 0x07, 3 bytes
+        0x73, 0x00,              //   115 ml
+        0x08,                    //   strength 8 half-beans (4 beans)
+        0x08, 0x03,              // section 0x08, 3 bytes
+        0x14,                    //   completed at second 20 of 09:00
+        0x1F, 0x00,              //   after 31 s, so started 08:59:49
+        0x09, 0x03,              // section 0x09, 3 bytes
+        0x80,                    //   strength byte 0x80
+        0x64, 0x00,              //   first target 100 ml
+    ];
+
+    /// A live brew's event record as version 3 wrote it: measured and timed, with
+    /// no recipe section.
+    #[rustfmt::skip]
+    const GOLDEN_LIVE_EVENT_V3: [u8; 26] = [
         0x03,                    // version 3
         0x01,                    // flags: TIME_VALID (a measured cup is exact)
         0x23, 0x01,              // boot_id 0x0123
@@ -1318,7 +1459,7 @@ mod tests {
     /// minute that dates this boot's unsynced records.
     #[rustfmt::skip]
     const GOLDEN_ANCHOR: [u8; 18] = [
-        0x03,                    // version 3
+        0x04,                    // version 4
         0x10,                    // flags: ANCHOR (TIME_VALID clear!)
         0x23, 0x01,              // boot_id 0x0123
         0x2A, 0x00, 0x00, 0x00,  // time  = uptime minute 42
@@ -1363,6 +1504,7 @@ mod tests {
         )
         .with_brew_detail(Some(115), Some(8))
         .with_timing(BrewTiming::new(u64::from(MINUTE) * 60 + 20, Some(31)))
+        .with_recipe(RecipeDetail::new(0x80, 100))
     }
 
     fn anchor() -> Baseline<'static> {
@@ -1383,6 +1525,7 @@ mod tests {
             ("baseline", GOLDEN_BASELINE.to_vec()),
             ("event", GOLDEN_EVENT.to_vec()),
             ("live_event", GOLDEN_LIVE_EVENT.to_vec()),
+            ("live_event_v3", GOLDEN_LIVE_EVENT_V3.to_vec()),
             ("live_event_v2", GOLDEN_LIVE_EVENT_V2.to_vec()),
             ("event_v1", GOLDEN_EVENT_V1.to_vec()),
             ("anchor", GOLDEN_ANCHOR.to_vec()),
@@ -1596,7 +1739,7 @@ mod tests {
         // nothing in it.
         assert_eq!(
             &GOLDEN_LIVE_EVENT_V2[1..],
-            &GOLDEN_LIVE_EVENT[1..GOLDEN_LIVE_EVENT_V2.len()]
+            &GOLDEN_LIVE_EVENT_V3[1..GOLDEN_LIVE_EVENT_V2.len()]
         );
     }
 
@@ -1605,7 +1748,7 @@ mod tests {
     /// rest exactly as it would have read the version 2 record.
     #[test]
     fn version_three_records_read_by_a_reader_that_ignores_the_timing() {
-        let view = RecordView::decode(&GOLDEN_LIVE_EVENT).unwrap();
+        let view = RecordView::decode(&GOLDEN_LIVE_EVENT_V3).unwrap();
         let known_to_v2 = |tag: u8| (tag::PRODUCT_DELTAS..=tag::BREW_DETAIL).contains(&tag);
         let kept: Vec<Section<'_>> = view.sections().filter(|s| known_to_v2(s.tag)).collect();
         let v2 = RecordView::decode(&GOLDEN_LIVE_EVENT_V2).unwrap();
@@ -1615,13 +1758,88 @@ mod tests {
         assert_eq!(view.prefix().stamp(), v2.prefix().stamp());
 
         // ... and a later version's section after this one hides nothing.
-        let mut bytes = GOLDEN_LIVE_EVENT.to_vec();
+        let mut bytes = GOLDEN_LIVE_EVENT_V3.to_vec();
         bytes[0] = VERSION + 1;
-        bytes.extend_from_slice(&[0x09, 0x02, 0xAB, 0xCD]);
+        bytes.extend_from_slice(&[0x0A, 0x02, 0xAB, 0xCD]);
         let view = RecordView::decode(&bytes).unwrap();
         assert!(!view.is_known_version());
         assert_eq!(view.brew_timing().unwrap().duration_secs(), Some(31));
         assert_eq!(view.brew_volume_ml(), Some(115));
+    }
+
+    /// The version 4 half: the recipe round-trips undecoded, and either half may
+    /// be absent on its own.
+    #[test]
+    fn round_trips_brew_recipe() {
+        let view = RecordView::decode(&GOLDEN_LIVE_EVENT).unwrap();
+        let recipe = view.brew_recipe();
+        assert_eq!(recipe.strength_byte(), Some(0x80));
+        assert_eq!(recipe.target_ml(), Some(100));
+        assert_eq!(
+            view.brew_strength(),
+            Some(8),
+            "the raw byte is not a strength"
+        );
+
+        let mut buf = [0u8; EVENT_MAX_LEN];
+        for (recipe, strength_byte, target_ml) in [
+            // Hot water: 0xFF is the machine's own "not applicable".
+            (RecipeDetail::new(0xFF, 240), None, Some(240)),
+            (RecipeDetail::new(0xFE, VOLUME_UNKNOWN), Some(0xFE), None),
+            (RecipeDetail::new(0, 0), Some(0), Some(0)),
+        ] {
+            let used = live_event().with_recipe(recipe).encode(&mut buf).unwrap();
+            let back = RecordView::decode(&buf[..used]).unwrap().brew_recipe();
+            assert_eq!(back, recipe);
+            assert_eq!(back.strength_byte(), strength_byte);
+            assert_eq!(back.target_ml(), target_ml);
+        }
+
+        let used = live_event()
+            .with_recipe(RecipeDetail::NONE)
+            .encode(&mut buf)
+            .unwrap();
+        assert_eq!(&buf[1..used], &GOLDEN_LIVE_EVENT_V3[1..]);
+    }
+
+    /// What a version 3 reader makes of a version 4 record: the recipe is skipped
+    /// by its length and the rest is the version 3 record, the flag aside.
+    #[test]
+    fn version_four_records_read_by_a_reader_that_ignores_the_recipe() {
+        let mut buf = [0u8; EVENT_MAX_LEN];
+        let used = live_event().partial().encode(&mut buf).unwrap();
+        let view = RecordView::decode(&buf[..used]).unwrap();
+        let v3 = RecordView::decode(&GOLDEN_LIVE_EVENT_V3).unwrap();
+        let kept: Vec<Section<'_>> = view
+            .sections()
+            .filter(|s| s.tag <= tag::BREW_TIMING)
+            .collect();
+        assert_eq!(kept, v3.sections().collect::<Vec<_>>());
+        assert_eq!(view.sections().count(), kept.len() + 1);
+        assert_eq!(view.prefix().stamp(), v3.prefix().stamp());
+        assert_eq!(view.prefix().total, v3.prefix().total);
+        assert!(view.prefix().flags.contains(Flags::PARTIAL));
+        assert!(!view.prefix().flags.contains(Flags::APPROX));
+        assert_eq!(v3.brew_recipe(), RecipeDetail::NONE);
+    }
+
+    /// A recipe payload too short to hold both fields yields neither, and one
+    /// that a later version widened still yields these two.
+    #[test]
+    fn a_short_recipe_section_yields_nothing_and_a_longer_one_still_reads() {
+        let at = GOLDEN_LIVE_EVENT_V3.len();
+        let mut short = GOLDEN_LIVE_EVENT.to_vec();
+        short.pop();
+        short[at + 1] = 2;
+        let view = RecordView::decode(&short).unwrap();
+        assert_eq!(view.brew_recipe(), RecipeDetail::NONE);
+        assert_eq!(view.brew_timing().unwrap().duration_secs(), Some(31));
+
+        let mut longer = GOLDEN_LIVE_EVENT.to_vec();
+        longer[at + 1] = 4;
+        longer.push(0x77);
+        let view = RecordView::decode(&longer).unwrap();
+        assert_eq!(view.brew_recipe(), RecipeDetail::new(0x80, 100));
     }
 
     /// The timing section under the decoder's rules: a short or out-of-range
@@ -1631,22 +1849,22 @@ mod tests {
     #[test]
     fn a_corrupt_timing_section_yields_no_timing() {
         let at = GOLDEN_LIVE_EVENT_V2.len();
-        assert_eq!(GOLDEN_LIVE_EVENT[at], tag::BREW_TIMING);
+        assert_eq!(GOLDEN_LIVE_EVENT_V3[at], tag::BREW_TIMING);
 
-        let mut short = GOLDEN_LIVE_EVENT.to_vec();
+        let mut short = GOLDEN_LIVE_EVENT_V3.to_vec();
         short.truncate(at + SECTION_HEADER_LEN + 2);
         short[at + 1] = 2;
         let view = RecordView::decode(&short).unwrap();
         assert_eq!(view.brew_timing(), None);
         assert_eq!(view.brew_volume_ml(), Some(115));
 
-        let mut out_of_range = GOLDEN_LIVE_EVENT.to_vec();
+        let mut out_of_range = GOLDEN_LIVE_EVENT_V3.to_vec();
         out_of_range[at + SECTION_HEADER_LEN] = 60;
         let view = RecordView::decode(&out_of_range).unwrap();
         assert_eq!(view.brew_timing(), None);
         assert_eq!(view.brew_strength(), Some(8));
 
-        let mut longer = GOLDEN_LIVE_EVENT.to_vec();
+        let mut longer = GOLDEN_LIVE_EVENT_V3.to_vec();
         longer[at + 1] = 4;
         longer.push(0x77);
         let timing = RecordView::decode(&longer).unwrap().brew_timing().unwrap();
@@ -1656,7 +1874,7 @@ mod tests {
         );
 
         assert_eq!(
-            RecordView::decode(&GOLDEN_LIVE_EVENT[..GOLDEN_LIVE_EVENT.len() - 1]),
+            RecordView::decode(&GOLDEN_LIVE_EVENT_V3[..GOLDEN_LIVE_EVENT_V3.len() - 1]),
             Err(DecodeError::TruncatedSection { at })
         );
     }
@@ -1681,7 +1899,7 @@ mod tests {
         assert_eq!(view.brew_strength(), None);
         assert_eq!(view.brew_timing(), None);
 
-        // Byte for byte what version 3 writes for the same event, save the
+        // Byte for byte what version 4 writes for the same event, save the
         // version marker: nothing about the old shape moved.
         assert_eq!(&GOLDEN_EVENT_V1[1..], &GOLDEN_EVENT[1..]);
     }
@@ -1788,9 +2006,9 @@ mod tests {
         // The events with nothing to measure — every synthetic one, every care
         // one — stay the size version 1 wrote.
         assert_eq!(event().encode(&mut buf), Ok(16));
-        assert_eq!(EVENT_MAX_LEN, 26);
+        assert_eq!(EVENT_MAX_LEN, 31);
         assert_eq!(size_of::<Option<BrewTiming>>(), 4);
-        assert_eq!(size_of::<Event>(), 24);
+        assert_eq!(size_of::<Event>(), 28);
 
         assert_eq!(MAX_LEN, BASELINE_MAX_LEN);
         const { assert!(MAX_LEN >= HOURLY_MAX_LEN && MAX_LEN >= EVENT_MAX_LEN) };
@@ -1982,6 +2200,7 @@ mod tests {
                             view.brew_volume_ml(),
                             view.brew_strength(),
                             view.brew_timing(),
+                            view.brew_recipe(),
                             view.has_absolute_counters(),
                         );
                     }
@@ -2019,6 +2238,7 @@ mod tests {
                     view.reset_reason(),
                     view.anchor_unix_minute(),
                     view.brew_timing(),
+                    view.brew_recipe(),
                     view.is_known_version(),
                 );
             }

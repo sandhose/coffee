@@ -97,9 +97,11 @@ pub const KNOB_MAX_MARKER: u8 = 0xfe;
 
 /// What [`KNOB_MAX_MARKER`] is read as, in half-bean units: 10, i.e. 5 beans.
 ///
-/// The knob has five levels, so the top of its scale is 5 beans — 10 half-beans
-/// in these bytes' units. The arithmetic this rests on is the 2026-08-09
-/// capture's 0x08 (4 beans) on singles, one notch below the top.
+/// Single products brewed on the X300 between August and December 2026 report
+/// plain counts in half-bean steps from 1 to 10, so the knob is finer than whole
+/// beans and 10 is where its scale ends in practice: 11 was seen once in about
+/// 1,900 coffees. Stored strengths from that period cannot tell a plain `0x0a`
+/// from this marker, since both were recorded as 10.
 pub const KNOB_MAX_HALF_BEANS: u8 = 0x0a;
 
 /// Why [`BrewProgress::parse`] refuses a payload with non-zero bytes past 16.
@@ -145,10 +147,13 @@ pub const TRAILING_BYTES_MUST_BE_ZERO: () = ();
 /// `None` like every other implausible one, and is named only so the next
 /// capture recognises it.
 ///
-/// The experiment that would decode it: brew a pair product at each of the five
-/// notches in turn, recording bytes 3 and 4 each time. Five points settle the
-/// encoding, and would also say whether [`KNOB_MAX_MARKER`]'s reading as
-/// [`KNOB_MAX_HALF_BEANS`] is the right one or merely the right end.
+/// No capture shows a pair at any other notch. Two things would decode it: a
+/// pair brewed at each notch in turn, or the spread of
+/// [`BrewProgress::raw_strength1`] over everyday pairs, which event records keep
+/// (`coffee_core::record::RecipeDetail`).
+///
+/// `0x3f` (2 Coffee specials) is a pair by its cups but reports plain counts, so
+/// this encoding belongs to `0x11`, `0x12` and `0x13` only.
 pub const KNOB_MIN_MARKER_PAIR: u8 = 0x80;
 
 /// Product byte of a care programme in progress.
@@ -310,6 +315,9 @@ pub struct BrewProgress {
     pub phase: Phase,
     /// Product code, the same space as [`crate::stats::product_name_ef562`].
     pub product: u8,
+    /// Byte 3 as the payload has it, markers and 0xff included: what
+    /// [`Self::strength1`] was decoded from.
+    pub raw_strength1: u8,
     /// Shot 1 strength in half-bean units (value = beans x 2), `None` for
     /// 0xff ("not applicable", e.g. hot water) and for anything above
     /// [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`], which cannot be a strength —
@@ -377,6 +385,7 @@ impl BrewProgress {
             raw_phase: decoded[1],
             phase: Phase::classify(decoded[1]),
             product: decoded[2],
+            raw_strength1: decoded[3],
             strength1: half_bean(decoded[3]),
             strength2: half_bean(decoded[4]),
             step_dispensed: decoded[5],
@@ -697,10 +706,32 @@ mod tests {
         let p = BrewProgress::parse(&decoded).unwrap();
         assert_eq!(p.product, 0x13);
         assert_eq!(p.strength1, None, "0x80 is a marker, not zero beans");
+        assert_eq!(p.raw_strength1, KNOB_MIN_MARKER_PAIR);
         assert_eq!(p.strength2, None);
         // The two ends of the knob produce different bytes (see
         // KNOB_MAX_MARKER).
         assert_ne!(KNOB_MIN_MARKER_PAIR, KNOB_MAX_MARKER);
+    }
+
+    /// The odd half-bean counts the captures hold on singles: a Coffee at 0x05
+    /// (`bluefrog-probe-20260814.jsonl`), and one turned down to 0x03 while byte
+    /// 4 stayed at 0x05 (`bluefrog-care-20261013-110201.jsonl`).
+    #[test]
+    fn half_bean_steps_on_a_single_are_plain_counts() {
+        let august = BrewProgress::parse(&[
+            0x2a, 0x39, 0x03, 0x05, 0x05, 0x00, 0x14, 0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff,
+            0x11, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ])
+        .unwrap();
+        assert_eq!((august.strength1, august.strength2), (Some(5), Some(5)));
+
+        let october = BrewProgress::parse(&[
+            0x2a, 0x3c, 0x03, 0x03, 0x05, 0x1a, 0x1a, 0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff,
+            0x11, 0x00, 0x64, 0x00, 0x00, 0x00,
+        ])
+        .unwrap();
+        assert_eq!((october.strength1, october.strength2), (Some(3), Some(5)));
+        assert_eq!(october.raw_strength1, 3);
     }
 
     /// The rinse cycle is a phase of its own, and never reads as a brew.

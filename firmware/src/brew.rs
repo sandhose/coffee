@@ -170,14 +170,16 @@ fn publish_observation(mask: u64, progress: Option<&BrewProgress>, feeder: Feede
     let now = crate::clock::uptime(Instant::now());
     let before = critical_section::with(|cs| TRACKER.borrow_ref(cs).state());
 
-    let Some(changed) =
-        critical_section::with(|cs| TRACKER.borrow_ref_mut(cs).observe(mask, progress, now))
-    else {
+    let Some((changed, completed)) = critical_section::with(|cs| {
+        let mut tracker = TRACKER.borrow_ref_mut(cs);
+        let changed = tracker.observe(mask, progress, now)?;
+        Some((changed, tracker.completed()))
+    }) else {
         return before;
     };
 
     BREW.sender().send(changed);
-    on_transition(before, changed, now, feeder);
+    on_transition(before, changed, completed, now, feeder);
     changed
 }
 
@@ -216,7 +218,15 @@ pub fn reset() {
 /// This is the sole detector of the two terminal edges, so it is also where
 /// they are recorded. Percent/millilitre movement within a brew is not logged:
 /// a pour is sampled twice a second.
-fn on_transition(before: Brew, after: Brew, now: Uptime, feeder: Feeder) {
+///
+/// `completed` is [`Tracker::completed`] as of the same sample.
+fn on_transition(
+    before: Brew,
+    after: Brew,
+    completed: Option<BrewEvent>,
+    now: Uptime,
+    feeder: Feeder,
+) {
     match (before, after) {
         (Brew::Idle, Brew::Active { product, .. }) => {
             info!("[brew] started (product 0x{=u8:02x})", product.unwrap_or(0));
@@ -229,7 +239,7 @@ fn on_transition(before: Brew, after: Brew, now: Uptime, feeder: Feeder) {
             LAST_DURATION.store(secs as u32, Ordering::Relaxed);
             info!("[brew] done after {=u32} s", secs as u32);
             if feeder == Feeder::Real {
-                publish_event(after);
+                publish_event(completed);
             }
         }
         (
@@ -281,12 +291,20 @@ fn on_transition(before: Brew, after: Brew, now: Uptime, feeder: Feeder) {
 /// lost brew, because [`coffee_core::history::History::on_publish`] reconciles
 /// it from the machine's counters.
 ///
-/// [`BrewEvent::from_done`] declines a completion carrying no product code (the
+/// [`Tracker::completed`] declines a completion carrying no product code (the
 /// status-bit fallback's); reconciliation picks those up from the counters.
-fn publish_event(done: Brew) {
-    let Some(event) = BrewEvent::from_done(done) else {
+fn publish_event(completed: Option<BrewEvent>) {
+    let Some(event) = completed else {
         return;
     };
+    // The byte is logged because on a pair it is the only trace of the knob.
+    info!(
+        "[brew] product 0x{=u8:02x}: strength byte {=?}, first target {=?} ml, partial {=bool}",
+        event.code,
+        event.recipe.strength_byte(),
+        event.recipe.target_ml(),
+        event.partial,
+    );
     EVENTS.immediate_publisher().publish_immediate(event);
 }
 
