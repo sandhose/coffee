@@ -50,10 +50,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const RETRY_INTERVAL: Duration = Duration::from_secs(10);
 /// Cap on the backoff over consecutive failed rounds (see [`RETRY_INTERVAL`]).
 ///
-/// Two minutes is well inside `session::schedule::BACKGROUND_STATS_INTERVAL`
-/// (5 min), so a machine that comes back is picked up within the interval its
-/// counters would have been re-read in anyway.
-const RETRY_INTERVAL_MAX: Duration = Duration::from_secs(120);
+/// It bounds how long a machine that has just been switched on goes unnoticed.
+/// At the cap, a machine that is off costs one [`SCAN_TIMEOUT`] scan every
+/// 50 s: scanning 40% of the time, the receiver on about 3.4% of it at
+/// [`SCAN_WINDOW`] in [`SCAN_INTERVAL`].
+const RETRY_INTERVAL_MAX: Duration = Duration::from_secs(30);
 /// How often the watchdog is stamped while waiting between rounds (see
 /// [`idle`]). Short enough to leave the grace period most of its margin, and
 /// the only periodic wake left in a round that has nothing to do.
@@ -160,11 +161,8 @@ pub async fn run(stack: &'static BleStack, mut central: BleCentral, sink: &'stat
 /// Waits out the delay between two rounds, telling the watchdog it is a
 /// deliberate idle rather than a wedge.
 ///
-/// Every other wake point in a round stamps as it goes, so this is the only
-/// gap that needs its own — and it is the only one that can approach `wdt`'s
-/// 120 s BLE grace, because [`RETRY_INTERVAL_MAX`] is 120 s. A loop waiting
-/// out its backoff against a machine that is switched off must not reboot the
-/// board.
+/// Every other wake point in a round stamps as it goes. Stamping here too keeps
+/// the wait from counting against `wdt`'s BLE grace.
 async fn idle(delay: Duration) {
     let until = Instant::now() + delay;
     loop {
