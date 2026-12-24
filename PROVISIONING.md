@@ -182,14 +182,17 @@ Bare HTML: no CSS, no scripts, no second request. It has to render inside
 whatever mini-browser a captive-portal sheet happens to be, on a board with no
 route to the internet.
 
-One field per key, all writing the same store `POST /config` writes (CONFIG.md):
+One field per key it may set (`Key::settable_in_setup`), all writing the same
+store `POST /config` writes (CONFIG.md). `push_url` and `push_token` are ignored,
+and so is `ota_token` on a board that has one: whoever joins the hotspot must
+not be able to take over firmware updates or the device token.
 
 | field | prefilled | empty means |
 |---|---|---|
 | `wifi_ssid` | yes | **rejected** — 400, there is nothing to join |
 | `wifi_password` | never (`(set)`/`(unset)` hint only) | `clear()` — i.e. *open network*, said so beside the field |
 | `hostname` | yes | unchanged |
-| `ota_token` | never (hint only) | unchanged |
+| `ota_token` | shown only while none is set | still unset |
 
 Validation is `coffee_core::config::check`'s, so the page and `POST /config` can never
 disagree about what a hostname is. The body is decoded and validated in full

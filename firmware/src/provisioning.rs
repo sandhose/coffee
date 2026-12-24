@@ -28,9 +28,9 @@
 //! There is no token here and no `/update`. The station-side server
 //! ([`crate::http`]) keeps its bearer guard; this separate route set exists
 //! only while the board is broadcasting a passphrase printed on its own glass.
-//! Physical proximity is the authorization model, as for the BOOT button, and
-//! the two routes can set configuration and reboot, strictly less than
-//! `POST /update` allows.
+//! Physical proximity is the authorization model, as for the BOOT button. The
+//! form stores only the keys [`Key::settable_in_setup`] allows, so it cannot
+//! replace the token that guards `POST /update` nor redirect the pusher.
 //!
 //! Anyone in radio range who can read the panel can therefore re-point the
 //! board at their own network. On a board that is already on a network, none
@@ -524,16 +524,22 @@ fn render_form(out: &mut String<PAGE_MAX>, reason: Provisioning) -> core::fmt::R
     setup::write_html_escaped(out, hostname)?;
     out.write_str(
         "\"></label><br><small>what the board answers to on the network. Leave it empty to keep \
-         the current one.</small></p><p><label>OTA token<br><input name=ota_token type=password \
-         maxlength=",
+         the current one.</small></p>",
     )?;
-    write!(
-        out,
-        "{}></label><br><small>currently {}. Leave it empty to keep it.</small></p>\
-         <p><button>Save and reboot</button></p></form></body></html>",
-        Key::OtaToken.max_len(),
-        set_or_unset(Key::OtaToken),
-    )
+    if settable(Key::OtaToken) {
+        write!(
+            out,
+            "<p><label>OTA token<br><input name=ota_token type=password maxlength={}></label><br>\
+             <small>none is set. Leave it empty to go without.</small></p>",
+            Key::OtaToken.max_len()
+        )?;
+    }
+    out.write_str("<p><button>Save and reboot</button></p></form></body></html>")
+}
+
+/// [`Key::settable_in_setup`] on this board.
+fn settable(key: Key) -> bool {
+    key.settable_in_setup(config::ota_token().is_some())
 }
 
 /// `(set)`/`(unset)` for a secret: as in [`crate::config::describe`], the only
@@ -597,12 +603,17 @@ where
     // Validation is the store's, shared with `POST /config`. The network name
     // is the one required field: without it there is nothing to join, and the
     // board would reboot onto the same dead network.
-    let collected = setup::collect_form(text, fields, Key::from_name, || {
-        debug!(
-            "setup[{}]: ignoring an unknown field",
-            Display2Format(&task_id)
-        );
-    })
+    let collected = setup::collect_form(
+        text,
+        fields,
+        |name| Key::from_name(name).filter(|key| settable(*key)),
+        || {
+            debug!(
+                "setup[{}]: ignoring an unknown field",
+                Display2Format(&task_id)
+            );
+        },
+    )
     .and_then(|()| {
         setup::check_form(fields, Key::WifiSsid, |key, value| {
             check(key, value).map_err(SetError::message)

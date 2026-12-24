@@ -102,6 +102,20 @@ impl Key {
         }
     }
 
+    /// Whether the setup hotspot's form may store this key, given whether the
+    /// board holds an OTA token.
+    ///
+    /// Whoever can join the hotspot can submit the form, so it reaches neither
+    /// the push keys, which decide where the device token goes, nor a token
+    /// that is already set, which guards the firmware.
+    pub const fn settable_in_setup(self, has_ota_token: bool) -> bool {
+        match self {
+            Self::Hostname | Self::WifiSsid | Self::WifiPassword => true,
+            Self::OtaToken => !has_ota_token,
+            Self::PushUrl | Self::PushToken => false,
+        }
+    }
+
     /// Whether the value must never be printed back out. No log line or listing
     /// formats a secret value.
     pub const fn secret(self) -> bool {
@@ -288,6 +302,20 @@ mod tests {
         }
         assert_eq!(Key::from_name("Hostname"), None);
         assert_eq!(Key::from_name(""), None);
+    }
+
+    #[test]
+    fn the_setup_form_reaches_no_secret_of_a_provisioned_board() {
+        let settable = |has_token| {
+            Key::ALL
+                .into_iter()
+                .filter(|key| key.settable_in_setup(has_token))
+                .collect::<Vec<_>>()
+        };
+        let network = [Key::Hostname, Key::WifiSsid, Key::WifiPassword];
+        assert_eq!(settable(true), network);
+        assert_eq!(settable(false)[..3], network);
+        assert_eq!(settable(false)[3..], [Key::OtaToken]);
     }
 
     #[test]
