@@ -1,10 +1,11 @@
+import { useSuspenseQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { fmt, fmt1 } from "@/components/common";
 import { FIRST_FULL_DATE } from "@/lib/incomplete";
 import { daysBetween, formatDayMonth } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { byMonth, sumDays, workdayAverage, type Group } from "./days";
-import { useDays } from "./shared";
+import { calendarDaysQuery } from "@/server/lab/calendar";
+import { byMonth, workdayAverage, type Group } from "./days";
 
 export const meta = {
   title: "All time",
@@ -66,12 +67,11 @@ function Tile({
 }
 
 export function Variant() {
-  const days = useDays();
+  const { days, allTime: all } = useSuspenseQuery(calendarDaysQuery()).data;
   if (!days.length) return <p className="text-sm text-muted-foreground">No brews recorded yet.</p>;
   const first = days[0]!.date;
   const last = days.at(-1)!.date;
   const months = byMonth(days);
-  const all = sumDays(days);
   const covered = daysBetween(first, last) + 1;
   const incomplete = days.filter((d) => d.incomplete).length;
   const average = workdayAverage(days);

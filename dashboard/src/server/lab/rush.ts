@@ -7,47 +7,20 @@ import {
 } from "@/lab/rush/core";
 import { emptySeries, type SeriesCounts } from "@/lib/aggregate";
 import { FIRST_FULL_DATE, completeWorkdays, gapDates, isCompleteDay } from "@/lib/incomplete";
-import { FLAG_APPROX, cupsOf, isCare, seriesOf, shotsOf } from "@/lib/products";
+import { FLAG_APPROX, isCare, seriesOf } from "@/lib/products";
 import { median } from "@/lib/stats";
 import { addDays, isWorkday, localParts, midnightUtc, startOfWeek } from "@/lib/time";
+import { totalsOf, type Totals } from "@/lib/totals";
 import { live } from "@/queries/live";
 import { allEvents, cachedUntilChange, missingBrews, nowS } from "../db";
 
-interface Loaded {
-  brews: Brew[];
-  /** Millilitres over the brews that report a volume, dated or not. */
-  volumeMl: number;
-  volumeKnown: number;
-  /** All brews, the undated ones included. */
-  total: number;
-  cups: number;
-  shots: number;
-}
-
-function loadBrews(db: D1Database): Promise<Loaded> {
+/** The dated brews, in time order. */
+function loadBrews(db: D1Database): Promise<Brew[]> {
   return cachedUntilChange(db, "lab:rush:brews", async () => {
-    const { dated, undated } = await allEvents(db);
-    const out: Loaded = { brews: [], volumeMl: 0, volumeKnown: 0, total: 0, cups: 0, shots: 0 };
-    for (const r of [...undated.map((e) => ({ ...e, ts: null })), ...dated]) {
-      if (isCare(r.code)) continue;
-      out.total += r.n;
-      out.cups += r.n * cupsOf(r.code);
-      out.shots += r.n * shotsOf(r.code);
-      if (r.volume_ml !== null) {
-        out.volumeMl += r.volume_ml;
-        out.volumeKnown += r.n;
-      }
-      if (r.ts === null) continue;
-      out.brews.push({
-        ts: r.ts,
-        code: r.code,
-        n: r.n,
-        durationS: r.duration_s,
-        exact: r.exact === 1,
-        approx: (r.flags & FLAG_APPROX) !== 0,
-      });
-    }
-    return out;
+    const { dated } = await allEvents(db);
+    return dated
+      .filter((r) => !isCare(r.code))
+      .map((r) => ({ ts: r.ts, code: r.code, n: r.n, durationS: r.duration_s, exact: r.exact === 1, approx: (r.flags & FLAG_APPROX) !== 0 }));
   });
 }
 
@@ -71,7 +44,7 @@ export interface Rushes {
 
 const fetchRuns = createServerFn({ method: "GET" }).handler(() =>
   cachedUntilChange(env.DB, "lab:rush:runs", async (): Promise<Rushes> => {
-    const { brews } = await loadBrews(env.DB);
+    const brews = await loadBrews(env.DB);
     const runs = detectRuns(brews).map(({ rows, ...run }) => {
       const mix = emptySeries();
       for (const b of rows) mix[seriesOf(b.code)] += b.n;
@@ -114,7 +87,7 @@ const IDLE_EDGES_S = [15, 30, 60, 120, 300, 600, 1200, 3600];
 
 const fetchGaps = createServerFn({ method: "GET" }).handler(() =>
   cachedUntilChange(env.DB, "lab:rush:gaps", async (): Promise<Gaps> => {
-    const { brews } = await loadBrews(env.DB);
+    const brews = await loadBrews(env.DB);
     const incomplete = await incompleteDates(env.DB);
     const include = (date: string) => date >= FIRST_FULL_DATE && isWorkday(date) && !incomplete.has(date);
     const idle = idleBetween(brews, include);
@@ -155,7 +128,7 @@ export interface RushNow {
 const fetchNow = createServerFn({ method: "GET" }).handler(async (): Promise<RushNow> => {
   const now = nowS();
   const data = await cachedUntilChange(env.DB, "lab:rush:now", async (today): Promise<Omit<RushNow, "now" | "latest">> => {
-    const { brews } = await loadBrews(env.DB);
+    const brews = await loadBrews(env.DB);
     const incomplete = await incompleteDates(env.DB);
     const workday = isWorkday(today);
     const dates: string[] = [];
@@ -164,7 +137,7 @@ const fetchNow = createServerFn({ method: "GET" }).handler(async (): Promise<Rus
     }
     return { profile: sharedHours(smooth(slotProfile(brews, dates, NOW_SLOT_S))), workday, days: dates.length };
   });
-  return { now, latest: latestBrews((await loadBrews(env.DB)).brews, now), ...data };
+  return { now, latest: latestBrews(await loadBrews(env.DB), now), ...data };
 });
 
 export function rushNowQuery() {
@@ -186,7 +159,7 @@ export interface BusyDay {
 
 const fetchBusy = createServerFn({ method: "GET" }).handler(async (): Promise<BusyDay> => {
   const data = await cachedUntilChange(env.DB, "lab:rush:busy", async (today): Promise<Omit<BusyDay, "now">> => {
-    const { brews } = await loadBrews(env.DB);
+    const brews = await loadBrews(env.DB);
     const first = addDays(startOfWeek(today), -12 * 7);
     const dates = completeWorkdays(first, today, await incompleteDates(env.DB));
     return {
@@ -215,14 +188,15 @@ export interface Records {
   week: Best | null;
   run: { date: string; start: number; end: number; brews: number; approx: boolean } | null;
   streak: { current: Streak | null; longest: Streak | null; zeroDays: number };
-  totals: Pick<Loaded, "total" | "cups" | "shots" | "volumeMl" | "volumeKnown">;
+  /** All brews, those without a date included. */
+  totals: Totals;
   /** Today's and this week's marks against the records. */
   current: { day: number; hour: number; week: number; run: number };
 }
 
 const fetchRecords = createServerFn({ method: "GET" }).handler(() =>
   cachedUntilChange(env.DB, "lab:rush:records", async (today): Promise<Records> => {
-    const { brews, ...totals } = await loadBrews(env.DB);
+    const [brews, { dated, undated }] = await Promise.all([loadBrews(env.DB), allEvents(env.DB)]);
     const { days, hours, weeks } = countBrews(brews);
     const run = longestRun(detectRuns(brews));
     const dayStart = midnightUtc(today);
@@ -240,7 +214,7 @@ const fetchRecords = createServerFn({ method: "GET" }).handler(() =>
         approx: run.rows.some((r) => r.approx),
       },
       streak: streaks(days, today),
-      totals,
+      totals: totalsOf([...dated, ...undated]),
       current: {
         day: days.get(today) ?? 0,
         hour: bestOf(countBrews(todays).hours)?.n ?? 0,
@@ -268,7 +242,7 @@ export interface WorkdayTrend {
 
 const fetchTrend = createServerFn({ method: "GET" }).handler(() =>
   cachedUntilChange(env.DB, "lab:rush:trend", async (today): Promise<WorkdayTrend> => {
-    const { days } = countBrews((await loadBrews(env.DB)).brews);
+    const { days } = countBrews(await loadBrews(env.DB));
     const incomplete = await incompleteDates(env.DB);
     const out: WorkdayTrend["days"] = [];
     for (let d = FIRST_FULL_DATE; d <= today; d = addDays(d, 1)) {

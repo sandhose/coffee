@@ -96,10 +96,10 @@ export function Variant() {
           </span>
         </Tile>
         <Tile label="Cups" value={fmt.format(totals.cups)} unit="cups">
-          from {fmt.format(totals.total)} brews; a double fills two
+          from {fmt.format(totals.brews)} brews; a double fills two
         </Tile>
-        <Tile label="Poured" value={fmt.format(Math.round(totals.volumeMl / 1000))} unit="litres">
-          recorded on {fmt.format(totals.volumeKnown)} of {fmt.format(totals.total)} brews
+        <Tile label="Poured" value={fmt.format(Math.round(totals.ml / 1000))} unit="litres">
+          recorded on {fmt.format(totals.volumeKnown)} of {fmt.format(totals.brews)} brews
         </Tile>
         <Tile label="Beans, estimated" value={`${lowKg}–${highKg}`} unit="kg">
           if a shot takes {GRAMS_PER_SHOT[0]}–{GRAMS_PER_SHOT[1]} g; {fmt.format(totals.shots)} shots

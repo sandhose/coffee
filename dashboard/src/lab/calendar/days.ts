@@ -4,6 +4,7 @@ import { emptySeries, type SeriesCounts } from "@/lib/aggregate";
 import { gapDates, recordingGaps, workdayMean, type WorkdayMean } from "@/lib/incomplete";
 import { SERIES, cupsOf, isCare, seriesOf, shotsOf } from "@/lib/products";
 import { addDays, isWorkday, localParts, startOfWeek } from "@/lib/time";
+import type { Totals } from "@/lib/totals";
 
 export interface DayEvent {
   ts: number;
@@ -14,14 +15,8 @@ export interface DayEvent {
   total: number;
 }
 
-export interface Day {
+export interface Day extends Totals {
   date: string;
-  brews: number;
-  cups: number;
-  shots: number;
-  /** Sum of the reported volumes, over `volumeKnown` brews. */
-  ml: number;
-  volumeKnown: number;
   series: SeriesCounts;
   weekend: boolean;
   loaner: boolean;
@@ -81,15 +76,7 @@ export function buildDays(events: DayEvent[], today: string, primary: number | n
   return days;
 }
 
-export interface Totals {
-  brews: number;
-  cups: number;
-  shots: number;
-  ml: number;
-  volumeKnown: number;
-}
-
-export function sumDays(days: Day[]): Totals {
+function sumDays(days: Day[]): Totals {
   const t: Totals = { brews: 0, cups: 0, shots: 0, ml: 0, volumeKnown: 0 };
   for (const d of days) {
     t.brews += d.brews;

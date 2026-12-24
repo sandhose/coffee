@@ -9,7 +9,7 @@ import { calendarDaysQuery } from "@/server/lab/calendar";
 import type { Day } from "./days";
 
 export function useDays(): Day[] {
-  return useSuspenseQuery(calendarDaysQuery()).data;
+  return useSuspenseQuery(calendarDaysQuery()).data.days;
 }
 
 /**
