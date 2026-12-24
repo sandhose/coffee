@@ -57,12 +57,12 @@ function Log({ incidents, now }: { incidents: SupplyIncident[]; now: number }) {
                 </div>
                 <div className="relative mt-1 h-7 overflow-hidden rounded-[3px] bg-muted/60">
                   <DayLines count={count} />
-                  {row.map((i) => {
+                  {row.map((i, n) => {
                     const left = x(i.start);
                     const unfixed = i.endedBy === "machine_off";
                     return (
                       <span
-                        key={i.start}
+                        key={n}
                         className={`absolute inset-y-1 rounded-[2px] ${MARK}`}
                         style={{
                           left: `min(${left}%, 100% - 3px)`,

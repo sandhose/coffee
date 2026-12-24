@@ -39,12 +39,12 @@ export function IncidentLanes({ summary, data: { now, days } }: { summary: Suppl
                 {TICKS.slice(1).map((h) => (
                   <span key={h} aria-hidden className="absolute inset-y-0 w-px bg-border" style={{ left: `${((h - LO) / (HI - LO)) * 100}%` }} />
                 ))}
-                {rows.map((i) => {
+                {rows.map((i, n) => {
                   const color = KIND[i.kind].color;
                   const unfixed = i.endedBy === "machine_off";
                   return (
                     <span
-                      key={`${i.kind}:${i.start}`}
+                      key={n}
                       className={`absolute inset-y-[3px] rounded-[2px] ${MARK}`}
                       style={{
                         left: `min(${x(i.start)}%, 100% - 3px)`,

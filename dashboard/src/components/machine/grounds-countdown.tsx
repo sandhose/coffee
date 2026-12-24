@@ -60,9 +60,9 @@ export function GroundsCountdown({ summary, alerts }: { summary: SuppliesSummary
           {regular} of {summary.intervals.grounds.length} took {low} to {high} brews. Doubles count as one brew.
         </p>
         <div className="mt-2 flex h-24 items-end gap-[2px] border-b" style={{ borderColor: "var(--baseline)" }}>
-          {past.map((p) => (
+          {past.map((p, i) => (
             <div
-              key={p.at}
+              key={i}
               className={`flex h-full min-w-0 max-w-6 flex-1 flex-col justify-end ${MARK}`}
               {...tipMark(
                 tip,

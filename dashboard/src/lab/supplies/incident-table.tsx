@@ -82,7 +82,7 @@ function Incidents({ incidents, now }: { incidents: SupplyIncident[]; now: numbe
     features,
     columns,
     data: rows,
-    getRowId: (row) => `${row.kind}:${row.start}`,
+    getRowId: (row, index) => `${row.kind}:${row.start}:${index}`,
     autoResetPageIndex: false,
     initialState: { sorting: [{ id: "start", desc: true }], pagination: { pageIndex: 0, pageSize: 10 } },
   });
