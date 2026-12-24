@@ -19,7 +19,8 @@ use crate::care::Programme;
 use crate::clock::Uptime;
 use crate::status::SystemStatus;
 
-/// Alert bit 13, `coffee_ready`: the machine shows its ready screen.
+/// Alert bit 13, `coffee_ready`: the machine shows its ready screen. Not sent:
+/// it moves twice per brew, and [`SignalQueue`] is short.
 const COFFEE_READY: u64 = 1 << 13;
 
 /// Turns what the BLE task observes into queued signals. `N` is the length of
@@ -53,7 +54,7 @@ impl<const N: usize> Reporter<N> {
     pub fn alerts(&mut self, now: Uptime, mask: u64) -> bool {
         self.mask = Some(mask);
         let mut queued = false;
-        for (bit, on) in self.edges.observe(self.hold.observe(mask)) {
+        for (bit, on) in self.edges.observe(self.hold.observe(mask) & !COFFEE_READY) {
             self.queue.push(now, SignalKind::Alert { bit, on });
             queued = true;
         }
@@ -297,6 +298,17 @@ mod tests {
             assert!(switched_off(PLEASE_WAIT, brew, programme));
         }
         assert!(switched_off(0, Brew::Idle, Programme::Idle));
+    }
+
+    #[test]
+    fn the_ready_screen_is_not_reported() {
+        let mut board = Board::in_contact(COFFEE_READY);
+        for _ in 0..10 {
+            board.poll(0, 40);
+            board.poll(COFFEE_READY, 40);
+        }
+        assert!(board.reporter.queue().is_empty());
+        assert!(!board.reporter.alerts(Uptime::from_secs(board.now), 0));
     }
 
     #[test]
