@@ -21,6 +21,8 @@ epd3in7 = { workspace = true }
 epd-ui = { workspace = true }
 
 embedded-graphics = { workspace = true }
+# Large digits for the candidate idle screens.
+u8g2-fonts = { workspace = true }
 
 # Headless: no `with-sdl`, so SDL2 need not be installed. Used for
 # `SimulatorDisplay` and its integer pixel scaling.

@@ -337,6 +337,7 @@ dependencies = [
  "epd-ui",
  "epd3in7",
  "image",
+ "u8g2-fonts",
 ]
 
 [[package]]
