@@ -20,12 +20,18 @@ Eleven workspace members:
   advertisement/About parsing, statistics framing and parsing, and a decoder
   for the live brew-progress characteristic (`progress.rs`). No ESP
   dependencies, host-testable: `cd jura-protocol && cargo test`.
-- **`coffee-core/`** — pure-`core` `#![no_std]` crate: the history aggregate,
-  the Prometheus renderer, the counter/snapshot logic, a brew-phase tracker
-  (`brew.rs`), the NFC reader's published record (`reader.rs`, moved in from
-  firmware so it is host-testable) and the setup form's string handling
-  (`WIFI:` QR payloads, percent-decoding, HTML escaping), all host-testable
-  independently of any ESP dependency (`cd coffee-core && cargo test`).
+- **`coffee-core/`** — pure-`core` `#![no_std]` crate: everything with an
+  edge case worth a host test (`cd coffee-core && cargo test`).
+  - Counting: `snapshot` (the machine's counters), `brew` and `care` (the
+    trackers), `history/` (the aggregate and its boot replay), `event`,
+    `record` (the flash codec), `anchors` and `layout` (dating records, the
+    stats partition's rings), `time` and `clock`.
+  - Delivery: `push/` (cursors, batches, signals, heartbeat, HTTP and JSON),
+    `status`.
+  - Firmware decisions: `session` (the BLE session's schedule, alert trust and
+    backoff), `config` (keys and value rules), `request` and `setup` (what the
+    two HTTP servers are sent), `reader` (the NFC record), `ra`, `retained`.
+  - Output: `render` (the `/metrics` body), `netinfo`, `text`, `label`.
 - **`coffee-l10n/`** — `#![no_std]` + `alloc`: every date, clock, age and
   counter the panel draws, formatted by ICU4X 2.4 against baked single-locale
   (en-GB) CLDR data committed in `coffee-l10n/data/`. ~62 KiB of `.text` in
@@ -48,7 +54,27 @@ Eleven workspace members:
   (`cargo test -p coffee-preview`). See DISPLAY.md, "Previewing on the host".
 - **`firmware/`** — ESP32-C6 firmware (esp-hal 1.2 no_std + embassy +
   esp-radio + trouble-host, defmt logging). Generated with esp-generate 1.3.0
-  (`unstable-hal alloc embassy wifi ble-trouble defmt esp-backtrace`).
+  (`unstable-hal alloc embassy wifi ble-trouble defmt esp-backtrace`). It
+  owns the statics, tasks, I/O and log lines. An arrow below means "is used by
+  the row below":
+
+  ```text
+   leaves     clock  config  storage  machine  boot  crypto  wdt  scratch  status
+                 ^       ^       ^        ^
+   domain     brew   care   history   nfc   net   push   ota
+                 ^       ^       ^        ^
+   fan-out    observe  (what the machine, the BLE link and the rings report)
+                 ^
+   sources    ble   sim   net (status only)
+
+   edges      display   exposition   http   provisioning   led   mdns
+   wiring     bin/main.rs   bsp   restart
+  ```
+
+  Sources report to `observe`, never to a consumer, and `exposition` is the only
+  module that reads every subsystem. `scripts/check-layers.py` holds the allowed
+  dependencies of each module, here and in `coffee-core`, and CI runs it;
+  [docs/architecture-plan.md](docs/architecture-plan.md) has the reasoning.
 - **`epd-ui/`** — the e-paper widget/theme toolkit the stats display is built
   from (imported from an earlier e-paper playground).
 - **`drivers/epd3in7/`** — the Waveshare 3.7" e-paper panel driver.

@@ -10,6 +10,8 @@ Sources:
 
 Paths are relative to the repo and times are Paris time. Nothing was built, flashed or run against the machine.
 
+The proposals describe the code at `838c1591`. Its file paths and line numbers no longer all hold; see [Status](#status) for what has been built since.
+
 **Not verified:** Prometheus answered 502 throughout, so every `/metrics` counter is unread. That covers aborted brews, disconnects and pushes. Read those counters first (see "Before you start").
 
 ## Ranked summary
@@ -26,6 +28,23 @@ Paths are relative to the repo and times are Paris time. Nothing was built, flas
 | 8 | Strength of doubles, and the stored recipe size | Unknown strength | About 1,240 rows (28%) without strength | Possibly none | Optional section only | S to M, knob sweep first |
 | 9 | Aborted brews | Nothing today | Unknown | New table | No | M, read the metric first |
 | 10 | Badge aggregates (NFC) | Nothing today | Unknown | New table | No | L, owner decision |
+
+## Status
+
+As of 2026-12-24. "Built" means merged with host tests. Nothing has been flashed or run against the machine, so no "Accept when" item that needs the board, the machine or production data has been checked.
+
+| # | State | Unverified without the machine |
+|---|---|---|
+| 1 | Built: the board sends `machine_off` and holds it while scanning, holds falls during `please_wait`, debounces contact as one state; the dashboard reads it | That real switch-offs and dropouts are told apart. The second off condition rests on one case |
+| 2 | Built: replay restores the product counters from the newest baseline plus later events | A reboot with a brew made while the board is down |
+| 3 | Built: `coffee_ready` is not pushed; the seven alerts the dashboard follows are reported clear once per boot. A service request now falls only on a mask with `coffee_ready` set | Signal volume, and dropped queue items after a boot |
+| 4 | Built: the backoff cap is 30 s, PROGRESS is logged in the trust window, a running brew is tracked from link-up, and a brew a dropped link interrupts is kept | The week of overnight scrape times, and what PROGRESS reports while a session opens |
+| 5 | Built: `POST /v1/snapshots`, its table, the board's Baseline ring delivery, the dashboard's missing brews and rinses, and `tools/stats-dump` | How far back the flash ring reaches (not read) |
+| 6 | Built: heartbeat, `contacts` and `outages`, and the dashboard's offline state | The 12 min freshness and single outage row on the real board |
+| 7 | Trial only: the mode echo check, and mode 8 read after each maintenance refresh, logged and on `/metrics` as `jura_care_wear_percent`. Nothing is pushed | The trial itself: one care cycle |
+| 8 | Optional detail section built (raw byte, first target, `PARTIAL`), with a smaller event batch; no marker byte added to the decode table | The knob sweep, and whether doubles report strength at all |
+| 9 | Skipped: the proposal asks for `jura_brew_aborted_total` to be read first, and Prometheus was unreachable, so the abort rate is unknown | |
+| 10 | Not built: needs the owner's decision | |
 
 ## Corrections to round one
 
@@ -141,7 +160,7 @@ In four of the switch-offs the machine cleared `empty_grounds` in the same mask 
 - `dashboard/src/lib/incomplete.ts`: rows with `total <= 1` are dropped.
 - Most future entries in `recordingGaps`, along with the "About 1% of brews are missing" footnote for new data.
 
-**Evidence.** The first reading after a boot seeds the counters and credits nothing (`if !self.seeded`, `coffee-core/src/history.rs:2244`). Round one reproduced it in a host test. The machine counted 4,418 brews between the first and last stored `total`, and 4,374 are stored:
+**Evidence.** The first reading after a boot seeds the counters and credits nothing (the `!self.seeded` check in `History::on_publish`). Round one reproduced it in a host test. The machine counted 4,418 brews between the first and last stored `total`, and 4,374 are stored:
 
 | Hole | Missing | Boot id |
 |---|---|---|
@@ -150,13 +169,13 @@ In four of the switch-offs the machine cleared `empty_grounds` in the same mask 
 | 10-13, during the care capture | 3 | Board was unplugged |
 | 08-14, 08-21, 11-16, 12-07 | 8 | 12-07 crosses a boot; the others are not established |
 
-Five rows carry `total = 1`: 08-14 (two), 11-03 and 12-07 (two). `on_brew` (`history.rs:2005`) uses `live_total.unwrap_or(0)` before the first reading.
+Five rows carry `total = 1`: 08-14 (two), 11-03 and 12-07 (two). `History::on_brew` uses `live_total.unwrap_or(0)` before the first reading.
 
 **Firmware**
 
-- `baseline_record` (`history.rs:3543`) already stores every product counter. `restore_machine_state` (`history.rs:2929`) restores only the serial and care counters.
+- `baseline_record` already stores every product counter. `History::restore_machine_state` restores only the serial and care counters.
 - Restore the newest baseline that has counters, add the event deltas recorded after it, and set `seeded`. Normal reconciliation then creates `APPROX` events for the difference.
-- Baselines from `on_shutdown` (`history.rs:2703`) carry no counters. Skip them, or start writing counters there.
+- Baselines from `History::on_shutdown` carry no counters. Skip them, or start writing counters there.
 - Before crediting, check that the per-product changes add up to the change in block 0. If they do not, seed as today.
 - Keep the existing guards: same serial, no discontinuity, and the 120-brew ceiling.
 - A brew seen live before the first reading must not be counted twice, so `unreconciled` must survive that first publish.
@@ -236,7 +255,7 @@ After repeated failures the board waits up to 120 s between scans (`RETRY_INTERV
 - The "About 1% of brews are missing" footnote.
 - Water used by rinses, which nothing shows today.
 
-**What the board has.** `on_boundary` (`history.rs:2411`) writes a baseline at every local midnight, and others follow a boot or an epoch break. Each holds the lifetime total, every product counter, six care counters and the serial. The ring is 128 KiB, enough for one to two and a half years, so it probably reaches back to August. **I have not read the real flash.** No HTTP route exposes it, and pushes cover only the Events ring.
+**What the board has.** `History::on_boundary` writes a baseline at every local midnight, and others follow a boot or an epoch break. Each holds the lifetime total, every product counter, six care counters and the serial. The ring is 128 KiB, enough for one to two and a half years, so it probably reaches back to August. **I have not read the real flash.** No HTTP route exposes it, and pushes cover only the Events ring.
 
 **What it gives**
 
