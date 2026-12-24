@@ -391,8 +391,7 @@ impl Corpus {
         self.events("care", &care);
     }
 
-    /// Every alert going on and off, then every status. The queue is longer
-    /// than the board's, which would drop most of the alerts.
+    /// Every alert going on and off, then every status.
     fn signals(&mut self) {
         let mut reporter = Reporter::<256>::new();
         // Takes `RUN`'s first sequence number, sent by `start_up`.

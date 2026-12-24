@@ -8,6 +8,10 @@
 //! The backend's id for a signal is `(run, seq)`: `run` is drawn from the
 //! hardware RNG once per boot, because the boot id is not unique.
 //!
+//! The alerts that move together to the same level take one slot of the queue,
+//! whatever their number, and are still sent as one signal each: a boot reports
+//! seven alert levels or more in the same second.
+//!
 //! A signal is stamped with the uptime it happened at and dated only when it
 //! is sent, through the clock's mapping at that moment: by then the clock has
 //! usually synced. While it has not, `at` is left out.
@@ -76,10 +80,70 @@ impl Signal {
     }
 }
 
-/// The bounded FIFO of unsent signals.
+/// Signals that arose at the same moment, with consecutive `seq`s.
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    /// The first signal's.
+    seq: u32,
+    at: Uptime,
+    what: What,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum What {
+    /// One signal per set bit, lowest first.
+    Alerts {
+        bits: u64,
+        on: bool,
+    },
+    Status(&'static str),
+}
+
+impl Entry {
+    fn len(&self) -> u32 {
+        match self.what {
+            What::Alerts { bits, .. } => bits.count_ones(),
+            What::Status(_) => 1,
+        }
+    }
+
+    fn signals(self) -> impl Iterator<Item = Signal> {
+        let Self { seq, at, what } = self;
+        let (mut bits, on) = match what {
+            What::Alerts { bits, on } => (bits, on),
+            What::Status(_) => (1, true),
+        };
+        (0..self.len()).map(move |i| {
+            let bit = bits.trailing_zeros() as u8;
+            bits &= bits.wrapping_sub(1);
+            Signal {
+                seq: seq.wrapping_add(i),
+                at,
+                kind: match what {
+                    What::Alerts { .. } => SignalKind::Alert { bit, on },
+                    What::Status(name) => SignalKind::Status(name),
+                },
+            }
+        })
+    }
+
+    /// Takes the first signal off; returns whether any is left.
+    fn advance(&mut self) -> bool {
+        self.seq = self.seq.wrapping_add(1);
+        match &mut self.what {
+            What::Alerts { bits, .. } => {
+                *bits &= bits.wrapping_sub(1);
+                *bits != 0
+            }
+            What::Status(_) => false,
+        }
+    }
+}
+
+/// The bounded FIFO of unsent signals. `N` counts slots, see the module docs.
 #[derive(Debug)]
 pub struct SignalQueue<const N: usize> {
-    items: Deque<Signal, N>,
+    items: Deque<Entry, N>,
     next_seq: u32,
     dropped: u32,
 }
@@ -94,35 +158,65 @@ impl<const N: usize> SignalQueue<N> {
         }
     }
 
-    /// Queues a transition and returns its `seq`, dropping the oldest queued
-    /// one if the queue is full.
+    /// Queues a transition and returns its `seq`, dropping the oldest slot if
+    /// the queue is full.
     pub fn push(&mut self, at: Uptime, kind: SignalKind) -> u32 {
+        self.push_entry(
+            at,
+            match kind {
+                SignalKind::Alert { bit, on } => What::Alerts { bits: 1 << bit, on },
+                SignalKind::Status(name) => What::Status(name),
+            },
+        )
+    }
+
+    /// Queues the move of every alert in `bits` to `on`, as one slot. Returns
+    /// whether there was any.
+    pub fn push_alerts(&mut self, at: Uptime, bits: u64, on: bool) -> bool {
+        if bits != 0 {
+            self.push_entry(at, What::Alerts { bits, on });
+        }
+        bits != 0
+    }
+
+    fn push_entry(&mut self, at: Uptime, what: What) -> u32 {
         let seq = self.next_seq;
-        self.next_seq = self.next_seq.wrapping_add(1);
-        if self.items.is_full() {
-            self.items.pop_front();
-            self.dropped = self.dropped.saturating_add(1);
+        let entry = Entry { seq, at, what };
+        self.next_seq = seq.wrapping_add(entry.len());
+        if self.items.is_full()
+            && let Some(lost) = self.items.pop_front()
+        {
+            self.dropped = self.dropped.saturating_add(lost.len());
         }
         // Cannot fail: a slot was freed above if there was none.
-        let _ = self.items.push_back(Signal { seq, at, kind });
+        let _ = self.items.push_back(entry);
         seq
     }
 
     /// The queued signals, oldest first.
-    pub fn iter(&self) -> impl Iterator<Item = &Signal> + '_ {
-        self.items.iter()
+    pub fn iter(&self) -> impl Iterator<Item = Signal> + '_ {
+        self.items.iter().flat_map(|entry| entry.signals())
     }
 
     /// Removes every queued signal up to and including `seq`: they were sent
     /// and the backend settled them.
     pub fn settle_through(&mut self, seq: u32) {
-        while self.items.front().is_some_and(|s| s.seq <= seq) {
-            self.items.pop_front();
+        while let Some(front) = self.items.front_mut()
+            && front.seq <= seq
+        {
+            if !front.advance() {
+                self.items.pop_front();
+            }
         }
     }
 
     /// Signals waiting to be sent.
     pub fn len(&self) -> usize {
+        self.items.iter().map(|entry| entry.len() as usize).sum()
+    }
+
+    /// Slots in use.
+    pub fn slots(&self) -> usize {
         self.items.len()
     }
 
@@ -198,9 +292,19 @@ impl AlertEdges {
         }
     }
 
-    /// Feeds one trusted mask; returns the transitions to report, the bits
+    /// [`AlertEdges::moved`], as one `(bit, level)` per transition, the bits
     /// that rose before those that cleared.
     pub fn observe(&mut self, mask: u64) -> impl Iterator<Item = (u8, bool)> {
+        let (rose, cleared) = self.moved(mask);
+        let bits = |set: u64| (0..64u8).filter(move |bit| set & (1 << bit) != 0);
+        bits(rose)
+            .map(|bit| (bit, true))
+            .chain(bits(cleared).map(|bit| (bit, false)))
+    }
+
+    /// Feeds one trusted mask; returns the bits to report as risen and those to
+    /// report as cleared.
+    pub fn moved(&mut self, mask: u64) -> (u64, u64) {
         let settled = if mask & COFFEE_READY != 0 {
             u64::MAX
         } else {
@@ -216,10 +320,7 @@ impl AlertEdges {
             cleared
         };
         self.reported = (self.reported | rose) & !cleared;
-        let bits = |set: u64| (0..64u8).filter(move |bit| set & (1 << bit) != 0);
-        bits(rose)
-            .map(|bit| (bit, true))
-            .chain(bits(cleared).map(|bit| (bit, false)))
+        (rose, cleared)
     }
 }
 
@@ -399,6 +500,45 @@ impl StatusFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alerts_that_move_together_share_a_slot_and_settle_one_by_one() {
+        let mut queue = SignalQueue::<2>::new();
+        assert!(!queue.push_alerts(Uptime::ZERO, 0, true));
+        assert!(queue.push_alerts(Uptime::from_secs(1), 1 | 1 << 2 | 1 << 63, false));
+        assert_eq!(
+            queue.push(Uptime::from_secs(2), SignalKind::Status("away")),
+            3
+        );
+        let alert = |bit| SignalKind::Alert { bit, on: false };
+        let all: Vec<_> = queue.iter().map(|s| (s.seq, s.kind)).collect();
+        assert_eq!(
+            all,
+            [
+                (0, alert(0)),
+                (1, alert(2)),
+                (2, alert(63)),
+                (3, SignalKind::Status("away"))
+            ]
+        );
+        assert_eq!(queue.len(), 4);
+
+        // A batch may end in the middle of a slot.
+        queue.settle_through(1);
+        let left: Vec<_> = queue.iter().map(|s| (s.seq, s.kind)).collect();
+        assert_eq!(left, all[2..]);
+        queue.settle_through(1);
+        assert_eq!(queue.len(), 2);
+
+        // A lost slot counts every signal left in it.
+        queue.push_alerts(Uptime::from_secs(3), 1 | 2, true);
+        assert_eq!(queue.dropped(), 1);
+        queue.push(Uptime::from_secs(4), SignalKind::Status("connected"));
+        assert_eq!(queue.dropped(), 2);
+        assert_eq!(queue.iter().map(|s| s.seq).collect::<Vec<_>>(), [4, 5, 6]);
+        queue.settle_through(u32::MAX);
+        assert!(queue.is_empty());
+    }
     use crate::care::Step;
     use crate::status::SystemStatus::*;
     use std::vec::Vec;

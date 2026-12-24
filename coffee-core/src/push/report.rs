@@ -51,12 +51,9 @@ impl<const N: usize> Reporter<N> {
     /// Feeds one trusted alert mask. Returns whether it queued anything.
     pub fn alerts(&mut self, now: Uptime, mask: u64) -> bool {
         self.mask = Some(mask);
-        let mut queued = false;
-        for (bit, on) in self.edges.observe(self.hold.observe(mask)) {
-            self.queue.push(now, SignalKind::Alert { bit, on });
-            queued = true;
-        }
-        queued
+        let (rose, cleared) = self.edges.moved(self.hold.observe(mask));
+        let rose = self.queue.push_alerts(now, rose, true);
+        self.queue.push_alerts(now, cleared, false) || rose
     }
 
     /// Feeds one published status, with the care tracker's state at that
@@ -217,6 +214,20 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_leaves_most_of_the_queue_free() {
+        // No machine for two minutes, then one that wakes up blocked, with a
+        // service due, and no network all along.
+        let mut board = Board::new();
+        board.absent(120);
+        board.connect();
+        board.poll(PLEASE_WAIT | FILL_WATER | EMPTY_GROUNDS, 5);
+        board.poll(FILL_WATER | EMPTY_GROUNDS, 90);
+        board.poll(COFFEE_READY | DECALC, 90);
+        let queue = board.reporter.queue();
+        assert_eq!((queue.len(), queue.slots()), (16, 9));
+    }
+
+    #[test]
     fn an_announced_switch_off_is_one_machine_off_until_the_next_contact() {
         let mut board = Board::in_contact(COFFEE_READY);
         board.poll(PLEASE_WAIT, 7);
@@ -298,7 +309,7 @@ mod tests {
         assert!(switched_off(0, Brew::Idle, Programme::Idle));
     }
 
-    /// The rows of a start that nothing drains: `booting`, `away`, the seven
+    /// The signals of a start that nothing drains: `booting`, `away`, the seven
     /// baseline alerts, any other alert that is up, and `connected`.
     fn undrained_start(mask: u64) -> Reporter<12> {
         let mut reporter = Reporter::new();
@@ -317,21 +328,18 @@ mod tests {
     }
 
     #[test]
-    fn a_start_fits_the_firmware_queue_with_two_more_alerts_up() {
-        let two_more = COFFEE_READY | FILL_WATER | (1 << 12) | (1 << 36);
-        let reporter = undrained_start(two_more);
-        assert_eq!(
-            (reporter.queue().len(), reporter.queue().dropped()),
-            (12, 0)
-        );
-
-        let reporter = undrained_start(two_more | (1 << 37));
-        assert_eq!(
-            (reporter.queue().len(), reporter.queue().dropped()),
-            (12, 1)
-        );
-        let first = reporter.queue().iter().next().unwrap();
-        assert_eq!(first.kind, SignalKind::Status("away"));
+    fn a_start_takes_five_slots_whatever_the_alerts() {
+        let ready = COFFEE_READY | FILL_WATER;
+        for (mask, signals) in [
+            (ready, 10),
+            (ready | (1 << 12) | (1 << 36) | (1 << 37), 13),
+            (!PLEASE_WAIT, 65),
+        ] {
+            let reporter = undrained_start(mask);
+            let queue = reporter.queue();
+            assert_eq!((queue.len(), queue.dropped()), (signals, 0));
+            assert!(queue.slots() <= 5, "{} slots", queue.slots());
+        }
     }
 
     #[test]
