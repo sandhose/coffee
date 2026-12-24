@@ -30,6 +30,7 @@
 
 use core::cell::RefCell;
 
+use coffee_core::record::CARE_KINDS;
 use coffee_core::snapshot::Candidate;
 use critical_section::Mutex;
 use defmt::{info, warn};
@@ -155,7 +156,7 @@ where
 /// Separate from [`publish`] so a round whose maintenance query fails still
 /// delivers its product counters (and vice versa keeps the last good care
 /// values).
-pub fn publish_care(values: [u16; 6], at: Instant) {
+pub fn publish_care(values: [u16; CARE_KINDS], at: Instant) {
     critical_section::with(|cs| {
         SNAPSHOT.borrow_ref_mut(cs).record_care(values, uptime(at));
     });

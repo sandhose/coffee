@@ -11,6 +11,7 @@ use heapless::Vec;
 use jura_protocol as jura;
 
 use crate::clock::Uptime;
+use crate::record::CARE_KINDS;
 
 /// How many per-product counters a snapshot can hold. Product codes are `u8`
 /// and the observed EF562 blob has far fewer set slots than this.
@@ -181,7 +182,7 @@ pub struct Snapshot {
     pub counters: Vec<(u8, u32), MAX_COUNTERS>,
     /// Maintenance counters in [`jura::stats::MAINTENANCE_KINDS`] order;
     /// `None` until the first successful maintenance read.
-    pub care: Option<[u16; 6]>,
+    pub care: Option<[u16; CARE_KINDS]>,
     /// When [`Snapshot::care`] was read. Maintenance is a separate query from
     /// the lifetime counters, so this is not [`Snapshot::last_success`].
     pub care_at: Option<Uptime>,
@@ -286,7 +287,7 @@ impl Snapshot {
     }
 
     /// Stores freshly read maintenance counters and when they were read.
-    pub fn record_care(&mut self, values: [u16; 6], at: Uptime) {
+    pub fn record_care(&mut self, values: [u16; CARE_KINDS], at: Uptime) {
         self.care = Some(values);
         self.care_at = Some(at);
     }
