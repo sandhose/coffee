@@ -1,7 +1,10 @@
+import type { QuarterProfile, ReferenceAverage } from "../averages";
+import type { Recipes } from "../recipes";
+
 export type PatternMode = "week" | "4w" | "12w" | "all";
 export type CompareMode = "none" | "12w" | "all";
 
-export interface PatternsData {
+export interface PatternsData extends Recipes {
   mode: PatternMode;
   compare: CompareMode;
   /** Monday of the selected week (week mode) or of the first averaged week. */
@@ -12,11 +15,10 @@ export interface PatternsData {
   grid: number[][];
   hour: number[];
   weekday: number[];
-  reference: { label: string; weeks: number; hour: number[]; weekday: number[] } | null;
-  mix: { code: number; name: string; n: number }[];
-  volume: { bin: number; n: number }[];
-  strength: { beans: number; n: number }[];
-  /** Brews in the period that carry a volume / strength. */
-  volumeKnown: number;
-  strengthKnown: number;
+  /** Minutes elapsed since Monday 00:00, when the selected week is not over. */
+  elapsed: number | null;
+  /** The average of other weeks, up to `elapsed` when the week is not over. */
+  reference: (ReferenceAverage & { label: string; weeks: number }) | null;
+  /** Null when the period has too few weeks. */
+  quarters: QuarterProfile | null;
 }

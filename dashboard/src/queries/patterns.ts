@@ -3,7 +3,9 @@ import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
 import { resolveWeek, validateSearch, type DashboardSearch } from "@/lib/search";
 import { todayParis } from "@/lib/time";
+import type { PatternsData } from "@/lib/types/patterns";
 import { getPatterns } from "@/server/patterns";
+import { live } from "./live";
 
 type PatternsSearch = Pick<DashboardSearch, "pmode" | "week" | "cmp">;
 
@@ -22,5 +24,6 @@ export function patternsQuery(search: PatternsSearch) {
     queryKey: ["patterns", { pmode, week: week ?? null, cmp: cmp ?? "12w" }],
     queryFn: ({ signal }) => fetchPatterns({ data: { pmode, week, cmp }, signal }),
     placeholderData: keepPreviousData,
+    ...live<PatternsData>((data) => pmode === "week" && (week === undefined || (data !== undefined && data.elapsed !== null))),
   });
 }

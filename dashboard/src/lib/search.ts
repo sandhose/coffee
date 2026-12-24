@@ -11,6 +11,8 @@ export interface DashboardSearch {
   week?: string;
   pmode?: PatternMode;
   cmp?: CompareMode;
+  /** Minutes per column of the time-of-day chart, when not an hour. */
+  slot?: "15";
 }
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
@@ -31,6 +33,7 @@ export function validateSearch(raw: Record<string, unknown>): DashboardSearch {
   if (pmode && pmode !== "week") out.pmode = pmode;
   const cmp = oneOf(raw.cmp, ["none", "12w", "all"] as const);
   if (cmp && cmp !== "12w") out.cmp = cmp;
+  if (String(raw.slot ?? "") === "15") out.slot = "15";
   return out;
 }
 

@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { NOT_YET, NotYetSwatch } from "./columns";
 import { useTip } from "./common";
+import { isPointerClick } from "./use-jump";
 
 const STEPS = 7;
 
@@ -29,6 +31,8 @@ export function Heatmap({
   cellHeight = 22,
   describe,
   totalHeader,
+  isPending,
+  onSelect,
 }: {
   rows: HeatRow[];
   lo: number;
@@ -37,6 +41,10 @@ export function Heatmap({
   cellHeight?: number;
   describe: (row: HeatRow, hour: number, value: number) => ReactNode;
   totalHeader?: string;
+  /** Marks cells that have not happened yet. */
+  isPending?: (row: HeatRow, hour: number) => boolean;
+  /** Called when a cell that is not pending is clicked with a mouse or pen. */
+  onSelect?: (row: HeatRow, hour: number) => void;
 }) {
   const tip = useTip();
   const hours = Array.from({ length: hi - lo }, (_, i) => lo + i);
@@ -51,18 +59,29 @@ export function Heatmap({
             </div>
             {hours.map((h) => {
               const v = row.cells[h] ?? 0;
+              const pending = isPending?.(row, h) ?? false;
               return (
                 <div
                   role="cell"
                   key={h}
                   data-tip-mark
                   tabIndex={-1}
-                  aria-label={`${hourLabel(h)}: ${v}`}
-                  className="rounded-[3px] outline-offset-1 hover:outline hover:outline-2 hover:outline-foreground/60"
-                  style={{ height: cellHeight, background: `var(--seq-${stepOf(v, max)})` }}
+                  aria-label={`${hourLabel(h)}: ${pending ? "not yet" : v}`}
+                  className={cn(
+                    "rounded-[3px] outline-offset-1 hover:outline hover:outline-2 hover:outline-foreground/60",
+                    onSelect && !pending && "cursor-pointer",
+                  )}
+                  style={{ height: cellHeight, ...(pending ? NOT_YET : { background: `var(--seq-${stepOf(v, max)})` }) }}
                   onPointerEnter={(e) => tip.show(e.currentTarget, describe(row, h, v))}
                   onPointerLeave={(e) => e.pointerType === "mouse" && tip.hide()}
-                  onClick={(e) => tip.show(e.currentTarget, describe(row, h, v))}
+                  onClick={(e) => {
+                    if (onSelect && !pending && isPointerClick(e.nativeEvent)) {
+                      tip.hide();
+                      onSelect(row, h);
+                    } else {
+                      tip.show(e.currentTarget, describe(row, h, v));
+                    }
+                  }}
                 />
               );
             })}
@@ -85,7 +104,7 @@ export function Heatmap({
           )}
         </div>
       </div>
-      <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
+      <div className="mt-3 flex flex-wrap items-center gap-2 whitespace-nowrap text-xs text-muted-foreground">
         <span>0</span>
         <div className="flex gap-[2px]">
           {Array.from({ length: STEPS + 1 }, (_, i) => (
@@ -94,6 +113,11 @@ export function Heatmap({
         </div>
         <span className="tabular-nums">{max}</span>
         <span>brews per cell</span>
+        {rows.some((row) => hours.some((h) => isPending?.(row, h))) && (
+          <span className="flex items-center gap-1.5 sm:ml-3">
+            <NotYetSwatch /> not yet
+          </span>
+        )}
       </div>
       {tip.node}
     </div>

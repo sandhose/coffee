@@ -1,17 +1,32 @@
 import { useQuery } from "@tanstack/react-query";
-import { Bar, BarChart, CartesianGrid, ComposedChart, Line, XAxis, YAxis } from "recharts";
-import { seriesColor } from "@/lib/products";
+import type { ReactNode } from "react";
+import type { SeriesCounts } from "@/lib/aggregate";
+import { MINUTES_PER_DAY, PROFILE_FROM_HOUR, PROFILE_MIN_WEEKS, PROFILE_TO_HOUR, type QuarterProfile } from "@/lib/averages";
+import { SERIES, seriesColor } from "@/lib/products";
+import { VOLUME_BINS, VOLUME_FROM_ML, VOLUME_STEP_ML } from "@/lib/recipes";
+import { resolveWeek } from "@/lib/search";
 import { addDays, formatDayMonth, formatShortDate, isoWeekLabel, startOfWeek } from "@/lib/time";
 import type { CompareMode, PatternMode, PatternsData } from "@/lib/types/patterns";
-import { resolveWeek } from "@/lib/search";
+import { cn } from "@/lib/utils";
 import { overviewQuery } from "@/queries/overview";
 import { patternsQuery } from "@/queries/patterns";
-import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from "./ui/chart";
+import { Columns, LegendItem, MarkerSwatch } from "./columns";
 import { DateJump, Panel, PlainLink, QueryFallback, Section, Segmented, StepLink, Swatch, TipRow, fmt, fmt1, useDashboardSearch, useSearchNavigate } from "./common";
-import { Heatmap, hourLabel } from "./heatmap";
-import { cn } from "@/lib/utils";
+import { Heatmap, hourLabel, type HeatRow } from "./heatmap";
+import { useTimelineJump } from "./use-jump";
 
+const fmt2 = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 });
+
+const WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/** How the brews of a single week compare with the reference. */
+function comparisonText({ total, elapsed, reference }: PatternsData): string {
+  if (!reference) return "";
+  if (elapsed === null) return `${fmt.format(total)} brews that week, ${fmt1.format(reference.total)} on average`;
+  const until = `${WEEKDAY_NAMES[Math.floor(elapsed / MINUTES_PER_DAY)]} ${clock(elapsed % MINUTES_PER_DAY)}`;
+  return `${fmt.format(total)} brews so far, ${fmt1.format(reference.total)} on average by ${until}`;
+}
 
 function periodText(d: PatternsData): string {
   const last = addDays(d.next, -1);
@@ -20,84 +35,285 @@ function periodText(d: PatternsData): string {
   return `${d.weeks} complete ${d.weeks === 1 ? "week" : "weeks"}, ${range}`;
 }
 
-function CompareChart({
-  values,
-  reference,
-  labels,
-  averaged,
-  height = 200,
-}: {
-  values: number[];
-  reference: { label: string; values: number[] } | null;
-  labels: string[];
-  averaged: boolean;
-  height?: number;
-}) {
-  const config = {
-    value: { label: averaged ? "Brews per week" : "Brews", color: "var(--chart-1)" },
-    avg: { label: reference?.label ?? "", color: "var(--muted-foreground)" },
-  } satisfies ChartConfig;
-  const rows = values.map((v, i) => ({ label: labels[i], value: v, avg: reference?.values[i] }));
+const HOURS = Array.from({ length: 24 }, (_, h) => h);
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const clock = (minute: number) => `${pad2(Math.floor(minute / 60))}:${pad2(minute % 60)}`;
+
+/** Lets a panel's chart take the height its neighbours give the row. */
+const FILL = "flex flex-col [&>div]:flex [&>div]:flex-1 [&>div]:flex-col";
+
+function Legend({ children }: { children: ReactNode }) {
+  return <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">{children}</div>;
+}
+
+function ReferenceLegend({ data, pending }: { data: PatternsData; pending?: boolean }) {
+  if (!data.reference) return null;
   return (
-    <ChartContainer config={config} className="aspect-auto w-full" style={{ height }}>
-      <ComposedChart data={rows} margin={{ top: 4, right: 4, left: 0, bottom: 0 }} barCategoryGap="18%">
-        <CartesianGrid vertical={false} stroke="var(--grid)" />
-        <XAxis dataKey="label" tickLine={false} axisLine={{ stroke: "var(--baseline)" }} tickMargin={6} interval="preserveStartEnd" minTickGap={8} />
-        <YAxis tickLine={false} axisLine={false} width={32} allowDecimals={averaged || reference !== null} />
-        <ChartTooltip cursor={{ fill: "var(--muted)", opacity: 0.6 }} content={<ChartTooltipContent />} />
-        {reference && <ChartLegend content={<ChartLegendContent />} />}
-        <Bar dataKey="value" fill="var(--color-value)" radius={[4, 4, 0, 0]} maxBarSize={24} isAnimationActive={false} />
-        {reference && (
-          <Line
-            dataKey="avg"
-            type="monotone"
-            stroke="var(--color-avg)"
-            strokeOpacity={0.7}
-            strokeWidth={2}
-            dot={false}
-            activeDot={{ r: 4, strokeWidth: 2, stroke: "var(--card)" }}
-            isAnimationActive={false}
+    <Legend>
+      <LegendItem mark={<Swatch color="var(--chart-1)" shape="bar" />}>{data.elapsed === null ? "That week" : "This week"}</LegendItem>
+      <LegendItem mark={<MarkerSwatch />}>
+        {data.reference.label}
+        {data.elapsed !== null && ", to the same time"}
+      </LegendItem>
+      {pending && <LegendItem mark={<MarkerSwatch pending />}>Whole-day average of the days to come</LegendItem>}
+    </Legend>
+  );
+}
+
+const oneSeries = (value: number) => [{ key: "value", color: "var(--chart-1)", value }];
+
+function WeekdayChart({ data }: { data: PatternsData }) {
+  const { elapsed, reference } = data;
+  const today = elapsed === null ? 7 : Math.floor(elapsed / MINUTES_PER_DAY);
+  return (
+    <>
+      <Columns
+        label="Brews by weekday"
+        className="flex-1"
+        integers={data.mode === "week" && !reference}
+        valueLabel={data.mode === "week" ? "Brews" : "Average brews"}
+        markerLabel={reference?.label}
+        gap="40%"
+        columns={WEEKDAYS.map((label, i) => ({
+          key: label,
+          label,
+          name: data.mode === "week" ? formatShortDate(addDays(data.first, i)) : `${WEEKDAY_NAMES[i]}s`,
+          segments: oneSeries(data.weekday[i]!),
+          marker: i > today ? reference?.weekdayFull[i] : reference?.weekday[i],
+          pending: i > today,
+          tip: (
+            <>
+              <TipRow
+                label={data.mode === "week" ? "Brews" : "Average brews"}
+                value={i > today ? "not yet" : fmt1.format(data.weekday[i]!)}
+              />
+              {reference && i <= today && (
+                <TipRow
+                  label={i === today ? `Average by ${clock(elapsed! % MINUTES_PER_DAY)}` : "Average"}
+                  value={fmt1.format(reference.weekday[i]!)}
+                />
+              )}
+              {reference && i >= today && today < 7 && <TipRow label="Average, whole day" value={fmt1.format(reference.weekdayFull[i]!)} />}
+            </>
+          ),
+        }))}
+      />
+      <ReferenceLegend data={data} pending={today < 6} />
+    </>
+  );
+}
+
+function HourChart({ data }: { data: PatternsData }) {
+  const { elapsed, reference } = data;
+  const isPending = (h: number) => elapsed !== null && elapsed < h * 60;
+  return (
+    <>
+      <Columns
+        label="Brews by hour"
+        className="flex-1"
+        integers={data.mode === "week" && !reference}
+        valueLabel={data.mode === "week" ? "Brews" : "Average brews per week"}
+        markerLabel={reference?.label}
+        columns={HOURS.map((h) => ({
+          key: String(h),
+          label: h % 3 === 0 ? pad2(h) : undefined,
+          name: `${hourLabel(h)}–${hourLabel(h + 1)}`,
+          segments: oneSeries(data.hour[h]!),
+          marker: isPending(h) ? undefined : reference?.hour[h],
+          pending: isPending(h),
+          tip: (
+            <>
+              <TipRow label={data.mode === "week" ? "Brews" : "Average per week"} value={isPending(h) ? "not yet" : fmt1.format(data.hour[h]!)} />
+              {reference && !isPending(h) && <TipRow label="Average" value={fmt1.format(reference.hour[h]!)} />}
+            </>
+          ),
+        }))}
+      />
+      <ReferenceLegend data={data} />
+    </>
+  );
+}
+
+function QuarterChart({ profile }: { profile: QuarterProfile }) {
+  const at = (slot: number) => clock(PROFILE_FROM_HOUR * 60 + slot * 15);
+  return (
+    <Columns
+      label="Average brews per quarter hour of a workday"
+      className="flex-1"
+      integers={false}
+      valueLabel="Average brews"
+      gap="2px"
+      columns={profile.slots.map((v, i) => ({
+        key: String(i),
+        label: i % 8 === 0 ? pad2(PROFILE_FROM_HOUR + i / 4) : undefined,
+        name: `${at(i)}–${at(i + 1)}`,
+        segments: oneSeries(v),
+        tip: <TipRow label="Average per workday" value={fmt2.format(v)} />,
+      }))}
+    />
+  );
+}
+
+/** The busiest quarter hours before and after noon. */
+function peaks({ slots }: QuarterProfile): string {
+  const noon = (12 - PROFILE_FROM_HOUR) * 4;
+  const start = (xs: number[], offset: number) => clock(PROFILE_FROM_HOUR * 60 + (offset + xs.indexOf(Math.max(...xs))) * 15);
+  return `Busiest quarter hours start at ${start(slots.slice(0, noon), 0)} and ${start(slots.slice(noon), noon)}.`;
+}
+
+function TimeOfDay({ data }: { data: PatternsData }) {
+  const { slot } = useDashboardSearch();
+  const profile = slot === "15" ? data.quarters : null;
+  const why = `Needs a period of at least ${PROFILE_MIN_WEEKS} weeks, so that it shows the office and not single people`;
+  let note = "Average brews per week in each hour.";
+  if (profile) {
+    note = `Average brews per 15 minutes, Monday to Friday, over ${data.weeks} weeks. ${peaks(profile)} The ${percent(profile.outside)} of brews before ${clock(PROFILE_FROM_HOUR * 60)} or after ${clock(PROFILE_TO_HOUR * 60)} are left out.`;
+  } else if (slot === "15") note = `Shown by hour. 15 minutes: ${why.charAt(0).toLowerCase()}${why.slice(1)}.`;
+  else if (data.mode === "week") note = data.elapsed === null ? "Brews that week in each hour." : "Brews this week so far in each hour.";
+  return (
+    <Panel
+      title="By time of day"
+      note={note}
+      className={cn(FILL, "relative")}
+    >
+      <div className="mb-3 self-start">
+        {data.quarters ? (
+          <Segmented
+            label="Column width"
+            items={[
+              { key: "60", label: "1 hour", active: !profile, update: { slot: undefined } },
+              { key: "15", label: "15 minutes", active: profile !== null, update: { slot: "15" } },
+            ]}
           />
+        ) : (
+          <div role="group" aria-label="Column width" className="inline-flex rounded-md border bg-card p-0.5 text-sm">
+            <span className="rounded-[5px] bg-secondary px-2.5 py-1 font-medium text-foreground">1 hour</span>
+            <span aria-disabled="true" title={why} className="px-2.5 py-1 text-muted-foreground opacity-50">
+              15 minutes
+            </span>
+          </div>
         )}
-      </ComposedChart>
-    </ChartContainer>
+      </div>
+      {profile ? <QuarterChart profile={profile} /> : <HourChart data={data} />}
+    </Panel>
   );
 }
 
-function Histogram({ rows, unit }: { rows: { label: string; n: number }[]; unit: string }) {
-  const config = { n: { label: unit, color: "var(--chart-1)" } } satisfies ChartConfig;
+function percent(share: number): string {
+  if (share > 0 && share < 0.005) return "<1%";
+  return `${Math.round(share * 100)}%`;
+}
+
+const MIX_COLUMNS = "grid grid-cols-[7rem_minmax(0,1fr)_2.5rem_2.5rem_2.25rem] items-center gap-x-2 sm:grid-cols-[10rem_minmax(0,1fr)_2.75rem_2.75rem_2.5rem]";
+
+function ProductMix({ data }: { data: PatternsData }) {
+  if (!data.total) return <p className="text-sm text-muted-foreground">No brews.</p>;
+  const max = Math.max(...data.mix.map((m) => m.cups));
   return (
-    <ChartContainer config={config} className="aspect-auto h-[180px] w-full">
-      <BarChart data={rows} margin={{ top: 4, right: 4, left: 0, bottom: 0 }} barCategoryGap="12%">
-        <CartesianGrid vertical={false} stroke="var(--grid)" />
-        <XAxis dataKey="label" tickLine={false} axisLine={{ stroke: "var(--baseline)" }} tickMargin={6} interval="preserveStartEnd" minTickGap={6} />
-        <YAxis tickLine={false} axisLine={false} width={32} allowDecimals={false} />
-        <ChartTooltip cursor={{ fill: "var(--muted)", opacity: 0.6 }} content={<ChartTooltipContent />} />
-        <Bar dataKey="n" fill="var(--color-n)" radius={[4, 4, 0, 0]} maxBarSize={24} isAnimationActive={false} />
-      </BarChart>
-    </ChartContainer>
+    <div role="table" aria-label="Product mix" className="text-sm">
+      <div role="row" className={cn(MIX_COLUMNS, "pb-1.5 text-xs text-muted-foreground")}>
+        <span role="columnheader">Product</span>
+        <span role="columnheader" className="col-start-3 text-right">Brews</span>
+        <span role="columnheader" className="text-right">Cups</span>
+        <span role="columnheader" className="text-right">Share</span>
+      </div>
+      <div className="space-y-1.5">
+        {data.mix.map((m) => (
+          <div role="row" key={m.code} className={MIX_COLUMNS}>
+            <span role="cell" className="flex min-w-0 items-center gap-2">
+              <Swatch color={seriesColor(m.code)} />
+              <span className="min-w-0 leading-tight">{m.name}</span>
+            </span>
+            <span aria-hidden className="flex h-2.5 overflow-hidden rounded-r-[4px]" style={{ width: `${(m.cups / max) * 100}%`, minWidth: 2 }}>
+              <span className="h-full" style={{ flex: m.n, background: seriesColor(m.code) }} />
+              {m.cups > m.n && <span className="h-full opacity-40" style={{ flex: m.cups - m.n, background: seriesColor(m.code) }} />}
+            </span>
+            <span role="cell" className="text-right text-xs tabular-nums">{fmt.format(m.n)}</span>
+            <span role="cell" className="text-right text-xs tabular-nums">{fmt.format(m.cups)}</span>
+            <span role="cell" className="text-right text-xs tabular-nums text-muted-foreground">{percent(m.n / data.total)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
-function ProductMix({ mix }: { mix: PatternsData["mix"] }) {
-  const total = mix.reduce((a, m) => a + m.n, 0);
-  if (!total) return <p className="text-sm text-muted-foreground">No brews.</p>;
-  const max = mix[0]?.n ?? 1;
+function seriesSegments(counts: SeriesCounts) {
+  return SERIES.map((s) => ({ key: s.key, color: s.color, value: counts[s.key] }));
+}
+
+function SeriesRows({ counts, unit }: { counts: SeriesCounts; unit: string }) {
+  const present = SERIES.filter((s) => counts[s.key] > 0);
   return (
-    <ul className="space-y-1.5 text-sm">
-      {mix.map((m) => (
-        <li key={m.code} className="grid grid-cols-[minmax(6rem,9rem)_1fr_auto] items-center gap-2">
-          <span className="flex items-center gap-2 truncate">
-            <Swatch color={seriesColor(m.code)} />
-            <span className="truncate">{m.name}</span>
-          </span>
-          <span className="h-2.5 rounded-r-[4px]" style={{ width: `${Math.max(1, (m.n / max) * 100)}%`, background: seriesColor(m.code) }} />
-          <span className="w-20 text-right text-xs tabular-nums text-muted-foreground">
-            {fmt.format(m.n)} · {m.n / total < 0.005 ? "<1" : Math.round((m.n / total) * 100)}%
-          </span>
-        </li>
+    <>
+      <TipRow label={unit} value={fmt.format(present.reduce((a, s) => a + counts[s.key], 0))} />
+      {present.map((s) => (
+        <TipRow
+          key={s.key}
+          label={
+            <span className="flex items-center gap-1.5">
+              <Swatch color={s.color} /> {s.label}
+            </span>
+          }
+          value={fmt.format(counts[s.key])}
+        />
       ))}
-    </ul>
+    </>
+  );
+}
+
+function VolumeChart({ volume }: { volume: PatternsData["volume"] }) {
+  const used = SERIES.filter((s) => volume.bins.some((b) => b[s.key] > 0));
+  return (
+    <>
+      <Columns
+        label="Volume per cup"
+        className="flex-1"
+        valueLabel="Cups"
+        gap="2px"
+        columns={volume.bins.map((counts, i) => {
+          const from = VOLUME_FROM_ML + i * VOLUME_STEP_ML;
+          const last = i === VOLUME_BINS - 1;
+          return {
+            key: String(from),
+            label: (from - VOLUME_FROM_ML) % 40 === 0 ? String(from) : undefined,
+            name: last ? `${from} ml or more` : `${from}–${from + VOLUME_STEP_ML - 1} ml`,
+            segments: seriesSegments(counts),
+            tip: <SeriesRows counts={counts} unit="Cups" />,
+          };
+        })}
+      />
+      <Legend>
+        {used.map((s) => (
+          <LegendItem key={s.key} mark={<Swatch color={s.color} shape="bar" />}>
+            {s.label}
+            {volume.usual[s.key] !== undefined && (
+              <span className="tabular-nums text-foreground">{fmt1.format(volume.usual[s.key]!)} ml</span>
+            )}
+          </LegendItem>
+        ))}
+      </Legend>
+    </>
+  );
+}
+
+function StrengthChart({ strength }: { strength: PatternsData["strength"] }) {
+  return (
+    <Columns
+      label="Strength per shot"
+      className="flex-1"
+      valueLabel="Brews"
+      columns={strength.bins.map((counts, i) => {
+        const beans = (i + 1) / 2;
+        return {
+          key: String(beans),
+          label: Number.isInteger(beans) ? String(beans) : undefined,
+          name: `${fmt1.format(beans)} ${beans <= 1 ? "bean" : "beans"}`,
+          segments: seriesSegments(counts),
+          tip: <SeriesRows counts={counts} unit="Brews" />,
+        };
+      })}
+    />
   );
 }
 
@@ -149,6 +365,7 @@ export function Patterns() {
                 update: { cmp: c.key === "12w" ? undefined : c.key },
               }))}
             />
+            {data && !query.isPlaceholderData && <span className="tabular-nums">{comparisonText(data)}</span>}
           </div>
         )
       }
@@ -201,99 +418,103 @@ function WeekControls({ week }: { week: string | undefined }) {
   );
 }
 
+function DayLabel({ date, pending }: { date: string; pending: boolean }) {
+  const jump = useTimelineJump();
+  if (pending) return formatShortDate(date);
+  return (
+    <button type="button" onClick={() => jump("day", date)} className="cursor-pointer underline-offset-2 hover:text-foreground hover:underline">
+      {formatShortDate(date)}
+    </button>
+  );
+}
+
 function PatternPanels({ data }: { data: PatternsData }) {
   const isWeek = data.mode === "week";
   const averaged = !isWeek;
   const max = Math.max(0, ...data.grid.flat());
-  const unitNote = averaged ? "Average brews per week." : "Brews that week.";
+  const activeHours = HOURS.filter((h) => data.grid.some((row) => row[h]! > 0));
+  const lo = Math.min(7, ...activeHours);
+  const hi = Math.max(20, ...activeHours.map((h) => h + 1));
+  const jump = useTimelineJump();
+  const dateOf = (row: HeatRow) => addDays(data.first, Number(row.key));
+  const isPending = (row: HeatRow, hour: number) =>
+    data.elapsed !== null && data.elapsed < Number(row.key) * MINUTES_PER_DAY + hour * 60;
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
       <Panel
         title="Hour by weekday"
-        note={`${fmt.format(data.total)} brews in the period${averaged ? ` (${fmt1.format(data.total / data.weeks)} a week)` : ""}.`}
+        note={
+          averaged
+            ? `${fmt.format(data.total)} brews in ${data.weeks} weeks, ${fmt1.format(data.total / data.weeks)} a week. Colours show the sum over the period.`
+            : "Select a day or a cell to open that day in the timeline."
+        }
         className="lg:col-span-2"
       >
         <div className="overflow-x-auto">
-          <div className="min-w-[26rem]">
+          <div className="min-w-[18rem]">
             <Heatmap
               rows={data.grid.map((cells, i) => ({
                 key: String(i),
-                label: isWeek ? formatShortDate(addDays(data.first, i)) : WEEKDAYS[i],
+                label: isWeek ? <DayLabel date={addDays(data.first, i)} pending={isPending({ key: String(i), label: "", cells }, 0)} /> : WEEKDAYS[i],
                 cells,
-                total: fmt.format(cells.reduce((a, b) => a + b, 0)),
+                total: isPending({ key: String(i), label: "", cells }, 0) ? "–" : fmt.format(cells.reduce((a, b) => a + b, 0)),
               }))}
-              lo={0}
-              hi={24}
+              lo={lo}
+              hi={hi}
               max={max}
               totalHeader="total"
+              isPending={isPending}
+              onSelect={isWeek ? (row) => jump("day", dateOf(row)) : undefined}
               describe={(row, h, v) => (
                 <div>
                   <div className="font-medium">
-                    {isWeek ? formatShortDate(addDays(data.first, Number(row.key))) : `${WEEKDAYS[Number(row.key)]}s`}, {hourLabel(h)}–{hourLabel(h + 1)}
+                    {isWeek ? formatShortDate(dateOf(row)) : `${WEEKDAY_NAMES[Number(row.key)]}s`}, {hourLabel(h)}–{hourLabel(h + 1)}
                   </div>
-                  <TipRow label="Brews" value={v} />
-                  {averaged && <TipRow label="Per week" value={fmt1.format(v / data.weeks)} />}
+                  <TipRow label={averaged ? `Brews in ${data.weeks} weeks` : "Brews"} value={isPending(row, h) ? "not yet" : fmt.format(v)} />
+                  {averaged && <TipRow label="Average per week" value={fmt2.format(v / data.weeks)} />}
                 </div>
               )}
             />
           </div>
         </div>
       </Panel>
-      <Panel title="By hour" note={unitNote}>
-        <CompareChart
-          values={data.hour}
-          labels={Array.from({ length: 24 }, (_, h) => String(h).padStart(2, "0"))}
-          reference={data.reference && { label: data.reference.label, values: data.reference.hour }}
-          averaged={averaged}
-        />
+      <TimeOfDay data={data} />
+      <Panel
+        title="By weekday"
+        note={averaged ? `Average brews per day over ${data.weeks} weeks.` : data.elapsed === null ? "Brews on each day of that week." : "Brews on each day of this week."}
+        className={FILL}
+      >
+        <WeekdayChart data={data} />
       </Panel>
-      <Panel title="By weekday" note={unitNote}>
-        <CompareChart
-          values={data.weekday}
-          labels={WEEKDAYS}
-          reference={data.reference && { label: data.reference.label, values: data.reference.weekday }}
-          averaged={averaged}
-        />
-      </Panel>
-      <Panel title="Product mix" note="Share of brews in the period.">
-        <ProductMix mix={data.mix} />
-      </Panel>
-      <div className="grid gap-3">
+      <div className="grid gap-3 md:grid-cols-2 lg:col-span-2 lg:grid-cols-[5fr_4fr_3fr]">
         <Panel
-          title="Volume"
-          note={data.volumeKnown ? `${fmt.format(data.volumeKnown)} brews with a known volume, in 20 ml steps.` : "No volume recorded in this period."}
+          title="Product mix"
+          note="Share is of brews. The paler part of a bar is the second cup of a double."
+          className="md:col-span-2 lg:col-span-1"
         >
-          {data.volumeKnown > 0 && (
-            <Histogram
-              unit="Brews"
-              rows={Array.from({ length: 16 }, (_, b) => ({
-                label: b === 15 ? "300+" : String(b * 20),
-                n: data.volume.find((v) => v.bin === b)?.n ?? 0,
-              }))}
-            />
-          )}
+          <ProductMix data={data} />
         </Panel>
         <Panel
-          title="Strength"
+          title="Volume per cup"
+          className={FILL}
           note={
-            data.strengthKnown
-              ? `${fmt.format(data.strengthKnown)} brews with a known strength, in beans summed over shots.`
+            data.volume.cups
+              ? `${fmt.format(data.volume.cups)} cups with a known volume, in ${VOLUME_STEP_ML} ml steps, without pots and hot water. The legend gives each product's most common size.`
+              : "No volume recorded in this period."
+          }
+        >
+          {data.volume.cups > 0 && <VolumeChart volume={data.volume} />}
+        </Panel>
+        <Panel
+          title="Strength per shot"
+          className={FILL}
+          note={
+            data.strength.brews
+              ? `${fmt.format(data.strength.brews)} brews, in beans on the machine's scale. Doubles rarely report one: ${percent(data.strength.doublesWithout / data.total)} of all brews are missing here for that reason.`
               : "No strength recorded in this period."
           }
         >
-          {data.strengthKnown > 0 && (
-            <Histogram
-              unit="Brews"
-              rows={(() => {
-                const top = Math.max(5, ...data.strength.map((s) => s.beans));
-                const out = [];
-                for (let b = 0.5; b <= top; b += 0.5) {
-                  out.push({ label: fmt1.format(b), n: data.strength.find((s) => s.beans === b)?.n ?? 0 });
-                }
-                return out;
-              })()}
-            />
-          )}
+          {data.strength.brews > 0 && <StrengthChart strength={data.strength} />}
         </Panel>
       </div>
     </div>

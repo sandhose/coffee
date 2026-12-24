@@ -1,87 +1,69 @@
 import { byHour, byWeekday, weekdayHourGrid, type CompactRow } from "@/lib/aggregate";
-import { codeName } from "@/lib/products";
+import { firstFullMonday, minuteOfWeek, overlayWeeks, quarterProfile, referenceAverage, round1 } from "@/lib/averages";
+import { summarizeRecipes, type RecipeRow } from "@/lib/recipes";
 import { addDays, daysBetween, midnightUtc, startOfWeek } from "@/lib/time";
 import type { CompareMode, PatternMode, PatternsData } from "@/lib/types/patterns";
-import { TS, cachedUntilChange, firstBrewDate } from "./db";
+import { TS, cachedUntilChange, firstBrewDate, nowS } from "./db";
 
 function weeksIn(firstMonday: string, nextMonday: string): number {
   return Math.round(daysBetween(firstMonday, nextMonday) / 7);
 }
 
-export function getPatterns(
+const latest = (a: string, b: string) => (a > b ? a : b);
+
+export async function getPatterns(
   db: D1Database,
   mode: PatternMode,
   week: string,
   compare: CompareMode,
 ): Promise<PatternsData> {
-  return cachedUntilChange(db, `patterns:${mode}:${week}:${compare}`, async (today) => {
+  const { ref, ...rest } = await cachedUntilChange(db, `patterns:${mode}:${week}:${compare}`, async (today) => {
     const thisMonday = startOfWeek(today);
-    const firstMonday = startOfWeek((await firstBrewDate(db)) ?? thisMonday);
+    const firstMonday = firstFullMonday((await firstBrewDate(db)) ?? thisMonday);
 
-    let first: string;
-    let next: string;
-    if (mode === "week") {
-      first = week;
-      next = addDays(week, 7);
-    } else {
+    let first = week;
+    let next = addDays(week, 7);
+    if (mode !== "week") {
       next = thisMonday;
-      first = mode === "all" ? firstMonday : addDays(thisMonday, -7 * (mode === "4w" ? 4 : 12));
-      if (first < firstMonday) first = firstMonday;
+      first = mode === "all" ? firstMonday : latest(firstMonday, addDays(thisMonday, mode === "4w" ? -28 : -84));
       if (first >= next) first = addDays(next, -7);
     }
-    const weeks = mode === "week" ? 1 : weeksIn(first, next);
+    const weeks = weeksIn(first, next);
 
-    let ref: { label: string; first: string; next: string } | null = null;
+    let refPeriod: { label: string; first: string; next: string; weeks: number } | null = null;
     if (mode === "week" && compare !== "none") {
       const refNext = compare === "all" ? thisMonday : week;
-      let refFirst = compare === "all" ? firstMonday : addDays(week, -84);
-      if (refFirst < firstMonday) refFirst = firstMonday;
+      const refFirst = compare === "all" ? firstMonday : latest(firstMonday, addDays(week, -84));
       if (refFirst < refNext) {
-        ref = {
-          label: compare === "all" ? "All-time weekly average" : "Average of the 12 weeks before",
+        const refWeeks = weeksIn(refFirst, refNext);
+        const before = refWeeks === 1 ? "The week before" : `Average of the ${refWeeks} weeks before`;
+        refPeriod = {
+          label: compare === "all" ? `Average of all ${refWeeks} complete weeks` : before,
           first: refFirst,
           next: refNext,
+          weeks: refWeeks,
         };
       }
     }
 
-    const start = midnightUtc(first);
-    const end = midnightUtc(next);
     const brewsIn = `FROM (SELECT ${TS} AS ts, code, n, volume_ml, strength FROM events WHERE code < 128) WHERE ts >= ?1 AND ts < ?2`;
     const statements = [
-      db.prepare(`SELECT ts, code, n ${brewsIn}`).bind(start, end),
-      db.prepare(`SELECT code, SUM(n) AS n ${brewsIn} GROUP BY code ORDER BY n DESC`).bind(start, end),
+      db.prepare(`SELECT ts, code, n ${brewsIn}`).bind(midnightUtc(first), midnightUtc(next)),
       db
-        .prepare(`SELECT MIN(volume_ml / 20, 15) AS bin, COUNT(*) AS n ${brewsIn} AND volume_ml IS NOT NULL GROUP BY bin ORDER BY bin`)
-        .bind(start, end),
-      db
-        .prepare(`SELECT strength, COUNT(*) AS n ${brewsIn} AND strength IS NOT NULL GROUP BY strength ORDER BY strength`)
-        .bind(start, end),
+        .prepare(`SELECT code, volume_ml, strength, SUM(n) AS n ${brewsIn} GROUP BY code, volume_ml, strength`)
+        .bind(midnightUtc(first), midnightUtc(next)),
     ];
-    if (ref) {
-      statements.push(db.prepare(`SELECT ts, code, n ${brewsIn}`).bind(midnightUtc(ref.first), midnightUtc(ref.next)));
+    if (refPeriod) {
+      statements.push(
+        db.prepare(`SELECT ts, code, n ${brewsIn}`).bind(midnightUtc(refPeriod.first), midnightUtc(refPeriod.next)),
+      );
     }
-    const [rowsRes, mixRes, volRes, strRes, refRes] = await db.batch(statements);
+    const [rowsRes, recipesRes, refRes] = await db.batch(statements);
 
-    const grid = weekdayHourGrid(rowsRes!.results as unknown as CompactRow[]);
-    const perWeek = (xs: number[], w: number) => xs.map((x) => Math.round((x / w) * 10) / 10);
+    const rows = rowsRes!.results as unknown as CompactRow[];
+    const grid = weekdayHourGrid(rows);
     const hour = byHour(grid);
-    const weekday = byWeekday(grid);
-
-    let reference: PatternsData["reference"] = null;
-    if (ref && refRes) {
-      const refGrid = weekdayHourGrid(refRes.results as unknown as CompactRow[]);
-      const refWeeks = Math.max(1, weeksIn(ref.first, ref.next));
-      reference = {
-        label: ref.label,
-        weeks: refWeeks,
-        hour: perWeek(byHour(refGrid), refWeeks),
-        weekday: perWeek(byWeekday(refGrid), refWeeks),
-      };
-    }
-
-    const volume = volRes!.results as { bin: number; n: number }[];
-    const strength = (strRes!.results as { strength: number; n: number }[]).map((s) => ({ beans: s.strength / 2, n: s.n }));
+    const perWeek = (xs: number[]) => (mode === "week" ? xs : xs.map((x) => round1(x / weeks)));
     return {
       mode,
       compare,
@@ -90,14 +72,27 @@ export function getPatterns(
       weeks,
       total: hour.reduce((a, b) => a + b, 0),
       grid,
-      hour: mode === "week" ? hour : perWeek(hour, weeks),
-      weekday: mode === "week" ? weekday : perWeek(weekday, weeks),
-      reference,
-      mix: (mixRes!.results as { code: number; n: number }[]).map((m) => ({ code: m.code, name: codeName(m.code), n: m.n })),
-      volume,
-      strength,
-      volumeKnown: volume.reduce((a, b) => a + b.n, 0),
-      strengthKnown: strength.reduce((a, b) => a + b.n, 0),
+      hour: perWeek(hour),
+      weekday: perWeek(byWeekday(grid)),
+      quarters: quarterProfile(overlayWeeks(rows), weeks),
+      ...summarizeRecipes(recipesRes!.results as unknown as RecipeRow[]),
+      ref: refPeriod && {
+        label: refPeriod.label,
+        weeks: refPeriod.weeks,
+        brews: overlayWeeks(refRes!.results as unknown as CompactRow[]),
+      },
     };
   });
+
+  const now = nowS();
+  const elapsed = mode === "week" && now < midnightUtc(rest.next) ? minuteOfWeek(now) : null;
+  return {
+    ...rest,
+    elapsed,
+    reference: ref && {
+      label: ref.label,
+      weeks: ref.weeks,
+      ...referenceAverage(ref.brews, ref.weeks, elapsed ?? undefined),
+    },
+  };
 }
