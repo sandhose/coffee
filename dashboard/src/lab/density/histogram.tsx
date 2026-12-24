@@ -82,7 +82,7 @@ function BarsRow({ plot, day, bins, max }: { plot: Plot; day: DayEvents; bins: B
 
 export function Variant() {
   return (
-    <DensityPanel legend={<Legend series />}>
+    <DensityPanel legend={<Legend />}>
       {(plot) => {
         const rows = plot.days.map((day) => ({ day, bins: binDay(day.brews, plot.lo, plot.hi, MINUTES) }));
         const busiest = Math.max(...rows.flatMap((r) => r.bins.map((b) => b.total)));

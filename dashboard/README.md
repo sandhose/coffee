@@ -48,6 +48,18 @@ URL parameter says (`MeasureSwitch`). On the server, `asMeasure` restates each
 brew's `n` in that measure, so the aggregations are the same for all three.
 What a panel says about missing brews and recipes always counts brews.
 
+The timeline draws a day or a week in several ways, all in
+`src/components/timeline/views/` and listed in its `index.tsx` with the default
+of each zoom. The `view` URL parameter names one; it stays in the URL when the
+zoom has no such drawing, which then shows its default. A view is a component
+that takes `ViewProps` (`contract.ts`): the period with the machine's statuses
+and stops, the events that the filter lets through, the hours of the axis, the
+current time, and `link`, which ties marks to table rows. It fetches nothing.
+Draw events as `Mark`s in a `MarkGroup` or a `Track` (`track.tsx`): they bring
+the tooltip, row highlighting, click-to-row and arrow keys. Size with percentages
+and container queries, never by measuring, so that the server's page does not
+move; `swarm-track.tsx` lays its dots out for several widths and lets CSS pick.
+
 To link to a day from anywhere, use `TimelineLink` or `useTimelineJump`.
 
 What the data means is defined once in `src/lib/`; derive from it instead of
@@ -116,4 +128,5 @@ Each variant is mounted in its own panel, error boundary and suspense boundary.
 
 To move a variant to the main page, turn it into a component that takes its data
 as props, move it and its query to the folders above, and leave a lab entry that
-renders it with `promoted` set to its section in `meta`.
+renders it with `promoted` set to its section in `meta`. The "Every brew" topic
+reads the timeline's own query, and its promoted entries draw the timeline's views.

@@ -1,7 +1,7 @@
 import { seriesColor } from "@/lib/products";
 import { formatShortDate } from "@/lib/time";
 import { daySecond, type DayEvents } from "./layout";
-import type { MachineSpan } from "@/lib/machine/spans";
+import { clip, spansOf, type MachineSpan } from "@/lib/machine/spans";
 import { BrewTip, DayRow, DensityPanel, HourAxis, Legend, LegendItem, NowLine, ScrubRow, eventText, type Mark, type Plot } from "./shared";
 
 export const meta = {
@@ -61,7 +61,7 @@ export function Variant() {
   return (
     <DensityPanel
       legend={
-        <Legend series>
+        <Legend>
           <LegendItem label="Care">
             <span className="h-2.5 w-0.5 bg-foreground" />
           </LegendItem>
@@ -71,14 +71,17 @@ export function Variant() {
         </Legend>
       }
     >
-      {(plot) => (
-        <>
-          {plot.days.map((day, i) => (
-            <StripRow key={day.date} plot={plot} day={day} spans={plot.data.machine[i]!.spans} />
-          ))}
-          <HourAxis plot={plot} />
-        </>
-      )}
+      {(plot) => {
+        const spans = spansOf(plot.data.status);
+        return (
+          <>
+            {plot.days.map((day) => (
+              <StripRow key={day.date} plot={plot} day={day} spans={clip(spans, day.start, day.end)} />
+            ))}
+            <HourAxis plot={plot} />
+          </>
+        );
+      }}
     </DensityPanel>
   );
 }

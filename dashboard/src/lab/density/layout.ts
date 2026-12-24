@@ -51,20 +51,6 @@ export function daySecond(ts: number, day: { start: number; end: number }): numb
   return localParts(ts).secondOfDay;
 }
 
-/**
- * Stacking level (0 = on the baseline) for dots of diameter `size` centred on
- * `xs` (ascending): each takes the lowest level where it touches no other dot.
- */
-export function swarm(xs: number[], size: number): number[] {
-  const rightmost: number[] = [];
-  return xs.map((x) => {
-    let level = rightmost.findIndex((r) => x - r >= size);
-    if (level === -1) level = rightmost.length;
-    rightmost[level] = x;
-    return level;
-  });
-}
-
 export interface Bin {
   /** Seconds since midnight. */
   from: number;
@@ -101,13 +87,6 @@ export function rateAt(points: { second: number; n: number }[], at: number, band
     const z = (at - p.second) / bandwidth;
     return Math.abs(z) > 5 ? sum : sum + p.n * scale * Math.exp((-z * z) / 2);
   }, 0);
-}
-
-/** The part of a brew that falls in the clock hour it ended in, in seconds of that hour. */
-export function hourSlice(secondOfDay: number, durationS: number | null): { hour: number; from: number; to: number } {
-  const hour = Math.floor(secondOfDay / 3600);
-  const to = secondOfDay - hour * 3600;
-  return { hour, from: Math.max(0, to - (durationS ?? 0)), to };
 }
 
 /** Index of the mark closest to (px, py) and no further than `reach`, or -1. Marks are centred on x, y. */

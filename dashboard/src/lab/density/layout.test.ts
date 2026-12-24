@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { midnightUtc } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
-import { DAY_S, binDay, daySecond, hourRange, hourSlice, nearestMark, rateAt, splitDays, swarm } from "./layout";
+import { DAY_S, binDay, daySecond, hourRange, nearestMark, rateAt, splitDays } from "./layout";
 
 const DAY = "2026-12-17";
 const at = (h: number, m = 0, s = 0) => midnightUtc(DAY) + h * 3600 + m * 60 + s;
@@ -41,14 +41,6 @@ describe("axis", () => {
   });
 });
 
-describe("swarm", () => {
-  it("stacks only dots that would touch, reusing the lowest free level", () => {
-    expect(swarm([], 6)).toEqual([]);
-    expect(swarm([0, 2, 4, 6, 20], 6)).toEqual([0, 1, 2, 0, 0]);
-    expect(swarm([5, 5, 5], 6)).toEqual([0, 1, 2]);
-  });
-});
-
 describe("binDay", () => {
   it("counts by product, includes empty bins and starts a bin on its boundary", () => {
     const bins = binDay([event(at(9, 0)), event(at(9, 14, 59), 0x12), event(at(9, 15), 0x03, 2)], 7, 20, 15);
@@ -67,14 +59,6 @@ describe("rateAt", () => {
     for (let s = 0; s < DAY_S; s += 60) brews += rateAt(points, s, 600) / 60;
     expect(brews).toBeCloseTo(3, 3);
     expect(rateAt([], 36_000, 600)).toBe(0);
-  });
-});
-
-describe("hourSlice", () => {
-  it("cuts a brew that began in the previous hour", () => {
-    expect(hourSlice(9 * 3600 + 60, 45)).toEqual({ hour: 9, from: 15, to: 60 });
-    expect(hourSlice(9 * 3600 + 20, 45)).toEqual({ hour: 9, from: 0, to: 20 });
-    expect(hourSlice(9 * 3600 + 20, null)).toEqual({ hour: 9, from: 20, to: 20 });
   });
 });
 

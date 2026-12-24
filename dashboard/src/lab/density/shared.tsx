@@ -2,13 +2,21 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useCallback, useDeferredValue, useRef, useState, type ReactNode } from "react";
 import { DateJump, Swatch, TipRow, fmt, fmt1, useTip } from "@/components/common";
-import { collapseCare } from "@/lib/care";
 import { SERIES, seriesColor } from "@/lib/products";
-import { formatClock, formatPeriod, formatShortDate, formatWeekdayDay, isDate, localParts, periodOf } from "@/lib/time";
+import { formatClock, formatPeriod, formatShortDate, formatWeekdayDay, isDate, localParts } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
+import type { TimelineData } from "@/lib/types/timeline";
 import { cn } from "@/lib/utils";
-import { densityQuery, type DensityData, type DensityPeriod, type DensityZoom } from "@/server/lab/density";
+import { timelineQuery } from "@/queries/timeline";
 import { DAY_S, daySecond, hourRange, nearestMark, splitDays, type DayEvents } from "./layout";
+
+export type DensityZoom = "day" | "week";
+
+interface DensityPeriod {
+  zoom: DensityZoom;
+  /** Absent: the current day or week. */
+  date?: string;
+}
 
 const ZOOMS: DensityZoom[] = ["day", "week"];
 /** Width drawn before the browser has measured the panel. */
@@ -35,7 +43,7 @@ function usePeriod() {
 }
 
 export interface Plot {
-  data: DensityData;
+  data: TimelineData;
   days: DayEvents[];
   /** Panel width in pixels. */
   width: number;
@@ -50,12 +58,79 @@ export interface Plot {
   openDay: (date: string) => void;
 }
 
-/** Controls, data and measured width shared by the variants; `children` draws the plot. */
-export function DensityPanel({ children, legend }: { children: (plot: Plot) => ReactNode; legend?: ReactNode }) {
+/**
+ * The period's controls over what `children` draws of its data. With `zoom`,
+ * the panel always shows that zoom, around the date that the topic shows.
+ */
+export function PeriodFrame({ zoom: fixed, children }: { zoom?: DensityZoom; children: (data: TimelineData) => ReactNode }) {
   const { raw, set } = usePeriod();
   const shownRaw = useDeferredValue(raw);
   const period = parsePeriod(raw);
-  const { data } = useSuspenseQuery(densityQuery(parsePeriod(shownRaw)));
+  const shown = parsePeriod(shownRaw);
+  const { placeholderData: _, ...query } = timelineQuery({ ...shown, zoom: fixed ?? shown.zoom });
+  const { data } = useSuspenseQuery(query);
+  const total = data.events.reduce((sum, e) => sum + (e.care ? 0 : e.n), 0);
+  const today = localParts(data.now).date;
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm">
+          <span className="font-medium">{formatPeriod(data)}</span>
+          <span className="text-muted-foreground">
+            {" "}
+            · {fmt.format(total)} {total === 1 ? "brew" : "brews"}
+          </span>
+        </p>
+        <div className="flex items-center gap-2">
+          {!fixed && (
+            <div role="group" aria-label="Period" className="inline-flex rounded-md border bg-card p-0.5 text-sm">
+              {ZOOMS.map((zoom) => (
+                <button
+                  key={zoom}
+                  type="button"
+                  aria-pressed={period.zoom === zoom}
+                  onClick={() => set({ ...period, zoom })}
+                  className={cn(
+                    "rounded-[5px] px-2 py-1 text-muted-foreground hover:text-foreground",
+                    period.zoom === zoom && "bg-secondary font-medium text-foreground",
+                  )}
+                >
+                  {zoom === "day" ? "Day" : "Week"}
+                </button>
+              ))}
+            </div>
+          )}
+          <DateJump
+            label="Date"
+            value={period.date ?? today}
+            max={today}
+            onPick={(date) => set({ zoom: period.zoom, date: date === today ? undefined : date })}
+          />
+        </div>
+      </div>
+      <div aria-busy={raw !== shownRaw} className={cn("space-y-3", raw !== shownRaw && "opacity-50")}>
+        {children(data)}
+      </div>
+    </div>
+  );
+}
+
+/** `PeriodFrame` around a drawing in pixels: `children` draws it at the measured width. */
+export function DensityPanel({ children, legend }: { children: (plot: Plot) => ReactNode; legend?: ReactNode }) {
+  return (
+    <PeriodFrame>
+      {(data) => (
+        <>
+          <MeasuredPlot data={data}>{children}</MeasuredPlot>
+          {legend}
+        </>
+      )}
+    </PeriodFrame>
+  );
+}
+
+function MeasuredPlot({ data, children }: { data: TimelineData; children: (plot: Plot) => ReactNode }) {
+  const { set } = usePeriod();
   const scrub = useScrubber();
   const [width, setWidth] = useState(FALLBACK_WIDTH);
   const measure = useCallback((el: HTMLDivElement) => {
@@ -67,54 +142,18 @@ export function DensityPanel({ children, legend }: { children: (plot: Plot) => R
     return () => observer.disconnect();
   }, []);
 
-  const days = splitDays(collapseCare(data.events), data.first, data.next);
-  const total = days.reduce((sum, d) => sum + d.total, 0);
   const stamps = data.events.map((e) => e.ts);
   if (data.now >= data.start && data.now < data.end) stamps.push(data.now);
   const [lo, hi] = hourRange(stamps);
   const plotWidth = Math.max(120, data.zoom === "week" ? width - LABEL_W : width);
   const pxPerSecond = (plotWidth - 2 * PAD_X) / ((hi - lo) * 3600);
   const today = localParts(data.now).date;
-  const anchor = period.date ?? today;
   return (
-    <div ref={measure} className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm">
-          <span className="font-medium">{formatPeriod(periodOf(data.zoom, data.first))}</span>
-          <span className="text-muted-foreground">
-            {" "}
-            · {fmt.format(total)} {total === 1 ? "brew" : "brews"}
-          </span>
-        </p>
-        <div className="flex items-center gap-2">
-          <div role="group" aria-label="Period" className="inline-flex rounded-md border bg-card p-0.5 text-sm">
-            {ZOOMS.map((zoom) => (
-              <button
-                key={zoom}
-                type="button"
-                aria-pressed={period.zoom === zoom}
-                onClick={() => set({ ...period, zoom })}
-                className={cn(
-                  "rounded-[5px] px-2 py-1 text-muted-foreground hover:text-foreground",
-                  period.zoom === zoom && "bg-secondary font-medium text-foreground",
-                )}
-              >
-                {zoom === "day" ? "Day" : "Week"}
-              </button>
-            ))}
-          </div>
-          <DateJump
-            label="Date"
-            value={anchor}
-            max={today}
-            onPick={(date) => set({ zoom: period.zoom, date: date === today ? undefined : date })}
-          />
-        </div>
-      </div>
-      <div ref={scrub.tip.ref} aria-busy={raw !== shownRaw} className={cn("relative", raw !== shownRaw && "opacity-50")}>
+    <div ref={measure}>
+      <div ref={scrub.tip.ref} className="relative">
         {children({
           data,
-          days,
+          days: splitDays(data.events, data.first, data.next),
           width,
           plotWidth,
           lo,
@@ -126,7 +165,6 @@ export function DensityPanel({ children, legend }: { children: (plot: Plot) => R
         })}
         {scrub.tip.node}
       </div>
-      {legend}
     </div>
   );
 }
@@ -343,20 +381,6 @@ export function BrewTip({ e, children }: { e: EventItem; children?: ReactNode })
   );
 }
 
-/** Filled when the time was seen live, hollow when it is approximate. */
-export function BrewDot({ e, cx, cy, size }: { e: EventItem; cx: number; cy: number; size: number }) {
-  const r = size / 2;
-  if (e.care) {
-    return <rect x={cx - r} y={cy - r} width={size} height={size} transform={`rotate(45 ${cx} ${cy})`} fill="var(--foreground)" />;
-  }
-  const color = seriesColor(e.code);
-  if (e.approx) {
-    const stroke = Math.max(1.25, size / 5);
-    return <circle cx={cx} cy={cy} r={r - 0.5 - stroke / 2} fill="var(--card)" stroke={color} strokeWidth={stroke} />;
-  }
-  return <circle cx={cx} cy={cy} r={r - 0.5} fill={color} />;
-}
-
 export function LegendItem({ children, label }: { children: ReactNode; label: string }) {
   return (
     <span className="flex items-center gap-1.5">
@@ -365,25 +389,14 @@ export function LegendItem({ children, label }: { children: ReactNode; label: st
   );
 }
 
-export function Legend({ series = false, approx = false, care = false, children }: { series?: boolean; approx?: boolean; care?: boolean; children?: ReactNode }) {
+export function Legend({ children }: { children?: ReactNode }) {
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-      {series &&
-        SERIES.map((s) => (
-          <LegendItem key={s.key} label={s.label}>
-            <Swatch color={s.color} />
-          </LegendItem>
-        ))}
-      {approx && (
-        <LegendItem label="Approximate time">
-          <span className="size-2.5 rounded-full border-2 border-muted-foreground" />
+      {SERIES.map((s) => (
+        <LegendItem key={s.key} label={s.label}>
+          <Swatch color={s.color} />
         </LegendItem>
-      )}
-      {care && (
-        <LegendItem label="Care">
-          <Swatch color="" shape="diamond" />
-        </LegendItem>
-      )}
+      ))}
       {children}
     </div>
   );
