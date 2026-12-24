@@ -473,10 +473,11 @@ impl Pusher {
 
         let delivery = &mut self.delivery;
         let Work { batch, scan, .. } = work;
-        history::with_detail(|history| {
+        {
+            let anchors = history::anchors();
             if scanned {
                 for candidate in scan.candidates.iter_mut() {
-                    candidate.date(history);
+                    candidate.date(&anchors);
                 }
             }
             critical_section::with(|cs| {
@@ -487,7 +488,7 @@ impl Pusher {
                     |event| {
                         ledger
                             .machine_for(event.at.map(|(unix, _)| unix), |prefix| {
-                                history.date_record(prefix, None).0
+                                anchors.unix(prefix)
                             })
                             .or(live)
                     },
@@ -495,8 +496,7 @@ impl Pusher {
                     live,
                 );
             });
-        })
-        .await;
+        }
         if !work.batch.is_empty() {
             return Some(Job::Batch);
         }
@@ -544,15 +544,12 @@ impl Pusher {
             return None;
         }
 
-        let (machine, at) = history::with_detail(|history| {
-            let date = |prefix: &_| history.date_record(prefix, None).0;
-            let at = date(&item.prefix);
-            let machine = item.serial.or_else(|| {
-                critical_section::with(|cs| LEDGER.borrow_ref(cs).machine_for(at, date)).or(live)
-            });
-            (machine, at)
-        })
-        .await;
+        let anchors = history::anchors();
+        let date = |prefix: &_| anchors.unix(prefix);
+        let at = date(&item.prefix);
+        let machine = item.serial.or_else(|| {
+            critical_section::with(|cs| LEDGER.borrow_ref(cs).machine_for(at, date)).or(live)
+        });
         let Some(machine) = machine else {
             self.snapshots.set_drained();
             return None;

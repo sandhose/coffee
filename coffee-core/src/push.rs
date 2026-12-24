@@ -58,7 +58,7 @@ pub mod snapshots;
 pub mod ticket;
 pub mod tls;
 
-use crate::history::{History, Precision};
+use crate::anchors::{BootAnchors, Precision};
 use crate::record::{BrewTiming, Flags, Prefix, RecipeDetail, RecordView, VERSION};
 
 /// 2024-01-01T00:00Z in unix minutes: the backend refuses a `TIME_VALID` stamp
@@ -159,10 +159,10 @@ impl EventItem {
         }
     }
 
-    /// Fills [`EventItem::at`] the way [`History::replayed_event`] dates the
-    /// record, with the anchors `history` knows.
-    pub fn date(&mut self, history: &History) {
-        let (unix, precision) = history.date_record(&self.prefix(), self.timing);
+    /// Fills [`EventItem::at`] from the record's own stamp, or through the
+    /// anchor of its boot.
+    pub fn date(&mut self, anchors: &BootAnchors) {
+        let (unix, precision) = anchors.date_record(&self.prefix(), self.timing);
         self.at = unix.map(|unix| (unix, precision == Precision::Second));
     }
 }
@@ -170,7 +170,7 @@ impl EventItem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::{Baseline, Event, ProductDelta, Ring, Stamp};
+    use crate::record::{Event, ProductDelta, Stamp};
     use std::vec::Vec;
 
     fn item(event: &Event) -> Option<EventItem> {
@@ -209,7 +209,7 @@ mod tests {
         assert_eq!(item.timing.unwrap().duration_secs(), Some(31));
         assert_eq!(item.recipe, RecipeDetail::new(0x80, 100));
 
-        item.date(&History::new());
+        item.date(&BootAnchors::new());
         assert_eq!(item.at, Some((29_942_520 * 60 + 42, true)));
     }
 
@@ -223,7 +223,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(item.identity().clock, 0);
-        item.date(&History::new());
+        item.date(&BootAnchors::new());
         assert_eq!(item.at, None);
     }
 
@@ -240,24 +240,20 @@ mod tests {
         );
     }
 
-    /// What replay knows after these `(boot, uptime minute, unix minute)`
-    /// anchor records, in this order.
-    fn anchored(anchors: &[(u16, u32, u32)]) -> History {
-        let mut history = History::new();
+    /// What is known after these `(boot, uptime minute, unix minute)` anchor
+    /// records, in this order.
+    fn anchored(anchors: &[(u16, u32, u32)]) -> BootAnchors {
+        let mut known = BootAnchors::new();
         for &(boot, uptime, unix) in anchors {
-            let mut buf = [0u8; 64];
-            let len = Baseline::anchor(boot, uptime, 0, unix)
-                .encode(&mut buf)
-                .unwrap();
-            history.replay_record(Ring::Baseline, RecordView::decode(&buf[..len]).unwrap());
+            known.register(boot, uptime, unix);
         }
-        history
+        known
     }
 
     /// The `at` of a brew of `boot` stamped `stamp`, ending at second 7 of its
     /// minute when `timed`. The prefix alone, which dates the baselines, must
     /// give the same minute.
-    fn at(known: &History, boot: u16, stamp: Stamp, timed: bool) -> Option<(i64, bool)> {
+    fn at(known: &BootAnchors, boot: u16, stamp: Stamp, timed: bool) -> Option<(i64, bool)> {
         let mut event = Event::new(stamp, boot, 10, ProductDelta::new(2, 1));
         if timed {
             event = event.with_timing(BrewTiming::new(7, Some(31)));
@@ -337,7 +333,7 @@ mod tests {
     #[test]
     fn a_ninth_boot_takes_the_place_of_the_oldest_anchor() {
         let anchor = |boot: u16| (boot, 10, 29_942_530 + u32::from(boot));
-        let dated = |known: &History| -> Vec<u16> {
+        let dated = |known: &BootAnchors| -> Vec<u16> {
             (0..10)
                 .filter(|&boot| at(known, boot, Stamp::Uptime(4), false).is_some())
                 .collect()

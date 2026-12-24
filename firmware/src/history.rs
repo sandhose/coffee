@@ -7,7 +7,7 @@
 //! the two statics, the timer, and the rule for when to wake up. Decisions
 //! belong in [`coffee_core`], not in the task body.
 //!
-//! # Two statics, two locks
+//! # Three statics, two kinds of lock
 //!
 //! - [`SUMMARY`] is ~200 bytes behind a `critical_section::Mutex`, because
 //!   [`crate::metrics::render`] is a plain `fn` called from the HTTP handler
@@ -17,7 +17,12 @@
 //!   [`crate::http`]'s body buffer, because copying 18 KiB with interrupts
 //!   masked is too long.
 //!
-//! Both are `static`s rather than locals, so neither lands in the task's future
+//! - [`ANCHORS`] is a copy of the ~130 bytes of [`DETAIL`] that date a record,
+//!   behind a `critical_section::Mutex`, so that the pusher dates what it sends
+//!   without waiting for [`DETAIL`]. It is written under [`DETAIL`]'s lock, by
+//!   the two places that register an anchor: [`replay`] and [`anchor`].
+//!
+//! All are `static`s rather than locals, so none lands in the task's future
 //! (task-pool `.bss` that nothing lints); [`coffee_core::history::History::new`]
 //! is `const` for this.
 //!
@@ -85,6 +90,7 @@
 
 use core::cell::RefCell;
 
+use coffee_core::anchors::BootAnchors;
 use coffee_core::clock::ClockAnchor;
 use coffee_core::history::{Batch, History, Now, Summary};
 use coffee_core::time::next_utc_hour_boundary;
@@ -113,6 +119,9 @@ static SUMMARY: CsMutex<RefCell<Option<Summary>>> = CsMutex::new(RefCell::new(No
 
 /// The state machine and its ~18 KiB aggregate (see the module docs).
 static DETAIL: Mutex<CriticalSectionRawMutex, History> = Mutex::new(History::new());
+
+/// The boot anchors [`DETAIL`] knows (see the module docs).
+static ANCHORS: CsMutex<RefCell<BootAnchors>> = CsMutex::new(RefCell::new(BootAnchors::new()));
 
 /// Raised by [`flush_shutdown`], served by [`run`]'s fifth arm: "this boot is
 /// ending on purpose, write the record that says when".
@@ -145,6 +154,19 @@ pub fn summary() -> Option<Summary> {
     critical_section::with(|cs| *SUMMARY.borrow_ref(cs))
 }
 
+/// A copy of the boot anchors, which date any record in the rings.
+///
+/// It changes when [`replay`] runs and on the first clock sync. Take it between
+/// two awaits: held across one, its ~130 bytes land in the caller's future.
+pub fn anchors() -> BootAnchors {
+    critical_section::with(|cs| *ANCHORS.borrow_ref(cs))
+}
+
+/// Puts `history`'s boot anchors where [`anchors`] can reach them.
+fn publish_anchors(history: &History) {
+    critical_section::with(|cs| *ANCHORS.borrow_ref_mut(cs) = *history.anchors());
+}
+
 /// Rebuilds the aggregates from the rings, and hands the clock its floor.
 ///
 /// Call once from `main`, after [`crate::storage::init`] and before
@@ -168,6 +190,7 @@ pub async fn replay(rings: Option<Rings>) {
         })
         .await;
     let floor = history.newest_record_unix_minute();
+    publish_anchors(&history);
     drop(history);
 
     info!(
@@ -431,11 +454,14 @@ async fn anchor(rings: Option<Rings>, done: &mut bool) {
     if *done || !clock::is_synced() {
         return;
     }
-    let snapshot = metrics::snapshot();
     let mut history = DETAIL.lock().await;
+    // The snapshot is a temporary because a binding would live until the end of
+    // this function, and put its ~650 bytes in the task's future.
+    //
     // The reset reason rides along on the boot record; it is the one field
     // whose type cannot leave the firmware (see `metrics::reset_reason_code`).
-    let batch = history.on_clock_sync(now(), &snapshot, metrics::reset_reason_code());
+    let batch = history.on_clock_sync(now(), &metrics::snapshot(), metrics::reset_reason_code());
+    publish_anchors(&history);
     drop(history);
 
     info!(

@@ -255,7 +255,7 @@ fn after(now: Uptime, secs: u32) -> Uptime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::History;
+    use crate::anchors::BootAnchors;
     use crate::push::json::{parse_snapshot_cursor, render_snapshot};
     use crate::record::{Baseline, MAX_LEN};
     use std::string::String;
@@ -503,7 +503,7 @@ mod tests {
                 .with_machine_serial(4660),
         );
         let item = ring.next(&started()).unwrap();
-        let (at, _) = History::new().date_record(&item.prefix, None);
+        let (at, _) = BootAnchors::new().date_record(&item.prefix, None);
         assert_eq!(render(&item, item.serial.unwrap(), at), example);
 
         let cursor = parse_snapshot_cursor(br#"{"boot":17,"clock":1,"t":29942520,"total":10234}"#);

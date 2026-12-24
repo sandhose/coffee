@@ -536,11 +536,11 @@ impl Delivery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::History;
+    use crate::anchors::BootAnchors;
     use crate::push::json::render_batch;
     use crate::push::ledger::Ledger;
     use crate::push::signal::{SignalKind, SignalQueue};
-    use crate::record::{Baseline, BrewTiming, Event, ProductDelta, RecipeDetail, Ring, Stamp};
+    use crate::record::{Baseline, BrewTiming, Event, ProductDelta, RecipeDetail, Stamp};
     use std::collections::BTreeSet;
     use std::vec::Vec as StdVec;
 
@@ -1014,12 +1014,12 @@ mod tests {
             &Baseline::new(Stamp::Unix(29_942_525), 17, 0, &[]).prefix,
             Some(2),
         );
-        let history = History::new();
+        let anchors = BootAnchors::new();
         let machine_of = |e: &EventItem| {
             let mut e = *e;
-            e.date(&history);
+            e.date(&anchors);
             ledger.machine_for(e.at.map(|(unix, _)| unix), |p| {
-                history.date_record(p, None).0
+                anchors.date_record(p, None).0
             })
         };
 
@@ -1067,13 +1067,9 @@ mod tests {
 
     #[test]
     fn uptime_stamped_records_are_dated_through_an_anchor_when_there_is_one() {
-        let mut history = History::new();
+        let mut anchors = BootAnchors::new();
         // Boot 9 synced at uptime minute 10 = unix minute 29_942_530.
-        let mut buf = [0u8; 64];
-        let len = Baseline::anchor(9, 10, 0, 29_942_530)
-            .encode(&mut buf)
-            .unwrap();
-        history.replay_record(Ring::Baseline, RecordView::decode(&buf[..len]).unwrap());
+        anchors.register(9, 10, 29_942_530);
 
         let mut ring = FlashRing::default();
         ring.push(
@@ -1090,7 +1086,7 @@ mod tests {
         start(&mut delivery, &Backend::default(), &[MACHINE]);
         let mut scan = ring.scan(&delivery).unwrap();
         for e in scan.candidates.iter_mut() {
-            e.date(&history);
+            e.date(&anchors);
         }
         assert_eq!(
             scan.candidates[0].at,

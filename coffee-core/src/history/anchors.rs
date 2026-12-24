@@ -46,7 +46,7 @@ mod tests {
     use crate::clock::Uptime;
     use crate::history::testing::{START_TOTAL, round_trip, unsynced_hourly, utc_at};
     use crate::history::{History, Now};
-    use crate::record::{Baseline, Ring};
+    use crate::record::{Baseline, Prefix, Ring, Stamp};
     use crate::snapshot::Snapshot;
     use crate::time::{self, local_day_number};
 
@@ -115,6 +115,26 @@ mod tests {
         history.finish_replay(Now::synced(synced_at, Uptime::ZERO), &Snapshot::new());
         assert_eq!(history.detail().daily(local_day_number(synced_at)), Some(6));
         assert_eq!(history.detail().unclocked_brews(), 9);
+    }
+
+    /// The pusher dates records through a copy of the anchors, so the copy must
+    /// know a boot as soon as its first sync is folded in.
+    #[test]
+    fn the_first_sync_makes_this_boots_records_datable() {
+        let synced_at = utc_at(2026, 2, 2, 9, 0);
+        let written = Prefix::new(Stamp::Uptime(60), 7, START_TOTAL);
+        let mut history = History::new();
+        history.set_boot_id(7);
+        assert_eq!(history.anchors().unix(&written), None);
+
+        let now = Now::synced(synced_at, Uptime::from_secs(180 * 60));
+        history.on_clock_sync(now, &Snapshot::new(), None);
+        let copy = *history.anchors();
+        assert_eq!(copy.unix(&written), Some(utc_at(2026, 2, 2, 7, 0)));
+        assert_eq!(
+            copy.date_record(&written, None),
+            history.date_record(&written, None)
+        );
     }
 
     /// Two anchors from one boot, in the order a rotated ring hands them back.

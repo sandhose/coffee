@@ -79,7 +79,7 @@ impl Ledger {
 
     /// The serial of the machine an event completed at `event_unix` (unix
     /// seconds, `None` when undatable) belongs to. `date` dates a baseline
-    /// prefix in unix seconds, through the history's anchors.
+    /// prefix in unix seconds, through the boot anchors.
     ///
     /// - No change on record: `None`.
     /// - One serial on record: that one.
