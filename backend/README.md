@@ -92,14 +92,14 @@ must contain at least one item.
 ### Event (one Events-ring record)
 
 The identity fields are the record's prefix and its single entry, copied as
-stored. The optional fields are the record's brew detail and timing sections,
-plus the board's dating of the event. Live pushes and replays send them the
+stored. The optional fields are the record's brew detail, timing and
+recipe sections, plus the board's dating of the event. Live pushes and replays send them the
 same way: whatever the record holds.
 
 | Field      | Type             | Required | Source |
 |------------|------------------|----------|--------|
 | `boot`     | integer 0..65535 | yes | prefix `boot_id` |
-| `flags`    | integer 0..255   | yes | prefix `flags`, verbatim. Bit 0 `TIME_VALID` says how `t` is read; bit 3 `APPROX` is shown on the read side. |
+| `flags`    | integer 0..255   | yes | prefix `flags`, verbatim. Bit 0 `TIME_VALID` says how `t` is read; bit 3 `APPROX` and bit 5 `PARTIAL` (the brew was already pouring when first seen, so `dur` is a lower bound) are shown on the read side. |
 | `t`        | integer 0..2³²−1 | yes | prefix `time`: a unix minute if `TIME_VALID`, else minutes since boot. A unix minute must be ≥ 28401120 (2024-01-01); there is no upper bound. |
 | `total`    | integer 0..2³²−1 | yes | prefix `total` (machine total counter as written to the record) |
 | `code`     | integer 1..255   | yes | entry code: product (< `0x80`) or care code (`0x80` + maintenance kind) |
@@ -107,6 +107,8 @@ same way: whatever the record holds.
 | `ml`       | integer 0..65534 | no | brew detail volume. Omit when unknown; never send `0xFFFF`. |
 | `strength` | integer 0..254   | no | brew detail strength (half-bean units, summed over shots). Omit when unknown; never send `0xFF`. |
 | `dur`      | integer 0..65535 | no | timing section: brew duration in seconds |
+| `raw`      | integer 0..254   | no | recipe section: the machine's strength byte, undecoded. A half-bean count on single products, a marker on pairs (`0x80` at the knob's lowest notch). Not a strength; stored as `strength_raw`. Omit when not applicable; never send `0xFF`. |
+| `target`   | integer 0..65534 | no | recipe section: the target volume in the brew's first sample, for one cup of a pair or one shot of a doppio. The stored recipe size, unless `PARTIAL` is set. Stored as `target_ml`. |
 | `at`       | integer ≥ 1704067200 | no, but with `exact` | the board's best dating of the completion, unix seconds. No upper bound: a clock running ahead is stored as sent. |
 | `exact`    | boolean          | with `at` | `true` when `at` is to the second from a wall-clock record (`t*60` + the timing section's second); `false` when it is an estimate, e.g. an uptime stamp dated through an anchor, or a unix minute with no second |
 
@@ -241,7 +243,7 @@ Every part comes from the flash record, so a live push and the later replay
 of the same record produce the same id, and the second one is a duplicate.
 The id leaves out:
 
-- `n`, `ml`, `strength`, `dur`, `at`, `exact` and the rest of `flags`, which
+- `n`, `ml`, `strength`, `dur`, `raw`, `target`, `at`, `exact` and the rest of `flags`, which
   describe the event rather than identify it.
 
 `clock` is part of the id so that uptime minute 30 and unix minute 30 are not
@@ -259,8 +261,8 @@ Merging them is correct. The one exception is a machine whose counters reset
 That would need the same machine serial, boot id, uptime minute, total and
 code again, which is not worth guarding against.
 
-**Fill-in on duplicates.** When a duplicate brings `ml`, `strength`, `dur` or
-`at` that the stored row lacks, those columns are filled in. A stored value
+**Fill-in on duplicates.** When a duplicate brings `ml`, `strength`, `dur`,
+`raw`, `target` or `at` that the stored row lacks, those columns are filled in. A stored value
 is never overwritten, with one exception: an `exact: true` dating replaces a
 stored `exact: false` one. An estimate never replaces anything, and an exact
 dating never replaces another exact one. All other columns keep the first
@@ -304,7 +306,8 @@ default 50:
 ```json
 {"events":[{"at":"2026-12-06T10:00:42.000Z","exact":true,"received_at":"2026-12-06T10:00:44.000Z",
   "machine":4660,"boot":17,"kind":"brew","code":3,"name":"Coffee","n":1,"approx":false,
-  "total":10234,"volume_ml":115,"strength_beans":8,"duration_s":31}]}
+  "partial":false,"total":10234,"volume_ml":115,"strength_beans":8,"duration_s":31,"strength_raw":16,
+  "target_ml":100}]}
 ```
 
 `exact` is `null` when `at` is `null`. Uptime-stamped rows also carry

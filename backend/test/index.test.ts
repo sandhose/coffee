@@ -9,6 +9,7 @@ const BASE = "https://coffee-log.test";
 const T0 = 29_942_520;
 const TIME_VALID = 1;
 const APPROX = 8;
+const PARTIAL = 32;
 
 function post(body: unknown, init: { auth?: string | null; type?: string; raw?: string } = {}) {
   const headers: Record<string, string> = { "content-type": init.type ?? "application/json" };
@@ -168,6 +169,15 @@ describe("ingest", () => {
     expect(rows.results).toEqual([{ duration_s: 31, volume_ml: 115, at: T0 * 60 + 42, exact: 1 }]);
   });
 
+  it("stores the recipe fields apart from the strength, and fills them in", async () => {
+    const pair = brew({ code: 0x13, ml: 200, raw: 0x80 });
+    await post({ machine: 7, events: [pair] });
+    // A stored value stays; the missing one is filled.
+    await post({ machine: 7, events: [{ ...pair, raw: 0x90, target: 100 }] });
+    const row = await env.DB.prepare("SELECT strength, strength_raw, target_ml FROM events").first();
+    expect(row).toEqual({ strength: null, strength_raw: 0x80, target_ml: 100 });
+  });
+
   it("lets an exact dating replace an estimate, and nothing replace an exact one", async () => {
     const up = brew({ flags: 0, t: 30 });
     const at = async () => env.DB.prepare("SELECT at, exact FROM events").first();
@@ -222,6 +232,9 @@ describe("validation", () => {
     ["n zero", { machine: 1, events: [brew({ n: 0 })] }, "out_of_range", "events[0].n"],
     ["volume sentinel", { machine: 1, events: [brew({ ml: 65_535 })] }, "out_of_range", "events[0].ml"],
     ["strength sentinel", { machine: 1, events: [brew({ strength: 255 })] }, "out_of_range", "events[0].strength"],
+    ["raw strength sentinel", { machine: 1, events: [brew({ raw: 255 })] }, "out_of_range", "events[0].raw"],
+    ["target sentinel", { machine: 1, events: [brew({ target: 65_535 })] }, "out_of_range", "events[0].target"],
+    ["raw strength as text", { machine: 1, events: [brew({ raw: "0x80" })] }, "bad_type", "events[0].raw"],
     ["unix stamp before 2024", { machine: 1, events: [brew({ t: 1000 })] }, "out_of_range", "events[0].t"],
     ["unknown event field", { machine: 1, events: [brew({ x: 1 })] }, "unknown_field", "events[0].x"],
     ["too many events", { machine: 1, events: Array.from({ length: 257 }, () => brew()) }, "too_many", "events"],
@@ -287,7 +300,7 @@ describe("read endpoints", () => {
     await post({
       machine: 1,
       events: [
-        brew({ ml: 115, strength: 16, dur: 31, at: T0 * 60 + 42, exact: true }),
+        brew({ flags: TIME_VALID | PARTIAL, ml: 115, strength: 16, dur: 31, raw: 16, target: 100, at: T0 * 60 + 42, exact: true }),
         brew({ t: T0 + 5, code: 0x82, flags: TIME_VALID | APPROX }),
         brew({ boot: 3, flags: 0, t: 7, total: 1, at: T0 * 60 + 120, exact: false }),
         brew({ boot: 4, flags: 0, t: 7, total: 2 }),
@@ -301,13 +314,23 @@ describe("read endpoints", () => {
       [812, new Date(T0 * 60_000 + 42_000).toISOString(), true],
     ]);
     expect(body.events[0]).toMatchObject({ uptime_min: 7 });
-    expect(body.events[1]).toMatchObject({ kind: "care", name: "descaling", approx: true });
+    expect(body.events[1]).toMatchObject({
+      kind: "care",
+      name: "descaling",
+      approx: true,
+      partial: false,
+      strength_raw: null,
+      target_ml: null,
+    });
     expect(body.events[3]).toMatchObject({
       kind: "brew",
       name: "Coffee",
       volume_ml: 115,
       strength_beans: 8,
       duration_s: 31,
+      partial: true,
+      strength_raw: 16,
+      target_ml: 100,
     });
     const brews = (await (await get("/v1/events?kind=care")).json()) as { events: unknown[] };
     expect(brews.events).toHaveLength(1);

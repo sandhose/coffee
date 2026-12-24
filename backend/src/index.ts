@@ -2,6 +2,7 @@ import { alertName, codeName, isCare } from "./names";
 import {
   type Batch,
   FLAG_APPROX,
+  FLAG_PARTIAL,
   MAX_BODY_BYTES,
   ValidationError,
   parseBatch,
@@ -124,10 +125,12 @@ const EVENT_COLS = `json_extract(value, '$.machine') AS machine, json_extract(va
   json_extract(value, '$.total') AS total, json_extract(value, '$.code') AS code`;
 
 const INSERT_EVENTS = `INSERT OR IGNORE INTO events
-  (machine, boot, clock, t, total, code, n, flags, volume_ml, strength, duration_s, at, exact, received_ms)
+  (machine, boot, clock, t, total, code, n, flags, volume_ml, strength, duration_s, strength_raw, target_ml, at, exact,
+   received_ms)
   SELECT ${EVENT_COLS}, json_extract(value, '$.n'), json_extract(value, '$.flags'),
     json_extract(value, '$.volume_ml'), json_extract(value, '$.strength'),
-    json_extract(value, '$.duration_s'), json_extract(value, '$.at'), json_extract(value, '$.exact'), ?2
+    json_extract(value, '$.duration_s'), json_extract(value, '$.strength_raw'),
+    json_extract(value, '$.target_ml'), json_extract(value, '$.at'), json_extract(value, '$.exact'), ?2
   FROM json_each(?1)`;
 
 // Fills in detail a stored row lacks when a duplicate carries it. A stored
@@ -137,10 +140,13 @@ const REFINE_EVENTS = `UPDATE events SET
     volume_ml = COALESCE(events.volume_ml, x.volume_ml),
     strength = COALESCE(events.strength, x.strength),
     duration_s = COALESCE(events.duration_s, x.duration_s),
+    strength_raw = COALESCE(events.strength_raw, x.strength_raw),
+    target_ml = COALESCE(events.target_ml, x.target_ml),
     at = CASE WHEN events.at IS NULL OR (events.exact = 0 AND x.exact = 1) THEN x.at ELSE events.at END,
     exact = CASE WHEN events.at IS NULL OR (events.exact = 0 AND x.exact = 1) THEN x.exact ELSE events.exact END
   FROM (SELECT ${EVENT_COLS}, json_extract(value, '$.volume_ml') AS volume_ml,
       json_extract(value, '$.strength') AS strength, json_extract(value, '$.duration_s') AS duration_s,
+      json_extract(value, '$.strength_raw') AS strength_raw, json_extract(value, '$.target_ml') AS target_ml,
       json_extract(value, '$.at') AS at, json_extract(value, '$.exact') AS exact
     FROM json_each(?1)) AS x
   WHERE events.machine = x.machine AND events.boot = x.boot AND events.clock = x.clock
@@ -167,7 +173,13 @@ async function ingest(env: Env, batch: Batch): Promise<Response> {
     slots.events = stmts.length;
     stmts.push(env.DB.prepare(INSERT_EVENTS).bind(JSON.stringify(batch.events), now));
     const refined = batch.events.filter(
-      (e) => e.volume_ml !== null || e.strength !== null || e.duration_s !== null || e.at !== null,
+      (e) =>
+        e.volume_ml !== null ||
+        e.strength !== null ||
+        e.duration_s !== null ||
+        e.strength_raw !== null ||
+        e.target_ml !== null ||
+        e.at !== null,
     );
     if (refined.length > 0) stmts.push(env.DB.prepare(REFINE_EVENTS).bind(JSON.stringify(refined)));
     const last = batch.events[batch.events.length - 1];
@@ -230,6 +242,8 @@ interface EventDbRow {
   volume_ml: number | null;
   strength: number | null;
   duration_s: number | null;
+  strength_raw: number | null;
+  target_ml: number | null;
   at: number | null;
   exact: number | null;
   received_ms: number;
@@ -268,10 +282,13 @@ async function listEvents(env: Env, url: URL): Promise<Response> {
       name: codeName(r.code),
       n: r.n,
       approx: (r.flags & FLAG_APPROX) !== 0,
+      partial: (r.flags & FLAG_PARTIAL) !== 0,
       total: r.total,
       volume_ml: r.volume_ml,
       strength_beans: r.strength === null ? null : r.strength / 2,
       duration_s: r.duration_s,
+      strength_raw: r.strength_raw,
+      target_ml: r.target_ml,
     })),
   });
 }
