@@ -200,8 +200,14 @@ a network.
 heartbeat. Join it to `signals` on `run`, or to `events` by time, to tell which
 firmware produced a row.
 
-A request that names a machine writes one `contacts` row. The other two
-statements normally write nothing.
+`board_samples` keeps the `heap` and `rssi` of the first heartbeat of each hour,
+with its `run` and time, for 90 days. It has 2160 slots, one per hour, that are
+reused in turn. An hour has no sample when batches kept the board from sending a
+heartbeat; that and an outage look the same here. After an outage of weeks a
+slot can hold a sample older than 90 days, so select by `at_ms`.
+
+A request that names a machine writes one `contacts` row, and at most 24
+heartbeats a day write a sample. The other two statements normally write nothing.
 
 ## `POST /v1/snapshots`
 

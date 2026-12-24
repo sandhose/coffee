@@ -47,6 +47,15 @@ const SET_HEARTBEAT = `INSERT INTO contacts (machine, last_ms, run, heap, rssi) 
 
 const ADD_RUN = `INSERT OR IGNORE INTO board_runs (run, boot, fw, started_ms) VALUES (?1, ?2, ?3, ?4)`;
 
+const HOUR_MS = 3_600_000;
+/** 90 days of hours, as in the CHECK of `board_samples`. */
+const SAMPLE_SLOTS = 2160;
+
+// The WHERE keeps the first sample of an hour, so other heartbeats write nothing.
+const ADD_SAMPLE = `INSERT INTO board_samples (slot, at_ms, run, heap, rssi) VALUES (?1, ?2, ?3, ?4, ?5)
+  ON CONFLICT (slot) DO UPDATE SET at_ms = excluded.at_ms, run = excluded.run, heap = excluded.heap, rssi = excluded.rssi
+  WHERE excluded.at_ms / ${HOUR_MS} > at_ms / ${HOUR_MS}`;
+
 /** Records that the board was heard at `now`; run them in one transaction, in this order. */
 export function contactStatements(
   db: D1Database,
@@ -57,9 +66,11 @@ export function contactStatements(
   const outage = db.prepare(RECORD_OUTAGE).bind(machine, now, OUTAGE_AFTER_MS);
   if (beat === null) return [outage, db.prepare(SET_CONTACT).bind(machine, now)];
   const started = beat.up === null ? null : now - beat.up * 1000;
+  const slot = Math.floor(now / HOUR_MS) % SAMPLE_SLOTS;
   return [
     outage,
     db.prepare(SET_HEARTBEAT).bind(machine, now, beat.run, beat.heap, beat.rssi),
     db.prepare(ADD_RUN).bind(beat.run, beat.boot, beat.fw, started),
+    ...(beat.heap === null && beat.rssi === null ? [] : [db.prepare(ADD_SAMPLE).bind(slot, now, beat.run, beat.heap, beat.rssi)]),
   ];
 }

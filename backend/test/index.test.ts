@@ -1,5 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
+import { contactStatements } from "../src/contacts";
 
 const DEVICE = "Bearer test-device-token";
 const READ = "Bearer test-read-token";
@@ -48,6 +49,7 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM contacts"),
     env.DB.prepare("DELETE FROM outages"),
     env.DB.prepare("DELETE FROM board_runs"),
+    env.DB.prepare("DELETE FROM board_samples"),
     env.DB.prepare("DELETE FROM snapshots"),
     env.DB.prepare("DELETE FROM snapshot_cursors"),
   ]);
@@ -455,6 +457,35 @@ describe("contacts", () => {
     await env.DB.prepare("INSERT INTO contacts (machine, last_ms, run) VALUES (5, ?1, 7)").bind(Date.now()).run();
     await beat(1);
     expect(await all("outages")).toEqual([]);
+  });
+
+  describe("samples", () => {
+    const HOUR = 60 * MIN;
+    const heartbeat = { run: 7, boot: 17, up: 60, heap: 27_648, rssi: -61, fw: null };
+    const at = (ms: number, over = {}) => env.DB.batch(contactStatements(env.DB, 1, ms, { ...heartbeat, ...over }));
+    const start = Math.floor(Date.now() / HOUR) * HOUR;
+
+    it("keeps the first heartbeat of each hour", async () => {
+      await at(start + 5 * MIN);
+      await at(start + 15 * MIN, { heap: 20_000 });
+      await at(start + HOUR, { run: 8, heap: null, rssi: -70 });
+      expect((await all("board_samples")).sort((a, b) => (a.at_ms as number) - (b.at_ms as number))).toMatchObject([
+        { at_ms: start + 5 * MIN, run: 7, heap: 27_648, rssi: -61 },
+        { at_ms: start + HOUR, run: 8, heap: null, rssi: -70 },
+      ]);
+    });
+
+    it("reuses the slot of 90 days before", async () => {
+      await at(start);
+      await at(start + 90 * 24 * HOUR, { heap: 20_000 });
+      expect(await all("board_samples")).toMatchObject([{ at_ms: start + 90 * 24 * HOUR, heap: 20_000 }]);
+    });
+
+    it("takes none from a batch or a heartbeat without readings", async () => {
+      await post({ machine: 1, signals: [signal()] });
+      await at(start, { heap: null, rssi: null });
+      expect(await all("board_samples")).toEqual([]);
+    });
   });
 
   it("records no outage for firmware that sends no heartbeats", async () => {
