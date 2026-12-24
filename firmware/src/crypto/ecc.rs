@@ -20,8 +20,8 @@ use esp_hal::ecc::{Config, Ecc, EllipticCurve};
 use esp_hal::peripherals::ECC;
 use p256::elliptic_curve::zeroize::Zeroize;
 
-use crate::push::tls::provider::{P256_G, p256_verify_prehash};
-use crate::push::tls::soft;
+use super::ecdsa::{P256_G, p256_verify_prehash};
+use super::soft;
 
 static DRIVER: Mutex<RefCell<Option<Ecc<'static, Blocking>>>> = Mutex::new(RefCell::new(None));
 

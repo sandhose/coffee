@@ -18,7 +18,7 @@ use esp_hal::peripherals::RSA;
 use esp_hal::rsa::operand_sizes::{Op2048, Op3072};
 use esp_hal::rsa::{Rsa, RsaMode, RsaModularExponentiation};
 
-use crate::push::tls::soft;
+use super::soft;
 
 static DRIVER: Mutex<RefCell<Option<Rsa<'static, Blocking>>>> = Mutex::new(RefCell::new(None));
 
@@ -247,14 +247,14 @@ pub fn selftest() {
         (
             Primitive::RsaPkcs1,
             "PKCS#1 v1.5 2048",
-            &crate::push::tls::rsa::RSA_PKCS1_SHA256,
+            &super::rsa_verify::RSA_PKCS1_SHA256,
             PKCS1_KEY,
             PKCS1_SIG,
         ),
         (
             Primitive::RsaPss,
             "PSS 3072",
-            &crate::push::tls::rsa::RSA_PSS_SHA256,
+            &super::rsa_verify::RSA_PSS_SHA256,
             PSS_KEY,
             PSS_SIG,
         ),

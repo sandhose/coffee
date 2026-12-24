@@ -1,8 +1,9 @@
 //! Host proof of the pusher's connection path.
 //!
 //! Runs the firmware's TLS provider, verifier, pinned roots and stream
-//! (`firmware/src/push/tls/{provider,stream}.rs`, included by path, over the
-//! software backend `soft.rs`), with the
+//! (`firmware/src/push/tls/{provider,stream}.rs` and the portable parts of
+//! `firmware/src/crypto`, included by path, over the software backend
+//! `crypto/soft.rs`), with the
 //! record buffer sizes of `coffee_core::push::arena`, and coffee-core's own
 //! request renderer and response parser, over a blocking `TcpStream`. A
 //! counting global allocator reports the heap the TLS side takes.
@@ -43,8 +44,10 @@ use coffee_core::push::signal::{SignalItem, SignalKind};
 use embedded_io_async::{Read, Write};
 use rustls::pki_types::ServerName;
 
-#[path = "../../../firmware/src/push/tls/soft.rs"]
+#[path = "../../../firmware/src/crypto/soft.rs"]
 mod backend;
+#[path = "../../../firmware/src/crypto/ecdsa.rs"]
+mod ecdsa;
 #[allow(dead_code)]
 #[path = "../../../firmware/src/push/tls/provider.rs"]
 mod provider;
@@ -52,12 +55,17 @@ mod provider;
 mod rsa;
 #[cfg(test)]
 mod rsa_tests;
+#[path = "../../../firmware/src/crypto/rsa_verify.rs"]
+mod rsa_verify;
 #[path = "../../../firmware/src/push/tls/stream.rs"]
 mod stream;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod wycheproof;
+
+// The names `ecdsa` and `rsa_verify` take from their parent module.
+use backend::{Sha256, p256_mul, rsa_public};
 
 struct Counting;
 

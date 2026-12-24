@@ -1,9 +1,10 @@
-//! The software backend of [`super::provider`]: RustCrypto implementations
-//! of the primitives the provider reaches through `super::backend`.
+//! The software backend of [`super`]: RustCrypto implementations of the
+//! primitives the portable modules and the TLS provider reach by name.
 //!
-//! Portable under the same rules as the provider, so the host proof in
-//! `tools/tls-proof` uses this file as its whole backend. Every backend
-//! exports the same names with the same trait contracts, listed per item.
+//! Portable: no esp-hal, no defmt, no `crate::` paths, so the host proof in
+//! `tools/tls-proof` includes this file by path and uses it as its whole
+//! backend. Every backend exports the same names with the same trait
+//! contracts, listed per item.
 
 /// SHA-256: digest 0.10 `Digest + Clone + BlockSizeUser`.
 pub type Sha256 = sha2::Sha256;

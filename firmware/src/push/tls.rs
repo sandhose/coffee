@@ -1,10 +1,11 @@
 //! The pusher's `https://` connector: rustls's unbuffered client over an
 //! embassy-net TCP socket, with every buffer carved from the scratch buffer.
 //!
-//! [`provider`], `rsa`, `soft` and [`stream`] are portable and shared with the
-//! host proof in `tools/tls-proof`; this module is the board's side: the RNG,
-//! the clock, the watchdog, the heap check and the `/metrics` figures. The
-//! provider's primitives come from `backend`, which here is [`crate::crypto`].
+//! [`provider`], `rsa`, [`stream`] and the parts of [`crate::crypto`] they
+//! use are portable and shared with the host proof in `tools/tls-proof`; this
+//! module is the board's side: the RNG, the clock, the watchdog, the heap
+//! check and the `/metrics` figures. The provider's primitives come from
+//! `backend`, which here is [`crate::crypto`].
 //!
 //! # What runs where
 //!
@@ -45,11 +46,11 @@
 
 pub mod provider;
 pub(crate) mod rsa;
-pub(crate) mod soft;
 pub mod stream;
 
 pub use crate::crypto as hw;
 
+use crate::crypto::{ecdsa, rsa_verify};
 use hw as backend;
 
 extern crate alloc;

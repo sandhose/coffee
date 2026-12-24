@@ -1,12 +1,15 @@
-//! The chip's cryptographic accelerators, and the board's backend of
-//! [`crate::push::tls::provider`]. Each item is either an accelerator or falls
-//! back to the TLS module's `soft`, with the contract documented there.
+//! The chip's cryptographic accelerators, their software fallback [`soft`],
+//! and the signature verifications built on them. Each primitive is either an
+//! accelerator or falls back to `soft`, with the contract documented there.
 
 pub mod aes;
 pub mod ecc;
+pub mod ecdsa;
 pub mod report;
 pub mod rsa;
+pub mod rsa_verify;
 pub mod sha;
+pub mod soft;
 
 pub use aes::Aes128;
 pub use ecc::p256_mul;

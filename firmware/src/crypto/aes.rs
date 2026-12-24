@@ -117,7 +117,7 @@ pub fn selftest() {
     use esp_hal::time::Instant;
 
     use super::report::{self, Backend, Primitive};
-    use crate::push::tls::soft;
+    use super::soft;
 
     type U12 = aes_gcm::aead::consts::U12;
 
