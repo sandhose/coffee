@@ -15,7 +15,7 @@ counters over WiFi. Protocol details and firmware-path research:
 
 ## Layout
 
-Eleven workspace members:
+Thirteen workspace members:
 
 - **`jura-protocol/`** — pure-`core` `#![no_std]` crate: obfuscation codec,
   advertisement/About parsing, statistics framing and parsing, and a decoder
@@ -29,7 +29,7 @@ Eleven workspace members:
     stats partition's rings), `time` and `clock`.
   - Delivery: `push/` (cursors, batches, signals, heartbeat,
     service percentages, HTTP and JSON),
-    `status`.
+    `status`, `log_ring` (the kept defmt frames).
   - Firmware decisions: `session` (the BLE session's schedule, alert trust and
     backoff), `config` (keys and value rules), `request` and `setup` (what the
     two HTTP servers are sent), `reader` (the NFC record), `ra`, `retained`.
@@ -61,7 +61,7 @@ Eleven workspace members:
   the row below":
 
   ```text
-   leaves     clock  config  storage  machine  boot  crypto  wdt  scratch  status
+   leaves     clock  config  storage  machine  boot  crypto  wdt  scratch  status  logs
                  ^       ^       ^        ^
    domain     brew   care   history   nfc   net   push   ota
                  ^       ^       ^        ^
@@ -84,6 +84,8 @@ Eleven workspace members:
 - **`drivers/pn532-async/`**, **`drivers/nfc-cards/`** — an async PN532 NFC
   reader driver and card-format helpers, imported alongside `epd-ui`;
   `firmware/src/nfc.rs` drives the reader with them.
+- **`tools/board-log/`** — host tool that decodes the board's log ring; see
+  "Reading the log" below.
 - **`tools/stats-dump/`** — host tool that prints the baselines and events of
   a raw dump of the `stats` partition as JSON lines. It needs the board on USB,
   not the network: `espflash read-flash 0x410000 0x200000 stats.bin`, then
@@ -106,6 +108,33 @@ The devkit (ESP32-C6-WROOM-1, 8 MB flash) enumerates as
 `/dev/cu.usbmodem2101` (USB-Serial-JTAG). `cargo run` uses
 `espflash flash --monitor --log-format defmt`; tooling lives in
 `~/.local/bin` (espflash 4.5.0, esp-generate 1.3.0).
+
+### Reading the log
+
+```sh
+OTA_TOKEN=... scripts/logs.sh                        # coffee.local
+OTA_TOKEN=... HOST='[2001:db8::7]' scripts/logs.sh
+OTA_TOKEN=... scripts/logs.sh --save log.bin         # keep the answer; --from reads it
+```
+
+The board keeps its last 15 KiB of `info`, `warn` and `error` lines in RTC
+memory (`firmware/src/logs.rs`) and serves them, still encoded, at `GET /log`.
+They survive every reset but a power-on, so after a crash the previous boot is
+there too, with the panic's location and backtrace. Up to four boots are kept.
+By an estimate from the size of each line, that is two to three days with the machine
+off and two to four hours of a busy day with it on.
+
+Decoding takes the ELF file of the build that logged. `ota.sh` keeps each one it
+pushes in `elfs/` (35 MB apiece, gitignored: delete old ones by hand); a build
+flashed over USB is found in `target/` until the next build replaces it.
+
+The log holds the Wi-Fi network's name, IP and Bluetooth addresses, the
+machine's serial number and the backend's host. No token or password is logged.
+The endpoint takes the OTA token.
+
+`debug` lines go to the serial port only, and only from the modules that
+`DEFMT_LOG` names in `firmware/.cargo/config.toml`. The UIDs and contents of
+cards held to the reader are logged that way, so `GET /log` never has them.
 
 ### Developing without the machine
 
@@ -153,9 +182,10 @@ Over-the-air updates are [OTA.md](OTA.md) and `./ota.sh`.
 
 `scripts/budgets.sh` builds the default-feature release firmware and prints a
 table of the stack margin, `.bss`, the OTA image size, the RTC persistent
-section and the `/metrics` body headroom, exiting non-zero when a limit (set at
-the top of the script) is exceeded. It needs `espflash` 4.5.0 and
-`rustup component add llvm-tools`; `--no-build` measures the existing ELF.
+section, the RTC memory in use and the `/metrics` body headroom, exiting
+non-zero when a limit (set at the top of the script) is exceeded. It needs
+`espflash` 4.5.0 and `rustup component add llvm-tools`; `--no-build` measures
+the existing ELF.
 
 The `Firmware` workflow runs it on every pull request and push to `main`, puts
 the table in the job summary, builds and clippies the `sim` and

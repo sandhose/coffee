@@ -145,10 +145,20 @@ pub fn print(
             write!(out, " {name}")?;
         }
         if let Some(location) = locations.get(&frame.index()) {
-            write!(out, "  [{}:{}]", location.module, location.line)?;
+            write!(out, "  [{}:{}]", place(&location.module), location.line)?;
         }
         writeln!(out)?;
     }
+}
+
+/// `module` without the segments the compiler made up for blocks and futures.
+fn place(module: &str) -> String {
+    let named = |segment: &&str| !segment.starts_with('{') && !segment.contains("__");
+    module
+        .split("::")
+        .filter(named)
+        .collect::<Vec<_>>()
+        .join("::")
 }
 
 /// When a frame was logged. `uptime` is in seconds with three decimals, as the
