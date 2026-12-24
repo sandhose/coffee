@@ -22,6 +22,15 @@ import * as paceGlance from "./pace/glance";
 import * as paceHours from "./pace/hours";
 import * as paceRace from "./pace/race";
 import * as paceWeek from "./pace/week";
+import * as suppliesAvailability from "./supplies/availability";
+import * as suppliesDayLanes from "./supplies/day-lanes";
+import * as suppliesGrounds from "./supplies/grounds-countdown";
+import * as suppliesTable from "./supplies/incident-table";
+import * as suppliesNow from "./supplies/now-card";
+import * as suppliesRegularity from "./supplies/regularity";
+import * as suppliesTimeToFix from "./supplies/time-to-fix";
+import * as suppliesTimeline from "./supplies/timeline";
+import * as suppliesWhen from "./supplies/when";
 import type { LabVariant } from "./variant";
 
 /** Variants by topic, in display order. */
@@ -32,4 +41,15 @@ export const registry: Record<string, LabVariant[]> = {
   Calendar: [calendarHeatmap, calendarMonths, calendarWeeks, calendarTotals],
   "Rushes and queues": [queueNow, whenToGo, runWeekdays, runStrips, runsTable, gapHistogram],
   Records: [recordsBoard, recordsChase, workdayTrend],
+  "Supplies and interruptions": [
+    suppliesNow,
+    suppliesGrounds,
+    suppliesAvailability,
+    suppliesDayLanes,
+    suppliesTimeline,
+    suppliesTimeToFix,
+    suppliesRegularity,
+    suppliesWhen,
+    suppliesTable,
+  ],
 };

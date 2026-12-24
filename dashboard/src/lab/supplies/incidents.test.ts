@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+import { buildLog, type Transition } from "./incidents";
+
+const T0 = 1_796_630_400;
+
+/** Rows as `[seconds after T0, bit, active]` or `[seconds after T0, status]`. */
+function run(rows: ([number, number, 0 | 1] | [number, string])[], id = 1): Transition[] {
+  return rows.map((r, seq) =>
+    r.length === 3
+      ? { run: id, seq, at: T0 + r[0], bit: r[1], active: r[2], status: null }
+      : { run: id, seq, at: T0 + r[0], bit: null, active: null, status: r[1] },
+  );
+}
+
+const shape = (rows: Transition[], brews: { at: number; n: number }[] = []) =>
+  buildLog(rows, brews).incidents.map((i) => [i.kind, i.start - T0, i.end === null ? null : i.end - T0, i.endedBy]);
+
+describe("buildLog", () => {
+  it("counts the tray and the coffee bin as one incident", () => {
+    expect(shape(run([[0, "connected"], [10, 0, 1], [10, 4, 1], [70, 0, 0], [70, 4, 0]]))).toEqual([["tray", 10, 70, "fixed"]]);
+  });
+
+  it("merges flaps of one kind and keeps distant ones apart", () => {
+    expect(shape(run([[0, "connected"], [10, 1, 1], [20, 1, 0], [50, 1, 1], [90, 1, 0], [200, 1, 1], [210, 1, 0]]))).toEqual([
+      ["water", 10, 90, "fixed"],
+      ["water", 200, 210, "fixed"],
+    ]);
+  });
+
+  it("ends an incident at the shutdown, not when the stale alert clears at the next start", () => {
+    const rows = run([[0, "connected"], [100, 1, 1], [3600, 17, 1], [3607, "away"], [9000, "connected"], [9018, 1, 0], [9018, 17, 0]]);
+    expect(shape(rows)).toEqual([["water", 100, 3600, "machine_off"]]);
+    expect(buildLog(rows, []).on.map((s) => [s.start - T0, s.end && s.end - T0])).toEqual([[0, 3600], [9018, null]]);
+  });
+
+  it("does not take an alert that the shutdown itself cleared for a fix", () => {
+    expect(shape(run([[0, "connected"], [100, 2, 1], [3599, 2, 0], [3600, 17, 1], [3607, "away"]]))).toEqual([
+      ["grounds", 100, 3599, "machine_off"],
+    ]);
+  });
+
+  it("opens a new incident when the alert is still there at the next start", () => {
+    expect(shape(run([[0, "connected"], [100, 1, 1], [3600, 17, 1], [3607, "away"], [9000, 17, 0], [9100, 1, 0]]))).toEqual([
+      ["water", 100, 3600, "machine_off"],
+      ["water", 9000, 9100, "fixed"],
+    ]);
+  });
+
+  it("keeps an incident open across a short loss of radio contact", () => {
+    expect(shape(run([[0, "connected"], [100, 1, 1], [200, "away"], [300, "machine_alert"], [400, 1, 0]]))).toEqual([
+      ["water", 100, 400, "fixed"],
+    ]);
+  });
+
+  it("does not take the please_wait before a full drawer for a shutdown", () => {
+    expect(shape(run([[0, "connected"], [100, 17, 1], [105, 2, 1], [105, 17, 0], [130, 2, 0]]))).toEqual([["grounds", 105, 130, "fixed"]]);
+  });
+
+  it("ends incidents when a care programme starts", () => {
+    const rows = run([[0, "connected"], [100, 1, 1], [400, "care"], [900, "descaling"], [2000, 1, 0], [2600, "connected"]]);
+    expect(shape(rows)).toEqual([["water", 100, 400, "fixed"]]);
+    expect(buildLog(rows, []).care).toEqual([{ start: T0 + 400, end: T0 + 2600 }]);
+  });
+
+  it("trusts only the newest run for what is active now", () => {
+    const old = run([[0, "connected"], [100, 1, 1]], 1);
+    const recent = run([[900, "booting"], [910, "connected"], [1000, 10, 1]], 2);
+    const log = buildLog([...recent, ...old], []);
+    expect(log.incidents.map((i) => [i.kind, i.endedBy])).toEqual([["water", "lost"], ["beans", "ongoing"]]);
+    expect(log.state).toBe("on");
+  });
+
+  it("counts brews since the previous incident of the same kind", () => {
+    const brews = [{ at: T0 + 50, n: 1 }, { at: T0 + 300, n: 1 }, { at: T0 + 400, n: 2 }, { at: T0 + 600, n: 1 }];
+    const log = buildLog(run([[0, "connected"], [100, 1, 1], [150, 1, 0], [500, 1, 1], [550, 1, 0]]), brews);
+    expect(log.incidents.map((i) => i.brewsSincePrevious)).toEqual([null, 3]);
+  });
+});
