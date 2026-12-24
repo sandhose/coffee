@@ -29,7 +29,7 @@ export interface Recipes {
     /** Brews per half-bean of one shot, from 0.5 to 5 beans. */
     bins: SeriesCounts[];
     brews: number;
-    /** Doubles that carry no strength. */
+    /** Doubles without a strength: all but most of the 2 Coffee specials. */
     doublesWithout: number;
   };
 }

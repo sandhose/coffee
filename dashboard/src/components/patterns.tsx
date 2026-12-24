@@ -509,7 +509,7 @@ function PatternPanels({ data }: { data: PatternsData }) {
           className={FILL}
           note={
             data.strength.brews
-              ? `${fmt.format(data.strength.brews)} brews, in beans on the machine's scale. Doubles rarely report one: ${percent(data.strength.doublesWithout / data.total)} of all brews are missing here for that reason.`
+              ? `${fmt.format(data.strength.brews)} brews, in beans on the machine's scale. Among the doubles only 2 Coffee specials report one, so ${percent(data.strength.doublesWithout / data.total)} of all brews are missing here.`
               : "No strength recorded in this period."
           }
         >

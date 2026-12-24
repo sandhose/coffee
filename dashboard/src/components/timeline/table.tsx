@@ -256,7 +256,7 @@ export function EventTable({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <span className="tabular-nums">
           {fmt.format(from)}–{fmt.format(from + rows.length - 1)} of {fmt.format(entries.length)} events
-          {entries.length < total && ` matching the filter (${fmt.format(total)} in all)`}. Strength in beans.
+          {entries.length < total && ` matching the filter (${fmt.format(total)} in all)`}. Strength in beans, a doppio's two shots added up.
         </span>
         <span className="flex items-center gap-2">
           {entries.length > PAGE_SIZES[0]! && (
