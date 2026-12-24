@@ -24,6 +24,7 @@
 pub mod brew;
 pub mod care;
 pub mod clock;
+pub mod config;
 pub mod event;
 pub mod history;
 pub mod label;
