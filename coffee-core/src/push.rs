@@ -14,6 +14,7 @@
 //! - [`http`]: the HTTP/1.1 request head and an incremental response parser.
 //! - [`ledger`]: which machine an event record belongs to, learned from the
 //!   serials the Baseline ring carries.
+//! - [`service`]: holds the service requests through the machine's transitions.
 //! - [`signal`]: the RAM queue of alert and status transitions.
 //! - [`delivery`]: the state machine that walks the Events ring in order,
 //!   builds batches, and steps past what the backend acked or refused.
@@ -46,6 +47,7 @@ pub mod http;
 pub mod json;
 pub mod ledger;
 pub mod metrics;
+pub mod service;
 pub mod signal;
 pub mod ticket;
 pub mod tls;

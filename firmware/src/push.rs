@@ -73,6 +73,7 @@ use coffee_core::push::heartbeat::{Facts, Heartbeat};
 use coffee_core::push::http::{self, Request, ResponseParser};
 use coffee_core::push::json::{self, Ack};
 use coffee_core::push::ledger::Ledger;
+use coffee_core::push::service::ServiceHold;
 use coffee_core::push::signal::{AlertEdges, SignalItem, SignalKind, SignalQueue, StatusFilter};
 use coffee_core::push::{Identity, delivery::BATCH_SIGNALS};
 use coffee_core::record::{Record, RecordView, Ring};
@@ -125,6 +126,10 @@ static LEDGER: CsMutex<RefCell<Ledger>> = CsMutex::new(RefCell::new(Ledger::new(
 static SIGNALS: CsMutex<RefCell<SignalQueue<SIGNAL_QUEUE>>> =
     CsMutex::new(RefCell::new(SignalQueue::new()));
 
+/// Keeps the service requests set while the machine starts, stops or runs a
+/// programme.
+static SERVICE: CsMutex<RefCell<ServiceHold>> = CsMutex::new(RefCell::new(ServiceHold::new()));
+
 /// Turns alert masks into per-bit transitions.
 static ALERTS: CsMutex<RefCell<AlertEdges>> = CsMutex::new(RefCell::new(AlertEdges::new()));
 
@@ -160,11 +165,12 @@ pub fn note_written(record: &Record<'_>) {
     }
 }
 
-/// Queues the alert bits that changed. Call with every trusted alert mask;
-/// a mask equal to the last one queues nothing.
+/// Queues the alert bits that changed, after [`ServiceHold`]. Call with every
+/// trusted alert mask; a mask equal to the last one queues nothing.
 pub fn observe_alerts(mask: u64) {
     let now = clock::now_uptime();
     let queued = critical_section::with(|cs| {
+        let mask = SERVICE.borrow_ref_mut(cs).observe(mask);
         let mut signals = SIGNALS.borrow_ref_mut(cs);
         let mut queued = false;
         for (bit, on) in ALERTS.borrow_ref_mut(cs).observe(mask) {
