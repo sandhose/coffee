@@ -25,6 +25,11 @@ rustflags = [
   # Required to obtain backtraces (e.g. when using the "esp-backtrace" crate.)
   # NOTE: May negatively impact performance of produced code
   "-C", "force-frame-pointers",
+  # Lets the linker shorten a call within 1 MiB from auipc+jalr to one jal,
+  # which rustc leaves off for this target. The feature name is unstable: rustc
+  # prints a warning per crate, and says a later release will reject it, so a
+  # toolchain bump has to check that it still takes effect (docs/image-size.md).
+  "-C", "target-feature=+relax",
 ]
 
 target = "riscv32imac-unknown-none-elf"
