@@ -154,6 +154,51 @@ Authorization: Bearer <DEVICE_TOKEN>
 When no batch with events has been accepted for that machine, the response is
 `{}`. A missing or non-integer `machine` gets a `400`.
 
+### Heartbeat
+
+An idle board repeats this request at least every 10 minutes, with what it
+knows about itself:
+
+```http
+GET /v1/cursor?machine=4660&run=3735928559&boot=17&up=86400&heap=27648&rssi=-61&fw=35a47aa7 HTTP/1.1
+```
+
+| Parameter | Type | Notes |
+|-----------|------|-------|
+| `run`  | integer 0..2³²−1 | the run id its signals carry. Its presence makes the request a heartbeat. |
+| `boot` | integer 0..65535 | boot id |
+| `up`   | integer 0..2³²−1 | seconds since boot |
+| `heap` | integer 0..2³²−1 | free heap, bytes |
+| `rssi` | integer −128..0  | Wi-Fi signal strength, dBm |
+| `fw`   | `[A-Za-z0-9._-]{1,64}` | firmware build id (`git describe --always --dirty`) |
+
+All are optional. A malformed one counts as absent and unknown parameters are
+ignored: a refused heartbeat would make the board back off and delay the
+brews behind it. The answer is the cursor as above, which a heartbeat
+ignores.
+
+## Contacts and outages
+
+`contacts` has a row per machine with `last_ms`, the time of the last
+heartbeat or accepted batch that named it, and the `run`, `heap` and `rssi` of
+the last heartbeat. A cursor read without `run` is not a contact: after a
+reboot the board reads the cursor of every machine it has ever seen.
+
+When the board is heard again after more than 25 minutes, `outages` gets a row
+from its previous contact to this one. There is one board per `DEVICE_TOKEN`,
+so its previous contact is the latest over all machines, and swapping the
+machine is not an outage. Nothing is recorded while the last contact's row has
+no `run`: firmware without heartbeats is silent whenever the machine is quiet.
+An outage means the board was unreachable; it may have been running without
+a network.
+
+`board_runs` has the `boot`, `fw` and start time of every run that sent a
+heartbeat. Join it to `signals` on `run`, or to `events` by time, to tell which
+firmware produced a row.
+
+A request that names a machine writes one `contacts` row. The other two
+statements normally write nothing.
+
 ## Cursor semantics
 
 The cursor is the identity of the **last element of the `events` array of the

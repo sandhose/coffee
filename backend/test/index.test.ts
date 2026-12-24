@@ -44,6 +44,9 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM events"),
     env.DB.prepare("DELETE FROM signals"),
     env.DB.prepare("DELETE FROM cursors"),
+    env.DB.prepare("DELETE FROM contacts"),
+    env.DB.prepare("DELETE FROM outages"),
+    env.DB.prepare("DELETE FROM board_runs"),
   ]);
 });
 
@@ -346,5 +349,93 @@ describe("read endpoints", () => {
       name: "decalc_alert",
       on: true,
     });
+  });
+});
+
+describe("contacts", () => {
+  const MIN = 60_000;
+  const beat = (machine: number, over = "") =>
+    get(`/v1/cursor?machine=${machine}&run=7&boot=17&up=60&heap=27648&rssi=-61&fw=35a47aa7-dirty${over}`, DEVICE);
+  const all = async (table: string) => (await env.DB.prepare(`SELECT * FROM ${table}`).all()).results;
+  /** Makes every contact so far `ms` older. */
+  const age = (ms: number) => env.DB.prepare("UPDATE contacts SET last_ms = last_ms - ?1").bind(ms).run();
+
+  it("stores what a heartbeat says and answers with the cursor", async () => {
+    await post({ machine: 1, events: [brew()] });
+    const before = Date.now();
+    const res = await beat(1);
+    expect(await res.json()).toEqual({ boot: 812, clock: 1, t: T0, total: 10_234, code: 3 });
+    const [contact] = await all("contacts");
+    expect(contact).toMatchObject({ machine: 1, run: 7, heap: 27_648, rssi: -61 });
+    expect(contact.last_ms).toBeGreaterThanOrEqual(before);
+    const [run] = await all("board_runs");
+    expect(run).toMatchObject({ run: 7, boot: 17, fw: "35a47aa7-dirty" });
+    expect(run.started_ms).toBeGreaterThanOrEqual(before - 60_000);
+    expect(await all("outages")).toEqual([]);
+  });
+
+  it("keeps one row per run and the newest facts per machine", async () => {
+    await beat(1);
+    await get("/v1/cursor?machine=1&run=7&boot=17&up=660&heap=20000&rssi=-70&fw=other", DEVICE);
+    expect(await all("board_runs")).toMatchObject([{ run: 7, fw: "35a47aa7-dirty" }]);
+    expect(await all("contacts")).toMatchObject([{ machine: 1, heap: 20_000, rssi: -70 }]);
+  });
+
+  it("counts a batch as a contact and keeps the heartbeat's facts", async () => {
+    await beat(1);
+    await age(10 * MIN);
+    const before = Date.now();
+    await post({ machine: 1, signals: [signal()] });
+    const [contact] = await all("contacts");
+    expect(contact).toMatchObject({ run: 7, heap: 27_648, rssi: -61 });
+    expect(contact.last_ms).toBeGreaterThanOrEqual(before);
+  });
+
+  it("does not count a plain cursor read, a batch without a machine, or a refused request", async () => {
+    await get("/v1/cursor?machine=5", DEVICE);
+    await post({ signals: [signal()] });
+    await post({ machine: 1, events: [brew({ code: 0 })] });
+    await beat(1).then(() => env.DB.prepare("DELETE FROM contacts").run());
+    await get("/v1/cursor?machine=1&run=7", READ);
+    expect(await all("contacts")).toEqual([]);
+  });
+
+  it("ignores malformed facts and unknown parameters", async () => {
+    const res = await get("/v1/cursor?machine=1&run=7&boot=-1&up=x&heap=1e9&rssi=5&fw=a%20b&new=1", DEVICE);
+    expect(res.status).toBe(200);
+    expect(await all("contacts")).toMatchObject([{ machine: 1, run: 7, heap: null, rssi: null }]);
+    expect(await all("board_runs")).toEqual([{ run: 7, boot: null, fw: null, started_ms: null }]);
+    expect((await get("/v1/cursor?machine=2&run=99999999999", DEVICE)).status).toBe(200);
+    expect(await all("contacts")).toHaveLength(1);
+  });
+
+  it("records one outage when contact resumes after more than 25 minutes", async () => {
+    await beat(1);
+    await age(24 * MIN);
+    await beat(1);
+    expect(await all("outages")).toEqual([]);
+    await age(60 * MIN);
+    const [{ last_ms }] = await all("contacts");
+    await post({ machine: 1, events: [brew()] });
+    await beat(1);
+    const outages = await all("outages");
+    expect(outages).toHaveLength(1);
+    expect(outages[0]).toMatchObject({ machine: 1, from_ms: last_ms });
+    expect((outages[0].to_ms as number) - (last_ms as number)).toBeGreaterThanOrEqual(60 * MIN);
+  });
+
+  it("does not take a machine swap for an outage", async () => {
+    await beat(1);
+    await age(24 * 60 * MIN);
+    await env.DB.prepare("INSERT INTO contacts (machine, last_ms, run) VALUES (5, ?1, 7)").bind(Date.now()).run();
+    await beat(1);
+    expect(await all("outages")).toEqual([]);
+  });
+
+  it("records no outage for firmware that sends no heartbeats", async () => {
+    await post({ machine: 1, events: [brew()] });
+    await age(600 * MIN);
+    await post({ machine: 1, events: [brew({ t: T0 + 600 })] });
+    expect(await all("outages")).toEqual([]);
   });
 });

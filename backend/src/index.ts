@@ -6,6 +6,7 @@ import {
   ValidationError,
   parseBatch,
 } from "./validate";
+import { type Heartbeat, contactStatements, parseHeartbeat } from "./contacts";
 
 export interface Env {
   DB: D1Database;
@@ -181,6 +182,7 @@ async function ingest(env: Env, batch: Batch): Promise<Response> {
   if (batch.machine !== null) {
     slots.cursor = stmts.length;
     stmts.push(env.DB.prepare(CURSOR_SQL).bind(batch.machine));
+    stmts.push(...contactStatements(env.DB, batch.machine, now, null));
   }
 
   const results = await env.DB.batch(stmts);
@@ -189,6 +191,13 @@ async function ingest(env: Env, batch: Batch): Promise<Response> {
   const duplicates = batch.events.length + batch.signals.length - inserted;
   const cursor = slots.cursor < 0 ? null : (results[slots.cursor].results[0] as Cursor | undefined);
   return json({ inserted, duplicates, ...cursorFields(cursor) });
+}
+
+async function readCursor(env: Env, machine: number, beat: Heartbeat | null): Promise<Response> {
+  const cursor = env.DB.prepare(CURSOR_SQL).bind(machine);
+  if (beat === null) return json(cursorFields(await cursor.first<Cursor>()));
+  const [read] = await env.DB.batch<Cursor>([cursor, ...contactStatements(env.DB, machine, Date.now(), beat)]);
+  return json(cursorFields(read.results[0]));
 }
 
 function intParam(url: URL, name: string, min: number, max: number, fallback?: number): number {
@@ -352,9 +361,7 @@ const ROUTES: Record<string, Partial<Record<string, Handler>>> = {
   "/v1/cursor": {
     GET: async (req, env, url) => {
       await requireToken(req, env.DEVICE_TOKEN);
-      const machine = intParam(url, "machine", 0, 0xffff);
-      const row = await env.DB.prepare(CURSOR_SQL).bind(machine).first<Cursor>();
-      return json(cursorFields(row));
+      return readCursor(env, intParam(url, "machine", 0, 0xffff), parseHeartbeat(url.searchParams));
     },
   },
   "/v1/daily": {
