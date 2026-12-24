@@ -7,6 +7,7 @@ fn main() {
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
     println!("cargo:rustc-link-arg=-Tlinkall.x");
     stack_floor();
+    retained_layout();
 }
 
 /// The stack the CPU0 stack may never fall below, in bytes.
@@ -40,6 +41,26 @@ for byte. See the table in that file before raising STACK_FLOOR in build.rs.\")\
         .expect("the build script's own OUT_DIR is writable");
     println!("cargo:rustc-link-search={out}");
     println!("cargo:rustc-link-arg=-Tstack-floor.x");
+}
+
+/// Fails the link unless `.rtc_fast.persistent` starts the RTC memory and holds
+/// `coffee_core::retained::Retained` alone.
+///
+/// Each image reads there what the image before the reset wrote. A move or a
+/// reordering costs the boot counter and the clock anchor at the next update.
+fn retained_layout() {
+    const RETAINED_SIZE: u32 = 20;
+    let out = std::env::var("OUT_DIR").expect("cargo always sets OUT_DIR for a build script");
+    let script = format!(
+        "ASSERT(_rtc_fast_persistent_start == ORIGIN(RTC_FAST) \
+&& _rtc_fast_persistent_end - _rtc_fast_persistent_start == {RETAINED_SIZE}, \"\
+.rtc_fast.persistent moved or changed size, so an update would lose the boot \
+counter and the clock anchor. Keep every retained value in \
+coffee_core::retained::Retained, and other statics out of RTC_FAST.\")\n",
+    );
+    std::fs::write(std::path::Path::new(&out).join("retained-layout.x"), script)
+        .expect("the build script's own OUT_DIR is writable");
+    println!("cargo:rustc-link-arg=-Tretained-layout.x");
 }
 
 /// Exports `BUILD_ID`: `git describe --always --dirty`, or `unknown`.
