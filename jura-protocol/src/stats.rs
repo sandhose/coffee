@@ -69,6 +69,43 @@ pub const MAINTENANCE_VALUES_LEN: usize = MAINTENANCE_KINDS.len() * 2;
 /// plus the two pad bytes the EF562M appended in the 2026-07-30 capture.
 pub const MAINTENANCE_LEN: usize = MAINTENANCE_VALUES_LEN + 2;
 
+/// Decoded byte 0 of a `STATS_CMD` read-back once a query has been answered.
+const COMPLETE_MARKER: u8 = 0x0E;
+/// Decoded byte 0 of a `STATS_CMD` read-back when the machine took the query up
+/// but refuses to answer it, which is what a running care programme does.
+const BUSY_MARKER: u8 = 0x0F;
+
+/// What a decoded `STATS_CMD` read-back says about one query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Readiness {
+    /// Nothing about this query yet: the dongle is working on it, or the
+    /// read-back still describes another one.
+    Pending,
+    /// The query is answered and the data characteristic holds the response.
+    Complete,
+    /// The machine refuses the query, and the data characteristic still holds
+    /// an earlier response. Every refusal in the captures lasted until the next
+    /// command; none turned into a completion.
+    Busy,
+}
+
+/// Read a decoded `STATS_CMD` read-back as the status of the query whose mode
+/// selector (byte 2 of the command) is `mode`.
+///
+/// Byte 0 is the marker and byte 1 echoes the mode of the query it belongs to.
+/// Both stay in place until the dongle picks the next command up, so a marker
+/// with another mode's echo is [`Readiness::Pending`]. Two queries of the *same*
+/// mode in a row are indistinguishable here; the caller has to see a `Pending`
+/// or let enough time pass before it believes the marker.
+pub fn readiness(decoded: &[u8], mode: u8) -> Readiness {
+    match decoded {
+        [COMPLETE_MARKER, echo, ..] if *echo == mode => Readiness::Complete,
+        [BUSY_MARKER, echo, ..] if *echo == mode => Readiness::Busy,
+        _ => Readiness::Pending,
+    }
+}
+
 /// Which query a decoded stats-data blob answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -77,24 +114,26 @@ pub enum BlobKind {
     Lifetime,
     /// Mode 4: maintenance counters (`QUERY_MAINTENANCE_COUNTERS`).
     Maintenance,
+    /// Mode 8: maintenance wear percentages (`QUERY_MAINTENANCE_PERCENT`).
+    Wear,
 }
 
 /// Why a decoded stats-data blob could not be parsed for the query it was
 /// meant to answer.
 ///
 /// The dongle's command characteristic keeps reporting the *previous*
-/// command's completion marker, so a read can hand back the other query's
-/// response (see docs/archive/RESEARCH.md, "Stats handshake") — which is what these guard
-/// against.
+/// command's completion marker, so a read can hand back another query's
+/// response (see docs/archive/RESEARCH.md, "Stats handshake"). [`readiness`]
+/// tells those apart by mode; these are the check on the content itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum BlobError {
-    /// Shorter than the shortest response either query can produce.
+    /// Shorter than the shortest response any query can produce.
     TooShort { len: usize, min: usize },
-    /// Long enough to be a response, but shaped like neither one: not
+    /// Long enough to be a response, but shaped like none of them: not
     /// maintenance-padded, and too short to hold the lifetime blocks.
     Unrecognized { len: usize },
-    /// A well-formed response to the *other* query — almost certainly a stale
+    /// A well-formed response to *another* query — almost certainly a stale
     /// read of the previous command's output.
     WrongMode { got: BlobKind, len: usize },
     /// Shaped like a lifetime response, but block 0 does not agree with the
@@ -106,13 +145,17 @@ pub enum BlobError {
 /// Tell which query a freshly read stats-data blob answers, from its content.
 ///
 /// Length does not discriminate. On the EF562M (capture 2026-08-06)
-/// `5a401534` is a fixed 200-byte buffer for both modes; only the
-/// meaningful prefix differs (192 bytes of counter blocks vs. 12 bytes of
-/// maintenance values). Some captures came back at exactly 192 / 14 bytes,
+/// `5a401534` is a fixed 200-byte buffer for every mode; only the
+/// meaningful prefix differs (192 bytes of counter blocks, 12 bytes of
+/// maintenance values or 6 bytes of wear percentages). Some captures came back at exactly 192 / 14 bytes,
 /// so both shapes are accepted.
 ///
 /// The rules, in order:
 ///
+/// * **Wear**: maintenance-shaped, and also zero from byte
+///   [`MAINTENANCE_KINDS`]`.len()` (6) onward without being all zeroes. A
+///   maintenance response has its rinse counters there, and a machine rinses
+///   at every power-on, so only one that has never rinsed is misread.
 /// * **Maintenance**: at least [`MAINTENANCE_LEN`] bytes and every byte from
 ///   [`MAINTENANCE_VALUES_LEN`] (12) onward is zero. The machine pads the rest
 ///   of the buffer with zeroes, and a lifetime response never is all-zero past
@@ -134,7 +177,13 @@ pub fn classify(decoded: &[u8]) -> Result<BlobKind, BlobError> {
         });
     }
     if is_maintenance_shaped(decoded) {
-        return Ok(BlobKind::Maintenance);
+        let (percentages, rest) = decoded.split_at(MAINTENANCE_KINDS.len());
+        let wear = rest.iter().all(|&b| b == 0) && percentages.iter().any(|&b| b != 0);
+        return Ok(if wear {
+            BlobKind::Wear
+        } else {
+            BlobKind::Maintenance
+        });
     }
     if len < LIFETIME_LEN {
         return Err(BlobError::Unrecognized { len });
@@ -482,6 +531,69 @@ mod tests {
             .collect();
         blob.resize(LIFETIME_LEN, 0xFF);
         blob
+    }
+
+    /// Wear (mode 8) responses, padded to the 200-byte buffer.
+    fn wear_blob(head: [u8; 6]) -> [u8; CAPTURE_LEN] {
+        let mut blob = [0u8; CAPTURE_LEN];
+        blob[..6].copy_from_slice(&head);
+        blob
+    }
+
+    /// `STATS_CMD` read-backs as captured (2026-08-14 and 2026-10-13).
+    #[test]
+    fn readiness_requires_the_mode_echo() {
+        const COMPLETE_4: [u8; 5] = [0x0e, 0x04, 0x01, 0x00, 0x00];
+        const COMPLETE_8: [u8; 5] = [0x0e, 0x08, 0x01, 0x00, 0x00];
+        const COMPLETE_1: [u8; 5] = [0x0e, 0x01, 0xff, 0xff, 0xff];
+
+        assert_eq!(readiness(&COMPLETE_4, 0x04), Readiness::Complete);
+        assert_eq!(readiness(&COMPLETE_8, 0x08), Readiness::Complete);
+        assert_eq!(readiness(&COMPLETE_1, 0x01), Readiness::Complete);
+
+        assert_eq!(readiness(&COMPLETE_8, 0x04), Readiness::Pending);
+        assert_eq!(readiness(&COMPLETE_4, 0x08), Readiness::Pending);
+        assert_eq!(readiness(&COMPLETE_1, 0x04), Readiness::Pending);
+        assert_eq!(readiness(&COMPLETE_4, 0x01), Readiness::Pending);
+    }
+
+    #[test]
+    fn readiness_reads_0x0f_as_busy() {
+        let busy = [0x0f, 0x08, 0x01, 0x00, 0x00];
+        assert_eq!(readiness(&busy, 0x08), Readiness::Busy);
+        assert_eq!(readiness(&busy, 0x04), Readiness::Pending);
+    }
+
+    /// While the dongle works on a query the read-back is the command itself,
+    /// key first, so a key equal to a marker value must not look like one.
+    #[test]
+    fn readiness_of_a_command_being_worked_on_is_pending() {
+        for key in [0x2a, 0x0e, 0x0f] {
+            let working = [key, 0x00, 0x08, 0x01, 0x00];
+            assert_eq!(readiness(&working, 0x08), Readiness::Pending);
+        }
+        assert_eq!(readiness(&[], 0x08), Readiness::Pending);
+        assert_eq!(readiness(&[0x0e], 0x08), Readiness::Pending);
+    }
+
+    /// A mode-8 answer read back for a mode-4 query: `64 ff 64` would be 25855
+    /// cleanings.
+    #[test]
+    fn a_wear_response_is_not_maintenance_counters() {
+        for head in [
+            [0x0a, 0xff, 0x0a, 0, 0, 0],
+            [0x00, 0xff, 0x64, 0, 0, 0],
+            [0x64, 0xff, 0x64, 0, 0x0d, 0],
+        ] {
+            let blob = wear_blob(head);
+            assert_eq!(classify(&blob), Ok(BlobKind::Wear));
+            let wrong = BlobError::WrongMode {
+                got: BlobKind::Wear,
+                len: CAPTURE_LEN,
+            };
+            assert_eq!(maintenance_values(&blob), Err(wrong));
+            assert_eq!(validate_lifetime(&blob), Err(wrong));
+        }
     }
 
     #[test]

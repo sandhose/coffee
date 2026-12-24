@@ -3,6 +3,7 @@
 use defmt::{debug, info, warn};
 use embassy_time::{Duration, Instant, Timer};
 use jura_protocol as jura;
+use jura_protocol::stats::Readiness;
 use trouble_host::prelude::*;
 
 use super::{STATS_BUF_LEN, Session, is_fatal};
@@ -14,10 +15,10 @@ use crate::metrics::{self, Rejected, Trigger};
 /// taken much earlier still shows the previous command's completion marker.
 const STATS_SETTLE: Duration = Duration::from_millis(4000);
 pub(super) const STATS_POLL_INTERVAL: Duration = Duration::from_millis(500);
-/// Read-backs during which a 0x0E completion marker is still assumed to belong
-/// to the previous command (phase 1 of the readiness poll, see 5e).
+/// Read-backs during which a marker for this query's mode may still belong to
+/// the previous query of the same mode (phase 1 of the readiness poll, see 5e).
 const STATS_ACK_ATTEMPTS: usize = 6;
-/// Read-backs spent waiting for this command's completion marker (phase 2).
+/// Read-backs spent waiting for this command's own marker (phase 2).
 const STATS_POLL_ATTEMPTS: usize = 20;
 /// How often the data characteristic is re-read when the blob it returns does
 /// not have the shape the query asked for.
@@ -88,24 +89,18 @@ where
         // -------------------------------------------------------
         // 5e. Two-phase readiness poll.
         //
-        // A decoded read-back starting with 0x0E is the "command
-        // completed" marker (verified on the EF562M 2026-07-30;
-        // protocol-bt-cpp's code is right, its README has it
-        // backwards) — but nothing clears it when a new command is
-        // written, so it still describes the previous one until
-        // the dongle picks ours up. Taking the first 0x0E at face
-        // value would read the previous query's blob.
+        // The read-back carries a marker and the mode of the query it
+        // belongs to (see `jura::stats::readiness`), and keeps both until
+        // the dongle picks the next command up. A marker with another
+        // mode's echo is therefore never this query's; one with the right
+        // echo can still be the previous query of the same mode.
         //
-        // So: for the first STATS_ACK_ATTEMPTS reads only a
-        // non-0x0E read-back counts (the dongle has left the
-        // completed state, i.e. it is working on our command);
-        // after that a 0x0E is accepted. Missing the transition is
-        // possible — the dongle may finish before the first read,
-        // and on the EF562M the care query regularly never shows a
-        // non-0x0E poll at all (the sticky marker from the
-        // lifetime query outlives all the ack attempts, so the
-        // care query depends on the fallback below) — which is why
-        // the shape check in 5f is what actually guards the metrics.
+        // So: for the first STATS_ACK_ATTEMPTS reads a marker only counts
+        // once a read-back without it has been seen; after that it is
+        // accepted. Missing the transition is possible — the dongle may
+        // finish before the first read, as it regularly does for the care
+        // query — which is why the shape check in 5f still guards the
+        // metrics.
         // -------------------------------------------------------
         let mut acked = false;
         let mut ready = false;
@@ -144,34 +139,22 @@ where
                 &buf[..n]
             );
 
-            let complete = n > 0 && buf[0] == 0x0E;
-            if !complete {
+            let readiness = jura::stats::readiness(&buf[..n], mode);
+            if readiness == Readiness::Pending {
                 if !acked {
                     info!("[{}] command taken up after {} poll(s)", tag, attempt + 1);
                 }
                 acked = true;
-            } else {
-                // Decoded byte 1 of a completion response echoes the
-                // query's mode selector (docs/archive/RESEARCH.md,
-                // "STATS_CMD read-back byte 1 echoes the query's mode").
-                // Only logged, not gated on: the `0x0E` marker plus the
-                // shape check stay the ready condition.
-                if n > 1 {
-                    debug!(
-                        "[{}] completion byte1=0x{=u8:02x}, query mode 0x{=u8:02x}",
-                        tag, buf[1], mode
-                    );
-                }
-                if acked || attempt >= STATS_ACK_ATTEMPTS {
-                    info!(
-                        "[{}] completion marker 0x0E after {} poll(s) (ack seen: {})",
-                        tag,
-                        attempt + 1,
-                        acked
-                    );
-                    ready = true;
-                    break;
-                }
+            } else if acked || attempt >= STATS_ACK_ATTEMPTS {
+                info!(
+                    "[{}] {:?} after {} poll(s) (ack seen: {})",
+                    tag,
+                    readiness,
+                    attempt + 1,
+                    acked
+                );
+                ready = readiness == Readiness::Complete;
+                break;
             }
             Timer::after(STATS_POLL_INTERVAL).await;
         }
@@ -179,7 +162,7 @@ where
             // Reading the data anyway would publish a stale blob;
             // keep the previous values.
             warn!(
-                "[{}] no completion marker within the poll budget, keeping the previous values",
+                "[{}] no answer (busy, or out of poll budget), keeping the previous values",
                 tag
             );
             metrics::record_rejected(Rejected::Timeout);
@@ -191,7 +174,7 @@ where
         // matches the query that was sent.
         //
         // Length does not discriminate: `5a401534` is a fixed
-        // 200-byte buffer for both modes, only the meaningful
+        // 200-byte buffer for every mode, only the meaningful
         // prefix differs (192 bytes of counter blocks vs. 12 bytes
         // of maintenance values, zero-padded). `jura::stats`
         // classifies on that content instead; a mismatch means the
