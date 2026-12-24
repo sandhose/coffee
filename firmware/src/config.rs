@@ -265,6 +265,30 @@ const _: () = {
     assert!(CONFIG_SIZE >= 2 * SECTOR_SIZE);
 };
 
+// The ids are a flash format, the names the HTTP API.
+const _: () = {
+    assert!(Key::Hostname.id() == 0);
+    assert!(Key::WifiSsid.id() == 1);
+    assert!(Key::WifiPassword.id() == 2);
+    assert!(Key::OtaToken.id() == 3);
+    assert!(Key::PushUrl.id() == 6);
+    assert!(Key::PushToken.id() == 7);
+    let mut i = 0;
+    while i < Key::ALL.len() {
+        assert!(!matches!(Key::ALL[i].id(), 4 | 5));
+        i += 1;
+    }
+    assert!(matches!(Key::Hostname.name().as_bytes(), b"hostname"));
+    assert!(matches!(Key::WifiSsid.name().as_bytes(), b"wifi_ssid"));
+    assert!(matches!(
+        Key::WifiPassword.name().as_bytes(),
+        b"wifi_password"
+    ));
+    assert!(matches!(Key::OtaToken.name().as_bytes(), b"ota_token"));
+    assert!(matches!(Key::PushUrl.name().as_bytes(), b"push_url"));
+    assert!(matches!(Key::PushToken.name().as_bytes(), b"push_token"));
+};
+
 /// Where a value in force right now came from.
 #[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
 pub enum Source {
