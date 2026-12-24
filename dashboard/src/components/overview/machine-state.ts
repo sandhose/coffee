@@ -14,15 +14,19 @@ export const STATUS_COLOR: Record<MachineStatus, string> = {
 export interface MachineState {
   label: string;
   color: string;
+  shape: "dot" | "ring";
   /** The board hears the machine, so its alerts are current. */
   inContact: boolean;
 }
 
 export function machineState(status: MachineStatus): MachineState {
+  const off = status === "off";
   return {
-    label: status === "away" ? "Switched off or out of reach" : STATUS_LABEL[status],
-    color: STATUS_COLOR[status],
-    inContact: status !== "away" && status !== "booting",
+    label: STATUS_LABEL[status],
+    // The timeline's colour for `off` is a background tint, too faint for a dot.
+    color: off ? "var(--muted-foreground)" : STATUS_COLOR[status],
+    shape: off ? "ring" : "dot",
+    inContact: !off && status !== "away" && status !== "booting",
   };
 }
 

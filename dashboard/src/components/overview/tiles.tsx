@@ -228,10 +228,11 @@ function MachineTile({ overview }: { overview: Overview }) {
   }
   const state = machineState(machine.status);
   const actions = alertActions(machine.alerts);
+  const off = machine.status === "off";
   return (
     <Tile label="Machine">
       <div className="mt-1 flex items-center gap-2 text-lg font-semibold">
-        <Swatch color={state.color} />
+        <Swatch color={state.color} shape={state.shape} />
         {state.label}
       </div>
       <div className="mt-1 text-xs tabular-nums text-muted-foreground">since {formatWhen(machine.since, now)}</div>
@@ -240,14 +241,14 @@ function MachineTile({ overview }: { overview: Overview }) {
           state.inContact ? (
             <span className="font-medium text-foreground">{actions.join(" · ")}</span>
           ) : (
-            `At last contact: ${actions.join(" · ")}`
+            `${off ? "When it switched off" : "At last contact"}: ${actions.join(" · ")}`
           )
         ) : machine.status === "machine_alert" ? (
           "See the message on its display"
         ) : state.inContact ? (
           "Nothing to refill or empty"
         ) : (
-          "Nothing to refill or empty at last contact"
+          `Nothing to refill or empty ${off ? "when it switched off" : "at last contact"}`
         )}
       </div>
     </Tile>

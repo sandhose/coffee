@@ -243,9 +243,12 @@ export function TipRow({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
-export function Swatch({ color, shape = "dot" }: { color: string; shape?: "dot" | "diamond" | "bar" }) {
+export function Swatch({ color, shape = "dot" }: { color: string; shape?: "dot" | "ring" | "diamond" | "bar" }) {
   if (shape === "diamond") {
     return <span aria-hidden className="inline-block size-2 shrink-0 rotate-45 bg-foreground" />;
+  }
+  if (shape === "ring") {
+    return <span aria-hidden className="inline-block size-2.5 shrink-0 rounded-full border-2" style={{ borderColor: color }} />;
   }
   return (
     <span

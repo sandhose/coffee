@@ -1,19 +1,23 @@
 import { careSessions, dueEpisodes, dueSince, type CareRow, type ReminderEdge } from "@/lib/overview/care";
 import { TWO_CUP_CODES } from "@/lib/overview/cups";
 import { median, perWorkday, periodStats, windowStart, type TimedCount } from "@/lib/overview/periods";
-import { CARE_CLEANING, CARE_DESCALING, CARE_FILTER, type MachineStatus } from "@/lib/products";
+import { CARE_CLEANING, CARE_DESCALING, CARE_FILTER } from "@/lib/products";
 import { localParts, midnightUtc } from "@/lib/time";
 import type { Overview } from "@/lib/types/overview";
-import { EVENT_COLS, SIGNAL_TS, STATUS_LIST, TS, cachedUntilChange, nowS, primaryMachine, toItem, type EventRow } from "./db";
+import { EVENT_COLS, SIGNAL_TS, TS, cachedUntilChange, nowS, primaryMachine, toItem, type EventRow } from "./db";
+import { readStatusPoints, statusStatements } from "./status";
 
 const DECALC_ALERT = 33;
 const CLEANING_ALERT = 34;
+
+/** Past every timestamp the tables accept. */
+const END_OF_TIME = 2 ** 32;
 
 export async function getOverview(db: D1Database): Promise<Overview> {
   const { brews, careTimes, maintenance, ...settled } = await cachedUntilChange(db, "overview", async (today) => {
     const primary = await primaryMachine(db);
 
-    const [totals, recent, last, care, status, alerts, reminders, runs, machines] = await db.batch([
+    const [totals, recent, last, care, alerts, reminders, runs, machines, ...statusRes] = await db.batch([
       db.prepare(
         `SELECT COALESCE(SUM(n), 0) AS brews,
                 COALESCE(SUM(CASE WHEN code IN (${TWO_CUP_CODES.join(", ")}) THEN 2 * n ELSE n END), 0) AS cups,
@@ -34,10 +38,6 @@ export async function getOverview(db: D1Database): Promise<Overview> {
            WHERE code IN (?1, ?2, ?3) ORDER BY ts`,
         )
         .bind(CARE_CLEANING, CARE_DESCALING, CARE_FILTER),
-      db.prepare(
-        `SELECT status, ${SIGNAL_TS} AS ts FROM signals
-         WHERE kind = 'status' AND status IN (${STATUS_LIST}) ORDER BY ts DESC LIMIT 1`,
-      ),
       // An alert that clears while the board is down never gets its falling
       // edge, so older runs say nothing about the present.
       db.prepare(
@@ -62,11 +62,12 @@ export async function getOverview(db: D1Database): Promise<Overview> {
          FROM (SELECT machine, n, ${TS} AS ts FROM events WHERE code < 128)
          GROUP BY machine ORDER BY brews DESC`,
       ),
+      ...statusStatements(db, END_OF_TIME, END_OF_TIME),
     ]);
 
     const t = totals!.results[0] as { brews: number; cups: number; undated: number };
     const lastRow = (last!.results as unknown as EventRow[])[0];
-    const statusRow = (status!.results as { status: MachineStatus; ts: number }[])[0];
+    const latestStatus = readStatusPoints(statusRes).at(-1);
     const machineRows = machines!.results as { machine: number; brews: number; first: number | null; last: number | null }[];
     const firstDated = machineRows.reduce<number | null>(
       (min, m) => (m.first !== null && (min === null || m.first < min) ? m.first : min),
@@ -91,8 +92,8 @@ export async function getOverview(db: D1Database): Promise<Overview> {
       },
       undated: t.undated,
       lastBrew: lastRow ? toItem(lastRow, primary) : null,
-      machine: statusRow
-        ? { status: statusRow.status, since: statusRow.ts, alerts: (alerts!.results as { bit: number }[]).map((a) => a.bit) }
+      machine: latestStatus
+        ? { status: latestStatus.status, since: latestStatus.ts, alerts: (alerts!.results as { bit: number }[]).map((a) => a.bit) }
         : null,
       maintenance: {
         sessions,
