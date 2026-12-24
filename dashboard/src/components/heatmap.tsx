@@ -95,12 +95,12 @@ export function Heatmap({
         <div className="contents" aria-hidden>
           <div />
           {hours.map((h) => (
-            <div key={h} className={cn("pt-1 text-center text-[10px] tabular-nums text-muted-foreground", h % 3 !== 0 && "invisible")}>
+            <div key={h} className={cn("pt-1 text-center text-[11px] tabular-nums text-muted-foreground", h % 3 !== 0 && "invisible")}>
               {String(h).padStart(2, "0")}
             </div>
           ))}
           {rows.some((r) => r.total !== undefined) && (
-            <div className="pt-1 text-right text-[10px] text-muted-foreground">{totalHeader}</div>
+            <div className="pt-1 text-right text-[11px] text-muted-foreground">{totalHeader}</div>
           )}
         </div>
       </div>
