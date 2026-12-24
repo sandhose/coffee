@@ -1,4 +1,5 @@
 import { daysBetween, formatClock, formatDate, localParts } from "@/lib/time";
+import { formatLitres } from "@/lib/volume";
 
 /** "today 14:05", "yesterday 09:12" or "Thu, 3 Dec 2026, 09:12" relative to `now`. */
 export function formatWhen(ts: number, now: number): string {
@@ -25,6 +26,12 @@ const signedFmt = new Intl.NumberFormat("en-GB", { signDisplay: "exceptZero" });
 /** "+12", "−5" or "±0". */
 export function signed(n: number): string {
   return n === 0 ? "±0" : signedFmt.format(n).replace("-", "−");
+}
+
+/** "+5.6 L", "−0.9 L" or "±0.0 L". */
+export function signedLitres(ml: number): string {
+  const rounded = Math.round(ml / 100) * 100;
+  return `${rounded > 0 ? "+" : rounded < 0 ? "−" : "±"}${formatLitres(Math.abs(rounded))}`;
 }
 
 const percentFmt = new Intl.NumberFormat("en-GB", { style: "percent", signDisplay: "exceptZero", maximumFractionDigits: 0 });

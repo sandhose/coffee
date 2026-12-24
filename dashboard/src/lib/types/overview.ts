@@ -2,6 +2,7 @@ import type { CareSession, DueEpisode } from "../care";
 import type { RecordingGap, WorkdayMean } from "../incomplete";
 import type { MachineStatus } from "../products";
 import type { EventItem } from "./event";
+import type { Poured } from "../volume";
 
 export interface SparkPoint {
   /** First and last Paris dates counted; `last` is today for the running period. */
@@ -24,6 +25,12 @@ export interface PeriodStat {
   reference: Reference | null;
   /** Totals of the last periods, oldest first; the last one is still running. */
   spark: SparkPoint[];
+}
+
+/** ml of a period so far, against the same stretch as its brews. */
+export interface PeriodPour extends Pick<PeriodStat, "count" | "reference"> {
+  /** The part of `count` from brews that came without a volume. */
+  estimated: number;
 }
 
 export interface Maintenance {
@@ -58,8 +65,9 @@ export interface Overview {
   /** Paris date of the first dated brew. */
   firstDate: string | null;
   periods: { today: PeriodStat; week: PeriodStat; month: PeriodStat };
+  pours: { today: PeriodPour; week: PeriodPour; month: PeriodPour };
   /** Totals over everything; `perWorkday` covers the last PER_WORKDAY_WEEKS weeks. */
-  allTime: { brews: number; cups: number; perWorkday: WorkdayMean | null };
+  allTime: { brews: number; cups: number; poured: Poured; perWorkday: WorkdayMean | null };
   undated: number;
   /** Times when brews went unrecorded. */
   gaps: RecordingGap[];

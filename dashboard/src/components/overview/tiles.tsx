@@ -1,11 +1,12 @@
 import { PER_WORKDAY_WEEKS } from "@/lib/periods";
 import { seriesColor } from "@/lib/products";
 import { formatClock, formatDayMonth, formatRelative, formatShortDate, weekdayOf } from "@/lib/time";
-import type { Overview, PeriodStat, SparkPoint } from "@/lib/types/overview";
+import type { Overview, PeriodPour, PeriodStat, SparkPoint } from "@/lib/types/overview";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
+import { formatAmount, formatLitres, mlOf } from "@/lib/volume";
 import { Swatch, TipRow, fmt, fmt1, useTip } from "../common";
-import { formatWhen, percentChange, signed } from "./format";
+import { formatWhen, percentChange, signed, signedLitres } from "./format";
 import { readMachine } from "./machine-state";
 import { QueueTile } from "./queue";
 import { Scrub } from "./scrub";
@@ -26,6 +27,7 @@ export function TileGrid({ overview }: { overview: Overview }) {
         <PeriodTile
           label="Today"
           stat={overview.periods.today}
+          pour={overview.pours.today}
           tip={tip}
           against={`on a usual ${weekday} by ${clock}`}
           method={(periods) => `Median of the last ${periods} ${weekday}s without missing brews, each up to ${clock}.`}
@@ -35,6 +37,7 @@ export function TileGrid({ overview }: { overview: Overview }) {
         <PeriodTile
           label="This week"
           stat={overview.periods.week}
+          pour={overview.pours.week}
           tip={tip}
           against={`last week by ${weekday.slice(0, 3)} ${clock}`}
           method={() => `Last week from Monday up to ${weekday} ${clock}.`}
@@ -44,6 +47,7 @@ export function TileGrid({ overview }: { overview: Overview }) {
         <PeriodTile
           label="This month"
           stat={overview.periods.month}
+          pour={overview.pours.month}
           tip={tip}
           against={`last month by ${overview.periods.month.reference?.until ? formatDayMonth(overview.periods.month.reference.until) : ""} ${clock}`}
           method={() => `Last month from the 1st up to the same day and time.`}
@@ -65,6 +69,7 @@ export function TileGrid({ overview }: { overview: Overview }) {
 function PeriodTile({
   label,
   stat,
+  pour,
   tip,
   against,
   method,
@@ -73,6 +78,7 @@ function PeriodTile({
 }: {
   label: string;
   stat: PeriodStat;
+  pour: PeriodPour;
   tip: TipApi;
   /** Completes "20 …" with what the reference count is. */
   against: string;
@@ -106,7 +112,41 @@ function PeriodTile({
           "brews; nothing to compare with yet"
         )}
       </div>
+      <PourLine pour={pour} tip={tip} method={method} />
     </Tile>
+  );
+}
+
+/** The litres of a period; what they are compared with is in the tooltip. */
+function PourLine({ pour, tip, method }: { pour: PeriodPour; tip: TipApi; method: (periods: number) => string }) {
+  const { count, estimated, reference } = pour;
+  const change = reference && percentChange(count, reference.count);
+  const show = (e: { currentTarget: Element }) =>
+    tip.show(
+      e.currentTarget,
+      <>
+        <TipRow label="Poured so far" value={formatAmount(count, "ml")} />
+        {estimated > 0 && <TipRow label="of which estimated" value={formatAmount(estimated, "ml")} />}
+        {reference && <TipRow label="Compared with" value={formatAmount(reference.count, "ml")} />}
+        {change && <TipRow label="Change" value={change} />}
+        {reference && <p className="mt-1 text-muted-foreground">{method(reference.periods)}</p>}
+      </>,
+    );
+  return (
+    <div className="mt-0.5 text-xs text-muted-foreground">
+      <span
+        data-tip-mark
+        tabIndex={0}
+        className="cursor-default tabular-nums"
+        onPointerEnter={show}
+        onPointerLeave={(e) => e.pointerType === "mouse" && tip.hide()}
+        onFocus={show}
+        onBlur={tip.hide}
+      >
+        <span className="font-medium text-foreground">{formatLitres(count)}</span>
+        {reference && ` (${signedLitres(count - reference.count)})`}
+      </span>
+    </div>
   );
 }
 
@@ -161,7 +201,7 @@ function Sparkline({
 }
 
 function AllTimeTile({ overview }: { overview: Overview }) {
-  const { brews, cups, perWorkday } = overview.allTime;
+  const { brews, cups, poured, perWorkday } = overview.allTime;
   const { firstDate } = overview;
   return (
     <Tile label="All time">
@@ -170,6 +210,9 @@ function AllTimeTile({ overview }: { overview: Overview }) {
         <div>
           brews, <span className="tabular-nums">{fmt.format(cups)}</span> cups
           {firstDate && ` since ${formatDayMonth(firstDate)} ${firstDate.slice(0, 4)}`}
+        </div>
+        <div className="tabular-nums">
+          <span className="font-medium text-foreground">≈ {formatLitres(mlOf(poured), 0)}</span>, {formatLitres(poured.recorded, 0).replace(" L", "")} recorded
         </div>
         {perWorkday !== null && (
           <div title={`Average brews per day over ${perWorkday.days} complete days, Monday to Friday`}>

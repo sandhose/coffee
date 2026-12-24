@@ -6,7 +6,8 @@ import { CARE_FILTER, isCare } from "@/lib/products";
 import { median } from "@/lib/stats";
 import { addDays, localParts, midnightUtc } from "@/lib/time";
 import { totalsOf } from "@/lib/totals";
-import type { MachineSummary, Overview } from "@/lib/types/overview";
+import type { MachineSummary, Overview, PeriodPour } from "@/lib/types/overview";
+import { asMeasure } from "@/lib/volume";
 import { allEvents, allSignals, cachedUntilChange, careLog, machineStatus, missingBrews, nowS, primaryMachine, productMedians, toItem, type EventRow } from "./db";
 
 function perMachine(brews: EventRow[], undated: Omit<EventRow, "ts">[], primary: number | null): MachineSummary[] {
@@ -21,7 +22,7 @@ function perMachine(brews: EventRow[], undated: Omit<EventRow, "ts">[], primary:
 }
 
 export async function getOverview(db: D1Database): Promise<Overview> {
-  const { brews, careTimes, maintenance, ...settled } = await cachedUntilChange(db, "overview", async (today) => {
+  const { brews, pours, estimates, careTimes, maintenance, ...settled } = await cachedUntilChange(db, "overview", async (today) => {
     const [events, signals, primary, gaps, care, medians] = await Promise.all([allEvents(db), allSignals(db), primaryMachine(db), missingBrews(db), careLog(db), productMedians(db)]);
     const dated = events.dated.filter((e) => !isCare(e.code));
     const undated = events.undated.filter((e) => !isCare(e.code));
@@ -30,7 +31,9 @@ export async function getOverview(db: D1Database): Promise<Overview> {
     const last = dated.at(-1);
 
     const since = midnightUtc(windowStart(today));
-    const brews = dated.filter((e) => e.ts >= since).map((e) => ({ ts: e.ts, n: e.n }));
+    const window = dated.filter((e) => e.ts >= since);
+    const timed = (rows: EventRow[]) => rows.map(({ ts, n }) => ({ ts, n }));
+    const brews = timed(window);
     const perDay = brewsByDate(brews);
 
     const { sessions, due, brewsSince, careTimes } = care;
@@ -38,11 +41,14 @@ export async function getOverview(db: D1Database): Promise<Overview> {
 
     return {
       brews,
+      pours: timed(asMeasure(window, "ml", medians)),
+      estimates: timed(asMeasure(window.filter((e) => e.volume_ml === null), "ml", medians)),
       careTimes,
       firstDate: dated[0] ? localParts(dated[0].ts).date : null,
       allTime: {
         brews: allTime.brews,
         cups: allTime.cups,
+        poured: allTime.poured,
         perWorkday: workdayMean(addDays(today, -7 * PER_WORKDAY_WEEKS), today, gapDates(gaps), (d) => perDay.get(d) ?? 0),
       },
       undated: undatedBrews,
@@ -62,10 +68,18 @@ export async function getOverview(db: D1Database): Promise<Overview> {
   });
 
   const now = nowS();
+  const incomplete = gapDates(settled.gaps);
+  const poured = periodStats(pours, now, incomplete);
+  const estimated = periodStats(estimates, now, incomplete);
+  const pourOf = (period: keyof Overview["pours"]): PeriodPour => {
+    const { count, reference } = poured[period];
+    return { count, reference, estimated: estimated[period].count };
+  };
   return {
     now,
     today: localParts(now).date,
-    periods: periodStats(brews, now, gapDates(settled.gaps)),
+    periods: periodStats(brews, now, incomplete),
+    pours: { today: pourOf("today"), week: pourOf("week"), month: pourOf("month") },
     ...settled,
     maintenance: { ...maintenance, dueSince: dueSince(maintenance.due, careTimes, now) },
   };

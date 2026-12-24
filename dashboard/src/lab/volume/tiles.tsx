@@ -2,7 +2,7 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { LegendItem } from "@/components/columns";
 import { Swatch, TipRow, fmt, useTip } from "@/components/common";
-import { percentChange } from "@/components/overview/format";
+import { percentChange, signedLitres } from "@/components/overview/format";
 import { Scrub } from "@/components/overview/scrub";
 import { ESTIMATED, Legend, percent, tipProps } from "@/components/volume";
 import { PER_WORKDAY_WEEKS } from "@/lib/periods";
@@ -62,11 +62,6 @@ function Tile({ label, className, children }: { label: string; className?: strin
 
 const Figure = ({ children }: { children: ReactNode }) => <div className="text-2xl font-semibold tabular-nums">{children}</div>;
 const Note = ({ children }: { children: ReactNode }) => <div className="text-xs tabular-nums text-muted-foreground">{children}</div>;
-
-function signedLitres(ml: number): string {
-  const rounded = Math.round(ml / 100) * 100;
-  return `${rounded > 0 ? "+" : rounded < 0 ? "−" : "±"}${formatLitres(Math.abs(rounded))}`;
-}
 
 function PeriodTile({
   label,
