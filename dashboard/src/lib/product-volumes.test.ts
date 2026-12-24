@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { medianVolumes } from "@/lib/volume";
-import { MIN_MONTH_CUPS, cupSizesOf, productVolumes } from "./products";
+import { MIN_MONTH_CUPS, cupSizesOf, productVolumes } from "./product-volumes";
 
 const at = (iso: string, code: number, volume_ml: number | null) => ({ ts: Date.parse(iso) / 1000, code, n: 1, volume_ml });
 

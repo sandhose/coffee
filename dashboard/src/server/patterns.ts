@@ -1,6 +1,7 @@
 import { byHour, byWeekday, weekdayHourGrid } from "@/lib/aggregate";
 import { averageWeek, daysByWeekday, minuteOfWeek, overlayWeeks, quarterProfile } from "@/lib/averages";
 import { FIRST_FULL_DATE, gapDates } from "@/lib/incomplete";
+import { productVolumes } from "@/lib/product-volumes";
 import { isCare } from "@/lib/products";
 import { summarizeRecipes } from "@/lib/recipes";
 import { addDays, daysBetween, localParts, midnightUtc, startOfWeek } from "@/lib/time";
@@ -79,6 +80,7 @@ export async function getPatterns(
       hour: averaged?.hour ?? hour,
       weekday: averaged?.weekday ?? byWeekday(grid),
       quarters: average && quarterProfile(average.brews, weeks, average.days.slice(0, 5).reduce((a, b) => a + b, 0)),
+      products: productVolumes(rows, medians),
       ...summarizeRecipes(rows),
       ref: refPeriod && {
         label: refPeriod.label,

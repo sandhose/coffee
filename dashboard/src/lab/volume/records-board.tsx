@@ -8,10 +8,11 @@ import { codeName } from "@/lib/products";
 import { addDays, formatDate, formatDayMonth, formatShortDate } from "@/lib/time";
 import { formatLitres, mlOf } from "@/lib/volume";
 import { volumeRecordsQuery } from "@/server/lab/volume";
-import type { Pour, VolumeRecord } from "./records";
+import type { Pour, VolumeRecord } from "@/lib/volume-records";
 
 export const meta = {
   title: "Volume records",
+  promoted: "records" as const,
   blurb: "The five largest days, weeks and hours by litres poured, over complete days only. Hatched parts are estimated.",
 };
 

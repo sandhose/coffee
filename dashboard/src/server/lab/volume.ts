@@ -1,48 +1,19 @@
 import { queryOptions } from "@tanstack/react-query";
 import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
-import { cupSizesOf, productVolumes, type CupSizes, type ProductVolume } from "@/lab/volume/products";
-import { volumeRecords, type VolumeRecords } from "@/lab/volume/records";
-import { tankUse, type TankUse } from "@/lab/volume/tank";
 import { bucketBrews, weekdayHourGrid, type DailyBucket } from "@/lib/aggregate";
 import { FIRST_FULL_DATE, gapDates, workdayMean, type RecordingGap, type WorkdayMean } from "@/lib/incomplete";
+import type { TankUse } from "@/lib/machine/tank";
 import { PER_WORKDAY_WEEKS, brewsByDate, periodStats, windowStart } from "@/lib/periods";
-import { SERIES, isCare, isHotWater } from "@/lib/products";
+import { cupSizesOf, productVolumes, type CupSizes, type ProductVolume } from "@/lib/product-volumes";
+import { SERIES, isHotWater } from "@/lib/products";
 import { addDays, addMonths, localParts, midnightUtc, startOfWeek } from "@/lib/time";
 import type { PeriodStat } from "@/lib/types/overview";
-import { MEASURES, asMeasure, bucketVolume, mlOf, pouredBy, type Measure, type MedianVolumes, type Poured, type VolumeBucket } from "@/lib/volume";
+import { MEASURES, asMeasure, bucketVolume, mlOf, pouredBy, type Measure, type Poured, type VolumeBucket } from "@/lib/volume";
+import type { VolumeRecords } from "@/lib/volume-records";
 import { live } from "@/queries/live";
-import { allEvents, cachedUntilChange, careLog, firstBrewDate, machineLog, missingBrews, nowS, primaryMachine, productMedians, type EventRow } from "../db";
-
-interface Brews {
-  dated: EventRow[];
-  undated: Omit<EventRow, "ts">[];
-  /** Over every brew there is. */
-  medians: MedianVolumes;
-}
-
-function allBrews(db: D1Database): Promise<Brews> {
-  return cachedUntilChange(db, "lab:volume:brews", async () => {
-    const events = await allEvents(db);
-    const dated = events.dated.filter((e) => !isCare(e.code));
-    const undated = events.undated.filter((e) => !isCare(e.code));
-    return { dated, undated, medians: await productMedians(db) };
-  });
-}
-
-function volumeDays(db: D1Database): Promise<VolumeBucket[]> {
-  return cachedUntilChange(db, "lab:volume:buckets", async (today) => {
-    const [{ dated, medians }, first] = await Promise.all([allBrews(db), firstBrewDate(db)]);
-    return bucketVolume(dated, medians, first ?? today, addDays(today, 1), "day");
-  });
-}
-
-function tank(db: D1Database): Promise<TankUse> {
-  return cachedUntilChange(db, "lab:volume:tank", async () => {
-    const [{ dated, medians }, log, care] = await Promise.all([allBrews(db), machineLog(db), careLog(db)]);
-    return tankUse(log.incidents, care.careTimes, dated, medians);
-  });
-}
+import { cachedUntilChange, missingBrews, nowS, primaryMachine, firstBrewDate, type EventRow } from "../db";
+import { allBrews, litreRecords, volumeDays, waterTank } from "../volume";
 
 export interface VolumeDays {
   today: string;
@@ -99,7 +70,7 @@ export interface VolumeNow {
 
 const fetchNow = createServerFn({ method: "GET" }).handler(async (): Promise<VolumeNow> => {
   const { recent, estimates, incomplete, ...settled } = await cachedUntilChange(env.DB, "lab:volume:now", async (today) => {
-    const [{ dated, undated, medians }, gaps, { median }, firstDate] = await Promise.all([allBrews(env.DB), missingBrews(env.DB), tank(env.DB), firstBrewDate(env.DB)]);
+    const [{ dated, undated, medians }, gaps, { median }, firstDate] = await Promise.all([allBrews(env.DB), missingBrews(env.DB), waterTank(env.DB), firstBrewDate(env.DB)]);
     const all = [...dated, ...undated];
     const since = midnightUtc(windowStart(today));
     const window = dated.filter((e) => e.ts >= since);
@@ -162,7 +133,7 @@ export function volumeProductsQuery() {
   });
 }
 
-const fetchTank = createServerFn({ method: "GET" }).handler(() => tank(env.DB));
+const fetchTank = createServerFn({ method: "GET" }).handler(() => waterTank(env.DB));
 
 export function volumeTankQuery() {
   return queryOptions({
@@ -172,12 +143,7 @@ export function volumeTankQuery() {
   });
 }
 
-const fetchRecords = createServerFn({ method: "GET" }).handler(() =>
-  cachedUntilChange(env.DB, "lab:volume:records", async (today): Promise<VolumeRecords> => {
-    const [{ dated, medians }, days, gaps] = await Promise.all([allBrews(env.DB), volumeDays(env.DB), missingBrews(env.DB)]);
-    return volumeRecords(dated, days, medians, today, gapDates(gaps));
-  }),
-);
+const fetchRecords = createServerFn({ method: "GET" }).handler(() => litreRecords(env.DB));
 
 export function volumeRecordsQuery() {
   return queryOptions({

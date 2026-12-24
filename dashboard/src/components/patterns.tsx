@@ -15,6 +15,7 @@ import { Columns, LegendItem, MarkerSwatch } from "./columns";
 import { DateJump, Panel, PlainLink, QueryFallback, Section, Segmented, StepLink, Swatch, TipRow, fmt, fmt1, useDashboardSearch, useSearchNavigate } from "./common";
 import { Heatmap, hourLabel, type HeatRow } from "./heatmap";
 import { useTimelineJump } from "./use-jump";
+import { VolumeByProduct } from "./patterns/volume-by-product";
 import { useNear } from "./use-near";
 import { ESTIMATE_NOTE, MeasureSwitch } from "./volume";
 
@@ -505,14 +506,16 @@ function PatternPanels({ data }: { data: PatternsData }) {
       >
         <WeekdayChart data={data} />
       </Panel>
-      <div className="grid gap-3 md:grid-cols-2 lg:col-span-2 lg:grid-cols-[5fr_4fr_3fr]">
-        <Panel
-          title="Product mix"
-          note="Share is of brews. The paler part of a bar is the second cup of a double."
-          className="md:col-span-2 lg:col-span-1"
-        >
-          <ProductMix data={data} />
-        </Panel>
+      <Panel title="Product mix" note="Share is of brews. The paler part of a bar is the second cup of a double.">
+        <ProductMix data={data} />
+      </Panel>
+      <Panel
+        title="Volume by product"
+        note="Each product's share of the brews next to its share of the litres. A bar that passes its ring means a bigger pour than average."
+      >
+        {data.brews > 0 ? <VolumeByProduct products={data.products} /> : <p className="text-sm text-muted-foreground">No brews.</p>}
+      </Panel>
+      <div className="grid gap-3 md:grid-cols-2 lg:col-span-2">
         <Panel
           title="Volume per cup"
           className={FILL}
