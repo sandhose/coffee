@@ -43,8 +43,7 @@
 use defmt::{info, warn};
 use embassy_time::{Duration, Timer};
 use heapless::Vec;
-use jura_protocol::progress::BrewProgress;
-use jura_protocol::stats::is_double_shot_ef562;
+use jura_protocol::progress::{BrewProgress, Payload, encode};
 
 use crate::metrics;
 
@@ -275,7 +274,7 @@ pub async fn run() {
                 metrics::publish_alerts(mask);
                 // `Some(idle)` rather than `None`: a real session that reads the
                 // characteristic successfully always has a payload.
-                let idle = BrewProgress::parse(&idle_progress())
+                let idle = BrewProgress::parse(&encode(&Payload::IDLE))
                     .expect("a fixed 20-byte payload always parses");
                 crate::brew::observe(mask, Some(&idle));
             }
@@ -310,52 +309,6 @@ fn plausible_target_5ml(code: u8) -> u8 {
     }
 }
 
-/// Decoded PROGRESS bytes (post [`jura_protocol::codec`], see
-/// `jura_protocol::progress`'s module docs for the layout) for a brew that is
-/// actively dispensing.
-fn dispensing_progress(
-    phase: u8,
-    product: u8,
-    water: bool,
-    dispensed: u8,
-    target: u8,
-    percent: u8,
-) -> [u8; 20] {
-    let strength = if water { 0xff } else { 0x08 };
-    // Byte 4: see `demo::dispensing`.
-    let strength2 = if is_double_shot_ef562(product) {
-        strength
-    } else {
-        0xff
-    };
-    let mut bytes = [0u8; 20];
-    bytes[1] = phase;
-    bytes[2] = product;
-    bytes[3] = strength;
-    bytes[4] = strength2;
-    bytes[5] = dispensed;
-    bytes[6] = target;
-    bytes[7..15].fill(0xff); // step list, unmodelled — 0xff-padded like the real captures
-    bytes[16] = percent;
-    bytes
-}
-
-/// The terminal payload: phase 0x3e, product retained, every other recipe
-/// byte zeroed, matching the captured end-of-brew read.
-fn terminal_progress(product: u8) -> [u8; 20] {
-    let mut bytes = [0u8; 20];
-    bytes[1] = 0x3e;
-    bytes[2] = product;
-    bytes
-}
-
-/// The all-idle payload: everything zero but the idle flag.
-fn idle_progress() -> [u8; 20] {
-    let mut bytes = [0u8; 20];
-    bytes[15] = 1;
-    bytes
-}
-
 /// Runs one scripted brew through the real [`crate::brew::observe`] seam, at a
 /// 1 s cadence matching the real session's poll rate.
 ///
@@ -374,7 +327,7 @@ fn idle_progress() -> [u8; 20] {
 /// Every sample here has a payload, so every call passes `Some`, idle
 /// included; a real session only passes `None` for a dropped GATT read.
 async fn script_brew(code: u8, fill_water_nag: bool) {
-    let water = is_water(code);
+    let strength = if is_water(code) { 0xff } else { 0x08 };
     let target = plausible_target_5ml(code);
     let nag_mask: u64 = if fill_water_nag { 1 << 1 } else { 0 };
 
@@ -394,7 +347,9 @@ async fn script_brew(code: u8, fill_water_nag: bool) {
         };
         let percent = (((t * 100 / BREW_DISPENSE_SECS) / 10) * 10).min(90) as u8;
 
-        let bytes = dispensing_progress(phase, code, water, dispensed, target, percent);
+        let bytes = encode(&Payload::dispensing(
+            phase, code, strength, dispensed, target, percent,
+        ));
         let progress = BrewProgress::parse(&bytes).expect("a fixed 20-byte payload always parses");
 
         metrics::publish_alerts(mask);
@@ -404,7 +359,7 @@ async fn script_brew(code: u8, fill_water_nag: bool) {
     }
 
     // The terminal payload: recipe bytes clear, phase 0x3e, product retained.
-    let terminal_bytes = terminal_progress(code);
+    let terminal_bytes = encode(&Payload::finished(code));
     let terminal =
         BrewProgress::parse(&terminal_bytes).expect("a fixed 20-byte payload always parses");
     metrics::publish_alerts(nag_mask);
@@ -412,7 +367,7 @@ async fn script_brew(code: u8, fill_water_nag: bool) {
     Timer::after(Duration::from_secs(1)).await;
 
     // coffee_ready returns; the idle payload matches it.
-    let idle_bytes = idle_progress();
+    let idle_bytes = encode(&Payload::IDLE);
     let idle = BrewProgress::parse(&idle_bytes).expect("a fixed 20-byte payload always parses");
     let idle_mask = nag_mask | (1 << 13);
     metrics::publish_alerts(idle_mask);

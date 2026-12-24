@@ -44,8 +44,7 @@
 use coffee_screens::brewing::Scene;
 use defmt::{debug, info};
 use embassy_time::{Duration, Instant, Timer};
-use jura_protocol::progress::BrewProgress;
-use jura_protocol::stats::is_double_shot_ef562;
+use jura_protocol::progress::{BrewProgress, Payload, encode};
 use portable_atomic::{AtomicU32, Ordering};
 
 /// How long the scripted brew spends grinding before it starts pouring.
@@ -148,7 +147,11 @@ async fn script(product: u8, target: u8) -> bool {
     // The two "not applicable strength" products of
     // `jura_protocol::stats::product_name_ef562`'s table; everything else in
     // `PRODUCTS` is a coffee with a real strength.
-    let water = matches!(product, 0x0d | 0x2d);
+    let strength = if matches!(product, 0x0d | 0x2d) {
+        0xff
+    } else {
+        0x08
+    };
 
     for t in 1..=DISPENSE_SECS {
         let (phase, dispensed) = if t <= GRIND_SECS {
@@ -165,7 +168,9 @@ async fn script(product: u8, target: u8) -> bool {
         let percent = (((t * 100 / DISPENSE_SECS) / 10) * 10).min(90) as u8;
 
         if !feed(
-            dispensing(phase, product, water, dispensed, target, percent),
+            encode(&Payload::dispensing(
+                phase, product, strength, dispensed, target, percent,
+            )),
             0,
         ) {
             return false;
@@ -175,13 +180,13 @@ async fn script(product: u8, target: u8) -> bool {
 
     // Phase 0x3e with the recipe bytes cleared: the tracker's end-of-brew
     // signal, without which the brew reads as an abort.
-    if !feed(terminal(product), 0) {
+    if !feed(encode(&Payload::finished(product)), 0) {
         return false;
     }
     Timer::after(STEP).await;
 
     // Ready again, and the payload that says so.
-    feed(idle(), READY_BIT)
+    feed(encode(&Payload::IDLE), READY_BIT)
 }
 
 /// Parses one scripted payload and hands it to the tracker.
@@ -191,55 +196,6 @@ async fn script(product: u8, target: u8) -> bool {
 fn feed(bytes: [u8; 20], mask: u64) -> bool {
     let progress = BrewProgress::parse(&bytes).expect("a fixed 20-byte payload always parses");
     crate::brew::demo_observe(mask, &progress)
-}
-
-/// Decoded PROGRESS bytes for a brew that is grinding or pouring. Layout in
-/// [`jura_protocol::progress`].
-fn dispensing(
-    phase: u8,
-    product: u8,
-    water: bool,
-    dispensed: u8,
-    target: u8,
-    percent: u8,
-) -> [u8; 20] {
-    let strength = if water { 0xff } else { 0x08 };
-    // Byte 4 is the second shot's strength, and only a double-shot product has
-    // one. The real machine repeats shot 1's strength there for a plain Coffee
-    // (`jura_protocol::progress`), which the tracker discards by product code
-    // (`coffee_core::brew::Tracker::measurements`); 0xff, "not applicable", is
-    // written instead because the shots are summed on the glass.
-    let strength2 = if is_double_shot_ef562(product) {
-        strength
-    } else {
-        0xff
-    };
-    let mut bytes = [0u8; 20];
-    bytes[1] = phase;
-    bytes[2] = product;
-    bytes[3] = strength;
-    bytes[4] = strength2;
-    bytes[5] = dispensed;
-    bytes[6] = target;
-    bytes[7..15].fill(0xff); // step list, unmodelled — 0xff-padded as captured
-    bytes[16] = percent;
-    bytes
-}
-
-/// The terminal payload: phase 0x3e, product retained, every other recipe
-/// byte zeroed.
-fn terminal(product: u8) -> [u8; 20] {
-    let mut bytes = [0u8; 20];
-    bytes[1] = 0x3e;
-    bytes[2] = product;
-    bytes
-}
-
-/// The all-idle payload: everything zero but the idle flag in byte 15.
-fn idle() -> [u8; 20] {
-    let mut bytes = [0u8; 20];
-    bytes[15] = 1;
-    bytes
 }
 
 /// Waits until the uptime clock reads a millisecond that [`Scene::for_brew`]

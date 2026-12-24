@@ -51,6 +51,8 @@
 //! brew, bytes 1-2 keep the last phase/product (0x3e + product) until the
 //! next brew rewrites them.
 
+use crate::stats::is_double_shot_ef562;
+
 /// The largest value bytes 3 and 4 are believed to be able to mean as a
 /// strength, in half-bean units. Above this they are read as "not a strength"
 /// exactly like 0xff — with the one exception [`KNOB_MAX_MARKER`] carves out.
@@ -470,6 +472,92 @@ impl BrewProgress {
     }
 }
 
+/// The raw fields of a decoded PROGRESS payload, for building one with
+/// [`encode`]. The layout is in the module docs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Payload {
+    pub phase: u8,
+    pub product: u8,
+    /// Byte 3 as sent: half-beans, or 0xff for "not applicable".
+    pub strength1: u8,
+    /// Byte 4, same encoding.
+    pub strength2: u8,
+    pub step_dispensed: u8,
+    pub step_target: u8,
+    pub steps: [u8; 8],
+    pub idle: bool,
+    pub percent: u8,
+}
+
+impl Payload {
+    /// The all-idle payload.
+    pub const IDLE: Self = Self {
+        phase: 0,
+        product: 0,
+        strength1: 0,
+        strength2: 0,
+        step_dispensed: 0,
+        step_target: 0,
+        steps: [0; 8],
+        idle: true,
+        percent: 0,
+    };
+
+    /// A brew that is grinding or pouring. `strength` goes into byte 3, and
+    /// into byte 4 only for a double-shot product, 0xff otherwise. The step
+    /// list is not modelled and reads all 0xff.
+    pub fn dispensing(
+        phase: u8,
+        product: u8,
+        strength: u8,
+        step_dispensed: u8,
+        step_target: u8,
+        percent: u8,
+    ) -> Self {
+        Self {
+            phase,
+            product,
+            strength1: strength,
+            strength2: if is_double_shot_ef562(product) {
+                strength
+            } else {
+                0xff
+            },
+            step_dispensed,
+            step_target,
+            steps: [0xff; 8],
+            idle: false,
+            percent,
+        }
+    }
+
+    /// The terminal payload of a brew: phase 0x3e, product retained, every
+    /// other field zero.
+    pub fn finished(product: u8) -> Self {
+        Self {
+            phase: 0x3e,
+            product,
+            ..Self::default()
+        }
+    }
+}
+
+/// The inverse of [`BrewProgress::parse`]: the 20 decoded bytes carrying
+/// `payload`. Byte 0, the key echo, is left zero.
+pub fn encode(payload: &Payload) -> [u8; 20] {
+    let mut bytes = [0u8; 20];
+    bytes[1] = payload.phase;
+    bytes[2] = payload.product;
+    bytes[3] = payload.strength1;
+    bytes[4] = payload.strength2;
+    bytes[5] = payload.step_dispensed;
+    bytes[6] = payload.step_target;
+    bytes[7..15].copy_from_slice(&payload.steps);
+    bytes[15] = u8::from(payload.idle);
+    bytes[16] = payload.percent;
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -865,5 +953,72 @@ mod tests {
             BrewProgress::parse(&buf).unwrap(),
             BrewProgress::parse(&original).unwrap()
         );
+    }
+
+    #[test]
+    fn encode_reproduces_captured_payloads_after_the_key_echo() {
+        // Coffee mid-pour, with the phantom second strength the machine sends.
+        let coffee = encode(&Payload {
+            phase: 0x3c,
+            product: 0x03,
+            strength1: 0x08,
+            strength2: 0x08,
+            step_dispensed: 0x09,
+            step_target: 0x17,
+            steps: [0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff, 0x11],
+            idle: false,
+            percent: 0x28,
+        });
+        assert_eq!(
+            coffee,
+            [
+                0x00, 0x3c, 0x03, 0x08, 0x08, 0x09, 0x17, 0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff,
+                0x11, 0x00, 0x28, 0x00, 0x00, 0x00,
+            ]
+        );
+        let idle = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(encode(&Payload::IDLE), idle);
+        assert_eq!(
+            encode(&Payload::finished(0x30)),
+            [
+                0x00, 0x3e, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ]
+        );
+    }
+
+    #[test]
+    fn encode_round_trips_through_parse() {
+        let payload = Payload {
+            phase: 0x39,
+            product: 0x30,
+            strength1: 0x02,
+            strength2: 0x04,
+            step_dispensed: 3,
+            step_target: 9,
+            steps: [1, 2, 3, 4, 5, 6, 7, 8],
+            idle: true,
+            percent: 50,
+        };
+        let p = BrewProgress::parse(&encode(&payload)).unwrap();
+        assert_eq!(p.raw_phase, payload.phase);
+        assert_eq!(p.product, payload.product);
+        assert_eq!(p.strength1, Some(payload.strength1));
+        assert_eq!(p.strength2, Some(payload.strength2));
+        assert_eq!(p.step_dispensed, payload.step_dispensed);
+        assert_eq!(p.step_target, payload.step_target);
+        assert_eq!(p.steps(), payload.steps);
+        assert_eq!(p.idle, payload.idle);
+        assert_eq!(p.percent, payload.percent);
+    }
+
+    #[test]
+    fn dispensing_gives_byte_4_a_strength_only_on_a_double_shot() {
+        let strength2 = |product| Payload::dispensing(0x39, product, 0x08, 0, 9, 0).strength2;
+        assert_eq!(strength2(0x30), 0x08);
+        assert_eq!(strength2(0x03), 0xff);
     }
 }
