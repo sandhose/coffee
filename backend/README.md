@@ -1,8 +1,8 @@
 # coffee-log
 
 A Cloudflare Worker with a D1 database that stores every brew, care event and
-alert/status transition the board reports, and the machine's own counters once
-a day. Deployed at
+alert/status transition the board reports, the machine's own counters once
+a day, and how much of its service intervals it says are used up. Deployed at
 `https://coffee-log.sandhose.workers.dev`.
 
 The board pushes batches to `POST /v1/events`. The backend keeps the delivery
@@ -16,7 +16,7 @@ both Worker secrets:
 
 | Secret         | Used by        | Endpoints                                        |
 |----------------|----------------|--------------------------------------------------|
-| `DEVICE_TOKEN` | the board      | `POST /v1/events`, `GET /v1/cursor`, `POST /v1/snapshots`, `GET /v1/snapshots/cursor` |
+| `DEVICE_TOKEN` | the board      | `POST /v1/events`, `GET /v1/cursor`, `POST /v1/snapshots`, `GET /v1/snapshots/cursor`, `POST /v1/readings` |
 | `READ_TOKEN`   | humans/scripts | `GET /v1/events`, `GET /v1/daily`, `GET /v1/signals` |
 
 Neither token works on the other's endpoints. A token is 1 to 512 printable
@@ -250,6 +250,46 @@ is now the machine's snapshot cursor:
 The last snapshot accepted for the machine, as `{"boot":17,"clock":1,"t":29942520,"total":10234}`,
 or `{}`. The board uses it as it uses `GET /v1/cursor`, on the Baseline ring.
 The two cursors are independent.
+
+## `POST /v1/readings`
+
+The machine's own service percentages: how much of the interval to the next
+cleaning, filter change and descaling is used up. 100 is due. The board reads
+them about every 20 minutes and sends a reading when a value moved, and the
+first one of every boot.
+
+```http
+POST /v1/readings HTTP/1.1
+Host: coffee-log.sandhose.workers.dev
+Authorization: Bearer <DEVICE_TOKEN>
+Content-Type: application/json
+
+{"machine":4660,"run":3735928559,"seq":3,"at":1796551225,"total":10234,
+ "wear":{"cleaning":10,"descaling":20}}
+```
+
+There is one reading per request, and the delivery contract is that of a batch.
+
+| Field     | Type             | Required | Notes |
+|-----------|------------------|----------|-------|
+| `machine` | integer 0..65535 | yes | machine serial |
+| `run`     | integer 0..2³²−1 | yes | the run id its signals carry |
+| `seq`     | integer 0..2³²−1 | yes | per-run number of the reading, counted apart from the signals' |
+| `at`      | integer ≥ 1704067200 | no | unix seconds of the read; omitted when the clock is not synced |
+| `total`   | integer 0..2³²−1 | yes | the machine's lifetime brew counter, as last read before the percentages |
+| `wear`    | object, not empty | yes | percent (0..254) by service: `cleaning`, `filter_change`, `descaling`. A service without an interval, such as the filter when none is fitted, is left out. |
+
+Every value becomes a row of `readings` (`kind`, `value`), with the id
+`(run, seq, kind)`. A retry resends the same `run` and `seq`, and is ignored
+even if it brings an `at` that the first copy lacked. A reading waits in the
+board's RAM only, so a reboot loses the unsent ones. It is not a contact.
+
+```json
+{"inserted":2,"duplicates":0}
+```
+
+A board that gets a `404` from a backend without this endpoint keeps the
+reading and tries again half an hour later.
 
 ## Cursor semantics
 

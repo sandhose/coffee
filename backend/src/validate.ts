@@ -238,6 +238,44 @@ export function parseSnapshot(body: unknown): Snapshot {
   };
 }
 
+/** The services whose interval the machine keeps, as `readings.kind` names them. */
+export const WEAR_KINDS = ["cleaning", "filter_change", "descaling"] as const;
+// The machine's 0xff means that it keeps no interval, which the board leaves out.
+const MAX_WEAR = 0xfe;
+
+export interface Reading {
+  run: number;
+  seq: number;
+  machine: number;
+  at: number | null;
+  total: number;
+  values: { kind: string; value: number }[];
+}
+
+export const READING_KEYS = ["machine", "run", "seq", "at", "total", "wear"] as const;
+
+export function parseReading(body: unknown): Reading {
+  if (!isObj(body)) throw new ValidationError("bad_type", "", "body must be a JSON object");
+  onlyKeys(body, READING_KEYS, "");
+  const wear = body.wear;
+  if (wear === undefined) throw new ValidationError("missing_field", "wear", "wear is required");
+  if (!isObj(wear)) throw new ValidationError("bad_type", "wear", "wear must be an object");
+  onlyKeys(wear, WEAR_KINDS, "wear");
+  const values = WEAR_KINDS.flatMap((kind) => {
+    const value = optInt(wear, kind, 0, MAX_WEAR, "wear");
+    return value === null ? [] : { kind, value };
+  });
+  if (values.length === 0) throw new ValidationError("out_of_range", "wear", "wear must not be empty");
+  return {
+    run: int(body, "run", 0, U32, ""),
+    seq: int(body, "seq", 0, U32, ""),
+    machine: int(body, "machine", 0, U16, ""),
+    at: optInt(body, "at", MIN_UNIX_SECOND, U32, ""),
+    total: int(body, "total", 0, U32, ""),
+    values,
+  };
+}
+
 function counters(v: unknown): Record<string, number> {
   if (v === undefined) throw new ValidationError("missing_field", "counters", "counters is required");
   if (!isObj(v)) throw new ValidationError("bad_type", "counters", "counters must be an object");

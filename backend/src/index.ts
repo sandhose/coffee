@@ -4,9 +4,11 @@ import {
   FLAG_APPROX,
   FLAG_PARTIAL,
   MAX_BODY_BYTES,
+  type Reading,
   type Snapshot,
   ValidationError,
   parseBatch,
+  parseReading,
   parseSnapshot,
 } from "./validate";
 import { type Heartbeat, contactStatements, parseHeartbeat } from "./contacts";
@@ -236,6 +238,18 @@ async function ingestSnapshot(env: Env, s: Snapshot): Promise<Response> {
   return json({ inserted, duplicates: 1 - inserted, boot: s.boot, clock: s.clock, t: s.t, total: s.total });
 }
 
+const INSERT_READING = `INSERT OR IGNORE INTO readings (run, seq, kind, machine, at, value, total, received_ms)
+  SELECT ?1, ?2, json_extract(value, '$.kind'), ?3, ?4, json_extract(value, '$.value'), ?5, ?6
+  FROM json_each(?7)`;
+
+async function ingestReading(env: Env, r: Reading): Promise<Response> {
+  const stored = await env.DB.prepare(INSERT_READING)
+    .bind(r.run, r.seq, r.machine, r.at, r.total, Date.now(), JSON.stringify(r.values))
+    .run();
+  const inserted = stored.meta.changes ?? 0;
+  return json({ inserted, duplicates: r.values.length - inserted });
+}
+
 function intParam(url: URL, name: string, min: number, max: number, fallback?: number): number {
   const raw = url.searchParams.get(name);
   if (raw === null) {
@@ -419,6 +433,12 @@ const ROUTES: Record<string, Partial<Record<string, Handler>>> = {
         .bind(machine)
         .first();
       return json(row ?? {});
+    },
+  },
+  "/v1/readings": {
+    POST: async (req, env) => {
+      await requireToken(req, env.DEVICE_TOKEN);
+      return ingestReading(env, parseReading(await readBody(req)));
     },
   },
   "/v1/daily": {

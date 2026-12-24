@@ -52,6 +52,7 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM board_samples"),
     env.DB.prepare("DELETE FROM snapshots"),
     env.DB.prepare("DELETE FROM snapshot_cursors"),
+    env.DB.prepare("DELETE FROM readings"),
   ]);
 });
 
@@ -570,6 +571,71 @@ describe("snapshots", () => {
       expect(res.status).toBe(400);
       expect(await res.json()).toMatchObject(at === undefined ? { error } : { error, at });
       expect(await count()).toBe(0);
+    });
+  }
+});
+
+describe("readings", () => {
+  const reading = (over: Record<string, unknown> = {}) => ({
+    machine: 4660,
+    run: 0xdeadbeef,
+    seq: 0,
+    at: T0 * 60 + 25,
+    total: 10_234,
+    wear: { cleaning: 10, descaling: 20 },
+    ...over,
+  });
+  const push = (body: unknown, auth?: string | null) => post(body, { path: "/v1/readings", auth });
+  const rows = async () => (await env.DB.prepare("SELECT * FROM readings ORDER BY run, seq, kind").all()).results;
+
+  it("needs the device token", async () => {
+    expect((await push(reading(), null)).status).toBe(401);
+    expect((await push(reading(), READ)).status).toBe(401);
+  });
+
+  it("stores a row per value and is no contact", async () => {
+    const res = await push(reading());
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('{"inserted":2,"duplicates":0}');
+    const common = { run: 0xdeadbeef, seq: 0, machine: 4660, at: T0 * 60 + 25, total: 10_234 };
+    expect(await rows()).toMatchObject([
+      { ...common, kind: "cleaning", value: 10 },
+      { ...common, kind: "descaling", value: 20 },
+    ]);
+    expect(await env.DB.prepare("SELECT * FROM contacts").first()).toBeNull();
+  });
+
+  it("ignores a retry, even one dated since", async () => {
+    await push(reading({ at: undefined }));
+    expect(await (await push(reading())).json()).toEqual({ inserted: 0, duplicates: 2 });
+    expect(await rows()).toMatchObject([{ at: null }, { at: null }]);
+  });
+
+  it("keeps the same values read again later, or by another run", async () => {
+    for (const r of [reading(), reading({ seq: 1 }), reading({ run: 1 })]) {
+      expect(await (await push(r)).json()).toEqual({ inserted: 2, duplicates: 0 });
+    }
+  });
+
+  const invalid: [string, unknown, string, string?][] = [
+    ["an array", [reading()], "bad_type"],
+    ["an unknown field", reading({ boot: 1 }), "unknown_field", "boot"],
+    ["no machine", reading({ machine: undefined }), "missing_field", "machine"],
+    ["no run", reading({ run: undefined }), "missing_field", "run"],
+    ["no total", reading({ total: undefined }), "missing_field", "total"],
+    ["at before 2024", reading({ at: 1000 }), "out_of_range", "at"],
+    ["no wear", reading({ wear: undefined }), "missing_field", "wear"],
+    ["empty wear", reading({ wear: {} }), "out_of_range", "wear"],
+    ["wear as a list", reading({ wear: [10] }), "bad_type", "wear"],
+    ["an unknown service", reading({ wear: { milk: 1 } }), "unknown_field", "wear.milk"],
+    ["the machine's mark for no interval", reading({ wear: { filter_change: 255 } }), "out_of_range", "wear.filter_change"],
+  ];
+  for (const [name, body, error, at] of invalid) {
+    it(`rejects ${name}`, async () => {
+      const res = await push(body);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject(at === undefined ? { error } : { error, at });
+      expect(await rows()).toEqual([]);
     });
   }
 });
