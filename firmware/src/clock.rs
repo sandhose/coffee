@@ -87,6 +87,7 @@ use core::cell::RefCell;
 use core::net::{IpAddr, SocketAddr};
 
 use coffee_core::clock::{ClockAnchor, Uptime};
+use coffee_core::retained::seal;
 use coffee_core::time::unix_from_civil;
 use critical_section::Mutex;
 use defmt::{error, info, warn};
@@ -151,18 +152,15 @@ static ANCHOR_UNIX: AtomicU32 = AtomicU32::new(0);
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static ANCHOR_RTC_UNITS: AtomicU32 = AtomicU32::new(0);
 
-/// Validity tag for the two statics above. `persistent` means "not zeroed on a
-/// software reset", *not* "initialised": on the first boot after a flash the
-/// region holds whatever was there before. Same pattern, and the same hazard,
-/// as [`crate::metrics`]'s boot counter.
+/// The [`seal`] of the two statics above, or 0 while they are being written.
+/// `persistent` means "not zeroed on a software reset", *not* "initialised":
+/// on the first boot after a flash the region holds whatever was there before.
+/// Same pattern, and the same hazard, as [`crate::metrics`]'s boot counter.
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
-static ANCHOR_MAGIC: AtomicU32 = AtomicU32::new(0);
+static ANCHOR_SEAL: AtomicU32 = AtomicU32::new(0);
 
-/// The value [`ANCHOR_MAGIC`] holds once the anchor pair is known good.
-/// Distinct from the boot counter's and the ring identity's magic words so a
-/// hexdump of RTC memory says which one it is looking at, and from 0xC0FFEE7C,
-/// which marks an anchor whose counter was stored in seconds.
-const ANCHOR_MAGIC_VALUE: u32 = 0xC0FF_EE7D;
+/// The anchor pair's [`seal`] tag, distinct from the boot counter's.
+const ANCHOR_TAG: u32 = 0xC0FF_EE7E;
 
 /// Slow clock ticks per unit of [`ANCHOR_RTC_UNITS`]: 7.5 ms at ~136 kHz.
 const TICKS_PER_UNIT: u64 = 1024;
@@ -271,17 +269,17 @@ pub fn init(rtc: Rtc<'static>) {
 /// counter, or `None` if there is nothing trustworthy to rebuild it from.
 fn restore(rtc: &Rtc<'static>) -> Option<ClockAnchor> {
     // `Acquire`, pairing with the `Release` store in [`stamp_rtc_anchor`]: the
-    // two payload loads below must not be hoisted above this check, or a
-    // half-written pair could be read as a valid one.
-    if ANCHOR_MAGIC.load(Ordering::Acquire) != ANCHOR_MAGIC_VALUE {
-        // A power-on reset (RTC memory zeroed), or the first boot after a
-        // flash (it holds whatever the previous image left). Either way there
-        // is no anchor, which is not an error.
+    // two payload loads below must not be hoisted above it.
+    let sealed = ANCHOR_SEAL.load(Ordering::Acquire);
+    let synced_at = ANCHOR_UNIX.load(Ordering::Relaxed);
+    let rtc_at_sync = ANCHOR_RTC_UNITS.load(Ordering::Relaxed);
+    if sealed != seal(ANCHOR_TAG, &[synced_at, rtc_at_sync]) {
+        // A power-on reset (RTC memory zeroed), or the first
+        // boot after a flash (it holds whatever the previous image left).
+        // Either way there is no anchor, which is not an error.
         return None;
     }
 
-    let synced_at = ANCHOR_UNIX.load(Ordering::Relaxed);
-    let rtc_at_sync = ANCHOR_RTC_UNITS.load(Ordering::Relaxed);
     let Some(rtc_now) = rtc_units(rtc) else {
         error!("clock: the slow clock is not calibrated, the anchor is unusable");
         return None;
@@ -403,17 +401,17 @@ pub fn resync(unix: i64, at: Uptime) -> bool {
 /// Writes the accepted sync into RTC-fast memory, paired with the RTC
 /// counter's current value.
 ///
-/// Order matters: the magic word is cleared first and re-armed last, so a
+/// Order matters: the seal is cleared first and re-armed last, so a
 /// reset landing anywhere in the middle leaves the pair marked invalid rather
 /// than half-updated.
 ///
 /// The racing observer is the reset itself, with [`restore`] on the way back
 /// up, so `Relaxed` throughout would let the compiler sink the invalidating
 /// store past the payload stores, or drop it as dead. The `Release` fence pins
-/// the clear above the payload, the `Release` store of the magic pins the
+/// the clear above the payload, the `Release` store of the seal pins the
 /// payload above the re-arm, and [`restore`]'s `Acquire` load pairs with it.
 fn stamp_rtc_anchor(unix: u32) {
-    ANCHOR_MAGIC.store(0, Ordering::Relaxed);
+    ANCHOR_SEAL.store(0, Ordering::Relaxed);
     compiler_fence(Ordering::Release);
 
     let rtc_now = critical_section::with(|cs| RTC.borrow_ref(cs).as_ref().and_then(rtc_units));
@@ -427,7 +425,7 @@ fn stamp_rtc_anchor(unix: u32) {
 
     ANCHOR_UNIX.store(unix, Ordering::Relaxed);
     ANCHOR_RTC_UNITS.store(rtc_now, Ordering::Relaxed);
-    ANCHOR_MAGIC.store(ANCHOR_MAGIC_VALUE, Ordering::Release);
+    ANCHOR_SEAL.store(seal(ANCHOR_TAG, &[unix, rtc_now]), Ordering::Release);
 }
 
 /// Raises the lower bound below which a sync is refused, as a unix minute.

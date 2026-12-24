@@ -32,6 +32,7 @@ pub mod ra;
 pub mod reader;
 pub mod record;
 pub mod render;
+pub mod retained;
 pub mod setup;
 pub mod snapshot;
 pub mod status;

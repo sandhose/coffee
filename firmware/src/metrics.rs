@@ -43,6 +43,7 @@
 use core::cell::RefCell;
 
 use coffee_core::render::{BufWriter, Diagnostics, Ipv6, render_into};
+use coffee_core::retained::seal;
 use coffee_core::snapshot::Candidate;
 use critical_section::Mutex;
 use defmt::{info, warn};
@@ -257,35 +258,32 @@ pub fn boot_count() -> u32 {
 /// is implemented for `portable_atomic`'s atomics, not `core::sync::atomic`'s
 /// — hence the `portable_atomic` import instead of the usual `core` one.
 ///
-/// Only meaningful when [`BOOT_COUNT_MAGIC`] holds [`BOOT_MAGIC`]; see
-/// [`record_boot`].
+/// Only meaningful when [`BOOT_COUNT_SEAL`] matches it; see [`record_boot`].
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static BOOT_COUNT: AtomicU32 = AtomicU32::new(0);
 
-/// Validity tag for [`BOOT_COUNT`]. `persistent` means "not zeroed on a
+/// The [`seal`] of [`BOOT_COUNT`]. `persistent` means "not zeroed on a
 /// software reset" — it does *not* mean "initialised": on the very first boot
-/// after a flash, the region holds whatever the previous firmware (or the
-/// bootloader) left there, and the zero-initialisation only happens on a
-/// genuine power-on reset; a reflash followed by a `core_usb_uart` reset has
-/// left a ten-digit count there. esp-hal's docs call for pairing `persistent`
-/// data with a validity check, which is what this is.
+/// after a flash the region holds whatever the previous firmware (or the
+/// bootloader) left there.
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
-static BOOT_COUNT_MAGIC: AtomicU32 = AtomicU32::new(0);
+static BOOT_COUNT_SEAL: AtomicU32 = AtomicU32::new(0);
 
-/// The value [`BOOT_COUNT_MAGIC`] holds once [`BOOT_COUNT`] is known good.
-const BOOT_MAGIC: u32 = 0xC0FF_EE32;
+/// The boot counter's [`seal`] tag.
+const BOOT_TAG: u32 = 0xC0FF_EE33;
 
 /// Increments and returns the persistent boot counter (see [`BOOT_COUNT`]).
 /// Call exactly once, early in `main()`.
 ///
 /// Restarts the count from 1 whenever the RTC-RAM contents cannot be trusted
-/// (see [`BOOT_COUNT_MAGIC`]), losing the count across a reflash.
+/// (see [`BOOT_COUNT_SEAL`]), losing the count across a reflash.
 pub fn record_boot() -> u32 {
-    if BOOT_COUNT_MAGIC.load(Ordering::Relaxed) != BOOT_MAGIC {
-        BOOT_COUNT.store(0, Ordering::Relaxed);
-        BOOT_COUNT_MAGIC.store(BOOT_MAGIC, Ordering::Relaxed);
-    }
-    BOOT_COUNT.fetch_add(1, Ordering::Relaxed) + 1
+    let stored = BOOT_COUNT.load(Ordering::Relaxed);
+    let sealed = BOOT_COUNT_SEAL.load(Ordering::Relaxed) == seal(BOOT_TAG, &[stored]);
+    let count = if sealed { stored.wrapping_add(1) } else { 1 };
+    BOOT_COUNT.store(count, Ordering::Relaxed);
+    BOOT_COUNT_SEAL.store(seal(BOOT_TAG, &[count]), Ordering::Relaxed);
+    count
 }
 
 /// Label for `jura_reset_info{reason=..}`. `SocResetReason`'s variants are
