@@ -412,7 +412,9 @@ impl Rings {
     ///   first SNTP sync. Feeding them in first means the aggregate almost
     ///   never has to hold an undatable record at all (it copes either way —
     ///   see `coffee_core::history::History::replay_record` — but the buffer it
-    ///   would need is bounded, and this keeps it nearly empty).
+    ///   would need is bounded, and this keeps it nearly empty). The restored
+    ///   product counters have no such fallback: an event replayed before its
+    ///   baseline is left out of them.
     /// - It yields between items. [`Flash`] yields after writes and
     ///   between erased sectors, but not after a read — so an unyielded replay
     ///   of ~17,000 items would be one uninterruptible poll, and the MWDT feeder

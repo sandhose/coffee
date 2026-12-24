@@ -50,10 +50,12 @@
 //!   bucket containing the *end* of that interval — exclusively, see
 //!   [`credit_instant`] — and the whole span is marked as a gap when it was
 //!   wider than [`MAX_OBSERVATION_GAP_SECS`].
-//! * **Baselines are seeded, never zeroed.** The first publish of a session
-//!   only records where the counters are; it credits nothing and emits no
-//!   events. A zero baseline would turn a lifetime counter into one fabricated
-//!   morning.
+//! * **Baselines are restored or seeded, never zeroed.** Replay rebuilds the
+//!   product counters from the newest baseline that carries them plus the events
+//!   recorded after it, and the first publish of a session credits what the
+//!   machine counted since ([`History::check_restored`] says when it may). With
+//!   nothing to restore, that publish only records where the counters are. A
+//!   zero baseline would turn a lifetime counter into one fabricated morning.
 //! * **An implausible delta is refused, not clamped.** Past
 //!   [`MAX_PLAUSIBLE_BUCKET_BREWS`] the bucket is marked unknown and
 //!   [`Summary::epoch_uncertain`] is set — "epoch reset, no reliable count"
@@ -204,6 +206,15 @@ pub const MAX_REPLAY_ANCHORS: usize = 8;
 /// hourly records from a boot that spent the whole time without a network, at
 /// ~512 bytes.
 pub const MAX_PENDING_REPLAY: usize = 32;
+
+/// How long before the newest baseline a live event can have been recorded and
+/// still be missing from that baseline's counters.
+///
+/// A baseline carries the last counter reading, not one of its own, so a brew
+/// watched since that reading is on flash as an event with an older stamp and a
+/// higher total. An hour covers refreshes that keep failing for a while, and
+/// keeps events of a machine with higher totals out after a swap.
+const BASELINE_READ_LAG_MINUTES: i64 = 60;
 
 /// Records replay remembers for duplicate suppression.
 ///
@@ -1717,14 +1728,22 @@ pub struct History {
     boot_id: u16,
     /// The aggregate.
     detail: Detail,
-    /// The machine's total counter at the last folded-in publish; `None` until
-    /// the baseline has been seeded.
+    /// The machine's total counter at the last folded-in publish, or as the
+    /// records on flash left it until this boot folds a reading of its own;
+    /// `None` while neither has said.
     live_total: Option<u32>,
     /// Per-product counters at the last folded-in publish — the event-diff
-    /// baseline, seeded from the snapshot and *never* from zero.
+    /// baseline, restored from flash or seeded from the snapshot and *never*
+    /// from zero.
     live_counters: CounterSet<MAX_PRODUCTS>,
-    /// Whether [`History::live_counters`] holds a real reading.
+    /// Whether [`History::live_counters`] can be differenced against: restored
+    /// from flash, or read this boot.
     seeded: bool,
+    /// Unix minute of the baseline record [`History::live_counters`] was
+    /// restored from.
+    restored_minute: Option<NonZeroU32>,
+    /// That record's machine total.
+    restored_total: u32,
     /// Maintenance counters at the last folded-in publish, or as the newest
     /// baseline on flash left them until this boot folds a reading of its own.
     live_care: Option<[u16; CARE_KINDS]>,
@@ -1743,7 +1762,8 @@ pub struct History {
     /// Watched programme ends waiting for the maintenance counter that will
     /// report them, one slot per [`WATCHED_CARE`] entry.
     care_done: [Option<CareDone>; WATCHED_CARE.len()],
-    /// The machine's serial, for the records' forensics section.
+    /// The machine's serial: the one [`History::live_counters`] were read from,
+    /// once there are any.
     machine_serial: Option<u16>,
     /// When the last publish landed, in each clock.
     last_publish_unix: Option<i64>,
@@ -1943,6 +1963,8 @@ impl History {
             live_total: None,
             live_counters: CounterSet::new(),
             seeded: false,
+            restored_minute: None,
+            restored_total: 0,
             live_care: None,
             care_read: false,
             care_widened: false,
@@ -2063,11 +2085,11 @@ impl History {
                 // an estimate. `live_total` alone would stamp every brew of a
                 // busy five minutes with the same total, and a replay's
                 // duplicate suppression keys on `(time, total, code)`: two cups
-                // of one product in one minute would come back as one.
-                total: self
-                    .live_total
-                    .unwrap_or(0)
-                    .saturating_add(self.unreconciled.len() as u32),
+                // of one product in one minute would come back as one. Zero is
+                // an unknown total: nothing on flash and no reading yet.
+                total: self.live_total.map_or(0, |total| {
+                    total.saturating_add(self.unreconciled.len() as u32)
+                }),
                 volume_ml: event.volume_ml,
                 // One figure for the whole brew: see [`crate::brew::total_strength`].
                 strength: crate::brew::total_strength(event.strength, event.strength2),
@@ -2146,8 +2168,8 @@ impl History {
     /// The completion is forgotten, without effect, when any of these comes
     /// first:
     ///
-    /// * A discontinuity or the first publish of a session, for the reason
-    ///   the brews awaiting reconciliation are dropped there.
+    /// * A discontinuity or the first publish of a session, neither of which
+    ///   turns a maintenance movement into an event.
     /// * A maintenance read taken at or after `at` in which the counter did not
     ///   move. The counter ticks during the closing rinse, before the end phase,
     ///   so such a read has already been folded with the movement or will never
@@ -2204,10 +2226,25 @@ impl History {
     pub fn on_publish(&mut self, now: Now, snapshot: &Snapshot, outcome: Accepted) -> Batch {
         let mut batch = Batch::new();
         self.generation = self.generation.saturating_add(1);
+        // Nothing published this boot, so whatever `seeded` stands for came off
+        // flash.
+        let restored = self.seeded && self.last_publish_uptime.is_none();
+        let outcome = if restored {
+            self.check_restored(snapshot, outcome)
+        } else {
+            outcome
+        };
+        let restored = restored && self.seeded;
         // Computed before anything is folded in, because it reads the *previous*
         // reading's timestamps — and needed by both halves of the diff, the care
         // counters included.
-        let widened = self.observation_gap(now);
+        let widened = if restored {
+            now.unix
+                .and_then(|unix| self.restored_coverage(unix))
+                .is_none()
+        } else {
+            self.observation_gap(now)
+        };
         // Care movements follow the same rules the product ones do — nothing
         // differenced across a discontinuity, no events from the first publish
         // of a session — so `outcome` goes in and [`History::fold_care`] draws
@@ -2218,12 +2255,12 @@ impl History {
             // Re-baseline silently. No events: differencing across the break
             // would produce ~20 ticker entries with underflowed deltas.
             //
-            // The reconciliation queue goes with them, and for the same reason:
-            // the new baseline is an absolute reading that already includes
-            // whatever those brews were, so there is no delta left for them to
-            // be subtracted from. Keeping them would make the next publish
+            // The queued brews this reading covers go with them, and for the
+            // same reason: the new baseline is an absolute reading that already
+            // includes them, so there is no delta left for them to be
+            // subtracted from. Keeping them would make the next publish
             // subtract them from an unrelated interval and lose a brew.
-            self.unreconciled.clear();
+            let _ = self.mature_unreconciled(snapshot.last_success);
             self.detail.epoch_breaks = self.detail.epoch_breaks.saturating_add(1);
             self.epoch_uncertain = true;
             if let Some(unix) = now.unix {
@@ -2242,37 +2279,15 @@ impl History {
         }
 
         if !self.seeded {
-            // The first reading of a session establishes where the counters
-            // are. It credits nothing (there is nothing to difference against)
-            // and its hour is only partly observed, so it is a gap — *unless*
-            // the records on flash reach close enough to bridge the hole, which
-            // is what a graceful reboot leaves behind.
+            // With nothing restored to difference against, the first reading
+            // of a session only establishes where the counters are.
             //
-            // Anything live-credited before it — a brew watched while the
-            // statistics handshake was still running — is already inside the
-            // absolute counters being seeded here, so the queue is dropped
+            // Anything live-credited before it — a brew watched before the
+            // statistics handshake finished — is already inside the absolute
+            // counters being seeded here, so it is dropped from the queue
             // rather than carried into the first real delta.
-            self.unreconciled.clear();
-            if let Some(unix) = now.unix {
-                match self.restored_coverage(unix) {
-                    Some(from) => {
-                        self.covered_from = Some(from);
-                        // This publish may *clear* the cell it lands in — the
-                        // restored run reaches its start — but it never sets a
-                        // gap bit: what replay put in the bitmap is evidence
-                        // from flash, and a seed that observed nothing itself
-                        // has no standing to contradict it.
-                        let at = credit_instant(unix);
-                        if from <= at - time::mod_floor(at, SECS_PER_HOUR) {
-                            self.detail.mark_observed_at(at);
-                        }
-                    }
-                    None => {
-                        self.detail.mark_gap_at(unix);
-                        self.covered_from = Some(unix);
-                    }
-                }
-            }
+            let _ = self.mature_unreconciled(snapshot.last_success);
+            self.cover_first(now);
             self.rebaseline(now, snapshot);
             self.bucket.reset(now.unix);
             self.bucket.fresh = true;
@@ -2287,7 +2302,7 @@ impl History {
             // queued live brews with no delta to be subtracted from, so they go
             // too. They keep the credit they were given: they were observed, and
             // this refusal is about a counter reading nobody believes.
-            self.unreconciled.clear();
+            let _ = self.mature_unreconciled(snapshot.last_success);
             self.detail.implausible_buckets = self.detail.implausible_buckets.saturating_add(1);
             self.epoch_uncertain = true;
             if let Some(unix) = now.unix {
@@ -2304,7 +2319,11 @@ impl History {
 
         // Coverage first, while `last_publish_unix` still points at the
         // previous reading.
-        self.cover(now, widened);
+        if restored {
+            self.cover_first(now);
+        } else {
+            self.cover(now, widened);
+        }
 
         // Everything the counter read can account for, taken out of the
         // reconciliation queue in one pass. The per-product loop draws down this
@@ -2495,6 +2514,12 @@ impl History {
     /// arrives before its anchor is held ([`MAX_PENDING_REPLAY`]) until one
     /// does. What is still undated when [`History::finish_replay`] runs is
     /// counted as [`Detail::unclocked_brews`] — real, but in no bucket.
+    ///
+    /// # Ring order
+    ///
+    /// The baseline ring has to be replayed before the event ring: an event is
+    /// added to the restored product counters only if its baseline is already
+    /// known. Everything else here works in any order.
     pub fn replay_record(&mut self, ring: Ring, view: RecordView<'_>) {
         let prefix = *view.prefix();
 
@@ -2513,15 +2538,23 @@ impl History {
             return;
         }
 
-        let unix = match self.replay_unix(&prefix) {
-            Some(unix) => unix,
-            None => return self.defer(ring, &prefix, view),
+        let unix = self.replay_unix(&prefix);
+        if ring == Ring::Events {
+            self.advance_restored(&prefix, unix, view);
+        }
+        if !self.seeded {
+            self.live_total = self.live_total.max(Some(prefix.total));
+        }
+
+        let Some(unix) = unix else {
+            return self.defer(ring, &prefix, view);
         };
         self.note_newest(unix);
         self.apply_replayed(ring, unix, &prefix, view);
     }
 
-    /// Seeds the live baselines from the current snapshot once replay is done.
+    /// Settles what replay left open, and seeds the live baselines from the
+    /// current snapshot when no baseline on flash did.
     ///
     /// Also settles the undatable records: whatever is still waiting for an
     /// anchor belongs to a boot that never got one (power lost before the first
@@ -2545,7 +2578,9 @@ impl History {
             }
         }
 
-        if snapshot.last_success.is_some() {
+        // A reading taken before restored counters were ready still arrives
+        // through `on_publish`, which has the difference to credit.
+        if !self.seeded && snapshot.last_success.is_some() {
             self.rebaseline(now, snapshot);
         }
         self.bucket.reset(now.unix);
@@ -2871,6 +2906,7 @@ impl History {
                     self.last_boot_unix = Some(self.last_boot_unix.map_or(unix, |l| l.max(unix)));
                 }
                 self.restore_machine_state(view, Some(unix));
+                self.restore_counters(prefix, unix, view);
                 let mut counters = CounterSet::<WINDOW_PRODUCTS>::new();
                 for c in view.absolute_counters() {
                     counters.set(c.code, c.count);
@@ -2926,8 +2962,13 @@ impl History {
     /// The maintenance counters come from the newest dated baseline, since
     /// replay sees records in no order; an undated one (`unix` is `None`) only
     /// fills them while no baseline has.
+    ///
+    /// The serial belongs to the restored product counters once there are any
+    /// (see [`History::restore_counters`]).
     fn restore_machine_state(&mut self, view: RecordView<'_>, unix: Option<i64>) {
-        if let Some(serial) = view.machine_serial() {
+        if self.restored_minute.is_none()
+            && let Some(serial) = view.machine_serial()
+        {
             self.machine_serial = Some(serial);
         }
         let Some(care) = view.care() else {
@@ -2947,6 +2988,110 @@ impl History {
         }
         self.live_care = Some(care);
         self.restored_care_minute = minute.or(self.restored_care_minute);
+    }
+
+    /// Takes the product counters, their total and their machine from a dated
+    /// baseline, if it carries any and no newer one was seen.
+    ///
+    /// Shutdown and most boot baselines carry no counters.
+    fn restore_counters(&mut self, prefix: &Prefix, unix: i64, view: RecordView<'_>) {
+        let Some(minute) = u32::try_from(unix / 60).ok().and_then(NonZeroU32::new) else {
+            return;
+        };
+        if self.restored_minute.is_some_and(|held| held > minute)
+            || view.absolute_counters().next().is_none()
+        {
+            return;
+        }
+        self.live_counters.clear();
+        for counter in view.absolute_counters() {
+            self.live_counters.set(counter.code, counter.count);
+        }
+        self.live_total = Some(prefix.total);
+        self.restored_total = prefix.total;
+        self.restored_minute = Some(minute);
+        self.machine_serial = view.machine_serial();
+        self.seeded = true;
+    }
+
+    /// Adds an event to the restored product counters, if the baseline they
+    /// came from does not include it.
+    ///
+    /// An event stamped after the baseline is not in it. One stamped earlier,
+    /// in the same minute or not at all is missing from it when its total is
+    /// higher, within the bounds of [`BASELINE_READ_LAG_MINUTES`] and
+    /// [`MAX_PLAUSIBLE_BUCKET_BREWS`].
+    fn advance_restored(&mut self, prefix: &Prefix, unix: Option<i64>, view: RecordView<'_>) {
+        let Some(baseline) = self.restored_minute.map(|minute| i64::from(minute.get())) else {
+            return;
+        };
+        let minute = unix.map(|unix| unix / 60);
+        let later = minute.is_some_and(|minute| minute > baseline);
+        let recent = minute.is_none_or(|minute| minute + BASELINE_READ_LAG_MINUTES >= baseline);
+        let ahead = prefix
+            .total
+            .checked_sub(self.restored_total)
+            .is_some_and(|ahead| (1..=MAX_PLAUSIBLE_BUCKET_BREWS).contains(&ahead));
+        if !(later || (recent && ahead)) {
+            return;
+        }
+        for delta in view.product_deltas() {
+            if delta.code == TOTAL_CODE || is_care_code(delta.code) {
+                continue;
+            }
+            let brews = u32::from(delta.delta);
+            let count = self.live_counters.get(delta.code).unwrap_or(0);
+            self.live_counters
+                .set(delta.code, count.saturating_add(brews));
+            self.live_total = self.live_total.map(|total| total.saturating_add(brews));
+        }
+    }
+
+    /// Decides what the first reading of a boot may be differenced against.
+    ///
+    /// Counters restored from another machine make the reading a
+    /// discontinuity. Counters that cannot be compared — a machine that did not
+    /// identify itself, a counter below its restored value, or products that do
+    /// not move by what block 0 moved — are given up, and the reading seeds.
+    ///
+    /// Otherwise every product the reading has and flash does not starts from
+    /// zero: block 0 vouches for the difference.
+    fn check_restored(&mut self, snapshot: &Snapshot, outcome: Accepted) -> Accepted {
+        match (snapshot.machine, self.machine_serial) {
+            (Some(machine), Some(serial)) if machine.serial != serial => {
+                return Accepted::Discontinuity;
+            }
+            (Some(_), Some(_)) if self.restored_comparable(snapshot) => {
+                for &(code, _) in snapshot.counters.iter() {
+                    if self.live_counters.get(code).is_none() {
+                        self.live_counters.set(code, 0);
+                    }
+                }
+            }
+            _ => self.seeded = false,
+        }
+        outcome
+    }
+
+    /// Whether the products moved from the restored counters to the snapshot's
+    /// by exactly what block 0 did.
+    fn restored_comparable(&self, snapshot: &Snapshot) -> bool {
+        let (Some(previous), Some(total)) = (self.live_total, snapshot.total) else {
+            return false;
+        };
+        let reported = |code| snapshot.counters.iter().any(|&(c, _)| c == code);
+        if !self.live_counters.iter().all(|(code, _)| reported(code)) {
+            return false;
+        }
+        let moved = snapshot
+            .counters
+            .iter()
+            .filter(|&&(code, _)| code != TOTAL_CODE && !is_care_code(code))
+            .try_fold(0u32, |sum, &(code, count)| {
+                let delta = count.checked_sub(self.live_counters.get(code).unwrap_or(0))?;
+                sum.checked_add(delta)
+            });
+        moved.is_some() && moved == total.checked_sub(previous)
     }
 
     /// Credits one hourly record's brews to the hour it covers.
@@ -3120,15 +3265,15 @@ impl History {
         }
     }
 
-    /// Where a *seeding* publish may take its coverage run to have started, when
-    /// the records on flash reach close enough to speak for the hole in front of
-    /// it. `None` means there is nothing to be continuous against, and the seed
-    /// falls back to hatching its own hour.
+    /// Where the first publish of a boot may take its coverage run to have
+    /// started, when the records on flash reach close enough to speak for the
+    /// hole in front of it. `None` means there is nothing to be continuous
+    /// against, and that publish hatches its own hour.
     ///
     /// # Why a reboot is not an outage
     ///
-    /// Every boot re-seeds ([`History::seeded`] starts false and RAM starts
-    /// empty). A seed that hatched its hour unconditionally would hatch an hour
+    /// RAM starts empty, so no boot remembers the reading before its first. A
+    /// first publish that hatched its hour unconditionally would hatch an hour
     /// for every ~40 s OTA restart, and the display would hedge ("~23 cups",
     /// "15 h observed") on holes the model calls continuous everywhere else:
     /// [`MAX_OBSERVATION_GAP_SECS`] is exactly the statement that one reading
@@ -3157,6 +3302,31 @@ impl History {
         (-MAX_CLOCK_BACKSTEP_SECS..=MAX_OBSERVATION_GAP_SECS)
             .contains(&step)
             .then(|| newest - time::mod_floor(newest, SECS_PER_HOUR))
+    }
+
+    /// [`History::cover`] for the first reading of a boot, whose only witness
+    /// for the time before it is flash.
+    fn cover_first(&mut self, now: Now) {
+        let Some(unix) = now.unix else {
+            return;
+        };
+        match self.restored_coverage(unix) {
+            Some(from) => {
+                self.covered_from = Some(from);
+                // This publish may *clear* the cell it lands in — the restored
+                // run reaches its start — but it never sets a gap bit: what
+                // replay put in the bitmap is evidence from flash, and a first
+                // reading observed nothing that could contradict it.
+                let at = credit_instant(unix);
+                if from <= at - time::mod_floor(at, SECS_PER_HOUR) {
+                    self.detail.mark_observed_at(at);
+                }
+            }
+            None => {
+                self.detail.mark_gap_at(unix);
+                self.covered_from = Some(unix);
+            }
+        }
     }
 
     /// Records what this reading did and did not observe.
@@ -3712,6 +3882,10 @@ mod tests {
         baselines: std::vec::Vec<Prefix>,
         /// Event records, newest last.
         events: std::vec::Vec<Event>,
+        /// Every record written so far, encoded, earlier boots' included.
+        flash: std::vec::Vec<(Ring, std::vec::Vec<u8>)>,
+        /// The serial the machine reports.
+        serial: u16,
         /// Publishes the snapshot turned away.
         rejected: u32,
     }
@@ -3732,6 +3906,8 @@ mod tests {
                 hourly: std::vec::Vec::new(),
                 baselines: std::vec::Vec::new(),
                 events: std::vec::Vec::new(),
+                flash: std::vec::Vec::new(),
+                serial: 4242,
                 rejected: 0,
             }
         }
@@ -3754,6 +3930,9 @@ mod tests {
 
         fn record(&mut self, batch: Batch) {
             for (ring, record) in batch.records() {
+                let mut buf = [0u8; crate::record::MAX_LEN];
+                let used = record.encode(&mut buf).expect("a written record encodes");
+                self.flash.push((ring, buf[..used].to_vec()));
                 match (ring, record) {
                     (Ring::Hourly, Record::Hourly(h)) => {
                         self.hourly.push((h.prefix, h.deltas.to_vec()));
@@ -3765,18 +3944,22 @@ mod tests {
             }
         }
 
+        fn machine_id(&self) -> MachineId {
+            MachineId {
+                article: 15154,
+                machine: 1,
+                serial: self.serial,
+                addr: [1, 2, 3, 4, 5, 6],
+            }
+        }
+
         /// One BLE refresh: the counters go through the real sanity window, and
         /// only an accepted verdict reaches the history — exactly the seam
         /// `metrics::publish` implements.
         fn refresh(&mut self) {
             let candidate = Candidate::from_counters(self.machine.blob().into_iter());
-            let machine = MachineId {
-                article: 15154,
-                machine: 1,
-                serial: 4242,
-                addr: [1, 2, 3, 4, 5, 6],
-            };
             let uptime = self.at().uptime;
+            let machine = self.machine_id();
             let verdict = self.snapshot.publish(candidate, Some(machine), uptime);
             self.snapshot.record_care(self.machine.care, uptime);
             match verdict.outcome() {
@@ -3941,33 +4124,15 @@ mod tests {
         fn reboot(&self, at: i64) -> Self {
             let mut next = Self::new(at);
             next.machine = self.machine.clone();
-            let mut buf = [0u8; crate::record::MAX_LEN];
-            for (prefix, deltas) in &self.hourly {
-                let used = HourlyDelta {
-                    prefix: *prefix,
-                    deltas: deltas.as_slice(),
+            next.serial = self.serial;
+            next.flash = self.flash.clone();
+            next.history
+                .set_boot_id(self.history.boot_id.wrapping_add(1));
+            for ring in [Ring::Baseline, Ring::Hourly, Ring::Events] {
+                for (_, bytes) in self.flash.iter().filter(|(r, _)| *r == ring) {
+                    let view = RecordView::decode(bytes).expect("a written record decodes");
+                    next.history.replay_record(ring, view);
                 }
-                .encode(&mut buf)
-                .expect("a written record encodes");
-                let view = RecordView::decode(&buf[..used]).expect("and decodes");
-                next.history.replay_record(Ring::Hourly, view);
-            }
-            for prefix in &self.baselines {
-                // The prefix is all this bridge kept, which is all the records
-                // under test carry: `on_shutdown` writes a prefix and nothing
-                // else.
-                let used = Baseline {
-                    prefix: *prefix,
-                    counters: &[],
-                    care: None,
-                    machine_serial: None,
-                    reset_reason: None,
-                    anchor_unix_minute: None,
-                }
-                .encode(&mut buf)
-                .expect("a written record encodes");
-                let view = RecordView::decode(&buf[..used]).expect("and decodes");
-                next.history.replay_record(Ring::Baseline, view);
             }
             let now = next.at();
             next.history.finish_replay(now, &next.snapshot);
@@ -4041,7 +4206,7 @@ mod tests {
         // rather than an `Uptime`: sixteen of the wider entry would put this
         // over the budget below on its own, and the comparison it exists for is
         // only accurate to the several seconds a statistics handshake takes.
-        assert_eq!(history, 18_424, "History is no longer 18 424 B");
+        assert_eq!(history, 18_432, "History is no longer 18 432 B");
         assert!(history <= 18 * 1024, "History is over its 18 KiB budget");
 
         // The Summary crosses a critical section on every republish and is
@@ -7884,5 +8049,328 @@ mod tests {
                 .ticker()
                 .all(|entry| !is_care_code(entry.code))
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Restoring the product counters at boot
+    // -----------------------------------------------------------------------
+
+    /// A Tuesday morning with Monday's midnight baseline on flash and one live
+    /// and one unwatched brew recorded after it.
+    fn after_a_midnight_baseline() -> Bridge {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 22, 0));
+        bridge.refresh();
+        bridge.poll_until(utc_at(2026, 2, 3, 8, 0));
+        bridge.live_brew(ESPRESSO);
+        bridge.machine.brew(COFFEE);
+        bridge.poll_until(utc_at(2026, 2, 3, 9, 0));
+        assert_eq!(bridge.events.len(), 2);
+        bridge
+    }
+
+    /// `(code, count, total)` of every event this boot wrote.
+    fn written(bridge: &Bridge) -> std::vec::Vec<(u8, u8, u32)> {
+        bridge
+            .events
+            .iter()
+            .map(|e| (e.entry.code, e.entry.delta, e.prefix.total))
+            .collect()
+    }
+
+    #[test]
+    fn brews_made_while_the_board_was_down_are_credited_at_the_first_reading() {
+        let mut bridge = after_a_midnight_baseline();
+        bridge.shutdown();
+        for _ in 0..10 {
+            bridge.machine.brew(ESPRESSO);
+        }
+        for _ in 0..5 {
+            bridge.machine.brew(COFFEE);
+        }
+        // A product the machine had never made, so absent from the baseline.
+        bridge.machine.brew(DOPPIO);
+
+        let mut next = bridge.reboot(utc_at(2026, 2, 3, 13, 0));
+        next.refresh();
+        let total = START_TOTAL + 18;
+        assert_eq!(
+            written(&next),
+            [
+                (ESPRESSO, 10, total),
+                (COFFEE, 5, total),
+                (DOPPIO, 1, total)
+            ]
+        );
+        assert!(
+            next.events
+                .iter()
+                .all(|e| e.prefix.flags.contains(Flags::APPROX))
+        );
+        let summary = next.summary();
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (0, 16));
+        assert_eq!(summary.today, Some(18));
+        assert!(!summary.epoch_uncertain);
+        assert!(next.gap(next.now), "nobody watched the outage");
+
+        // The credited events are on flash now, so the next boot owes nothing.
+        let mut third = next.reboot(utc_at(2026, 2, 3, 13, 30));
+        third.refresh();
+        assert_eq!(written(&third), []);
+        third.machine.brew(DOPPIO);
+        third.advance(300);
+        third.refresh();
+        assert_eq!(written(&third), [(DOPPIO, 1, total + 1)]);
+    }
+
+    #[test]
+    fn a_live_brew_before_the_first_reading_counts_once() {
+        let bridge = after_a_midnight_baseline();
+        let mut next = bridge.reboot(utc_at(2026, 2, 3, 9, 5));
+        next.machine.brew(COFFEE);
+        next.advance(40);
+        next.live_brew(ESPRESSO);
+        next.advance(10);
+        next.refresh();
+        assert_eq!(
+            written(&next),
+            [(ESPRESSO, 1, START_TOTAL + 3), (COFFEE, 1, START_TOTAL + 4)]
+        );
+        let summary = next.summary();
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 1));
+        assert_eq!(summary.live_excess, 0);
+
+        next.advance(300);
+        next.refresh();
+        assert_eq!(next.events.len(), 2);
+
+        // Both brews are in the hour's record, the live one included.
+        next.advance(SECS_PER_HOUR);
+        let (_, deltas) = &next.hourly[0];
+        assert_eq!(deltas.iter().map(|d| u32::from(d.delta)).sum::<u32>(), 2);
+    }
+
+    /// A brew that ends between the counter read and the publish is not in the
+    /// first reading, whether that reading is differenced or seeds.
+    #[test]
+    fn a_live_brew_after_the_first_read_waits_for_the_second() {
+        let with_baseline = after_a_midnight_baseline();
+        let mut without_baseline = with_baseline.reboot(with_baseline.now);
+        without_baseline
+            .flash
+            .retain(|(ring, _)| *ring != Ring::Baseline);
+
+        for source in [with_baseline.reboot(with_baseline.now), without_baseline] {
+            let mut next = source.reboot(utc_at(2026, 2, 3, 9, 5));
+            next.snapshot.machine = Some(next.machine_id());
+            next.advance(30);
+            let (blob, read_at) = (next.machine.blob(), next.now);
+            next.advance(5);
+            next.live_brew(ESPRESSO);
+            next.advance(5);
+            next.publish_read_at(blob, read_at);
+            next.advance(300);
+            next.refresh();
+            assert_eq!(written(&next), [(ESPRESSO, 1, START_TOTAL + 3)]);
+            let summary = next.summary();
+            assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 0));
+            assert_eq!(summary.live_excess, 0);
+        }
+    }
+
+    #[test]
+    fn a_duplicate_event_is_restored_once() {
+        let mut bridge = after_a_midnight_baseline();
+        let twice = bridge.flash.clone();
+        bridge.flash.extend(twice);
+        bridge.machine.brew(COFFEE);
+        let mut next = bridge.reboot(utc_at(2026, 2, 3, 10, 0));
+        next.refresh();
+        assert_eq!(written(&next), [(COFFEE, 1, START_TOTAL + 3)]);
+    }
+
+    /// A boot that never got the time writes events nothing can date. Their
+    /// totals still place them after the baseline.
+    #[test]
+    fn an_undated_event_is_not_credited_again() {
+        let bridge = after_a_midnight_baseline();
+        let mut offline = bridge.reboot(utc_at(2026, 2, 3, 10, 0));
+        offline.synced = false;
+        offline.advance(60);
+        offline.live_brew(ESPRESSO);
+        offline.advance(10);
+        offline.refresh();
+        offline.advance(300);
+        offline.machine.brew(COFFEE);
+        offline.refresh();
+        assert_eq!(
+            written(&offline),
+            [(ESPRESSO, 1, START_TOTAL + 3), (COFFEE, 1, START_TOTAL + 4)]
+        );
+        assert!(offline.events.iter().all(|e| !e.prefix.time_valid()));
+
+        let mut next = offline.reboot(utc_at(2026, 2, 3, 11, 0));
+        next.refresh();
+        assert_eq!(written(&next), []);
+        assert_eq!(next.summary().brews_synthetic, 0);
+    }
+
+    /// The baseline repeats the last counter read, so a brew watched after that
+    /// read is missing from it although it is stamped earlier.
+    #[test]
+    fn a_live_brew_the_midnight_baseline_missed_is_restored_from_its_event() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 22, 0));
+        bridge.refresh();
+        // Local midnight is 23:00 UTC.
+        bridge.poll_until(utc_at(2026, 2, 2, 22, 57));
+        bridge.live_brew(ESPRESSO);
+        bridge.advance(200);
+        assert_eq!(bridge.baselines.len(), 1);
+
+        let mut next = bridge.reboot(utc_at(2026, 2, 2, 23, 5));
+        next.refresh();
+        assert_eq!(written(&next), []);
+    }
+
+    #[test]
+    fn a_machine_swapped_while_the_board_was_down_credits_nothing() {
+        let bridge = after_a_midnight_baseline();
+        let mut loaner = bridge.reboot(utc_at(2026, 2, 3, 10, 0));
+        loaner.serial = 5;
+        // Consistent movement on every counter: only the serial tells.
+        for _ in 0..7 {
+            loaner.machine.brew(COFFEE);
+        }
+        loaner.refresh();
+        assert_eq!(written(&loaner), []);
+        assert_eq!(loaner.summary().brews_synthetic, 0);
+        assert!(loaner.baselines[0].flags.contains(Flags::EPOCH_BREAK));
+
+        // The loaner's own baseline is what its next boot restores.
+        loaner.machine.brew(ESPRESSO);
+        let mut next = loaner.reboot(utc_at(2026, 2, 3, 11, 0));
+        next.refresh();
+        assert_eq!(written(&next), [(ESPRESSO, 1, START_TOTAL + 10)]);
+
+        // The first machine comes back: another break, not another seven brews.
+        let mut back = next.reboot(utc_at(2026, 2, 3, 12, 0));
+        back.serial = bridge.serial;
+        back.refresh();
+        assert_eq!(written(&back), []);
+    }
+
+    #[test]
+    fn without_a_counter_baseline_the_first_reading_seeds() {
+        let mut bridge = after_a_midnight_baseline();
+        bridge.shutdown();
+        bridge.flash.retain(|(ring, bytes)| {
+            let view = RecordView::decode(bytes).unwrap();
+            *ring != Ring::Baseline || view.absolute_counters().next().is_none()
+        });
+        bridge.machine.brew(COFFEE);
+        let mut next = bridge.reboot(utc_at(2026, 2, 3, 10, 0));
+        next.live_brew(ESPRESSO);
+        next.refresh();
+        assert_eq!(
+            written(&next),
+            [(ESPRESSO, 1, START_TOTAL + 3)],
+            "the total continues from the newest record on flash"
+        );
+        assert_eq!(next.summary().brews_synthetic, 0);
+
+        // An empty flash leaves the total unknown.
+        let mut fresh = Bridge::new(utc_at(2026, 2, 3, 10, 0));
+        fresh.live_brew(ESPRESSO);
+        fresh.refresh();
+        assert_eq!(written(&fresh), [(ESPRESSO, 1, 0)]);
+        fresh.live_brew(ESPRESSO);
+        assert_eq!(written(&fresh)[1], (ESPRESSO, 1, START_TOTAL + 2));
+    }
+
+    #[test]
+    fn restored_counters_that_cannot_be_compared_seed() {
+        let bridge = after_a_midnight_baseline();
+        let first_reading = |change: &dyn Fn(&mut Bridge)| {
+            let mut next = bridge.reboot(utc_at(2026, 2, 3, 10, 0));
+            change(&mut next);
+            next.refresh();
+            assert_eq!(written(&next), []);
+            assert_eq!(next.summary().brews_synthetic, 0);
+            assert_eq!(next.summary().today, Some(2));
+            // Counting resumes from the reading that seeded.
+            next.machine.brew(ESPRESSO);
+            next.advance(300);
+            next.refresh();
+            assert_eq!(written(&next), [(ESPRESSO, 1, next.machine.total)]);
+            next
+        };
+
+        // Block 0 moved by more than the products did.
+        first_reading(&|b| {
+            b.machine.brew(COFFEE);
+            b.machine.total += 4;
+        });
+        // A counter below its restored value.
+        first_reading(&|b| {
+            b.machine.total -= 1;
+            b.machine.counters[0].1 -= 1;
+        });
+        // A product that is gone.
+        first_reading(&|b| {
+            b.machine.brew(COFFEE);
+            b.machine.counters.remove(0);
+        });
+        // More brews than one interval may credit.
+        let refused = first_reading(&|b| {
+            for _ in 0..=MAX_PLAUSIBLE_BUCKET_BREWS {
+                b.machine.brew(COFFEE);
+            }
+        });
+        assert_eq!(refused.history.detail().implausible_buckets(), 1);
+    }
+
+    #[test]
+    fn an_unidentified_machine_seeds() {
+        let bridge = after_a_midnight_baseline();
+        let mut next = bridge.reboot(utc_at(2026, 2, 3, 10, 0));
+        next.machine.brew(COFFEE);
+        next.publish_counters();
+        assert_eq!(written(&next), []);
+        assert_eq!(next.summary().brews_synthetic, 0);
+    }
+
+    /// The BLE loop can publish before the history task has finished replay.
+    #[test]
+    fn a_reading_published_before_replay_finished_is_still_differenced() {
+        let mut bridge = after_a_midnight_baseline();
+        bridge.machine.brew(COFFEE);
+        let mut next = bridge.reboot(utc_at(2026, 2, 3, 10, 0));
+        let candidate = Candidate::from_counters(next.machine.blob().into_iter());
+        let machine = next.machine_id();
+        let verdict = next
+            .snapshot
+            .publish(candidate, Some(machine), Uptime::from_secs(1));
+        let at = next.at();
+        next.history.finish_replay(at, &next.snapshot);
+        let batch = next
+            .history
+            .on_publish(at, &next.snapshot, verdict.outcome().unwrap());
+        next.record(batch);
+        assert_eq!(written(&next), [(COFFEE, 1, START_TOTAL + 3)]);
+    }
+
+    /// An update takes seconds, and the shutdown record covers them.
+    #[test]
+    fn a_brew_during_a_short_restart_is_credited_without_a_gap() {
+        let mut bridge = after_a_midnight_baseline();
+        bridge.advance(600);
+        bridge.refresh();
+        bridge.shutdown();
+        bridge.machine.brew(COFFEE);
+        let mut next = bridge.reboot(utc_at(2026, 2, 3, 9, 11));
+        next.refresh();
+        assert_eq!(written(&next), [(COFFEE, 1, START_TOTAL + 3)]);
+        assert!(!next.gap(next.now));
+        next.advance(SECS_PER_HOUR);
+        assert!(!next.hourly[0].0.flags.contains(Flags::APPROX));
     }
 }

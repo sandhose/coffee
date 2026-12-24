@@ -259,8 +259,9 @@ pub async fn run(rings: Option<Rings>) {
         // distinguish the boots whose uptime stamps are still waiting for an
         // anchor.
         history.set_boot_id(metrics::boot_count() as u16);
-        // Settles whatever [`replay`] could not date, and seeds the diff
-        // baseline from whatever the BLE loop already published. Never from
+        // Settles whatever [`replay`] could not date, and, if no baseline record
+        // on flash carried counters, seeds the diff baseline from whatever the
+        // BLE loop already published. Never from
         // zero: a zero baseline turns the first publish of the session into one
         // fabricated event per product, each the size of the machine's lifetime
         // counter.
