@@ -1,8 +1,8 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useTip } from "@/components/common";
 import { addDays, addMonths, daysBetween, formatClock, formatDate, formatDayMonth, localParts, startOfMonth, startOfWeek } from "@/lib/time";
-import { careQuery } from "@/server/lab/care";
-import { Key, SessionTip, days } from "./shared";
+import { careQuery } from "@/queries/care";
+import { Key, SessionTip, days } from "@/components/maintenance/shared";
 
 export const meta = {
   title: "Care timeline",

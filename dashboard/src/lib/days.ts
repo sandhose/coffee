@@ -1,10 +1,10 @@
 // Pure bucketing behind the calendar variants: one record per Paris day.
 
-import { emptySeries, type SeriesCounts } from "@/lib/aggregate";
-import { gapDates, recordingGaps, workdayMean, type WorkdayMean } from "@/lib/incomplete";
-import { SERIES, cupsOf, isCare, seriesOf, shotsOf } from "@/lib/products";
-import { addDays, isWorkday, localParts, startOfWeek } from "@/lib/time";
-import type { Totals } from "@/lib/totals";
+import { emptySeries, type SeriesCounts } from "./aggregate";
+import { gapDates, recordingGaps, workdayMean, type WorkdayMean } from "./incomplete";
+import { SERIES, cupsOf, isCare, seriesOf, shotsOf } from "./products";
+import { addDays, isWorkday, localParts, startOfWeek } from "./time";
+import type { Totals } from "./totals";
 
 export interface DayEvent {
   ts: number;

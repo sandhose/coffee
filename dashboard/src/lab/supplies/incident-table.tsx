@@ -16,7 +16,8 @@ import { Swatch } from "@/components/common";
 import { ChevronLeft, ChevronRight } from "@/components/icons";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { SupplyKind } from "@/lib/machine/signals";
-import { KIND, KIND_ORDER, Toggle, WithSupplies, endingText, formatDuration, formatMoment, plural, secondsOf } from "./shared";
+import { KIND, KIND_ORDER, Toggle, endingText, formatDuration, formatMoment, plural, secondsOf } from "@/components/machine/shared";
+import { WithSupplies } from "./with-supplies";
 import type { SupplyIncident } from "@/lib/machine/incidents";
 
 export const meta = {

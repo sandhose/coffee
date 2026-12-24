@@ -1,16 +1,10 @@
-import { useSuspenseQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Swatch, fmt, fmt1 } from "@/components/common";
+import { Swatch, fmt, fmt1 } from "../common";
 import { SERIES, codeName } from "@/lib/products";
 import { addDays, formatDate } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { calendarDaysQuery } from "@/server/lab/calendar";
-import type { Day } from "./days";
-
-export function useDays(): Day[] {
-  return useSuspenseQuery(calendarDaysQuery()).data.days;
-}
+import type { Day } from "@/lib/days";
+import { TimelineLink } from "../timeline-link";
 
 /**
  * The day or week a chart reads out. Hover and focus select a mark; a mouse or
@@ -94,10 +88,8 @@ export function DayMark({
 }) {
   const step = stepOf(day.brews, width);
   return (
-    <Link
-      to="/"
-      search={{ zoom: "day", date: day.date }}
-      hash="timeline"
+    <TimelineLink
+      date={day.date}
       aria-label={`${formatDate(day.date)}: ${day.brews} brews${day.incomplete ? ", incomplete" : ""}${day.care.length ? ", care programme" : ""}`}
       {...mark(day.date)}
       className={cn(
@@ -113,7 +105,7 @@ export function DayMark({
         <span className={cn("relative", day.incomplete && "rounded-[2px] bg-card px-px text-foreground")}>{day.brews}</span>
       )}
       {day.care.length > 0 && <CareMark className="absolute top-[1px] right-[1px]" />}
-    </Link>
+    </TimelineLink>
   );
 }
 
@@ -125,7 +117,7 @@ export function Legend({ width, max }: { width: number; max: number }) {
     <div className="space-y-2 text-xs text-muted-foreground">
       <div className="flex flex-wrap items-end gap-[2px]">
         {[{ step: 0, lo: 0, hi: 0 }, ...bins].map((b) => (
-          <span key={b.step} className="flex min-w-[2.1rem] flex-col items-center gap-0.5 tabular-nums">
+          <span key={b.step} className="flex min-w-[2.4rem] flex-col items-center gap-0.5 text-[11px] tabular-nums">
             <span className="h-2.5 w-full rounded-[2px]" style={{ background: `var(--seq-${b.step})` }} />
             {b.step === 0 ? "0" : `${b.lo}–${b.hi}`}
           </span>
@@ -166,7 +158,7 @@ export function MixList({ series, total }: { series: Day["series"]; total: numbe
 
 export function Readout({ title, facts, children, open }: { title: string; facts: string; children?: ReactNode; open: ReactNode }) {
   return (
-    <div className="min-h-[5.5rem] space-y-1 rounded-lg bg-secondary px-3 py-2">
+    <div className="min-h-[6.5rem] space-y-1 rounded-lg bg-secondary px-3 py-2">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
         <span className="text-sm font-medium">{title}</span>
         <span className="text-xs">{open}</span>
@@ -195,9 +187,9 @@ export function DayReadout({ day }: { day: Day }) {
         ...notes,
       ].join(" · ")}
       open={
-        <Link to="/" search={{ zoom: "day", date: day.date }} hash="timeline" className="underline underline-offset-2">
+        <TimelineLink date={day.date} className="underline underline-offset-2">
           Open day
-        </Link>
+        </TimelineLink>
       }
     >
       <MixList series={day.series} total={day.brews} />

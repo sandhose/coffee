@@ -1,17 +1,18 @@
 import { TipRow, useTip } from "@/components/common";
 import { formatDate, formatShortDate } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { minuteLabel, raceLanes, type Pace, type PaceDay } from "./pace";
-import { Basis, COLOR, PaceFrame, whole, type PaceProps } from "./view";
+import { minuteLabel, raceLanes, type Pace, type PaceDay } from "@/lib/pace";
+import { Basis, COLOR, whole } from "@/components/today/parts";
+import { PaceFrame } from "./view";
 
 export const meta = {
   title: "Against recent days",
   blurb: "How many brews each day had by the same time (solid) and by its end (pale).",
 };
 
-export function Variant({ date }: PaceProps) {
+export function Variant() {
   return (
-    <PaceFrame date={date}>
+    <PaceFrame>
       {({ data, pace, isToday, weekday }) => (
         <>
           <Race days={data.days} pace={pace} isToday={isToday} weekday={weekday} />

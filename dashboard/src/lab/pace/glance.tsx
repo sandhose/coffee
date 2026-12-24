@@ -1,15 +1,16 @@
 import { TipRow, useTip } from "@/components/common";
-import { minuteLabel, ticksUpTo, usualTimeOf, verdictOf, type Band, type Pace } from "./pace";
-import { Basis, COLOR, PaceFrame, VERDICT, range, whole, type PaceProps } from "./view";
+import { minuteLabel, ticksUpTo, usualTimeOf, verdictOf, type Band, type Pace } from "@/lib/pace";
+import { Basis, COLOR, VERDICT, range, whole } from "@/components/today/parts";
+import { PaceFrame } from "./view";
 
 export const meta = {
   title: "At a glance",
   blurb: "One number, what is usual by this time, and where the day is likely to end.",
 };
 
-export function Variant({ date }: PaceProps) {
+export function Variant() {
   return (
-    <PaceFrame date={date}>
+    <PaceFrame>
       {({ pace, weekday, isToday }) => (
         <>
           <Glance pace={pace} weekday={weekday} isToday={isToday} />

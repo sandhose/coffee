@@ -1,4 +1,4 @@
-import { TipRow, fmt } from "@/components/common";
+import { TipRow, fmt } from "../common";
 import { kindsLabel, type CareSession } from "@/lib/care";
 import { formatClock, formatDate } from "@/lib/time";
 

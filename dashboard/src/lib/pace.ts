@@ -1,9 +1,9 @@
 // How a day compares with earlier days on the same weekday. Times are minutes
 // since Paris midnight, clamped to [DAY_START, DAY_END].
 
-import { FIRST_FULL_DATE, USUAL_WEEKS, usualDates } from "@/lib/incomplete";
-import { quantile } from "@/lib/stats";
-import { addDays, startOfWeek } from "@/lib/time";
+import { FIRST_FULL_DATE, USUAL_WEEKS, usualDates } from "./incomplete";
+import { quantile } from "./stats";
+import { addDays, startOfWeek } from "./time";
 
 /**
  * Earlier and later brews are few enough to be one person's habit, so they are

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { midnightUtc } from "@/lib/time";
+import { midnightUtc } from "./time";
 import {
   bestOf, binGaps, busyShare, countBrews, detectRuns, expectedInWindow, gapsBetween, idleBetween, latestBrews,
   longestRun, monthlyMeans, packLanes, rightNow, slotProfile, streaks, stripRuns, type Brew,
-} from "./core";
+} from "./rush";
 
 const NINE = midnightUtc("2026-12-17") + 9 * 3600;
 

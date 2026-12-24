@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { PER_WORKDAY_WEEKS } from "@/lib/periods";
 import { seriesColor } from "@/lib/products";
 import { formatClock, formatDayMonth, formatRelative, formatShortDate, weekdayOf } from "@/lib/time";
@@ -7,8 +6,11 @@ import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { Swatch, TipRow, fmt, fmt1, useTip } from "../common";
 import { formatWhen, percentChange, signed } from "./format";
-import { alertActions, machineState } from "./machine-state";
+import { readMachine } from "./machine-state";
+import { QueueTile } from "./queue";
 import { Scrub } from "./scrub";
+import { SectionLink } from "../section-nav";
+import { Tile } from "./tile";
 
 type TipApi = ReturnType<typeof useTip>;
 
@@ -50,20 +52,12 @@ export function TileGrid({ overview }: { overview: Overview }) {
         />
         <AllTimeTile overview={overview} />
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <QueueTile />
         <LastBrewTile overview={overview} />
         <MachineTile overview={overview} />
       </div>
       {tip.node}
-    </div>
-  );
-}
-
-function Tile({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex min-w-0 flex-col rounded-xl border bg-card p-4">
-      <div className="text-sm text-muted-foreground">{label}</div>
-      {children}
     </div>
   );
 }
@@ -219,39 +213,28 @@ function LastBrewTile({ overview }: { overview: Overview }) {
 function MachineTile({ overview }: { overview: Overview }) {
   const now = useNow(overview.now);
   const { machine } = overview;
+  const more = (
+    <SectionLink id="machine" className="text-xs underline-offset-2 hover:text-foreground hover:underline">
+      Supplies and stops
+    </SectionLink>
+  );
   if (!machine) {
     return (
-      <Tile label="Machine">
+      <Tile label="Machine" corner={more} className="max-sm:col-span-2">
         <div className="mt-1 text-lg font-semibold text-muted-foreground">Unknown</div>
         <div className="mt-1 text-xs text-muted-foreground">No status reported yet</div>
       </Tile>
     );
   }
-  const state = machineState(machine.status);
-  const actions = alertActions(machine.alerts);
-  const off = machine.status === "off";
+  const { label, color, shape, since, detail, urgent } = readMachine(machine, now);
   return (
-    <Tile label="Machine">
+    <Tile label="Machine" corner={more} className="max-sm:col-span-2">
       <div className="mt-1 flex items-center gap-2 text-lg font-semibold">
-        <Swatch color={state.color} shape={state.shape} />
-        {state.label}
+        <Swatch color={color} shape={shape} />
+        {label}
       </div>
-      <div className="mt-1 text-xs tabular-nums text-muted-foreground">since {formatWhen(machine.since, now)}</div>
-      <div className="text-xs text-muted-foreground">
-        {actions.length > 0 ? (
-          state.inContact ? (
-            <span className="font-medium text-foreground">{actions.join(" · ")}</span>
-          ) : (
-            `${off ? "When it went off" : "At last contact"}: ${actions.join(" · ")}`
-          )
-        ) : machine.status === "machine_alert" ? (
-          "See the message on its display"
-        ) : state.inContact ? (
-          "Nothing to refill or empty"
-        ) : (
-          `Nothing to refill or empty ${off ? "when it went off" : "at last contact"}`
-        )}
-      </div>
+      <div className="mt-1 text-xs tabular-nums text-muted-foreground">since {since}</div>
+      <div className={cn("text-xs text-muted-foreground", urgent && "font-medium text-foreground")}>{detail}</div>
     </Tile>
   );
 }

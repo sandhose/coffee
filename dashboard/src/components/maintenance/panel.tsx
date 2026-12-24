@@ -5,8 +5,8 @@ import type { Overview } from "@/lib/types/overview";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { Panel, Swatch, TipRow, fmt, useTip } from "../common";
-import { formatDaysAgo, formatWhen, plural } from "./format";
-import { Scrub } from "./scrub";
+import { formatDaysAgo, formatWhen, plural } from "../overview/format";
+import { Scrub } from "../overview/scrub";
 
 const DAY_S = 86_400;
 const SHOWN_S = 183 * DAY_S;

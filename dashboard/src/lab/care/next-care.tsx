@@ -3,8 +3,8 @@ import { fmt, useTip } from "@/components/common";
 import { kindsLabel, type CareSession } from "@/lib/care";
 import { median } from "@/lib/stats";
 import { daysBetween, formatClock, formatDate, formatShortDate, localParts, weekdayOf } from "@/lib/time";
-import { careQuery } from "@/server/lab/care";
-import { SessionTip, days } from "./shared";
+import { careQuery } from "@/queries/care";
+import { SessionTip, days } from "@/components/maintenance/shared";
 
 export const meta = {
   title: "Next care",

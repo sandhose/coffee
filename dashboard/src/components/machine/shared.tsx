@@ -1,37 +1,27 @@
-import { useSuspenseQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Swatch, TipRow, type useTip } from "@/components/common";
+import { Swatch, TipRow, type useTip } from "../common";
 import { formatClock, formatShortDate, localParts } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { suppliesQuery, type SuppliesData } from "@/server/lab/supplies";
 import type { SupplyKind } from "@/lib/machine/signals";
 import type { SupplyIncident } from "@/lib/machine/incidents";
-import type { SuppliesSummary } from "./summary";
+import { groundsForecast, type GroundsForecast, type SuppliesSummary } from "@/lib/supplies";
+import { ALERT_BIT } from "@/lib/products";
 
 interface KindInfo {
   label: string;
-  /** What someone has to do. */
-  action: string;
   color: string;
 }
 
 // The four are distinguishable from each other under colour vision deficiencies, on both themes' cards.
 export const KIND: Record<SupplyKind, KindInfo> = {
-  water: { label: "Water tank", action: "Fill the water tank", color: "var(--chart-1)" },
-  grounds: { label: "Grounds drawer", action: "Empty the grounds drawer", color: "var(--chart-2)" },
-  tray: { label: "Drip tray out", action: "Put the drip tray back", color: "#b03a78" },
-  beans: { label: "Beans", action: "Refill the beans", color: "var(--chart-3)" },
+  water: { label: "Water tank", color: "var(--chart-1)" },
+  grounds: { label: "Grounds drawer", color: "var(--chart-2)" },
+  tray: { label: "Drip tray out", color: "#b03a78" },
+  beans: { label: "Beans", color: "var(--chart-3)" },
 };
 
 /** Reading order of rows and legends. */
 export const KIND_ORDER: SupplyKind[] = ["water", "grounds", "tray", "beans"];
-
-/** Mounts `children` with the data once the machine was seen at least once. */
-export function WithSupplies({ children }: { children: (summary: SuppliesSummary, data: SuppliesData) => ReactNode }) {
-  const { data } = useSuspenseQuery(suppliesQuery());
-  if (!data.summary) return <p className="text-sm text-muted-foreground">No alert has been recorded yet.</p>;
-  return children(data.summary, data);
-}
 
 export function secondsOf(incident: SupplyIncident, now: number): number {
   return Math.max(0, (incident.end ?? now) - incident.start);
@@ -45,6 +35,13 @@ export function formatDuration(seconds: number): string {
   const m = Math.round(s / 60);
   if (m < 60) return `${m} min`;
   return `${Math.floor(m / 60)} h${m % 60 ? ` ${String(m % 60).padStart(2, "0")} min` : ""}`;
+}
+
+/** Forecast of the grounds drawer; whether it is full follows the machine's active alerts, as the overview does. */
+export function drawerForecast(summary: SuppliesSummary, alerts: number[]): GroundsForecast | null {
+  const forecast = groundsForecast(summary);
+  const full = alerts.includes(ALERT_BIT.emptyGrounds);
+  return forecast && { ...forecast, full, left: full ? 0 : forecast.left };
 }
 
 /** Hours of this clock hour and earlier are not told apart: few people are there, and they would be recognisable. */

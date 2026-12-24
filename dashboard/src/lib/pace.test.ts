@@ -16,7 +16,7 @@ import {
   weekPaces,
   type PaceDay,
 } from "./pace";
-import { addDays } from "@/lib/time";
+import { addDays } from "./time";
 
 /** `n` brews every 10 minutes from 09:00. */
 const day = (date: string, n: number): PaceDay => ({ date, incomplete: false, minutes: Array.from({ length: n }, (_, i) => 540 + i * 10) });

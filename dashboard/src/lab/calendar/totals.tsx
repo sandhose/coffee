@@ -4,8 +4,8 @@ import { fmt, fmt1 } from "@/components/common";
 import { FIRST_FULL_DATE } from "@/lib/incomplete";
 import { daysBetween, formatDayMonth } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { calendarDaysQuery } from "@/server/lab/calendar";
-import { byMonth, workdayAverage, type Group } from "./days";
+import { calendarQuery } from "@/queries/calendar";
+import { byMonth, workdayAverage, type Group } from "@/lib/days";
 
 export const meta = {
   title: "All time",
@@ -67,7 +67,7 @@ function Tile({
 }
 
 export function Variant() {
-  const { days, allTime: all } = useSuspenseQuery(calendarDaysQuery()).data;
+  const { days, allTime: all } = useSuspenseQuery(calendarQuery()).data;
   if (!days.length) return <p className="text-sm text-muted-foreground">No brews recorded yet.</p>;
   const first = days[0]!.date;
   const last = days.at(-1)!.date;

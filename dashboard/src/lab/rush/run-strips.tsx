@@ -4,8 +4,9 @@ import { Swatch, useTip } from "@/components/common";
 import { SERIES, codeName, seriesColor } from "@/lib/products";
 import { formatClock, formatShortDate } from "@/lib/time";
 import { runsQuery, type Rushes } from "@/server/lab/rush";
-import { packLanes, startOf, stripRuns, type Brew, type RunOrder } from "./core";
-import { BrewTip, Choice, TimelineLink, tipProps } from "./parts";
+import { packLanes, startOf, stripRuns, type Brew, type RunOrder } from "@/lib/rush";
+import { BrewTip, Choice, tipProps } from "./parts";
+import { TimelineLink } from "@/components/timeline-link";
 
 export const meta = {
   title: "Anatomy of a rush",

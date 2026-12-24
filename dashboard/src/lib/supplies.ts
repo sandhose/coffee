@@ -1,10 +1,10 @@
 // Everything the supplies variants show, from a machine log.
 
-import { brewsBetween } from "@/lib/aggregate";
+import { brewsBetween } from "./aggregate";
 import { foldDrawer, type Incident, type MachineLog, type SupplyIncident } from "@/lib/machine/incidents";
 import type { SupplyKind } from "@/lib/machine/signals";
-import { quantile } from "@/lib/stats";
-import { addDays, localParts, midnightUtc } from "@/lib/time";
+import { quantile } from "./stats";
+import { addDays, localParts, midnightUtc } from "./time";
 
 /** In the order that decides which one a moment with several alerts counts for. */
 export const KINDS: SupplyKind[] = ["grounds", "water", "tray", "beans"];

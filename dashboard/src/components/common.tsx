@@ -1,7 +1,8 @@
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight } from "./icons";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { DashboardSearch } from "@/lib/search";
+import { SECTION_HEIGHT, type SectionId } from "@/lib/sections";
 import { cn } from "@/lib/utils";
 
 type SearchUpdate = Partial<Record<keyof DashboardSearch, DashboardSearch[keyof DashboardSearch] | undefined>>;
@@ -61,11 +62,14 @@ export function StepLink({
   update,
   disabled,
   label,
+  shortcut,
 }: {
   direction: "prev" | "next";
   update: SearchUpdate;
   disabled?: boolean;
   label: string;
+  /** A key that does the same while the section has the focus. */
+  shortcut?: "ArrowLeft" | "ArrowRight";
 }) {
   const Icon = direction === "prev" ? ChevronLeft : ChevronRight;
   const cls = "inline-flex size-8 items-center justify-center rounded-md border bg-card";
@@ -77,7 +81,7 @@ export function StepLink({
     );
   }
   return (
-    <Link to="/" search={withSearch(update)} resetScroll={false} aria-label={label} title={label} className={cn(cls, "hover:bg-secondary")}>
+    <Link to="/" search={withSearch(update)} resetScroll={false} aria-label={label} aria-keyshortcuts={shortcut} title={shortcut ? `${label} (${shortcut === "ArrowLeft" ? "←" : "→"})` : label} className={cn(cls, "hover:bg-secondary")}>
       <Icon className="size-4" />
     </Link>
   );
@@ -118,7 +122,11 @@ export function DateJump({
   );
 }
 
-const DIMMED = "opacity-50 transition-opacity delay-100";
+/** Leaves room for the section nav above a section that a link scrolls to. */
+export const ANCHOR = "scroll-mt-16";
+
+const FADE = "transition-opacity duration-200 motion-reduce:transition-none";
+const DIMMED = "opacity-50 delay-100";
 
 /** `busy` dims the description and content, for data that no longer matches the controls. */
 export function Section({
@@ -128,36 +136,58 @@ export function Section({
   toolbar,
   busy = false,
   children,
+  below,
   id,
+  onKeyDown,
 }: {
   title: string;
+  /** Null holds the line until its text is known. */
   description?: ReactNode;
   controls?: ReactNode;
   /** A second row of controls, under the heading. */
   toolbar?: ReactNode;
   busy?: boolean;
   children: ReactNode;
+  /** Content with data of its own, which `busy` leaves alone. */
+  below?: ReactNode;
   id?: string;
+  onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void;
 }) {
   return (
-    <section id={id} aria-busy={busy} className="space-y-3">
+    <section id={id} aria-busy={busy} className={cn("space-y-3", ANCHOR)} onKeyDown={onKeyDown}>
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div>
           <h2 className="text-base font-semibold">{title}</h2>
-          {description && <p className={cn("text-sm text-muted-foreground", busy && DIMMED)}>{description}</p>}
+          {description !== undefined && <p className={cn("text-sm text-muted-foreground", FADE, busy && DIMMED)}>{description ?? "\u00a0"}</p>}
         </div>
         {controls && <div className="flex flex-wrap items-center gap-2">{controls}</div>}
       </div>
       {toolbar}
-      <div className={cn("space-y-3", busy && DIMMED)}>{children}</div>
+      <div className={cn("space-y-3", FADE, busy && DIMMED)}>{children}</div>
+      {below}
     </section>
   );
 }
 
 /** Stands in for a section's content while its query has no data at all. */
-export function QueryFallback({ query }: { query: { isError: boolean; refetch: () => unknown } }) {
+export function QueryFallback({
+  query,
+  section,
+  bare,
+  className,
+}: {
+  query: { isError: boolean; refetch: () => unknown };
+  /** Takes the height that this section usually has, so that nothing moves when its data arrives. */
+  section?: SectionId;
+  /** Without a frame, inside a panel. */
+  bare?: boolean;
+  className?: string;
+}) {
   return (
-    <div className="rounded-xl border bg-card p-4 text-sm text-muted-foreground" role="status">
+    <div
+      className={cn("text-sm text-muted-foreground", !bare && "rounded-xl border bg-card p-4", section && !query.isError && SECTION_HEIGHT[section], className)}
+      role="status"
+    >
       {query.isError ? (
         <>
           This section could not load its data.{" "}
@@ -223,7 +253,7 @@ export function useTip() {
   const hide = useCallback(() => setTip(null), []);
   useEffect(() => {
     if (!tip) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setTip(null);
+    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && setTip(null);
     const onDown = (e: PointerEvent) => {
       if (!(e.target instanceof Element) || !e.target.closest("[data-tip-mark]")) setTip(null);
     };

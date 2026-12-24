@@ -4,7 +4,7 @@ import { useState, type PointerEvent } from "react";
 import { TipRow, fmt1, useTip } from "@/components/common";
 import { addDays, addMonths, daysBetween, formatDate } from "@/lib/time";
 import { trendQuery, type WorkdayTrend } from "@/server/lab/rush";
-import { datePosition } from "./core";
+import { datePosition } from "@/lib/rush";
 
 export const meta = {
   title: "Brews per workday, month by month",

@@ -7,7 +7,8 @@ import { SERIES } from "@/lib/products";
 import { formatDate, formatShortDate } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { runsQuery, type RushRun } from "@/server/lab/rush";
-import { TimelineLink, clockRange, minutesLong, tipProps } from "./parts";
+import { clockRange, minutesLong, tipProps } from "./parts";
+import { TimelineLink } from "@/components/timeline-link";
 
 export const meta = {
   title: "Biggest rushes",

@@ -1,7 +1,8 @@
 import { fmt, fmt1 } from "@/components/common";
 import { weekdayOf } from "@/lib/time";
-import { byMonth, workdayAverage } from "./days";
-import { DayMark, DayReadout, Legend, binWidth, useDays, usePicker } from "./shared";
+import { byMonth, workdayAverage } from "@/lib/days";
+import { DayMark, DayReadout, Legend, binWidth, usePicker } from "@/components/calendar/shared";
+import { useDays } from "./use-days";
 
 export const meta = {
   title: "Month by month",

@@ -7,6 +7,7 @@ import { addDays, formatDayMonth, formatShortDate, isWorkday, localParts, weekda
 import type { DailyBar, DailyData } from "@/lib/types/daily";
 import { cn } from "@/lib/utils";
 import { dailyQuery } from "@/queries/daily";
+import { CalendarPanel } from "./calendar";
 import { LegendItem } from "./columns";
 import { QueryFallback, Section, Segmented, Swatch, TipRow, fmt, fmt1, useDashboardSearch } from "./common";
 import { ChartContainer, ChartTooltip, type ChartConfig } from "./ui/chart";
@@ -38,7 +39,7 @@ export function DailyChart() {
     <Section
       id="daily"
       title={data?.unit === "week" ? "Brews per week" : "Brews per day"}
-      description={data && summary(data)}
+      description={data ? summary(data) : null}
       busy={query.isPlaceholderData}
       controls={
         <Segmented
@@ -50,8 +51,9 @@ export function DailyChart() {
           ]}
         />
       }
+      below={<CalendarPanel />}
     >
-      {data ? <DailyBars data={data} /> : <QueryFallback query={query} />}
+      {data ? <DailyBars data={data} /> : <QueryFallback query={query} className="h-[395px] sm:h-[375px] lg:h-[355px]" />}
     </Section>
   );
 }

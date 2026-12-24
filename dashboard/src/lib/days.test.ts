@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { midnightUtc } from "@/lib/time";
+import { midnightUtc } from "./time";
 import { buildDays, byMonth, byWeek, extremeWeeks, workdayAverage, type DayEvent } from "./days";
 
 let total = 100;

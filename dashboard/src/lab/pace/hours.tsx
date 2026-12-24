@@ -1,16 +1,17 @@
 import { TipRow, fmt1, useTip } from "@/components/common";
 import { cn } from "@/lib/utils";
-import { hourPaces, ticksUpTo, type HourPace, type Pace } from "./pace";
-import { Basis, COLOR, Legend, PaceFrame, range, type PaceProps } from "./view";
+import { hourPaces, ticksUpTo, type HourPace, type Pace } from "@/lib/pace";
+import { Basis, COLOR, Legend, range } from "@/components/today/parts";
+import { PaceFrame } from "./view";
 
 export const meta = {
   title: "Hour by hour",
   blurb: "Brews in each hour, in front of the average for that hour on the same weekday. Hours to come show the average only.",
 };
 
-export function Variant({ date }: PaceProps) {
+export function Variant() {
   return (
-    <PaceFrame date={date}>
+    <PaceFrame>
       {({ pace, dayLabel, weekday }) => (
         <>
           <Legend

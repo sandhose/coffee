@@ -68,7 +68,7 @@ export function Heatmap({
                   tabIndex={-1}
                   aria-label={`${hourLabel(h)}: ${pending ? "not yet" : v}`}
                   className={cn(
-                    "rounded-[3px] outline-offset-1 hover:outline hover:outline-2 hover:outline-foreground/60",
+                    "rounded-[3px] outline-offset-1 transition-colors duration-300 motion-reduce:transition-none hover:outline hover:outline-2 hover:outline-foreground/60",
                     onSelect && !pending && "cursor-pointer",
                   )}
                   style={{ height: cellHeight, ...(pending ? NOT_YET : { background: `var(--seq-${stepOf(v, max)})` }) }}

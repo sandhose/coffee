@@ -3,8 +3,9 @@ import { Swatch, TipRow, fmt1, useTip } from "@/components/common";
 import { hourLabel } from "@/components/heatmap";
 import { formatDayMonth, localParts } from "@/lib/time";
 import type { SupplyKind } from "@/lib/machine/signals";
-import { DAY_FROM, KIND, KIND_ORDER, Legend, MARK, Toggle, WithSupplies, tipMark } from "./shared";
-import type { SuppliesSummary } from "./summary";
+import { DAY_FROM, KIND, KIND_ORDER, Legend, MARK, Toggle, tipMark } from "@/components/machine/shared";
+import { WithSupplies } from "./with-supplies";
+import type { SuppliesSummary } from "@/lib/supplies";
 
 export const meta = {
   title: "When it runs dry",

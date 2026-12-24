@@ -339,7 +339,7 @@ export function Patterns() {
       id="patterns"
       title="When people drink coffee"
       busy={query.isPlaceholderData}
-      description={data && <span className="font-medium text-foreground">{periodText(data)}</span>}
+      description={data ? <span className="font-medium text-foreground">{periodText(data)}</span> : null}
       controls={
         <>
           <Segmented
@@ -370,7 +370,7 @@ export function Patterns() {
         )
       }
     >
-      {data ? <PatternPanels data={data} /> : <QueryFallback query={query} />}
+      {data ? <PatternPanels data={data} /> : <QueryFallback query={query} section="patterns" />}
     </Section>
   );
 }

@@ -5,11 +5,13 @@ import { routeTree } from "./routeTree.gen";
 
 export function getRouter() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
+  const smooth = typeof window !== "undefined" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const router = createRouter({
     routeTree,
     context: { queryClient },
     scrollRestoration: true,
     defaultPreload: false,
+    defaultHashScrollIntoView: { behavior: smooth ? "smooth" : "instant", block: "start" },
   });
   setupRouterSsrQueryIntegration({ router, queryClient });
   return router;

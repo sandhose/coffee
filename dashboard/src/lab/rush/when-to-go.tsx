@@ -3,7 +3,7 @@ import { TipRow, fmt1, useTip } from "@/components/common";
 import { formatDayMonth, localParts } from "@/lib/time";
 import { useNow } from "@/lib/use-now";
 import { busyQuery } from "@/server/lab/rush";
-import { BUSY_SLOT_S, DAY_FROM_H, DAY_TO_H } from "./core";
+import { BUSY_SLOT_S, DAY_FROM_H, DAY_TO_H } from "@/lib/rush";
 import { tipProps } from "./parts";
 
 export const meta = {

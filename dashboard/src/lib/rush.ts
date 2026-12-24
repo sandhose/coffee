@@ -1,7 +1,7 @@
-import { FIRST_FULL_DATE, workdayMean, type WorkdayMean } from "@/lib/incomplete";
-import { fullDuration } from "@/lib/products";
-import { median } from "@/lib/stats";
-import { addDays, addMonths, daysBetween, localParts, startOfMonth, startOfWeek } from "@/lib/time";
+import { FIRST_FULL_DATE, workdayMean, type WorkdayMean } from "./incomplete";
+import { fullDuration } from "./products";
+import { median } from "./stats";
+import { addDays, addMonths, daysBetween, localParts, startOfMonth, startOfWeek } from "./time";
 
 /** A dated brew. `ts` is when it finished, in unix seconds. */
 export interface Brew {

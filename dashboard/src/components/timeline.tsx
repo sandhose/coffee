@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type KeyboardEvent } from "react";
 import { gapText } from "@/lib/incomplete";
 import { STATUS_LABEL } from "@/lib/products";
 import { resolveAnchor } from "@/lib/search";
@@ -22,6 +22,7 @@ import {
   useSearchNavigate,
 } from "./common";
 import { STATUS_COLOR } from "./overview";
+import { TIMELINE_CHART_ID } from "./use-jump";
 import { statusesIn } from "./timeline/axis";
 import { DayView } from "./timeline/day";
 import { eventTime } from "./timeline/details";
@@ -83,7 +84,13 @@ function TimelineBody({ data, entries, page }: { data: TimelineData; entries: En
 
   return (
     <>
-      <div className="space-y-4 rounded-xl border bg-card p-4">
+      <div
+        id={TIMELINE_CHART_ID}
+        role="group"
+        tabIndex={0}
+        aria-label={`Chart of ${formatPeriod(data)}. The left and right arrow keys move by a ${data.zoom}.`}
+        className="space-y-4 rounded-xl border bg-card p-4 focus-visible:outline-2 focus-visible:outline-ring"
+      >
         <Filters
           entries={entries}
           filter={filter}
@@ -107,8 +114,34 @@ function TimelineBody({ data, entries, page }: { data: TimelineData; entries: En
 
 const NO_EVENTS: TimelineData["events"] = [];
 
+/** The period shown and the ones either side of it, null where the records end. */
+function useSteps(zoom: Zoom, date: string | undefined) {
+  const { data: overview } = useQuery(overviewQuery());
+  if (!overview) return null;
+  const { today, firstDate } = overview;
+  const anchor = resolveAnchor(date, today);
+  const period = periodOf(zoom, anchor);
+  return {
+    today,
+    firstDate,
+    anchor,
+    isCurrent: period.first <= today && today < period.next,
+    prev: firstDate !== null && period.first <= firstDate ? null : shiftAnchor(zoom, anchor, -1),
+    next: period.next > today ? null : shiftAnchor(zoom, anchor, 1),
+  };
+}
+
 export function Timeline() {
   const { zoom = "day", date, page = 1 } = useDashboardSearch();
+  const navigate = useSearchNavigate();
+  const steps = useSteps(zoom, date);
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.target as Element).closest("input")) return;
+    const to = e.key === "ArrowLeft" ? steps?.prev : e.key === "ArrowRight" ? steps?.next : null;
+    if (!to) return;
+    e.preventDefault();
+    navigate({ date: to, page: undefined });
+  };
   const query = useQuery(timelineQuery({ zoom, date }));
   const { data } = query;
   const events = data?.events ?? NO_EVENTS;
@@ -120,28 +153,24 @@ export function Timeline() {
       title="Timeline"
       busy={query.isPlaceholderData}
       description={
-        data && (
+        data ? (
           <>
             <span className="font-medium text-foreground">{formatPeriod(data)}</span> · {fmt.format(brews)}{" "}
             {brews === 1 ? "brew" : "brews"}, {fmt.format(cups)} {cups === 1 ? "cup" : "cups"}
           </>
-        )
+        ) : null
       }
-      controls={<TimelineControls zoom={zoom} date={date} />}
+      controls={steps && <TimelineControls zoom={zoom} steps={steps} />}
+      onKeyDown={onKeyDown}
     >
-      {data ? <TimelineBody data={data} entries={entries} page={page} /> : <QueryFallback query={query} />}
+      {data ? <TimelineBody data={data} entries={entries} page={page} /> : <QueryFallback query={query} section="timeline" />}
     </Section>
   );
 }
 
-function TimelineControls({ zoom, date }: { zoom: Zoom; date: string | undefined }) {
+function TimelineControls({ zoom, steps }: { zoom: Zoom; steps: NonNullable<ReturnType<typeof useSteps>> }) {
   const navigate = useSearchNavigate();
-  const { data: overview } = useQuery(overviewQuery());
-  if (!overview) return null;
-  const { today, firstDate } = overview;
-  const anchor = resolveAnchor(date, today);
-  const period = periodOf(zoom, anchor);
-  const isCurrent = period.first <= today && today < period.next;
+  const { today, firstDate, anchor, isCurrent, prev, next } = steps;
   return (
     <>
       <Segmented
@@ -156,8 +185,9 @@ function TimelineControls({ zoom, date }: { zoom: Zoom; date: string | undefined
       <StepLink
         direction="prev"
         label={`Previous ${zoom}`}
-        disabled={firstDate !== null && period.first <= firstDate}
-        update={{ date: shiftAnchor(zoom, anchor, -1), page: undefined }}
+        shortcut="ArrowLeft"
+        disabled={prev === null}
+        update={{ date: prev ?? undefined, page: undefined }}
       />
       <PlainLink
         update={{ date: undefined, page: undefined }}
@@ -171,8 +201,9 @@ function TimelineControls({ zoom, date }: { zoom: Zoom; date: string | undefined
       <StepLink
         direction="next"
         label={`Next ${zoom}`}
-        disabled={period.next > today}
-        update={{ date: shiftAnchor(zoom, anchor, 1), page: undefined }}
+        shortcut="ArrowRight"
+        disabled={next === null}
+        update={{ date: next ?? undefined, page: undefined }}
       />
       <DateJump
         label="Jump to date"

@@ -1,6 +1,6 @@
 import { useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
-import { useTip } from "@/components/common";
-import { DAY_END, DAY_START, clampMinute, minuteLabel } from "./pace";
+import { useTip } from "../common";
+import { DAY_END, DAY_START, clampMinute, minuteLabel } from "@/lib/pace";
 
 const X_TICKS = [8, 11, 14, 17, 20];
 const STEP = 15;

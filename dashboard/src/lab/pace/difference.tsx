@@ -1,7 +1,8 @@
 import { TipRow } from "@/components/common";
-import { DAY_END, DAY_START, countBy, minuteLabel, usualAt, type Pace } from "./pace";
-import { TimePlot, areaPath, linePath, samples, scaleOf, type Point } from "./time-plot";
-import { Basis, COLOR, Legend, PaceFrame, range, whole, type PaceProps } from "./view";
+import { DAY_END, DAY_START, countBy, minuteLabel, usualAt, type Pace } from "@/lib/pace";
+import { TimePlot, areaPath, linePath, samples, scaleOf, type Point } from "@/components/today/time-plot";
+import { Basis, COLOR, Legend, range, whole } from "@/components/today/parts";
+import { PaceFrame } from "./view";
 
 export const meta = {
   title: "Ahead or behind",
@@ -15,9 +16,9 @@ function gapText(gap: number): string {
   return n === 0 ? "level" : `${Math.abs(n)} ${n > 0 ? "ahead" : "behind"}`;
 }
 
-export function Variant({ date }: PaceProps) {
+export function Variant() {
   return (
-    <PaceFrame date={date}>
+    <PaceFrame>
       {({ pace, dayLabel, isToday, weekday }) => (
         <>
           <Legend

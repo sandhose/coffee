@@ -3,8 +3,9 @@ import { TipRow, useTip } from "@/components/common";
 import { hourLabel } from "@/components/heatmap";
 import { formatDate, localParts, weekdayOf } from "@/lib/time";
 import { runsQuery, type RushRun } from "@/server/lab/rush";
-import { packLanes } from "./core";
-import { TimelineLink, clockRange, minutesLong, tipProps } from "./parts";
+import { packLanes } from "@/lib/rush";
+import { clockRange, minutesLong, tipProps } from "./parts";
+import { TimelineLink } from "@/components/timeline-link";
 
 export const meta = {
   title: "When rushes happen",

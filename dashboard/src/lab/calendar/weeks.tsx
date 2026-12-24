@@ -6,8 +6,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { SERIES } from "@/lib/products";
 import { addDays, formatDayMonth } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { byWeek, extremeWeeks, type Group } from "./days";
-import { HATCH, MixList, Readout, useDays, usePicker } from "./shared";
+import { byWeek, extremeWeeks, type Group } from "@/lib/days";
+import { HATCH, MixList, Readout, usePicker } from "@/components/calendar/shared";
+import { useDays } from "./use-days";
 
 export const meta = {
   title: "Week by week",

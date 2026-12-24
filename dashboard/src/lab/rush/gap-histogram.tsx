@@ -2,7 +2,7 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { TipRow, fmt, useTip } from "@/components/common";
 import { gapsQuery } from "@/server/lab/rush";
-import type { Bin } from "./core";
+import type { Bin } from "@/lib/rush";
 import { Choice, tipProps } from "./parts";
 
 export const meta = {

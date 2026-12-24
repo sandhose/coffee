@@ -12,8 +12,8 @@ import { fmt } from "@/components/common";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { kindsLabel, type CareSession } from "@/lib/care";
 import { formatClock, formatDate, formatShortDate } from "@/lib/time";
-import { careQuery } from "@/server/lab/care";
-import { days } from "./shared";
+import { careQuery } from "@/queries/care";
+import { days } from "@/components/maintenance/shared";
 
 export const meta = {
   title: "Care log",

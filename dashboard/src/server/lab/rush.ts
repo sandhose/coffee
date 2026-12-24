@@ -1,28 +1,18 @@
 import { queryOptions } from "@tanstack/react-query";
 import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
-import {
-  BUSY_SLOT_S, DAY_FROM_H, DAY_TO_H, NOW_SLOT_S, QUEUE_IDLE_S, RUSH_GAP_S, bestOf, binGaps, busyShare, countBrews, detectRuns, gapsBetween, idleBetween,
-  latestBrews, longestRun, monthlyMeans, slotProfile, smooth, startOf, streaks, stripRuns, type Best, type Bin, type Brew, type MonthMean, type Streak,
-} from "@/lab/rush/core";
 import { emptySeries, type SeriesCounts } from "@/lib/aggregate";
 import { FIRST_FULL_DATE, completeWorkdays, gapDates, isCompleteDay } from "@/lib/incomplete";
-import { FLAG_APPROX, isCare, seriesOf } from "@/lib/products";
+import { seriesOf } from "@/lib/products";
+import {
+  BUSY_SLOT_S, QUEUE_IDLE_S, RUSH_GAP_S, binGaps, busyShare, countBrews, detectRuns, gapsBetween, idleBetween, monthlyMeans, slotProfile, startOf,
+  stripRuns, type Bin, type Brew, type MonthMean,
+} from "@/lib/rush";
 import { median } from "@/lib/stats";
-import { addDays, isWorkday, localParts, midnightUtc, startOfWeek } from "@/lib/time";
-import { totalsOf, type Totals } from "@/lib/totals";
+import { addDays, isWorkday, localParts, startOfWeek } from "@/lib/time";
 import { live } from "@/queries/live";
-import { allEvents, cachedUntilChange, missingBrews, nowS } from "../db";
-
-/** The dated brews, in time order. */
-function loadBrews(db: D1Database): Promise<Brew[]> {
-  return cachedUntilChange(db, "lab:rush:brews", async () => {
-    const { dated } = await allEvents(db);
-    return dated
-      .filter((r) => !isCare(r.code))
-      .map((r) => ({ ts: r.ts, code: r.code, n: r.n, durationS: r.duration_s, exact: r.exact === 1, approx: (r.flags & FLAG_APPROX) !== 0 }));
-  });
-}
+import { cachedUntilChange, missingBrews, nowS } from "../db";
+import { loadBrews, sharedHours } from "../rush";
 
 const incompleteDates = async (db: D1Database) => gapDates(await missingBrews(db));
 
@@ -106,48 +96,6 @@ export function gapsQuery() {
   });
 }
 
-const PROFILE_DAYS = 56;
-
-/** Only the hours many people share leave the server: earlier brews would single out individuals. */
-function sharedHours(profile: number[]): number[] {
-  const slotsPerHour = profile.length / 24;
-  return profile.map((v, i) => (i >= DAY_FROM_H * slotsPerHour && i < DAY_TO_H * slotsPerHour ? v : 0));
-}
-
-export interface RushNow {
-  now: number;
-  /** The last hour of brews and the rush they belong to, sorted by time. */
-  latest: Brew[];
-  /** Mean brews per `NOW_SLOT_S` slot, smoothed over neighbouring slots; 0 outside the shared hours. */
-  profile: number[];
-  workday: boolean;
-  /** Days the profile averages. */
-  days: number;
-}
-
-const fetchNow = createServerFn({ method: "GET" }).handler(async (): Promise<RushNow> => {
-  const now = nowS();
-  const data = await cachedUntilChange(env.DB, "lab:rush:now", async (today): Promise<Omit<RushNow, "now" | "latest">> => {
-    const brews = await loadBrews(env.DB);
-    const incomplete = await incompleteDates(env.DB);
-    const workday = isWorkday(today);
-    const dates: string[] = [];
-    for (let d = addDays(today, -PROFILE_DAYS); d < today; d = addDays(d, 1)) {
-      if (isCompleteDay(d, today, incomplete) && isWorkday(d) === workday) dates.push(d);
-    }
-    return { profile: sharedHours(smooth(slotProfile(brews, dates, NOW_SLOT_S))), workday, days: dates.length };
-  });
-  return { now, latest: latestBrews(await loadBrews(env.DB), now), ...data };
-});
-
-export function rushNowQuery() {
-  return queryOptions({
-    queryKey: ["lab", "rush", "now"],
-    queryFn: ({ signal }) => fetchNow({ signal }),
-    ...live<RushNow>(() => true),
-  });
-}
-
 export interface BusyDay {
   now: number;
   /** Share of each `BUSY_SLOT_S` slot spent brewing, 0 to 1; 0 outside the shared hours. */
@@ -177,59 +125,6 @@ export function busyQuery() {
     queryKey: ["lab", "rush", "busy"],
     queryFn: ({ signal }) => fetchBusy({ signal }),
     ...live<BusyDay>(() => true),
-  });
-}
-
-export interface Records {
-  today: string;
-  /** Each `key` is a Paris date, a "YYYY-MM-DD HH" hour or the Monday of a week. */
-  day: Best | null;
-  hour: Best | null;
-  week: Best | null;
-  run: { date: string; start: number; end: number; brews: number; approx: boolean } | null;
-  streak: { current: Streak | null; longest: Streak | null; zeroDays: number };
-  /** All brews, those without a date included. */
-  totals: Totals;
-  /** Today's and this week's marks against the records. */
-  current: { day: number; hour: number; week: number; run: number };
-}
-
-const fetchRecords = createServerFn({ method: "GET" }).handler(() =>
-  cachedUntilChange(env.DB, "lab:rush:records", async (today): Promise<Records> => {
-    const [brews, { dated, undated }] = await Promise.all([loadBrews(env.DB), allEvents(env.DB)]);
-    const { days, hours, weeks } = countBrews(brews);
-    const run = longestRun(detectRuns(brews));
-    const dayStart = midnightUtc(today);
-    const todays = brews.filter((b) => b.ts >= dayStart);
-    return {
-      today,
-      day: bestOf(days),
-      hour: bestOf(hours),
-      week: bestOf(weeks),
-      run: run && {
-        date: localParts(run.start).date,
-        start: run.start,
-        end: run.end,
-        brews: run.brews,
-        approx: run.rows.some((r) => r.approx),
-      },
-      streak: streaks(days, today),
-      totals: totalsOf([...dated, ...undated]),
-      current: {
-        day: days.get(today) ?? 0,
-        hour: bestOf(countBrews(todays).hours)?.n ?? 0,
-        week: weeks.get(startOfWeek(today)) ?? 0,
-        run: longestRun(detectRuns(todays, RUSH_GAP_S, 1))?.brews ?? 0,
-      },
-    };
-  }),
-);
-
-export function recordsQuery() {
-  return queryOptions({
-    queryKey: ["lab", "rush", "records"],
-    queryFn: ({ signal }) => fetchRecords({ signal }),
-    ...live<Records>(() => true),
   });
 }
 

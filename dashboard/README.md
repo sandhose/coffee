@@ -16,7 +16,8 @@ It is a TanStack Start app on a Cloudflare Worker, built with the `cf` CLI
 
 ## Where things are
 
-Each section of the page (`overview`, `daily`, `timeline`, `patterns`) has:
+The page's sections are listed in order in `src/lib/sections.ts`, which the
+section nav reads. Each one has:
 
 - `src/server/<section>.ts`: its data. `src/server/db.ts` has the isolate cache and
   `allEvents` and `allSignals`, whose cached copies of the tables queries should
@@ -25,9 +26,24 @@ Each section of the page (`overview`, `daily`, `timeline`, `patterns`) has:
 - `src/lib/types/<section>.ts`: the shape of its data.
 - `src/components/`: its component, which reads the URL search params and calls `useQuery`.
 
-The route loader in `src/routes/index.tsx` prefetches every section for the
-server render. Server functions must be `GET`: `src/server.ts` rejects every
-other method.
+| Section | Data |
+|---------|------|
+| Now | `overview`, and `rush` for how busy the machine is |
+| Today | `pace` |
+| Timeline | `timeline` |
+| Per day | `daily`, `calendar` |
+| Patterns | `patterns` |
+| Machine | `supplies`; its state comes from `overview`, like the Machine tile |
+| Maintenance | `overview`, `care` |
+| Records | `rush` |
+
+The route loader in `src/routes/index.tsx` prefetches Now, Today and Timeline for
+the server render. The sections after them are `deferred`: their code and data
+load when the reader gets near, and until then a placeholder of about the same
+height (`SECTION_HEIGHT`) stands in. Server functions must be `GET`:
+`src/server.ts` rejects every other method.
+
+To link to a day from anywhere, use `TimelineLink` or `useTimelineJump`.
 
 What the data means is defined once in `src/lib/`; derive from it instead of
 counting again:
@@ -72,14 +88,19 @@ Polling and cache times are in `src/lib/freshness.ts`. Wrap queries in
 
 ## Lab
 
-`/lab` shows experimental variants of sections side by side. To add one:
+`/lab?topic=<topic>` shows the variants of one topic side by side. To add one:
 
 1. Create `src/lab/<topic>/<variant>.tsx`, exporting `meta` (`{ title, blurb }`)
    and a component named `Variant`.
 2. Put its server function and `queryOptions` factory in `src/server/lab/<topic>.ts`,
    with a query key starting with `["lab", "<topic>", ...]`. Read it in the
    component with `useSuspenseQuery`.
-3. List it under its topic in `src/lab/registry.ts`.
+3. List it under its topic in `src/lab/registry.ts`. The URL name of a topic comes
+   from its title, or from `src/lab/topics.ts`.
 
 Each variant is mounted in its own panel, error boundary and suspense boundary.
 `src/lab/example/top-products.tsx` is a complete example.
+
+To move a variant to the main page, turn it into a component that takes its data
+as props, move it and its query to the folders above, and leave a lab entry that
+renders it with `promoted` set to its section in `meta`.

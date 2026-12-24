@@ -3,20 +3,15 @@ import { useTip } from "@/components/common";
 import { codeName, seriesColor } from "@/lib/products";
 import { formatClock, formatRelative, localParts } from "@/lib/time";
 import { useNow } from "@/lib/use-now";
-import { rushNowQuery } from "@/server/lab/rush";
-import { DAY_FROM_H, DAY_TO_H, LAST_HOUR_S, NOW_SLOT_S, RECENT_S, expectedInWindow, rightNow, type Pace } from "./core";
+import { rushNowQuery } from "@/queries/rush";
+import { DAY_FROM_H, DAY_TO_H, LAST_HOUR_S, NOW_SLOT_S, RECENT_S, expectedInWindow, rightNow, } from "@/lib/rush";
+import { PACE } from "@/components/overview/queue";
 import { BrewTip, tipProps } from "./parts";
 
 export const meta = {
   title: "At the machine right now",
   blurb: "Brews in the last 10 minutes against what is usual at this time of day. Updates on its own.",
-};
-
-const PACE: Record<Pace, { label: string; color: string }> = {
-  quiet: { label: "Quiet", color: "var(--chart-other)" },
-  light: { label: "A few people", color: "var(--seq-3)" },
-  busy: { label: "Busy", color: "var(--seq-5)" },
-  rush: { label: "Rush", color: "var(--seq-7)" },
+  promoted: "now" as const,
 };
 
 const LANE_PX = 14;

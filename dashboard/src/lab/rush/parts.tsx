@@ -1,33 +1,9 @@
-import { Link } from "@tanstack/react-router";
-import type { CSSProperties, PointerEvent, ReactNode } from "react";
+import type { PointerEvent, ReactNode } from "react";
 import { Swatch, TipRow, type useTip } from "@/components/common";
 import { codeName, seriesColor } from "@/lib/products";
-import type { DashboardSearch } from "@/lib/search";
 import { formatClock } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import type { Brew } from "./core";
-
-/** Links to the dashboard's timeline on a day, or on the week that holds it. */
-export function TimelineLink({
-  date,
-  week = false,
-  className,
-  children,
-  ...rest
-}: {
-  date: string;
-  week?: boolean;
-  className?: string;
-  style?: CSSProperties;
-  children?: ReactNode;
-} & Partial<ReturnType<typeof tipProps>>) {
-  const search: DashboardSearch = { zoom: week ? "week" : "day", date };
-  return (
-    <Link to="/" hash="timeline" search={search} className={className} {...rest}>
-      {children}
-    </Link>
-  );
-}
+import type { Brew } from "@/lib/rush";
 
 /** Opens `content` on hover, tap and keyboard focus. */
 export function tipProps(tip: ReturnType<typeof useTip>, content: ReactNode, label: string) {

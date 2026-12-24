@@ -1,7 +1,7 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { formatDayMonth, formatShortDate, isoWeekLabel } from "@/lib/time";
-import { recordsQuery } from "@/server/lab/rush";
-import { TimelineLink } from "./parts";
+import { recordsQuery } from "@/queries/rush";
+import { TimelineLink } from "@/components/timeline-link";
 
 export const meta = {
   title: "Against the records",

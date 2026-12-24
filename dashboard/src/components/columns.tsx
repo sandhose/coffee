@@ -117,7 +117,7 @@ export function Columns({
                     {c.pending && <span className="absolute inset-0" style={NOT_YET} />}
                     {segments.length > 0 && (
                       <div
-                        className="absolute inset-x-0 bottom-0 flex min-h-[2px] flex-col-reverse overflow-hidden rounded-t-[3px]"
+                        className="absolute inset-x-0 bottom-0 flex min-h-[2px] flex-col-reverse overflow-hidden rounded-t-[3px] transition-[height] duration-300 motion-reduce:transition-none"
                         style={{ height: pct(totals[i]!) }}
                       >
                         {segments.map((s, j) => (
@@ -190,7 +190,7 @@ export function Columns({
 function Marker({ pending, style }: { pending?: boolean; style?: CSSProperties }) {
   return (
     <span
-      className={cn("absolute -inset-x-[12%] h-0 border-t-2", pending ? "border-dashed border-muted-foreground" : "border-foreground")}
+      className={cn("absolute -inset-x-[12%] h-0 border-t-2 transition-[bottom] duration-300 motion-reduce:transition-none", pending ? "border-dashed border-muted-foreground" : "border-foreground")}
       style={{ ...style, boxShadow: pending ? undefined : "0 0 0 1px var(--card)" }}
     />
   );

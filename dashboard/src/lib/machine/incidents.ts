@@ -37,7 +37,7 @@ export interface MachineLog {
 const KINDS: SupplyKind[] = ["water", "grounds", "tray", "beans"];
 
 /** The machine drops its alerts this shortly before the board loses it, at most. */
-export const SHUTDOWN_CLEAR_S = 20;
+const SHUTDOWN_CLEAR_S = 20;
 
 /** The spans of `points` in one of `states`; the last one is open while it lasts. */
 function spansIn(points: StatusPoint[], states: MachineState[]): Span[] {

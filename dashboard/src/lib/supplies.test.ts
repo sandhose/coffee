@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { midnightUtc } from "@/lib/time";
+import { midnightUtc } from "./time";
 import type { Incident, MachineLog } from "@/lib/machine/incidents";
 import type { SupplyKind } from "@/lib/machine/signals";
-import { covered, dayUse, groundsForecast, summarise } from "./summary";
+import { covered, dayUse, groundsForecast, summarise } from "./supplies";
 
 const T0 = midnightUtc("2026-12-08") + 36_000;
 

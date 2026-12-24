@@ -1,5 +1,6 @@
 import { Swatch, useTip } from "@/components/common";
-import { IncidentTip, KIND, KIND_ORDER, MARK, WithSupplies, formatDuration, secondsOf, tipMark } from "./shared";
+import { IncidentTip, KIND, KIND_ORDER, MARK, formatDuration, secondsOf, tipMark } from "@/components/machine/shared";
+import { WithSupplies } from "./with-supplies";
 import type { SupplyIncident } from "@/lib/machine/incidents";
 import { quantile } from "@/lib/stats";
 
