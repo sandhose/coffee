@@ -26,13 +26,11 @@ pub(super) static CONSECUTIVE_ERRORS: AtomicU32 = AtomicU32::new(0);
 #[repr(u8)]
 pub enum Health {
     /// No usable ring, and none was ever handed out — [`init`] has not run
-    /// yet, or it found no `stats` partition / one that disagrees with
-    /// [`STATS_OFFSET`] and [`STATS_SIZE`] / a flash too small to contain it.
+    /// yet, or it found no `stats` partition / one too small for the rings
+    /// ([`coffee_core::layout::SIZE`]) / a flash too small to contain it.
     /// Nothing has been or will be written anywhere.
     ///
     /// [`init`]: super::init
-    /// [`STATS_OFFSET`]: super::STATS_OFFSET
-    /// [`STATS_SIZE`]: super::STATS_SIZE
     Disabled = 0,
     /// Rings open and usable.
     Ok = 1,

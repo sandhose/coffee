@@ -31,8 +31,8 @@ pub struct Region {
 /// Where `ring` lives.
 ///
 /// Treat these as append-only: changing one costs every record stored in it
-/// (the identity check forces an erase). The 2 MiB partition leaves ~1.5 MiB
-/// unassigned after `Events`, so that rings can be added without moving these.
+/// (the identity check forces an erase). The partition is larger than [`SIZE`],
+/// so that rings can be added without moving these.
 pub const fn region(ring: Ring) -> Region {
     let (offset, size) = match ring {
         Ring::Hourly => (0x0_0000, 0x4_0000),
@@ -41,6 +41,13 @@ pub const fn region(ring: Ring) -> Region {
     };
     Region { offset, size }
 }
+
+/// Bytes of the partition the rings take, from its start: the smallest `stats`
+/// partition that holds them.
+pub const SIZE: u32 = {
+    let last = region(Ring::Events);
+    last.offset + last.size
+};
 
 /// The first bytes of `ring`'s identity sector:
 ///
@@ -78,7 +85,7 @@ mod tests {
             assert!(size > SECTOR_SIZE);
             end = offset + size;
         }
-        assert!(end <= 0x20_0000);
+        assert_eq!(end, SIZE);
     }
 
     #[test]

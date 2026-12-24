@@ -132,8 +132,6 @@ macro_rules! boot {
 
             pub const SECTOR_SIZE: u32 = super::SECTOR;
             pub const STATS_LABEL: &str = "stats";
-            pub const STATS_OFFSET: u32 = super::STATS;
-            pub const STATS_SIZE: u32 = super::STATS_END - super::STATS;
             const MAX_CONSECUTIVE_ERRORS: u32 = 5;
 
             type SharedFlash = super::SharedChip;
@@ -142,12 +140,19 @@ macro_rules! boot {
             pub type FlashError = super::partition::Error<core::convert::Infallible>;
 
             pub async fn open(chip: &'static SharedFlash) -> rings::Rings {
-                let layout = partitions::Layout {
-                    stats: Some((STATS_OFFSET, STATS_SIZE)),
-                };
-                let rings = rings::open_stats(chip, &layout, 0x80_0000).await.unwrap();
+                let stats = (super::STATS, super::STATS_END - super::STATS);
+                let rings = open_at(chip, stats).await.unwrap();
                 assert!(health() == Health::Ok);
                 rings
+            }
+
+            /// Opens a `stats` partition the table has at `(offset, size)`.
+            pub async fn open_at(
+                chip: &'static SharedFlash,
+                stats: (u32, u32),
+            ) -> Option<rings::Rings> {
+                let layout = partitions::Layout { stats: Some(stats) };
+                rings::open_stats(chip, &layout, 0x80_0000).await
             }
         }
     };
@@ -293,6 +298,54 @@ fn a_record_goes_to_the_ring_of_its_kind() {
             assert_eq!(writes[2], Op::Write(page + 12, data[..whole].to_vec()));
         }
         assert_eq!(first_records::rings::pushes(), [1, 1, 1]);
+    });
+}
+
+boot!(before_the_move);
+boot!(after_the_move);
+
+#[test]
+fn a_partition_copied_elsewhere_keeps_its_records() {
+    const MOVED: u32 = 0x71_0000;
+    let chip = chip(0x5A);
+    block_on(async {
+        let rings = before_the_move::open(chip).await;
+        for n in 0..200 {
+            rings.push_record(&event(n)).await.unwrap();
+        }
+        let old = STATS as usize..(STATS + layout::SIZE) as usize;
+        chip.lock().await.bytes.copy_within(old, MOVED as usize);
+        ops(chip).await;
+
+        let moved = (MOVED, layout::SIZE);
+        let rings = after_the_move::open_at(chip, moved).await.unwrap();
+        let reads = REGIONS.map(|(start, ..)| Op::Read(start - STATS + MOVED, 8));
+        assert_eq!(ops(chip).await, reads);
+        let mut totals = Vec::new();
+        assert!(rings.read_events(|v| totals.push(v.prefix().total)).await);
+        assert_eq!(totals, (0..200).collect::<Vec<_>>());
+        rings.push_record(&event(200)).await.unwrap();
+        assert!(ops(chip).await.iter().all(|op| match op {
+            Op::Read(at, _) | Op::Write(at, _) | Op::Erase(at, _) => *at >= MOVED,
+        }));
+    });
+}
+
+boot!(unusable);
+
+#[test]
+fn a_partition_that_cannot_hold_the_rings_is_never_touched() {
+    let chip = chip(0x5A);
+    block_on(async {
+        for stats in [
+            (STATS, layout::SIZE - SECTOR),
+            (STATS + 4, layout::SIZE),
+            (0x80_0000 - layout::SIZE + SECTOR, layout::SIZE),
+        ] {
+            assert!(unusable::open_at(chip, stats).await.is_none());
+            assert!(unusable::health() == unusable::Health::Disabled);
+        }
+        assert_eq!(ops(chip).await, []);
     });
 }
 

@@ -99,7 +99,7 @@ fn read_ring(dump: &[u8], ring: Ring) -> Result<Records, String> {
         .ok_or("the dump ends before this ring; is it the whole partition?")?;
     if !region.starts_with(&layout::identity(ring)) {
         return Err(
-            "no identity sector; is this the stats partition, dumped from 0x410000?".into(),
+            "no identity sector; does the dump start where the stats partition does?".into(),
         );
     }
     let queue = region[SECTOR_SIZE as usize..].to_vec();

@@ -61,21 +61,17 @@ pub struct Handles {
 /// interrupt-off ROM windows, which is free while nothing is transmitting.
 ///
 /// [`Handles::rings`] is `None` — rather than a panic — for every layout
-/// disagreement: no partition named [`STATS_LABEL`], one that sits somewhere
-/// other than [`STATS_OFFSET`]/[`STATS_SIZE`], or a flash whose
+/// disagreement: no partition named [`STATS_LABEL`], one too small for the
+/// rings ([`coffee_core::layout::SIZE`]), or a flash whose
 /// bootloader-header capacity does not even reach the end of it, and
 /// [`health`] is left at [`Health::Disabled`] with nothing written anywhere.
-/// The history is a nice-to-have; writing a ring into `ota_1` because a csv
-/// drifted is not a trade worth making, and `/metrics` and BLE must survive
-/// any of it.
+/// The history is a nice-to-have: `/metrics` and BLE must survive any of it.
 ///
 /// [`Handles::slots`] and [`Handles::config`] are decided separately and
 /// before any of that, because the three features share nothing but the chip:
 /// a `stats` partition that does not check out must not take OTA or the
 /// configuration store down with it, and vice versa.
 ///
-/// [`STATS_OFFSET`]: super::STATS_OFFSET
-/// [`STATS_SIZE`]: super::STATS_SIZE
 /// [`health`]: super::health::health
 /// [`Health::Disabled`]: super::Health::Disabled
 pub async fn init(flash: FLASH<'static>) -> Handles {
@@ -136,7 +132,7 @@ fn open_config(
         return None;
     };
 
-    // Two independent copies of one decision, as with `stats`: the assert is
+    // Two independent copies of one decision: the assert is
     // the loud signal while developing, the check next to it protects a release
     // build where the assert is compiled out.
     debug_assert!(

@@ -85,14 +85,6 @@ pub const SECTOR_SIZE: u32 = FlashStorage::SECTOR_SIZE;
 /// ring into the wrong one means writing into `ota_1`.
 pub const STATS_LABEL: &str = "stats";
 
-/// Where `partitions.csv` puts the `stats` partition. Only a cross-check
-/// against the table actually on the chip — see [`init`] for what happens when
-/// the two disagree.
-pub const STATS_OFFSET: u32 = 0x0041_0000;
-
-/// How big `partitions.csv` makes the `stats` partition (2 MiB).
-pub const STATS_SIZE: u32 = 0x0020_0000;
-
 /// Label of the data partition the runtime configuration lives in, as spelled
 /// in `partitions.csv`. Looked up by name for the same reason
 /// [`STATS_LABEL`] is: the `data/nvs` subtype says nothing about whose bytes
@@ -100,7 +92,8 @@ pub const STATS_SIZE: u32 = 0x0020_0000;
 pub const CONFIG_LABEL: &str = "nvs";
 
 /// Where `partitions.csv` puts the `nvs` partition. A cross-check against the
-/// table actually on the chip, exactly like [`STATS_OFFSET`].
+/// table actually on the chip: a board whose table differs runs on the
+/// compile-time configuration.
 pub const CONFIG_OFFSET: u32 = 0x0000_9000;
 
 /// How big `partitions.csv` makes the `nvs` partition (16 KiB, i.e. four erase

@@ -70,9 +70,7 @@ use super::health::{
 };
 use super::identity::{Identity, SCRATCH, open_ring};
 use super::partitions::Layout;
-use super::{
-    FlashError, FlashPartition, SECTOR_SIZE, STATS_LABEL, STATS_OFFSET, STATS_SIZE, SharedFlash,
-};
+use super::{FlashError, FlashPartition, SECTOR_SIZE, STATS_LABEL, SharedFlash};
 
 /// Whether [`Rings::replay`] has run, and the three counters it publishes.
 ///
@@ -115,35 +113,36 @@ const _: () = {
     }
 };
 
-// What the board in service was formatted with. A build that disagrees with any
+// What the board in service was formatted with, relative to its `stats`
+// partition. A build that disagrees with any
 // of these erases the stored history at boot, or reads it from the wrong place.
 const _: () = {
     const fn pinned(ring: Ring, start: u32, size: u32, identity: [u8; 8]) -> bool {
         let region = layout::region(ring);
-        STATS_OFFSET + region.offset == start
+        region.offset == start
             && region.size == size
             && u64::from_le_bytes(layout::identity(ring)) == u64::from_le_bytes(identity)
     }
     assert!(pinned(
         Ring::Hourly,
-        0x41_0000,
+        0x0_0000,
         0x4_0000,
         [0x52, 0xEE, 0xFF, 0xC0, 1, 0, 0xFF, 0xFF]
     ));
     assert!(pinned(
         Ring::Baseline,
-        0x45_0000,
+        0x4_0000,
         0x2_0000,
         [0x52, 0xEE, 0xFF, 0xC0, 1, 1, 0xFF, 0xFF]
     ));
     assert!(pinned(
         Ring::Events,
-        0x47_0000,
+        0x6_0000,
         0x2_0000,
         [0x52, 0xEE, 0xFF, 0xC0, 1, 2, 0xFF, 0xFF]
     ));
     assert!(HOURLY_PAGES == 63 && BASELINE_PAGES == 31 && EVENTS_PAGES == 31);
-    assert!(STATS_SIZE == 0x20_0000);
+    assert!(layout::SIZE == 0x8_0000);
 };
 
 /// A ring's queue: the [`Partition`] view past the identity sector, plus the
@@ -202,8 +201,8 @@ static QUEUES: StaticCell<Mutex<NoopRawMutex, Queues>> = StaticCell::new();
 #[derive(Clone, Copy)]
 pub struct Rings(&'static Mutex<NoopRawMutex, Queues>);
 
-/// Checks the `stats` partition against this build's expectations and opens the
-/// three rings in it.
+/// Opens the three rings in the `stats` partition, wherever the table on the
+/// chip has it, if it is large enough for them.
 pub(super) async fn open_stats(
     shared: &'static SharedFlash,
     layout: &Layout,
@@ -218,29 +217,26 @@ pub(super) async fn open_stats(
         return None;
     };
 
-    // The compile-time constants above and the table on the chip are two
-    // independent copies of the same decision, so a `partitions.csv` edit that
-    // was flashed but not rebuilt (or vice versa) has to be caught. The
-    // `debug_assert!` is the loud, immediate signal while developing; the
-    // runtime check next to it is what protects a release build, where the
-    // assert is compiled out.
-    debug_assert!(
-        offset == STATS_OFFSET && size == STATS_SIZE,
-        "the flashed partition table disagrees with STATS_OFFSET/STATS_SIZE"
-    );
-    if offset != STATS_OFFSET || size != STATS_SIZE {
+    // An OTA update never changes the partition table, so an image runs on
+    // whichever table the board was last flashed with over USB, and a partition
+    // copied elsewhere keeps its rings: their offsets are relative to it.
+    // `Partition::new` panics on a misaligned offset.
+    if size < layout::SIZE || !offset.is_multiple_of(SECTOR_SIZE) {
         error!(
-            "storage: '{}' is at 0x{=u32:08x}+0x{=u32:08x} but this build expects \
-             0x{=u32:08x}+0x{=u32:08x}; history disabled (reflash the partition table)",
-            STATS_LABEL, offset, size, STATS_OFFSET, STATS_SIZE
+            "storage: '{}' at 0x{=u32:08x}+0x{=u32:08x} cannot hold the rings (0x{=u32:08x} B, \
+             sector-aligned); history disabled",
+            STATS_LABEL,
+            offset,
+            size,
+            layout::SIZE
         );
         disable();
         return None;
     }
 
-    // Same class of failure, different cause: a too-small header would make
-    // every ring operation fail with `OutOfBounds` one sector at a time
-    // instead of once, here, with an explanation.
+    // A too-small header would make every ring operation fail with
+    // `OutOfBounds` one sector at a time instead of once, here, with an
+    // explanation.
     if (capacity as u64) < u64::from(offset) + u64::from(size) {
         error!(
             "storage: flash header says {=usize} bytes, too small for '{}' ending at \
