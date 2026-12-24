@@ -3358,10 +3358,13 @@ name = "stats-dump"
 version = "0.1.0"
 dependencies = [
  "coffee-core",
+ "embassy-embedded-hal",
  "embassy-futures",
+ "embassy-sync 0.8.0",
  "embedded-storage-async",
  "jura-protocol",
  "sequential-storage",
+ "static_cell",
 ]
 
 [[package]]

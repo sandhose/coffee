@@ -182,6 +182,37 @@ const _: () = {
     }
 };
 
+// What the board in service was formatted with. A build that disagrees with any
+// of these erases the stored history at boot, or reads it from the wrong place.
+const _: () = {
+    const fn pinned(ring: record::Ring, start: u32, size: u32, identity: [u8; 8]) -> bool {
+        let region = layout::region(ring);
+        STATS_OFFSET + region.offset == start
+            && region.size == size
+            && u64::from_le_bytes(layout::identity(ring)) == u64::from_le_bytes(identity)
+    }
+    assert!(pinned(
+        record::Ring::Hourly,
+        0x41_0000,
+        0x4_0000,
+        [0x52, 0xEE, 0xFF, 0xC0, 1, 0, 0xFF, 0xFF]
+    ));
+    assert!(pinned(
+        record::Ring::Baseline,
+        0x45_0000,
+        0x2_0000,
+        [0x52, 0xEE, 0xFF, 0xC0, 1, 1, 0xFF, 0xFF]
+    ));
+    assert!(pinned(
+        record::Ring::Events,
+        0x47_0000,
+        0x2_0000,
+        [0x52, 0xEE, 0xFF, 0xC0, 1, 2, 0xFF, 0xFF]
+    ));
+    assert!(HOURLY_PAGES == 63 && BASELINE_PAGES == 31 && EVENTS_PAGES == 31);
+    assert!(STATS_SIZE == 0x20_0000);
+};
+
 /// A ring's queue: the [`Partition`] view past the identity sector, plus the
 /// cache that keeps a push from re-scanning every page.
 ///

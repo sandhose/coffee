@@ -14,3 +14,10 @@ embedded-storage-async = "0.4.1"
 jura-protocol          = { workspace = true }
 # The queue the firmware writes the rings with; same version as in `firmware/`.
 sequential-storage     = "8.0.1"
+
+# `tests/storage.rs` compiles the firmware's ring storage for the host; same
+# versions as in `firmware/`.
+[dev-dependencies]
+embassy-embedded-hal = "0.6.0"
+embassy-sync         = "0.8.0"
+static_cell          = "2.1.1"
