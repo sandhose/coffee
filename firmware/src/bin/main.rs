@@ -11,13 +11,21 @@ use defmt::info;
 use embassy_executor::Spawner;
 use esp_backtrace as _;
 use esp_hal::timer::timg::TimerGroup;
-use esp_println as _;
 
 extern crate alloc;
 
 // This creates a default app-descriptor required by the esp-idf bootloader.
 // For more information see: <https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html#application-description>
 esp_bootloader_esp_idf::esp_app_desc!();
+
+/// The first bytes of the SHA-256 of the ELF file this image was made from.
+fn elf_hash() -> [u8; 8] {
+    let hash = core::ptr::from_ref(ESP_APP_DESC.app_elf_sha256());
+    // SAFETY: a valid reference. Volatile because espflash fills the hash in
+    // when it makes the image: the compiler only ever sees zeros.
+    let hash = unsafe { hash.read_volatile() };
+    core::array::from_fn(|i| hash[i])
+}
 
 // `main`'s frame is 8–12 KiB even without the BLE bring-up: the awaited boot
 // sequence (storage, OTA, config, Wi-Fi) inlines its futures into it.
@@ -41,6 +49,7 @@ async fn main(spawner: Spawner) -> ! {
     // `firmware::metrics`) rather than anything gated on Wi-Fi or BLE.
     let boot_count = firmware::boot::record_boot();
     let reset_reason = esp_hal::rtc_cntl::reset_reason(esp_hal::system::Cpu::ProCpu);
+    firmware::logs::open(boot_count, firmware::boot::reset_reason_code(), elf_hash());
     info!(
         "boot: #{=u32}, reset reason {}",
         boot_count,

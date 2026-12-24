@@ -14,6 +14,7 @@ STACK_FLOOR=$((48 * 1024))     # STACK_FLOOR in firmware/build.rs
 STACK_MARGIN_MIN=2000
 OTA_IMAGE_MAX=2070000          # the OTA slot is 2,097,152 B
 RTC_PERSISTENT_EXPECTED=20     # RETAINED_SIZE in firmware/build.rs
+RTC_MAX=$((16 * 1024))         # the chip's RTC memory
 BODY_SPARE=1024                # what the_body_fits_the_firmware_buffer keeps free
 
 cd "$(dirname "$0")/.."
@@ -43,6 +44,7 @@ section() {
 stack=$(section .stack)
 bss=$(section .bss)
 rtc=$(section .rtc_fast.persistent)
+rtc_log=$(section .rtc_log)
 
 # espflash reads the flash size and partition table from espflash.toml here.
 image=${OTA_IMAGE:-$tmp/ota.bin}
@@ -70,6 +72,7 @@ row "stack margin over 48 KiB (.stack $stack B)" "$margin B" ">= $STACK_MARGIN_M
 row ".bss" "$bss B" "-" 1
 row "OTA image" "$ota B" "<= $OTA_IMAGE_MAX B" $((ota <= OTA_IMAGE_MAX))
 row ".rtc_fast.persistent" "$rtc B" "= $RTC_PERSISTENT_EXPECTED B" $((rtc == RTC_PERSISTENT_EXPECTED))
+row "RTC memory (log ring $rtc_log B)" "$((rtc + rtc_log)) B" "<= $RTC_MAX B" $((rtc + rtc_log <= RTC_MAX))
 row "/metrics worst-case body headroom (body $body B)" "$body_headroom B" ">= 0 B" $((body_headroom >= 0 && ${body_failed:-0} == 0))
 
 table="| budget | value | limit | status |"$'\n'"|---|---|---|---|"$'\n'"$rows"

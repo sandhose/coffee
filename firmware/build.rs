@@ -8,6 +8,7 @@ fn main() {
     println!("cargo:rustc-link-arg=-Tlinkall.x");
     stack_floor();
     retained_layout();
+    log_section();
 }
 
 /// The stack the CPU0 stack may never fall below, in bytes.
@@ -57,11 +58,34 @@ fn retained_layout() {
 && _rtc_fast_persistent_end - _rtc_fast_persistent_start == {RETAINED_SIZE}, \"\
 .rtc_fast.persistent moved or changed size, so an update would lose the boot \
 counter and the clock anchor. Keep every retained value in \
-coffee_core::retained::Retained, and other statics out of RTC_FAST.\")\n",
+coffee_core::retained::Retained, and other statics in sections after it, as \
+.rtc_log is.\")\n",
     );
     std::fs::write(std::path::Path::new(&out).join("retained-layout.x"), script)
         .expect("the build script's own OUT_DIR is writable");
     println!("cargo:rustc-link-arg=-Tretained-layout.x");
+}
+
+/// Places `.rtc_log`, the log ring of src/logs.rs, in the RTC memory after
+/// `.rtc_fast.persistent`, which has to stay at its start. `NOLOAD`, so the
+/// image leaves its contents alone. The region's length bounds it.
+fn log_section() {
+    let out = std::env::var("OUT_DIR").expect("cargo always sets OUT_DIR for a build script");
+    let script = "\
+SECTIONS {
+  .rtc_log (NOLOAD) : ALIGN(4) {
+    _rtc_log_start = ABSOLUTE(.);
+    KEEP(*(.rtc_log))
+    _rtc_log_end = ABSOLUTE(.);
+  } > RTC_FAST
+}
+INSERT AFTER .rtc_fast.persistent;
+ASSERT(_rtc_log_start >= _rtc_fast_persistent_end && _rtc_log_end > _rtc_log_start, \"\
+.rtc_log is missing or overlaps the words of coffee_core::retained::Retained.\")
+";
+    std::fs::write(std::path::Path::new(&out).join("rtc-log.x"), script)
+        .expect("the build script's own OUT_DIR is writable");
+    println!("cargo:rustc-link-arg=-Trtc-log.x");
 }
 
 /// Exports `BUILD_ID`: `git describe --always --dirty`, or `unknown`.

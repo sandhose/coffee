@@ -11,13 +11,14 @@ use edge_http::io::server::{Connection, Handler};
 use edge_nal::TcpSplit;
 use embedded_io_async::{Read, Write};
 
+use super::log::serve_log;
 use super::scrape::serve_metrics;
 use super::settings::{serve_config, serve_reboot, store_config};
 use super::toolkit::{Response, refuse, respond};
 use super::update::{serve_slot_size, serve_update};
 use super::{
-    CONFIG_PATH, METRICS_PATHS, NO_CONFIG_BODY, NOT_ALLOWED_BODY, NOT_FOUND_BODY, REBOOT_PATH,
-    REVERT_PATH, TAG, UNAUTHORIZED_BODY, UNWANTED_BODY, UPDATE_PATH,
+    CONFIG_PATH, LOG_PATH, METRICS_PATHS, NO_CONFIG_BODY, NOT_ALLOWED_BODY, NOT_FOUND_BODY,
+    REBOOT_PATH, REVERT_PATH, TAG, UNAUTHORIZED_BODY, UNWANTED_BODY, UPDATE_PATH,
 };
 use crate::config;
 use crate::ota::Updater;
@@ -50,6 +51,8 @@ enum Route {
     /// `/reboot`: nothing but the verdict. The reset itself needs no handle —
     /// [`crate::restart::request_reset`] is a signal to a task that always runs.
     Reboot { authorized: bool },
+    /// `/log`: whether the request may read it.
+    Log { authorized: bool },
     /// Anything else — including the token-gated paths on a build with no
     /// token or no OTA slots.
     Unknown,
@@ -63,8 +66,8 @@ pub(super) struct Routes {
     /// (no usable `nvs` partition) makes that route a `503`; `GET /config`
     /// does not need it, since the values in force live in `.bss`.
     pub(super) config: Option<config::Config>,
-    /// Bearer token for [`UPDATE_PATH`], [`REVERT_PATH`], [`CONFIG_PATH`] and
-    /// [`REBOOT_PATH`], from [`crate::config`].
+    /// Bearer token for [`UPDATE_PATH`], [`REVERT_PATH`], [`CONFIG_PATH`],
+    /// [`REBOOT_PATH`] and [`LOG_PATH`], from [`crate::config`].
     ///
     /// `None` means none of those routes exists. This one guards remote code
     /// execution and the board's own credentials, so the only safe default is
@@ -139,6 +142,12 @@ impl Handler for Routes {
                     },
                     None => Route::Unknown,
                 },
+                LOG_PATH => match self.ota_token {
+                    Some(token) => Route::Log {
+                        authorized: bearer_matches(headers.headers.get("Authorization"), token),
+                    },
+                    None => Route::Unknown,
+                },
                 _ => Route::Unknown,
             };
 
@@ -207,10 +216,11 @@ impl Handler for Routes {
                 Route::Config {
                     authorized: false, ..
                 }
-                | Route::Reboot { authorized: false },
+                | Route::Reboot { authorized: false }
+                | Route::Log { authorized: false },
                 _,
             ) => {
-                warn!("http[{}]: config access refused", Display2Format(&task_id));
+                warn!("http[{}]: access refused", Display2Format(&task_id));
                 refuse(
                     conn,
                     Response::new(TAG, 401, "Unauthorized", UNAUTHORIZED_BODY)
@@ -257,7 +267,8 @@ impl Handler for Routes {
                 )
                 .await
             }
-            (Route::Metrics, _) => {
+            (Route::Log { .. }, Method::Get) => serve_log(task_id, conn).await,
+            (Route::Metrics | Route::Log { .. }, _) => {
                 respond(
                     task_id,
                     conn,

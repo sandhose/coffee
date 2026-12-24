@@ -101,7 +101,8 @@ An arrow means "is used by the row below". The edges read the domain modules' pu
 |---|---|---|
 | `machine` (from `metrics`) | `SNAPSHOT`, `PUBLISHED`, `GENERATION` | core `snapshot` |
 | `boot` (from `metrics`) | Boot counter, reset reason | `retained`, esp-hal |
-| `retained` | The one static in RTC memory: boot counter, clock anchor | core `retained`, esp-hal |
+| `retained` | The first words of RTC memory: boot counter, clock anchor | core `retained`, esp-hal |
+| `logs` | The defmt logger, and the log ring in the rest of RTC memory | core `log_ring`, esp-println |
 | `memory` | Stack paint and heap low-water marks | esp-hal, `esp_alloc` |
 | `exposition` (what remains of `metrics`) | Building `Diagnostics` and calling `render` | Everything, read-only |
 | `observe` (new) | Order of delivery, no state | `machine`, `brew`, `care`, `push`, `status` |

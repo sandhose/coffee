@@ -63,7 +63,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use defmt::{Debug2Format, info, warn};
+use defmt::{Debug2Format, debug, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
@@ -571,13 +571,13 @@ async fn probe_desfire(reader: &mut Reader, tg: u8, uid: &Uid) {
 /// `pn532-async` is taken without its `defmt` feature (see Cargo.toml), and the
 /// report's `Vec`-bearing halves would not derive `Format` anyway, so every
 /// field is written out by hand, with the batch and access-rights nibbles
-/// named.
+/// named. All of it at `debug`, like the identifiers in [`log_scan`].
 #[inline(never)]
 fn log_desfire(report: &DesfireReport) {
     if let Some(version) = report.version {
         // Storage is `2^(code>>1)` bytes; the code is logged raw because an odd
         // code means "between this size and the next".
-        info!(
+        debug!(
             "nfc: desfire hw {=u8}.{=u8} sw {=u8}.{=u8} storage=0x{=u8:02x} \
              batch={=[u8]:02x} produced week {=u8:02x} of '{=u8:02x} uid={=[u8]:02x}",
             version.hw_major,
@@ -591,22 +591,22 @@ fn log_desfire(report: &DesfireReport) {
             &version.uid[..]
         );
     } else {
-        info!("nfc: desfire GetVersion gave nothing usable");
+        debug!("nfc: desfire GetVersion gave nothing usable");
     }
 
     if report.uid_looks_random {
-        info!("nfc: desfire UID is randomised — the visible UID is not an identifier");
+        debug!("nfc: desfire UID is randomised — the visible UID is not an identifier");
     }
     if report.app_listing_denied {
-        info!("nfc: desfire application listing refused without a key");
+        debug!("nfc: desfire application listing refused without a key");
     }
 
-    info!(
+    debug!(
         "nfc: desfire {=usize} application(s)",
         report.applications.len()
     );
     for app in &report.applications {
-        info!(
+        debug!(
             "nfc:   aid {=[u8]:02x} select_ok={=bool} listing_denied={=bool} files={=usize}",
             &app.aid[..],
             app.select_ok,
@@ -614,7 +614,7 @@ fn log_desfire(report: &DesfireReport) {
             app.files.len()
         );
         for file in &app.files {
-            info!(
+            debug!(
                 "nfc:     file {=u8} type=0x{=u8:02x} comm=0x{=u8:02x} \
                  rights r={=u8:x} w={=u8:x} rw={=u8:x} change={=u8:x} free={=bool}",
                 file.file_no,
@@ -627,7 +627,7 @@ fn log_desfire(report: &DesfireReport) {
                 file.free_readable
             );
             if let Some(data) = &file.data {
-                info!(
+                debug!(
                     "nfc:       data {=[u8]:02x} truncated={=bool}",
                     &data[..],
                     file.data_truncated
@@ -638,28 +638,30 @@ fn log_desfire(report: &DesfireReport) {
 
     match report.verdict() {
         Verdict::StaticUidLikely => {
-            info!("nfc: desfire verdict: static UID, linkable by any reader");
+            debug!("nfc: desfire verdict: static UID, linkable by any reader");
         }
         Verdict::FreeReadableData { aid, file_no } => {
-            info!(
+            debug!(
                 "nfc: desfire verdict: file {=u8} of aid {=[u8]:02x} read with no key",
                 file_no,
                 &aid[..]
             );
         }
         Verdict::LockedNeedsKey => {
-            info!("nfc: desfire verdict: locked, everything needs a key");
+            debug!("nfc: desfire verdict: locked, everything needs a key");
         }
     }
 }
 
-/// One line per presented card.
+/// One line per presented card, and its identifiers at `debug`: those must not
+/// reach the log ring, which is read over the network.
 ///
 /// Split out of [`run`] so the formatting temporaries do not live in the task's
 /// state machine across the [`TAG_HOLD`] that follows.
 #[inline(never)]
 fn log_scan(scan: &Scan) {
-    info!(
+    info!("nfc: {} card presented: {}", scan.family, scan.label);
+    debug!(
         "nfc: {} {=str} {=[u8]:02x} atqa={} sak={} -> {} (certain={=bool})",
         scan.family,
         scan.family.id_key(),

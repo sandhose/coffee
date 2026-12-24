@@ -39,6 +39,9 @@
 //! - `GET /config` lists the runtime configuration, `POST /config` stores it
 //!   and `POST /reboot` puts it into effect; see below and [`crate::config`].
 //!   Registered on the same OTA token the update routes use.
+//! - `GET /log` returns the log ring, still encoded; see [`crate::logs`] and
+//!   `scripts/logs.sh`. Registered on the OTA token too: log lines name the
+//!   Wi-Fi network, addresses and the machine's serial.
 //! - Any other path: `404`, with a one-line body.
 //! - A known path with the wrong method: `405` plus the `Allow` header for
 //!   that path.
@@ -219,6 +222,7 @@ use embassy_time::Duration;
 
 use crate::net::HTTP_SOCKETS as SOCKET_QUEUE;
 
+mod log;
 mod routes;
 mod scrape;
 mod server;
@@ -316,6 +320,8 @@ const REVERT_PATH: &str = "/update/revert";
 const CONFIG_PATH: &str = "/config";
 /// A plain restart, so stored configuration takes effect.
 const REBOOT_PATH: &str = "/reboot";
+/// The log ring (see [`crate::logs`]).
+const LOG_PATH: &str = "/log";
 /// Prometheus text format v0.0.4.
 const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 /// This module's log prefix. A field on [`Response`](toolkit::Response) rather than a literal in
@@ -329,6 +335,7 @@ const UNWANTED_BODY: &str = "this path takes no request body\n";
 const UPDATED_BODY: &str = "image written and verified; rebooting into it\n";
 const REVERTING_BODY: &str = "this slot marked invalid; rebooting into the other one\n";
 const REBOOTING_BODY: &str = "rebooting; stored configuration takes effect on the way up\n";
+const NO_LOG_BODY: &str = "the log ring is not open\n";
 const NO_CONFIG_BODY: &str = "no usable config partition on this device\n";
 const CONFIG_NO_LENGTH_BODY: &str = "a Content-Length is required\n";
 const CONFIG_TOO_LARGE_BODY: &str = "the body is larger than the config store accepts\n";

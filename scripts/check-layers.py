@@ -26,6 +26,7 @@ FIRMWARE = {
     "clock": "retained",
     "config": "storage",
     "crypto": "wdt",
+    "logs": "",
     "machine": "clock",
     "memory": "",
     "retained": "",
@@ -51,7 +52,7 @@ FIRMWARE = {
     # Edges.
     "display": "boot brew button care clock config history machine net nfc ota status storage",
     "exposition": ANY,
-    "http": "config exposition net ota restart scratch wdt",
+    "http": "config exposition logs net ota restart scratch wdt",
     "led": "status",
     "mdns": "http memory net",
     "provisioning": "config http memory net restart wdt",

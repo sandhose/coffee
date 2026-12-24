@@ -25,6 +25,7 @@ pub mod exposition;
 pub mod history;
 pub mod http;
 pub mod led;
+pub mod logs;
 pub mod machine;
 pub mod mdns;
 pub mod memory;

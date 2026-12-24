@@ -35,7 +35,9 @@ esp-rtos = { version = "0.4.0", features = [
   "esp32c6",
 ] }
 
-defmt                  = { workspace = true }
+# `logs` relies on rzCOBS framing: a zero byte ends a frame and appears nowhere
+# else in it.
+defmt                  = { workspace = true, features = ["encoding-rzcobs"] }
 esp-hal-smartled       = { version = "0.18.0", features = ["defmt"] }
 smart-leds-trait       = "0.3.2"
 esp-bootloader-esp-idf = { version = "0.6.0", features = ["defmt", "esp32c6"] }
@@ -107,7 +109,9 @@ esp-backtrace = { version = "0.20.0", features = [
   "esp32c6",
   "panic-handler",
 ] }
-esp-println = { version = "0.18.0", features = ["defmt-espflash", "esp32c6"] }
+# Only for `Printer`, the serial port under `logs`'s defmt logger. Not
+# `defmt-espflash`, which installs a global logger of its own.
+esp-println = { version = "0.18.0", features = ["esp32c6"] }
 # Must be the line trouble-host 0.8 asks for (^0.10), not the newer 0.11:
 # `ExternalController` is named here and handed to trouble-host. esp-radio's
 # BleConnector implements `bt-hci-transport`'s Transport trait, which bt-hci
