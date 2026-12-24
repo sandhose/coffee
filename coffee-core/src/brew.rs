@@ -647,8 +647,7 @@ impl Tracker {
     /// X300 poured a 2 Coffee as 2 x 100 ml in 55 s while the payload's volumes
     /// came to 100 ml; a single 115 ml Coffee takes 31-39 s in the 2026-08-09
     /// capture, so two sequential cycles cannot fit in 55 s, and there was one
-    /// brew event, no abort and no dispensed reset at 1 Hz. Block 0's total
-    /// moved +2 for that single 0x13 event.
+    /// brew event, no abort and no dispensed reset at 1 Hz.
     ///
     /// The multiplier is gated on `banked_ml == 0`. The observed mechanism is
     /// both cups filled in one pass, unwitnessed by [`Tracker::accumulate`]; a

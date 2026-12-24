@@ -457,9 +457,10 @@ pub const fn is_double_shot_ef562(code: u8) -> bool {
 /// the whole product halves a pair. The supporting evidence for "one pass"
 /// rather than two banked cycles: 55 s end to end (a single 115 ml Coffee takes
 /// 31-39 s in the capture, so two full cycles do not fit), no aborts, exactly one
-/// brew event, no dispensed reset at 1 Hz polling, and block 0's total counter
-/// moving +2 while the 0x13 counter moved +1 — the machine itself counts a pair
-/// as two drinks.
+/// brew event and no dispensed reset at 1 Hz polling.
+///
+/// The counters do not say either: a pair moves its own counter and block 0 by
+/// one each (see [`BLOCK_ZERO_MODULUS`]).
 ///
 /// Distinct from [`is_double_shot_ef562`]: that one answers "is byte 4 a real
 /// second strength", this one answers "how many cups came out", and the doppio
