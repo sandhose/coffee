@@ -53,6 +53,10 @@ use jura_protocol::progress::{BrewProgress, Phase as ProgressPhase};
 use jura_protocol::stats::{cup_count_ef562, strength2_is_genuine_ef562};
 use jura_protocol::status::{BREW_EVENT_BITS, mask_has_blocking};
 
+mod interrupted;
+
+pub use interrupted::{INTERRUPTED_MAX_SECS, Interrupted};
+
 use crate::clock::Uptime;
 use crate::event::BrewEvent;
 use crate::record::{RecipeDetail, STRENGTH_UNKNOWN};
@@ -297,9 +301,9 @@ enum Source {
 /// The brew state machine: samples in, [`Brew`] transitions out.
 ///
 /// One per session. It has no clock of its own — the caller passes the
-/// [`Uptime`] of each sample — and no memory across sessions: a dropped link
-/// means [`Tracker::reset`], because everything the machine did while nobody
-/// was looking is unobserved, not idle.
+/// [`Uptime`] of each sample. A dropped link means [`Tracker::link_lost`]:
+/// everything the machine did while nobody was looking is unobserved, not idle,
+/// so all that crosses into the next session is the [`Interrupted`] brew.
 #[derive(Debug, Clone)]
 pub struct Tracker {
     /// The published state, i.e. the last value [`Tracker::observe`] returned.
@@ -361,6 +365,9 @@ pub struct Tracker {
     first_target_ml: Option<u16>,
     /// Whether the current brew's first sample was already pouring.
     partial: bool,
+    /// The brew the last lost link cut, until it is resumed, accounted for by
+    /// [`Tracker::forget_interrupted`] or replaced by another.
+    interrupted: Option<Interrupted>,
 }
 
 impl Default for Tracker {
@@ -390,6 +397,7 @@ impl Tracker {
             strength_byte: STRENGTH_UNKNOWN,
             first_target_ml: None,
             partial: false,
+            interrupted: None,
         }
     }
 
@@ -420,11 +428,20 @@ impl Tracker {
     /// one may start another.
     pub fn completed(&self) -> Option<BrewEvent> {
         let mut event = BrewEvent::from_done(self.state)?;
-        if let Some(target_ml) = self.first_target_ml {
-            event.recipe = RecipeDetail::new(self.strength_byte, target_ml);
+        if self.first_target_ml.is_some() {
+            event.recipe = self.recipe();
             event.partial = self.partial;
         }
         Some(event)
+    }
+
+    /// The current brew's recipe as the payload reported it, or
+    /// [`RecipeDetail::NONE`] for a brew that began in fallback mode.
+    fn recipe(&self) -> RecipeDetail {
+        self.first_target_ml
+            .map_or(RecipeDetail::NONE, |target_ml| {
+                RecipeDetail::new(self.strength_byte, target_ml)
+            })
     }
 
     /// Feed one sample: the alert mask, the PROGRESS payload if it could be
@@ -492,8 +509,50 @@ impl Tracker {
         (self.state != before).then_some(self.state)
     }
 
-    /// Drop everything and go idle, for a lost link. Returns `Some(Brew::Idle)`
-    /// if that was a change.
+    /// [`Tracker::reset`] for a lost link, which first keeps what is known of a
+    /// brew in progress as [`Tracker::interrupted`].
+    ///
+    /// Only a brew PROGRESS started was measured, so no other is kept.
+    pub fn link_lost(&mut self) -> Option<Brew> {
+        if let Brew::Active {
+            since,
+            product: Some(code),
+            percent: Some(percent),
+            ..
+        } = self.state
+            && self.source == Source::Progress
+        {
+            let (volume_ml, strength, strength2) = self.measurements(Some(code));
+            self.interrupted = Some(Interrupted {
+                code,
+                started: since,
+                partial: self.partial,
+                recipe: self.recipe(),
+                volume_ml,
+                strength,
+                strength2,
+                resumable: true,
+                percent,
+                banked_ml: self.banked_ml,
+                step_ml: self.step_ml,
+                step_target_ml: self.step_target_ml,
+            });
+        }
+        self.reset()
+    }
+
+    /// The brew the last lost link cut, if nothing has accounted for it yet.
+    pub const fn interrupted(&self) -> Option<Interrupted> {
+        self.interrupted
+    }
+
+    /// Drops [`Tracker::interrupted`], once a counter accounted for it.
+    pub fn forget_interrupted(&mut self) {
+        self.interrupted = None;
+    }
+
+    /// Drop everything but [`Tracker::interrupted`] and go idle. Returns
+    /// `Some(Brew::Idle)` if that was a change.
     ///
     /// The ready latch goes too: after a reconnect the machine's state is
     /// unobserved, and re-deriving "a brew is running" from a ready bit that
@@ -501,7 +560,10 @@ impl Tracker {
     /// [`Tracker::saw_ready`] exists to prevent.
     pub fn reset(&mut self) -> Option<Brew> {
         let before = self.state;
-        *self = Self::new();
+        *self = Self {
+            interrupted: self.interrupted,
+            ..Self::new()
+        };
         (self.state != before).then_some(self.state)
     }
 
@@ -512,6 +574,9 @@ impl Tracker {
         // has just contradicted.
         if !payload.active() {
             self.stalled = false;
+            if let Some(brew) = &mut self.interrupted {
+                brew.resumable = false;
+            }
         }
         self.pending_since = None;
         self.pending_polls = 0;
@@ -551,8 +616,18 @@ impl Tracker {
                 if payload.active() && !self.stalled {
                     self.source = Source::Progress;
                     self.saw_terminal = payload.finished();
-                    self.begin_measuring(payload);
-                    self.publish_progress(payload, now);
+                    let resumed = self.interrupted.take_if(|b| b.resumed_by(payload, now));
+                    let since = match resumed {
+                        Some(brew) => {
+                            self.resume_measuring(&brew, payload);
+                            brew.started
+                        }
+                        None => {
+                            self.begin_measuring(payload);
+                            now
+                        }
+                    };
+                    self.publish_progress(payload, since);
                 }
             }
         }
@@ -575,6 +650,20 @@ impl Tracker {
         self.partial = payload.phase == ProgressPhase::Pouring
             || payload.step_dispensed != 0
             || payload.percent != 0;
+    }
+
+    /// Carry an interrupted brew's measurement on with the first sample after the
+    /// gap.
+    fn resume_measuring(&mut self, brew: &Interrupted, payload: &BrewProgress) {
+        self.banked_ml = brew.banked_ml;
+        self.step_ml = brew.step_ml;
+        self.step_target_ml = brew.step_target_ml;
+        self.strength = brew.strength;
+        self.strength2 = brew.strength2;
+        self.partial = brew.partial;
+        self.strength_byte = brew.recipe.strength_byte().unwrap_or(STRENGTH_UNKNOWN);
+        self.first_target_ml = brew.recipe.target_ml();
+        self.accumulate(payload);
     }
 
     /// Fold one active sample into the running whole-product volume.
@@ -663,11 +752,13 @@ impl Tracker {
 
     /// The whole-brew measurements for a brew that has just completed.
     ///
-    /// Only ever called for a *clean* completion — [`Tracker::observe_progress`]
-    /// reaches it on the terminal phase (or a `saw_terminal` latched earlier) and
-    /// nowhere else, so an abort still publishes nothing. That is what licenses
+    /// Called for a *clean* completion — [`Tracker::observe_progress`] reaches it
+    /// on the terminal phase (or a `saw_terminal` latched earlier), so an abort
+    /// still publishes nothing — and for a brew the link cut
+    /// ([`Tracker::link_lost`]), where the figures hold only if a counter later
+    /// says that it completed. That is what licenses
     /// [`Tracker::step_poured`] to believe the last step's recipe target here: the
-    /// machine has said it finished, and a cancelled brew never gets this far.
+    /// machine says it finished, and a cancelled brew never gets this far.
     ///
     /// All `None` unless PROGRESS started this brew: a status-bit brew has no
     /// quantitative witness at all, and a brew that *began* in fallback mode
@@ -1883,6 +1974,99 @@ mod tests {
 
         // And the fallback machine has to see a ready bit all over again.
         assert_eq!(sim.hold(10, 0, None), None);
+    }
+
+    /// A link lost mid-pour and back before the end: one brew, timed from its
+    /// real start.
+    #[test]
+    fn a_brew_still_running_after_a_link_drop_is_resumed() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing(0x39, 0x00, 0x14, 0)).expect("a start");
+        sim.hold(10, 0, Some(&brewing(0x3c, 0x05, 0x17, 30)));
+        assert_eq!(sim.tracker.link_lost(), Some(Brew::Idle));
+        let kept = sim.tracker.interrupted().expect("the brew is kept");
+        assert_eq!((kept.code, kept.volume_ml), (0x03, Some(115)));
+
+        sim.secs += 20;
+        let opening = sim.now();
+        assert_eq!(sim.tracker.observe_settling(&parse(&IDLE), opening), None);
+        sim.tick(&brewing(0x3c, 0x14, 0x17, 80)).expect("resumed");
+        assert_eq!(sim.tracker.interrupted(), None);
+        assert!(!sim.tracker.partial);
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert_eq!(done.elapsed_secs(sim.now()), Some(sim.secs - 1));
+        assert!(matches!(
+            done,
+            Brew::Done {
+                volume_ml: Some(115),
+                strength: Some(8),
+                ..
+            }
+        ));
+        let event = sim.tracker.completed().expect("a completed brew");
+        assert_eq!(event.recipe, RecipeDetail::new(0x08, 100));
+        assert!(!event.partial);
+    }
+
+    /// What does not continue the interrupted brew: another product, a lower
+    /// percentage, and anything once the machine was seen not brewing.
+    #[test]
+    fn a_new_brew_after_a_link_drop_is_not_the_old_one() {
+        let next = |idle_between: bool, payload: BrewProgress| {
+            let mut sim = Sim::new();
+            sim.tick(&brewing(0x3c, 0x05, 0x17, 30)).expect("a start");
+            sim.tracker.link_lost();
+            sim.secs += 20;
+            if idle_between {
+                sim.tick(&parse(&IDLE));
+            }
+            sim.tick(&payload).expect("a start");
+            assert_eq!(sim.tracker.state().started(), Some(sim.now()));
+            assert!(sim.tracker.interrupted().is_some(), "still unaccounted for");
+        };
+        next(false, brewing_of(0x02, 0x3c, 0x05, 0x09, 60));
+        next(false, brewing(0x39, 0x00, 0x17, 0));
+        next(true, brewing(0x3c, 0x05, 0x17, 30));
+    }
+
+    /// The gap can swallow a doppio's shot boundary; both shots still count.
+    #[test]
+    fn a_doppio_resumed_in_its_second_shot_counts_both() {
+        for second_shot in [0x01, 0x07] {
+            let mut sim = Sim::new();
+            sim.tick(&brewing_of(0x30, 0x39, 0x00, 0x09, 0));
+            sim.tick(&brewing_of(0x30, 0x3c, 0x06, 0x09, 30));
+            sim.tracker.link_lost();
+            let kept = sim.tracker.interrupted().expect("the brew is kept");
+            assert_eq!(kept.volume_ml, Some(90));
+
+            sim.tick(&brewing_of(0x30, 0x3c, second_shot, 0x09, 70));
+            let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+            assert!(matches!(
+                done,
+                Brew::Done {
+                    volume_ml: Some(90),
+                    ..
+                }
+            ));
+        }
+    }
+
+    /// A drop while nothing runs keeps an earlier interrupted brew, and the
+    /// status fallback has no product to keep.
+    #[test]
+    fn only_a_brew_with_a_product_is_kept() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing(0x3c, 0x05, 0x17, 30));
+        sim.tracker.link_lost();
+        sim.tracker.link_lost();
+        assert!(sim.tracker.interrupted().is_some());
+        sim.tracker.forget_interrupted();
+
+        sim.tick_mask(READY_BIT);
+        sim.hold(3, 0, None).expect("a status-bit brew");
+        sim.tracker.link_lost();
+        assert_eq!(sim.tracker.interrupted(), None);
     }
 
     /// The opening reads of a session: idle payloads say nothing, a running

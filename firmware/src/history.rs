@@ -325,7 +325,12 @@ pub async fn run(rings: Option<Rings>) {
                         history.on_care_done(now, kind, at);
                     }
                 }
-                let batch = history.on_publish(now, &snapshot, published.accepted);
+                let mut interrupted = brew::interrupted();
+                let batch =
+                    history.on_publish(now, &snapshot, published.accepted, &mut interrupted);
+                if interrupted.is_none() {
+                    brew::forget_interrupted();
+                }
                 drop(history);
                 debug!(
                     "history: publish #{=u32} ({}), {=usize} records to write",

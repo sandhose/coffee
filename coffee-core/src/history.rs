@@ -108,6 +108,7 @@ use core::num::NonZeroU32;
 
 use heapless::Vec;
 
+use crate::brew::Interrupted;
 use crate::care;
 use crate::clock::Uptime;
 use crate::event::{BrewEvent, BrewSource};
@@ -2262,8 +2263,23 @@ impl History {
     /// double-credited or un-credited — and counted in
     /// [`Detail::live_excess`].
     ///
+    /// # A brew the link cut
+    ///
+    /// `interrupted` is the brew whose end a lost link hid. When a product's
+    /// remainder is exactly one brew of that product, the event takes its volume,
+    /// strength and start, and an estimated end; it stays flagged approximate. An
+    /// approximate event with a volume is therefore a brew seen to start but not
+    /// to finish. The slot is emptied once the brew is used, too old, or on a
+    /// machine that is gone.
+    ///
     /// Returns the records that should be written. Nothing here writes them.
-    pub fn on_publish(&mut self, now: Now, snapshot: &Snapshot, outcome: Accepted) -> Batch {
+    pub fn on_publish(
+        &mut self,
+        now: Now,
+        snapshot: &Snapshot,
+        outcome: Accepted,
+        interrupted: &mut Option<Interrupted>,
+    ) -> Batch {
         let mut batch = Batch::new();
         self.generation = self.generation.saturating_add(1);
         // Nothing published this boot, so whatever `seeded` stands for came off
@@ -2290,6 +2306,9 @@ impl History {
         // of a session — so `outcome` goes in and [`History::fold_care`] draws
         // both lines in one place.
         self.fold_care(now, snapshot, widened, outcome, &mut batch);
+
+        let _ = interrupted
+            .take_if(|brew| outcome == Accepted::Discontinuity || brew.expired(now.uptime));
 
         if outcome == Accepted::Discontinuity {
             // Re-baseline silently. No events: differencing across the break
@@ -2371,6 +2390,9 @@ impl History {
         let (mut matured, matured_total) =
             self.mature_unreconciled(snapshot.last_success, Some(snapshot));
 
+        // The instant of the brew `interrupted` accounted for, when dated.
+        let mut recovered = None;
+
         // The per-product half. Products with no baseline yet are seeded, not
         // differenced.
         for &(code, count) in snapshot.counters.iter() {
@@ -2419,6 +2441,12 @@ impl History {
                 continue;
             }
             self.bucket.deltas.add(code, synthetic);
+            if synthetic == 1
+                && let Some(brew) = interrupted.take_if(|brew| brew.code == code)
+            {
+                recovered = self.push_interrupted(now, snapshot, &mut batch, &brew);
+                continue;
+            }
             // Always approximate: this is a brew that happened somewhere inside
             // the interval this reading closes, and nobody watched it.
             self.push_event(now, snapshot, &mut batch, code, synthetic, true);
@@ -2437,13 +2465,18 @@ impl History {
         let synthetic = brews.saturating_sub(matured_total);
         self.detail.brews_synthetic = self.detail.brews_synthetic.saturating_add(synthetic);
 
-        if synthetic > 0 {
+        let dated = u32::from(recovered.is_some()).min(synthetic);
+        if let Some(unix) = recovered {
+            self.credit(self.bucket_instant(unix), dated);
+        }
+        let synthetic_now = synthetic - dated;
+        if synthetic_now > 0 {
             match now.unix {
-                Some(unix) => self.credit(self.bucket_instant(unix), synthetic),
+                Some(unix) => self.credit(self.bucket_instant(unix), synthetic_now),
                 // Real, but undatable: counted where it cannot lie about when.
                 None => {
                     self.detail.unclocked_brews =
-                        self.detail.unclocked_brews.saturating_add(synthetic);
+                        self.detail.unclocked_brews.saturating_add(synthetic_now);
                 }
             }
         }
@@ -3497,6 +3530,47 @@ impl History {
         );
     }
 
+    /// Appends the event of an interrupted brew that a counter says finished,
+    /// and returns its estimated completion in unix time.
+    ///
+    /// The timing section carries the start, as the estimated completion minus
+    /// the duration; a brew joined after its start has none to carry.
+    fn push_interrupted(
+        &mut self,
+        now: Now,
+        snapshot: &Snapshot,
+        batch: &mut Batch,
+        brew: &Interrupted,
+    ) -> Option<i64> {
+        let end = brew.estimated_end(snapshot.last_success.unwrap_or(now.uptime));
+        let lag = i64::try_from(now.uptime.saturating_secs_since(end)).unwrap_or(0);
+        let at_unix = now.unix.map(|unix| unix.saturating_sub(lag));
+        if let Some(volume) = brew.volume_ml.map(u32::from) {
+            self.bucket.volume_ml = self.bucket.volume_ml.saturating_add(volume);
+            self.detail.volume_ml_total = self.detail.volume_ml_total.saturating_add(volume);
+        }
+        let duration = u16::try_from(end.saturating_secs_since(brew.started)).ok();
+        self.push_movement(
+            batch,
+            Movement {
+                code: brew.code,
+                delta: 1,
+                approx: true,
+                at_unix,
+                uptime: end,
+                stamp: stamp_at(at_unix, end),
+                total: snapshot.total.or(self.live_total).unwrap_or(0),
+                volume_ml: brew.volume_ml,
+                strength: brew.total_strength(),
+                timing: (!brew.partial)
+                    .then(|| BrewTiming::new(end_secs_at(at_unix, end), duration)),
+                recipe: brew.recipe,
+                partial: brew.partial,
+            },
+        );
+        at_unix
+    }
+
     /// Appends one ticker entry and its event record.
     ///
     /// The single place a movement becomes something a person sees, so that a
@@ -3859,9 +3933,11 @@ impl Default for History {
 mod tests {
     use super::*;
     use crate::brew::Brew;
+    use crate::brew::Tracker;
     use crate::record::{RecordView, VERSION};
     use crate::snapshot::{Candidate, MachineId};
     use crate::time::{SECS_PER_DAY, is_local_midnight, next_utc_hour_boundary, unix_from_civil};
+    use jura_protocol::progress::BrewProgress;
 
     /// Product codes the fake machine sets, matching the EF562 capture.
     const RISTRETTO: u8 = 0x01;
@@ -3937,6 +4013,8 @@ mod tests {
         serial: u16,
         /// Publishes the snapshot turned away.
         rejected: u32,
+        /// The brew a lost link cut.
+        interrupted: Option<Interrupted>,
     }
 
     impl Bridge {
@@ -3958,6 +4036,7 @@ mod tests {
                 flash: std::vec::Vec::new(),
                 serial: 4242,
                 rejected: 0,
+                interrupted: None,
             }
         }
 
@@ -4014,7 +4093,9 @@ mod tests {
             match verdict.outcome() {
                 Some(outcome) => {
                     let at = self.at();
-                    let batch = self.history.on_publish(at, &self.snapshot, outcome);
+                    let batch =
+                        self.history
+                            .on_publish(at, &self.snapshot, outcome, &mut self.interrupted);
                     self.record(batch);
                 }
                 None => self.rejected += 1,
@@ -4037,7 +4118,9 @@ mod tests {
             match verdict.outcome() {
                 Some(outcome) => {
                     let at = self.at();
-                    let batch = self.history.on_publish(at, &self.snapshot, outcome);
+                    let batch =
+                        self.history
+                            .on_publish(at, &self.snapshot, outcome, &mut self.interrupted);
                     self.record(batch);
                 }
                 None => self.rejected += 1,
@@ -4061,7 +4144,9 @@ mod tests {
             match verdict.outcome() {
                 Some(outcome) => {
                     let at = self.at();
-                    let batch = self.history.on_publish(at, &self.snapshot, outcome);
+                    let batch =
+                        self.history
+                            .on_publish(at, &self.snapshot, outcome, &mut self.interrupted);
                     self.record(batch);
                 }
                 None => self.rejected += 1,
@@ -4112,6 +4197,24 @@ mod tests {
             .expect("a completion with a product is an event");
             let batch = self.history.on_brew(at, &event);
             self.record(batch);
+        }
+
+        /// A brew of `code` starts and the link drops 10 s into it.
+        fn interrupted_brew(&mut self, code: u8) {
+            self.interrupted_brew_first_seen(0x39, code);
+        }
+
+        /// The same, first seen in `phase`.
+        fn interrupted_brew_first_seen(&mut self, phase: u8, code: u8) {
+            let mut bytes = [0u8; 20];
+            (bytes[1], bytes[2], bytes[3]) = (phase, code, 0x08);
+            bytes[6] = 0x17;
+            let payload = BrewProgress::parse(&bytes).expect("a payload");
+            let mut tracker = Tracker::new();
+            tracker.observe(0, Some(&payload), self.at().uptime);
+            self.advance(10);
+            tracker.link_lost();
+            self.interrupted = tracker.interrupted();
         }
 
         /// Moves time forward by `secs`, firing an hour tick on every boundary
@@ -4612,6 +4715,142 @@ mod tests {
         assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 0));
         assert_eq!(summary.live_excess, 0);
         assert_eq!(bridge.events.len(), 1);
+    }
+
+    /// The link drops mid-pour and the counter rises by one: one event, with the
+    /// volume, strength and start that were seen.
+    #[test]
+    fn an_interrupted_brew_fills_the_event_its_counter_reveals() {
+        let start = utc_at(2026, 2, 2, 8, 0);
+        let mut bridge = Bridge::new(start);
+        bridge.refresh();
+        bridge.advance(300);
+        let started = bridge.now;
+        bridge.interrupted_brew(COFFEE);
+        // The first read of the next session comes before the counter moved.
+        bridge.advance(30);
+        bridge.refresh();
+        assert!(bridge.events.is_empty() && bridge.interrupted.is_some());
+
+        bridge.machine.brew(COFFEE);
+        bridge.advance(300);
+        bridge.refresh();
+        assert_eq!(bridge.interrupted, None);
+        assert_eq!(bridge.events.len(), 1);
+        let event = bridge.events[0];
+        assert_eq!(event.entry, ProductDelta::new(COFFEE, 1));
+        assert!(event.prefix.flags.contains(Flags::APPROX));
+        assert_eq!((event.volume_ml, event.strength), (Some(115), Some(8)));
+        assert_eq!(event.recipe, RecipeDetail::new(0x08, 115));
+        let timing = event.timing.expect("the start is known");
+        assert_eq!(
+            i64::from(event.prefix.time) * 60 + i64::from(timing.start_offset_secs().unwrap()),
+            started
+        );
+        assert_eq!(timing.duration_secs(), Some(35));
+
+        let summary = bridge.summary();
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (0, 1));
+        assert_eq!((summary.today, summary.volume_ml_total), (Some(1), 115));
+
+        // Nothing is left to count.
+        bridge.advance(300);
+        bridge.refresh();
+        assert_eq!(bridge.events.len(), 1);
+    }
+
+    /// Joined while pouring and then cut: neither end is known, so the event has
+    /// no timing and says it is partial.
+    #[test]
+    fn an_interrupted_brew_joined_midway_has_no_start_to_give() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.interrupted_brew_first_seen(0x3c, COFFEE);
+        bridge.machine.brew(COFFEE);
+        bridge.advance(60);
+        bridge.refresh();
+        let event = bridge.events[0];
+        assert!(
+            event
+                .prefix
+                .flags
+                .contains(Flags::PARTIAL.with(Flags::APPROX))
+        );
+        assert_eq!((event.volume_ml, event.timing), (Some(115), None));
+    }
+
+    /// The brew survived the drop and was watched to its end: the counter that
+    /// reports it finds it credited already.
+    #[test]
+    fn a_resumed_brew_is_counted_once() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.interrupted_brew(COFFEE);
+        // Even with the slot still held, a watched brew accounts for the delta.
+        bridge.advance(30);
+        bridge.live_brew(COFFEE);
+        bridge.advance(60);
+        bridge.refresh();
+        assert_eq!(bridge.events.len(), 1);
+        assert!(!bridge.events[0].prefix.flags.contains(Flags::APPROX));
+        let summary = bridge.summary();
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 0));
+    }
+
+    /// Another product, several unexplained brews, or a brew too old: the event
+    /// says only what the counter does.
+    #[test]
+    fn an_interrupted_brew_fills_nothing_it_does_not_explain() {
+        for (brewed, wait) in [
+            (&[ESPRESSO][..], 60),
+            (&[COFFEE, COFFEE][..], 60),
+            (&[COFFEE][..], 700),
+        ] {
+            let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+            bridge.refresh();
+            bridge.advance(300);
+            bridge.interrupted_brew(COFFEE);
+            for &code in brewed {
+                bridge.machine.brew(code);
+            }
+            bridge.advance(wait);
+            bridge.refresh();
+            assert_eq!(bridge.events.len(), 1);
+            let event = bridge.events[0];
+            assert_eq!((event.volume_ml, event.timing), (None, None));
+            assert_eq!(bridge.summary().today, Some(brewed.len() as _));
+        }
+    }
+
+    /// An interrupted brew found after local midnight, dated before the baseline
+    /// record that lacks it: the heatmap agrees with what a reboot replays, and
+    /// the reboot does not count the brew again.
+    #[test]
+    fn an_interrupted_brew_found_after_midnight_survives_a_reboot_once() {
+        let midnight = utc_at(2026, 2, 1, 23, 0);
+        let mut bridge = Bridge::new(midnight - 3600);
+        bridge.refresh();
+        bridge.poll_until(midnight - 60);
+        bridge.interrupted_brew(COFFEE);
+        bridge.machine.brew(COFFEE);
+        bridge.advance(120);
+        assert_eq!(bridge.baselines.len(), 1);
+        bridge.refresh();
+        let entry = *bridge.history.detail().ticker().last().unwrap();
+        assert_eq!(entry.at_unix, Some(midnight - 60 + 35));
+
+        let mut early = bridge.reboot(bridge.now + 60);
+        early.refresh();
+        assert!(early.events.is_empty(), "the event is on flash already");
+        assert_eq!(early.summary().brews_synthetic, 0);
+
+        bridge.poll_until(midnight + 3600);
+        let next = bridge.reboot(bridge.now + 60);
+        for hour in [midnight - 3600, midnight] {
+            assert_eq!(next.cell(hour), bridge.cell(hour));
+        }
     }
 
     /// A brew that completed seconds before the read landed, and that the machine
@@ -6516,9 +6755,10 @@ mod tests {
         bridge.advance(30);
         bridge.read_care();
         let at = bridge.at();
-        let batch = bridge
-            .history
-            .on_publish(at, &bridge.snapshot, Accepted::Discontinuity);
+        let batch =
+            bridge
+                .history
+                .on_publish(at, &bridge.snapshot, Accepted::Discontinuity, &mut None);
         bridge.record(batch);
 
         bridge.advance(MAX_OBSERVATION_GAP_SECS + 60);
@@ -8100,7 +8340,9 @@ mod tests {
                 .outcome()
                 .unwrap()
         };
-        let publish = bridge.history.on_publish(at, &bridge.snapshot, outcome);
+        let publish = bridge
+            .history
+            .on_publish(at, &bridge.snapshot, outcome, &mut None);
         let boundary = bridge.history.on_boundary(at, &bridge.snapshot);
         // The live path's records go through the same codec, brew detail and
         // all — and a care-range code there must be refused before it is
@@ -8447,9 +8689,9 @@ mod tests {
             .publish(candidate, Some(machine), Uptime::from_secs(1));
         let at = next.at();
         next.history.finish_replay(at, &next.snapshot);
-        let batch = next
-            .history
-            .on_publish(at, &next.snapshot, verdict.outcome().unwrap());
+        let batch =
+            next.history
+                .on_publish(at, &next.snapshot, verdict.outcome().unwrap(), &mut None);
         next.record(batch);
         assert_eq!(written(&next), [(COFFEE, 1, START_TOTAL + 3)]);
     }

@@ -1,6 +1,6 @@
 # Firmware ideas, round three
 
-What the firmware could do beyond [`firmware-data-proposals.md`](firmware-data-proposals.md) (cited below as P1 to P10). Items 1 to 3 are implemented; the rest are proposals.
+What the firmware could do beyond [`firmware-data-proposals.md`](firmware-data-proposals.md) (cited below as P1 to P10). Items 1 to 5 are implemented, except the faster reconnect of idea 4; the rest are proposals.
 
 Sources:
 
@@ -18,7 +18,7 @@ Nothing here was flashed or tried on the machine.
 | 1 | Turned-down knob counted as a second pour | At least 48 rows with impossible volumes, up to 610 ml | None | None | None | **Done** |
 | 2 | One incident per descale or clean request | 26 falls of the two bits for 2 real services | None | None | 8 B | **Done** |
 | 3 | Seal the boot counter and clock anchor | The board reports boot 100925467, which is 27 plus stray bits | None | None | None | **Done** |
-| 4 | Keep the brew a link drop interrupts | 11 brews in 17 days lost their volume and time | None | None | About 24 B | M |
+| 4 | Keep the brew a link drop interrupts | 11 brews in 17 days lost their volume and time | None | None | About 24 B | **Done**, but for the faster reconnect |
 | 5 | Trust a running brew during the first 10 s | 15 brews began within 14-23 s of a reconnect | Flag bit 5 | None | None | **Done** |
 | 6 | Brews stopped early | About 8 of 558 stored at the full recipe | None | None | None | S, after a test at the machine |
 | 7 | Do not lose a batch to one bad row | A 400 drops up to 30 brews; never happened so far | None | None | 1 B | S |
@@ -96,7 +96,7 @@ The counter is harmless, since records keep only 16 bits. The clock anchor sits 
 
 **Fix.** The validity word is computed from the values (`coffee-core/src/retained.rs`). On the first boot of this build the counter restarts at 1 and the clock waits for SNTP once, as after a power loss.
 
-## 4. Keep the brew a link drop interrupts
+## 4. Keep the brew a link drop interrupts (done, but for step 4)
 
 **Evidence.** After a drop the board waits 10 s, scans, connects, and distrusts the first 10 s: about 35 s blind. A brew lasts 42 s on average. At 0.58 short drops an hour, chance alone predicts about 7 interrupted brews in 17 days; 11 were seen. Brewing does not need to cause the drops to explain them.
 
@@ -104,7 +104,7 @@ The counter is harmless, since records keep only 16 bits. The clock anchor sits 
 
 **Proposal**
 
-1. On a lost link, keep a small `Interrupted { product, since, target_ml, strength }` for 5 minutes.
+1. On a lost link, keep a small `Interrupted { product, since, target_ml, strength }` for 10 minutes from its start: the next background counter read can come 5 minutes after the reconnect. If the next session finds the brew still running, it is resumed instead.
 2. When reconciliation finds one unexplained brew of that product, attach the kept values to the `APPROX` record.
 3. Date it from the start plus the usual duration for that volume, not from the counter read.
 4. Reconnect faster after a session that worked: 2 s instead of 10 s for the first attempt, straight to the known address without a scan. Keep the 10 s and the backoff for failures. The comment on `RETRY_INTERVAL` says immediate retries often fail, so log the success rate first.

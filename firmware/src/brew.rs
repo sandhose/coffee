@@ -50,7 +50,7 @@
 
 use core::cell::RefCell;
 
-use coffee_core::brew::{Brew, Tracker};
+use coffee_core::brew::{Brew, Interrupted, Tracker};
 use coffee_core::clock::Uptime;
 use coffee_core::event::BrewEvent;
 use critical_section::Mutex;
@@ -210,14 +210,15 @@ fn publish_observation(mask: Option<u64>, progress: Option<&BrewProgress>, feede
 /// would double-count the cup the machine's counters are about to report), nor
 /// an abort (it may have finished while nobody was watching).
 /// [`coffee_core::history::History::on_publish`]'s reconciliation finds it in
-/// the counter delta a refresh later and synthesises it.
+/// the counter delta a refresh later and synthesises it, from what the tracker
+/// kept of it ([`interrupted`]), unless the next session finds it still running.
 pub fn reset() {
     if demo_owns() {
         return;
     }
 
     let was_active = critical_section::with(|cs| TRACKER.borrow_ref(cs).state()).active();
-    let Some(changed) = critical_section::with(|cs| TRACKER.borrow_ref_mut(cs).reset()) else {
+    let Some(changed) = critical_section::with(|cs| TRACKER.borrow_ref_mut(cs).link_lost()) else {
         return;
     };
 
@@ -225,6 +226,17 @@ pub fn reset() {
     if was_active {
         info!("[brew] reset (link lost)");
     }
+}
+
+/// The brew the last lost link cut, if nothing has accounted for it yet. See
+/// [`Tracker::interrupted`].
+pub fn interrupted() -> Option<Interrupted> {
+    critical_section::with(|cs| TRACKER.borrow_ref(cs).interrupted())
+}
+
+/// Drops [`interrupted`], once the history accounted for it.
+pub fn forget_interrupted() {
+    critical_section::with(|cs| TRACKER.borrow_ref_mut(cs).forget_interrupted());
 }
 
 /// Handles a transition worth somebody's attention: the log line, the

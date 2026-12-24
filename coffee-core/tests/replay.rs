@@ -66,7 +66,10 @@ fn clock(at: u64) -> String {
 
 /// What the board would have logged for a capture: completed brews, aborted
 /// ones, brews and programmes cut by a dropped link, and finished programmes.
-fn replay(name: &str) -> Vec<String> {
+///
+/// With `cut`, the records between the two times of day are missing, as if the
+/// link had dropped.
+fn replay(name: &str, cut: Option<(u64, u64)>) -> Vec<String> {
     let mut brews = brew::Tracker::new();
     let mut programmes = care::Tracker::new();
     let mut log = Vec::new();
@@ -75,6 +78,9 @@ fn replay(name: &str) -> Vec<String> {
     let mut mask = None;
 
     for record in capture(name) {
+        if cut.is_some_and(|(from, to)| (from..to).contains(&record.at)) {
+            continue;
+        }
         let dropped = record.char == "ABOUT" || record.at.saturating_sub(last) > LINK_GAP_MS;
         last = record.at;
         if dropped || opened.is_none() {
@@ -86,7 +92,7 @@ fn replay(name: &str) -> Vec<String> {
             if programmes.programme().running() {
                 log.push(format!("{} programme lost with the link", clock(record.at)));
             }
-            brews.reset();
+            brews.link_lost();
             programmes.reset();
         }
         if record.decoded.len() != 20 {
@@ -140,6 +146,14 @@ fn replay(name: &str) -> Vec<String> {
             _ => {}
         }
     }
+    if let Some(kept) = brews.interrupted() {
+        log.push(format!(
+            "kept 0x{:02x} {} ml from {}",
+            kept.code,
+            kept.volume_ml.unwrap_or(0),
+            clock(kept.started.as_millis())
+        ));
+    }
     log
 }
 
@@ -184,6 +198,33 @@ fn captures_replay_to_the_brews_and_programmes_that_were_made() {
         ),
     ];
     for (name, log) in expected {
-        assert_eq!(replay(name), log, "{name}");
+        assert_eq!(replay(name, None), log, "{name}");
     }
+}
+
+/// The 2026-08-09 coffee (19:53:17 to 19:53:56) with the link dropped in it.
+#[test]
+fn a_link_dropped_mid_pour_keeps_the_captured_brew() {
+    let cut = |from: &str, to: &str| {
+        let at = |time: &str| millis(&format!("2026-08-09T{time}.000"));
+        let mut log = replay("bluefrog-20260809.jsonl", Some((at(from), at(to))));
+        log.retain(|line| line.contains("0x03") || line.contains("lost"));
+        log
+    };
+    assert_eq!(
+        cut("19:53:30", "19:53:45"),
+        [
+            "19:53:45 brew lost with the link",
+            "19:53:56 brew 0x03 115 ml 8+0 half-beans 39 s",
+        ],
+        "back before the end: the same brew, timed from its start"
+    );
+    assert_eq!(
+        cut("19:53:30", "19:54:05"),
+        [
+            "19:54:05 brew lost with the link",
+            "kept 0x03 115 ml from 19:53:17",
+        ],
+        "back after the end: left for the counters"
+    );
 }

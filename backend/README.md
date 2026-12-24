@@ -107,7 +107,7 @@ same way: whatever the record holds.
 | `n`        | integer 1..255   | yes | entry delta (brews this record stands for) |
 | `ml`       | integer 0..65534 | no | brew detail volume. Omit when unknown; never send `0xFFFF`. |
 | `strength` | integer 0..254   | no | brew detail strength (half-bean units, summed over shots). Omit when unknown; never send `0xFF`. |
-| `dur`      | integer 0..65535 | no | timing section: brew duration in seconds |
+| `dur`      | integer 0..65535 | no | timing section: brew duration in seconds. With `APPROX`, the row is a brew seen to start but not to finish: `dur` and the time are estimates, and together give its real start. |
 | `raw`      | integer 0..254   | no | recipe section: the machine's strength byte, undecoded. A half-bean count on single products, a marker on pairs (`0x80` at the knob's lowest notch). Not a strength; stored as `strength_raw`. Omit when not applicable; never send `0xFF`. |
 | `target`   | integer 0..65534 | no | recipe section: the target volume in the brew's first sample, for one cup of a pair or one shot of a doppio. The stored recipe size, unless `PARTIAL` is set. Stored as `target_ml`. |
 | `at`       | integer ≥ 1704067200 | no, but with `exact` | the board's best dating of the completion, unix seconds. No upper bound: a clock running ahead is stored as sent. |
