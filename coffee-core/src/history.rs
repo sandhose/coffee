@@ -104,6 +104,9 @@
 //! *return* the records that should be written; whether anyone writes them is
 //! the caller's business.
 
+#[cfg(test)]
+mod testing;
+
 use core::num::NonZeroU32;
 
 use heapless::Vec;
@@ -353,10 +356,6 @@ pub const MAX_PLAUSIBLE_BUCKET_BREWS: u32 = 120;
 /// single product can plausibly outrun the whole machine, and no maintenance
 /// counter comes close to either.
 pub const MAX_PLAUSIBLE_COUNTER_DELTA: u32 = MAX_PLAUSIBLE_BUCKET_BREWS;
-
-// ---------------------------------------------------------------------------
-// Small containers
-// ---------------------------------------------------------------------------
 
 /// A fixed-capacity ring of `T`, oldest entry dropped when it wraps.
 ///
@@ -626,10 +625,6 @@ impl<const N: usize> Default for DeltaSet<N> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Time context
-// ---------------------------------------------------------------------------
-
 /// What the device believes about "now" when it calls into [`History`].
 ///
 /// Uptime is always available; unix time only once SNTP (or a restored RTC
@@ -667,10 +662,6 @@ impl Now {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Aggregate pieces
-// ---------------------------------------------------------------------------
 
 /// One entry of the "last few coffees" ticker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -960,10 +951,6 @@ impl WeekdayStat {
         })
     }
 }
-
-// ---------------------------------------------------------------------------
-// Detail: the ~16.4 KiB aggregate
-// ---------------------------------------------------------------------------
 
 /// Everything a display or dashboard can ask about, built incrementally.
 ///
@@ -1432,10 +1419,6 @@ fn daily_slot(local_day: i64) -> (usize, u16) {
     ((day_of_year(year, month, day) - 1) as usize, year as u16)
 }
 
-// ---------------------------------------------------------------------------
-// Summary: the ~200-byte cross-critical-section product
-// ---------------------------------------------------------------------------
-
 /// The small, `Copy` view of the history, sized to be cloned out of a critical
 /// section.
 ///
@@ -1540,10 +1523,6 @@ impl Default for Summary {
         Self::new()
     }
 }
-
-// ---------------------------------------------------------------------------
-// Batch: records to write
-// ---------------------------------------------------------------------------
 
 /// An hourly record waiting to be encoded, owning its delta list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1669,10 +1648,6 @@ impl Batch {
         &self.events
     }
 }
-
-// ---------------------------------------------------------------------------
-// The state machine
-// ---------------------------------------------------------------------------
 
 /// What the hour bucket has accumulated since the last hourly record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1965,6 +1940,48 @@ impl ReplayKey {
     };
 }
 
+impl Deferred {
+    /// The ticker entry this record stands for, dated or not.
+    fn ticker(&self, at_unix: Option<i64>) -> TickerEntry {
+        TickerEntry {
+            at_unix,
+            // The stamp is all that survived the record, and it is minutes of
+            // *that* boot's uptime — not comparable with this boot's clock, so
+            // it is not pretended to be.
+            uptime: Uptime::ZERO,
+            code: self.code,
+            delta: u8::try_from(self.count).unwrap_or(u8::MAX),
+            approx: self.approx,
+            // Not carried across the wait for an anchor: [`MAX_PENDING_REPLAY`]
+            // of these are held in `.bss`, and a volume or a strength on an
+            // entry that has no time at all buys less than the bytes cost.
+            volume_ml: None,
+            strength_half_beans: STRENGTH_UNKNOWN,
+        }
+    }
+}
+
+/// The record stamp for an instant known in both clocks.
+///
+/// [`Now::stamp`]'s rule, applied to an instant that is not "now": the events a
+/// live brew produces are stamped from the brew, which may be a task wake-up
+/// behind the call that reports it.
+const fn stamp_at(at_unix: Option<i64>, uptime: Uptime) -> Stamp {
+    match at_unix {
+        Some(unix) if unix >= 0 => Stamp::Unix((unix / 60) as u32),
+        _ => Stamp::from_uptime(uptime),
+    }
+}
+
+/// The instant [`stamp_at`] stamps, in whole seconds of the same clock: the
+/// [`BrewTiming`] beside a stamp must count from the minute the stamp names.
+const fn end_secs_at(at_unix: Option<i64>, uptime: Uptime) -> u64 {
+    match at_unix {
+        Some(unix) if unix >= 0 => unix as u64,
+        _ => uptime.as_secs(),
+    }
+}
+
 impl History {
     /// A history that knows nothing.
     ///
@@ -2018,8 +2035,6 @@ impl History {
     pub fn generation(&self) -> u32 {
         self.generation
     }
-
-    // -- brews --------------------------------------------------------------
 
     /// Folds one brew in at the instant it happened.
     ///
@@ -2196,8 +2211,6 @@ impl History {
         reported.map_or(0, |&(_, count)| count.saturating_sub(previous))
     }
 
-    // -- care ---------------------------------------------------------------
-
     /// Remembers that a care programme of `kind` was watched ending at `at`.
     ///
     /// Writes no record and credits nothing: the maintenance counter still
@@ -2236,8 +2249,6 @@ impl History {
             at_unix,
         });
     }
-
-    // -- publish ------------------------------------------------------------
 
     /// Folds a published snapshot into the aggregates, reconciling it against
     /// the brews already credited live.
@@ -2565,8 +2576,6 @@ impl History {
         batch
     }
 
-    // -- replay -------------------------------------------------------------
-
     /// Folds a decoded record back into the aggregates.
     ///
     /// The ring is a parameter because hourly and event records are
@@ -2828,8 +2837,6 @@ impl History {
         });
         batch
     }
-
-    // -- replay internals ---------------------------------------------------
 
     /// Learns one boot's `(uptime, unix)` mapping and dates everything that was
     /// waiting for it.
@@ -3201,8 +3208,6 @@ impl History {
         self.newest_record_unix = Some(self.newest_record_unix.map_or(unix, |n| n.max(unix)));
     }
 
-    // -- read ---------------------------------------------------------------
-
     /// Builds the small cross-critical-section view.
     ///
     /// `snapshot` is only read for the link state and the machine total: "no
@@ -3309,8 +3314,6 @@ impl History {
         }
         total
     }
-
-    // -- internals ----------------------------------------------------------
 
     /// Whether the interval since the last publish is one this reading can
     /// vouch for.
@@ -3881,48 +3884,6 @@ impl History {
     }
 }
 
-impl Deferred {
-    /// The ticker entry this record stands for, dated or not.
-    fn ticker(&self, at_unix: Option<i64>) -> TickerEntry {
-        TickerEntry {
-            at_unix,
-            // The stamp is all that survived the record, and it is minutes of
-            // *that* boot's uptime — not comparable with this boot's clock, so
-            // it is not pretended to be.
-            uptime: Uptime::ZERO,
-            code: self.code,
-            delta: u8::try_from(self.count).unwrap_or(u8::MAX),
-            approx: self.approx,
-            // Not carried across the wait for an anchor: [`MAX_PENDING_REPLAY`]
-            // of these are held in `.bss`, and a volume or a strength on an
-            // entry that has no time at all buys less than the bytes cost.
-            volume_ml: None,
-            strength_half_beans: STRENGTH_UNKNOWN,
-        }
-    }
-}
-
-/// The record stamp for an instant known in both clocks.
-///
-/// [`Now::stamp`]'s rule, applied to an instant that is not "now": the events a
-/// live brew produces are stamped from the brew, which may be a task wake-up
-/// behind the call that reports it.
-const fn stamp_at(at_unix: Option<i64>, uptime: Uptime) -> Stamp {
-    match at_unix {
-        Some(unix) if unix >= 0 => Stamp::Unix((unix / 60) as u32),
-        _ => Stamp::from_uptime(uptime),
-    }
-}
-
-/// The instant [`stamp_at`] stamps, in whole seconds of the same clock: the
-/// [`BrewTiming`] beside a stamp must count from the minute the stamp names.
-const fn end_secs_at(at_unix: Option<i64>, uptime: Uptime) -> u64 {
-    match at_unix {
-        Some(unix) if unix >= 0 => unix as u64,
-        _ => uptime.as_secs(),
-    }
-}
-
 impl Default for History {
     fn default() -> Self {
         Self::new()
@@ -3931,398 +3892,29 @@ impl Default for History {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        BOOT_RECORD_INTERVAL_SECS, Batch, CARE_DONE_MAX_AGE_SECS, CARE_KIND_IS_EVENT,
+        CLEANING_KIND, CounterSet, DAYS_PER_WEEK, DESCALING_KIND, DeltaSet, Detail, HOURS_PER_DAY,
+        History, MAX_CLOCK_BACKSTEP_SECS, MAX_EVENTS_PER_PUBLISH, MAX_OBSERVATION_GAP_SECS,
+        MAX_PENDING_REPLAY, MAX_PLAUSIBLE_BUCKET_BREWS, Now, Precision, Recent, ReplayedEvent,
+        Summary, TICKER_LEN, TYPICAL_WEEKS, TYPICAL_WINDOW_DAYS, TickerEntry, UNRECONCILED,
+        WATCHED_CARE, WeekdayStat,
+    };
     use crate::brew::Brew;
-    use crate::brew::Tracker;
-    use crate::record::{RecordView, VERSION};
-    use crate::snapshot::{Candidate, MachineId};
-    use crate::time::{SECS_PER_DAY, is_local_midnight, next_utc_hour_boundary, unix_from_civil};
-    use jura_protocol::progress::BrewProgress;
-
-    /// Product codes the fake machine sets, matching the EF562 capture.
-    const RISTRETTO: u8 = 0x01;
-    const ESPRESSO: u8 = 0x02;
-    const COFFEE: u8 = 0x03;
-    /// Two shots, and therefore two strengths to sum.
-    const DOPPIO: u8 = 0x30;
-    /// No beans in it at all.
-    const HOTWATER: u8 = 0x0D;
-
-    /// The machine's total at the start of every scenario.
-    const START_TOTAL: u32 = 5638;
-
-    /// A UTC instant, for readability in the scenarios below.
-    const fn utc_at(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> i64 {
-        unix_from_civil(year, month, day, hour, minute, 0)
-    }
-
-    /// The machine's lifetime counters, as the BLE loop would read them.
-    #[derive(Clone)]
-    struct Machine {
-        total: u32,
-        counters: std::vec::Vec<(u8, u32)>,
-        care: [u16; CARE_KINDS],
-    }
-
-    impl Machine {
-        fn new() -> Self {
-            Self {
-                total: START_TOTAL,
-                counters: std::vec![(RISTRETTO, 4037), (ESPRESSO, 1082), (COFFEE, 519)],
-                care: [71, 25, 29, 0, 2718, 0],
-            }
-        }
-
-        fn brew(&mut self, code: u8) {
-            self.total += 1;
-            for slot in &mut self.counters {
-                if slot.0 == code {
-                    slot.1 += 1;
-                    return;
-                }
-            }
-            self.counters.push((code, 1));
-        }
-
-        /// What `jura::stats::counters` would yield: block 0 then the products.
-        fn blob(&self) -> std::vec::Vec<(u8, u32)> {
-            let mut pairs = std::vec![(0u8, self.total)];
-            pairs.extend(self.counters.iter().copied());
-            pairs
-        }
-    }
-
-    /// The firmware's seam, in miniature: a snapshot, a history, and the rule
-    /// that only an *accepted* publish reaches the history.
-    struct Bridge {
-        boot_unix: i64,
-        now: i64,
-        synced: bool,
-        machine: Machine,
-        snapshot: Snapshot,
-        history: History,
-        /// Hourly records `on_boundary` asked for, newest last.
-        hourly: std::vec::Vec<(Prefix, std::vec::Vec<ProductDelta>)>,
-        /// Baseline records `on_boundary` / `on_publish` asked for.
-        baselines: std::vec::Vec<Prefix>,
-        /// Event records, newest last.
-        events: std::vec::Vec<Event>,
-        /// Every record written so far, encoded, earlier boots' included.
-        flash: std::vec::Vec<(Ring, std::vec::Vec<u8>)>,
-        /// The serial the machine reports.
-        serial: u16,
-        /// Publishes the snapshot turned away.
-        rejected: u32,
-        /// The brew a lost link cut.
-        interrupted: Option<Interrupted>,
-    }
-
-    impl Bridge {
-        fn new(start: i64) -> Self {
-            let mut snapshot = Snapshot::new();
-            snapshot.set_connected(true);
-            let mut history = History::new();
-            history.set_boot_id(0x0123);
-            Self {
-                boot_unix: start,
-                now: start,
-                synced: true,
-                machine: Machine::new(),
-                snapshot,
-                history,
-                hourly: std::vec::Vec::new(),
-                baselines: std::vec::Vec::new(),
-                events: std::vec::Vec::new(),
-                flash: std::vec::Vec::new(),
-                serial: 4242,
-                rejected: 0,
-                interrupted: None,
-            }
-        }
-
-        /// The same bridge, but with no wall clock at all.
-        fn unsynced() -> Self {
-            let mut bridge = Self::new(0);
-            bridge.synced = false;
-            bridge
-        }
-
-        fn at(&self) -> Now {
-            let uptime = Uptime::from_secs((self.now - self.boot_unix).max(0) as u64);
-            if self.synced {
-                Now::synced(self.now, uptime)
-            } else {
-                Now::unsynced(uptime)
-            }
-        }
-
-        fn record(&mut self, batch: Batch) {
-            for (ring, record) in batch.records() {
-                let mut buf = [0u8; crate::record::MAX_LEN];
-                let used = record.encode(&mut buf).expect("a written record encodes");
-                self.flash.push((ring, buf[..used].to_vec()));
-                match (ring, record) {
-                    (Ring::Hourly, Record::Hourly(h)) => {
-                        self.hourly.push((h.prefix, h.deltas.to_vec()));
-                    }
-                    (Ring::Baseline, Record::Baseline(b)) => self.baselines.push(b.prefix),
-                    (Ring::Events, Record::Event(e)) => self.events.push(e),
-                    other => panic!("record in the wrong ring: {other:?}"),
-                }
-            }
-        }
-
-        fn machine_id(&self) -> MachineId {
-            MachineId {
-                article: 15154,
-                machine: 1,
-                serial: self.serial,
-                addr: [1, 2, 3, 4, 5, 6],
-            }
-        }
-
-        /// One BLE refresh: the counters go through the real sanity window, and
-        /// only an accepted verdict reaches the history — exactly the seam
-        /// `metrics::publish` implements.
-        fn refresh(&mut self) {
-            let candidate = Candidate::from_counters(self.machine.blob().into_iter());
-            let uptime = self.at().uptime;
-            let machine = self.machine_id();
-            let verdict = self.snapshot.publish(candidate, Some(machine), uptime);
-            self.snapshot.record_care(self.machine.care, uptime);
-            match verdict.outcome() {
-                Some(outcome) => {
-                    let at = self.at();
-                    let batch =
-                        self.history
-                            .on_publish(at, &self.snapshot, outcome, &mut self.interrupted);
-                    self.record(batch);
-                }
-                None => self.rejected += 1,
-            }
-        }
-
-        /// The same publish, but with the counters read at `read_at` and folded
-        /// in at the current time.
-        ///
-        /// [`Bridge::refresh`] collapses the two instants, and the firmware does
-        /// not: the statistics handshake takes about ten seconds, and the
-        /// history task is woken when it finishes. A brew that completed in
-        /// between is in neither the blob nor the reconciliation this read may
-        /// draw on, which is the case with an off-by-one in it.
-        fn publish_read_at(&mut self, blob: std::vec::Vec<(u8, u32)>, read_at: i64) {
-            let candidate = Candidate::from_counters(blob.into_iter());
-            let uptime = Uptime::from_secs((read_at - self.boot_unix).max(0) as u64);
-            let verdict = self.snapshot.publish(candidate, None, uptime);
-            self.snapshot.record_care(self.machine.care, uptime);
-            match verdict.outcome() {
-                Some(outcome) => {
-                    let at = self.at();
-                    let batch =
-                        self.history
-                            .on_publish(at, &self.snapshot, outcome, &mut self.interrupted);
-                    self.record(batch);
-                }
-                None => self.rejected += 1,
-            }
-        }
-
-        /// A maintenance read on its own: the firmware stores it in the
-        /// snapshot and nothing reaches the history until the next lifetime
-        /// publish.
-        fn read_care(&mut self) {
-            let uptime = self.at().uptime;
-            self.snapshot.record_care(self.machine.care, uptime);
-        }
-
-        /// A lifetime publish that carries whatever maintenance read the
-        /// snapshot already holds.
-        fn publish_counters(&mut self) {
-            let candidate = Candidate::from_counters(self.machine.blob().into_iter());
-            let uptime = self.at().uptime;
-            let verdict = self.snapshot.publish(candidate, None, uptime);
-            match verdict.outcome() {
-                Some(outcome) => {
-                    let at = self.at();
-                    let batch =
-                        self.history
-                            .on_publish(at, &self.snapshot, outcome, &mut self.interrupted);
-                    self.record(batch);
-                }
-                None => self.rejected += 1,
-            }
-        }
-
-        /// The care tracker saw a programme of `kind` end now.
-        fn care_done(&mut self, kind: care::Kind) {
-            let at = self.at();
-            self.history.on_care_done(at, kind, at.uptime);
-        }
-
-        /// A brew the session watched happening: the machine counts it *and* the
-        /// tracker's completion is folded in — the two seams the firmware has,
-        /// in the order it has them.
-        fn live_brew(&mut self, code: u8) {
-            self.live_brew_of(code, Some(115));
-        }
-
-        fn live_brew_of(&mut self, code: u8, volume_ml: Option<u16>) {
-            self.machine.brew(code);
-            self.observe_brew(code, volume_ml);
-        }
-
-        /// Only the tracker sees it; the machine's counter does not move. The
-        /// case [`Detail::live_excess`] exists for.
-        fn observe_brew(&mut self, code: u8, volume_ml: Option<u16>) {
-            self.observe_shots(code, volume_ml, Some(8), None);
-        }
-
-        /// The same, with both shots' strengths — what a doppio reports.
-        fn observe_shots(
-            &mut self,
-            code: u8,
-            volume_ml: Option<u16>,
-            strength: Option<u8>,
-            strength2: Option<u8>,
-        ) {
-            let at = self.at();
-            let event = BrewEvent::from_done(Brew::Done {
-                since: Uptime::from_millis(at.uptime.as_millis().saturating_sub(30_000)),
-                at: at.uptime,
-                product: Some(code),
-                volume_ml,
-                strength,
-                strength2,
-            })
-            .expect("a completion with a product is an event");
-            let batch = self.history.on_brew(at, &event);
-            self.record(batch);
-        }
-
-        /// A brew of `code` starts and the link drops 10 s into it.
-        fn interrupted_brew(&mut self, code: u8) {
-            self.interrupted_brew_first_seen(0x39, code);
-        }
-
-        /// The same, first seen in `phase`.
-        fn interrupted_brew_first_seen(&mut self, phase: u8, code: u8) {
-            let mut bytes = [0u8; 20];
-            (bytes[1], bytes[2], bytes[3]) = (phase, code, 0x08);
-            bytes[6] = 0x17;
-            let payload = BrewProgress::parse(&bytes).expect("a payload");
-            let mut tracker = Tracker::new();
-            tracker.observe(0, Some(&payload), self.at().uptime);
-            self.advance(10);
-            tracker.link_lost();
-            self.interrupted = tracker.interrupted();
-        }
-
-        /// Moves time forward by `secs`, firing an hour tick on every boundary
-        /// crossed — UTC hour marks when synced, uptime hours when not.
-        fn advance(&mut self, secs: i64) {
-            let target = self.now + secs;
-            loop {
-                let next = if self.synced {
-                    next_utc_hour_boundary(self.now)
-                } else {
-                    // Pre-sync the grid is uptime, not the calendar.
-                    let uptime = self.now - self.boot_unix;
-                    self.now + (SECS_PER_HOUR - uptime.rem_euclid(SECS_PER_HOUR))
-                };
-                if next > target {
-                    break;
-                }
-                self.now = next;
-                let at = self.at();
-                let batch = self.history.on_boundary(at, &self.snapshot);
-                self.record(batch);
-            }
-            self.now = target;
-        }
-
-        /// The background cadence: a refresh every 300 s until `until`.
-        fn poll_until(&mut self, until: i64) {
-            while self.now < until {
-                let step = (until - self.now).min(300);
-                self.advance(step);
-                self.refresh();
-            }
-        }
-
-        /// Time passes with the bridge down: hour ticks still fire, nothing is
-        /// published.
-        fn offline_until(&mut self, until: i64) {
-            self.advance(until - self.now);
-        }
-
-        /// An SNTP resync that moves the wall clock `secs` backwards.
-        ///
-        /// Uptime is monotonic and does not move with it: the same instant, a
-        /// different opinion about what time it is. No hour tick fires,
-        /// because the boundaries the
-        /// firmware scheduled were the old clock's.
-        fn step_clock_back(&mut self, secs: i64) {
-            self.boot_unix -= secs;
-            self.now -= secs;
-        }
-
-        /// A reboot at `at`: a brand-new device that replays what this one wrote,
-        /// in the order the firmware's boot does it — every record off flash,
-        /// then `finish_replay`, then whatever the BLE loop manages to read.
-        ///
-        /// The snapshot starts empty. That is the real boot order —
-        /// flash replay finishes long before the machine is connected to — and it
-        /// is what makes the first publish of the new session a *seed*.
-        fn reboot(&self, at: i64) -> Self {
-            let mut next = Self::new(at);
-            next.machine = self.machine.clone();
-            next.serial = self.serial;
-            next.flash = self.flash.clone();
-            next.history
-                .set_boot_id(self.history.boot_id.wrapping_add(1));
-            for ring in [Ring::Baseline, Ring::Hourly, Ring::Events] {
-                for (_, bytes) in self.flash.iter().filter(|(r, _)| *r == ring) {
-                    let view = RecordView::decode(bytes).expect("a written record decodes");
-                    next.history.replay_record(ring, view);
-                }
-            }
-            let now = next.at();
-            next.history.finish_replay(now, &next.snapshot);
-            next
-        }
-
-        /// The graceful-shutdown seam, as `ota` will call it: the record goes to
-        /// flash before the chip restarts.
-        fn shutdown(&mut self) -> Batch {
-            let batch = self.history.on_shutdown(self.at(), &self.snapshot);
-            self.record(batch.clone());
-            batch
-        }
-
-        fn summary(&self) -> Summary {
-            self.history.summary(self.at(), &self.snapshot)
-        }
-
-        fn cell(&self, unix: i64) -> Option<u8> {
-            let slot = time::heatmap_slot(unix);
-            self.history.detail().heatmap_cell(
-                slot.index as usize,
-                time::utc(unix).hour as usize,
-                self.now,
-            )
-        }
-
-        fn gap(&self, unix: i64) -> bool {
-            let slot = time::heatmap_slot(unix);
-            self.history
-                .detail()
-                .is_gap(slot.index as usize, time::utc(unix).hour as usize)
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Budget
-    // -----------------------------------------------------------------------
+    use crate::care;
+    use crate::clock::Uptime;
+    use crate::event::{BrewEvent, BrewSource};
+    use crate::history::testing::{
+        Bridge, COFFEE, DOPPIO, ESPRESSO, HOTWATER, RISTRETTO, START_TOTAL, care_events,
+        care_lines, replay_care_baseline, replay_into, round_trip, unsynced_hourly, utc_at,
+    };
+    use crate::record::{
+        Baseline, BrewTiming, Event, Flags, HourlyDelta, Prefix, ProductCount, ProductDelta,
+        RecipeDetail, Record, RecordView, Ring, STRENGTH_UNKNOWN, Stamp, VERSION, care_code,
+        care_kind, is_care_code,
+    };
+    use crate::snapshot::{Accepted, Candidate, Snapshot};
+    use crate::time::{self, SECS_PER_DAY, SECS_PER_HOUR, is_local_midnight, local_day_number};
 
     /// The RAM aggregates are budgeted at ~18 KiB. This is the tripwire for that
     /// budget creeping: a wider window or a fatter entry has to be a decision,
@@ -4383,10 +3975,6 @@ mod tests {
         assert!(fresh.daily_epoch.iter().all(|&e| e == 0));
         assert!(fresh.heatmap.iter().flatten().all(|&c| c == 0));
     }
-
-    // -----------------------------------------------------------------------
-    // A scripted office day
-    // -----------------------------------------------------------------------
 
     /// Monday 2026-02-02, CET (UTC+1): eight coffees between 08:00 and 17:00
     /// local, seen through the 300 s background cadence.
@@ -4545,10 +4133,6 @@ mod tests {
         assert!(bridge.gap(utc_at(2026, 2, 2, 9, 0)));
         assert!(!bridge.gap(utc_at(2026, 2, 2, 10, 0)) || bridge.summary().today == Some(1));
     }
-
-    // -----------------------------------------------------------------------
-    // Live brews and reconciliation
-    // -----------------------------------------------------------------------
 
     /// The primary path, and the invariant the whole arrangement stands on: a
     /// brew that was watched happening is credited once, at its own instant, and
@@ -5536,10 +5120,6 @@ mod tests {
         assert_eq!(timing(8), (None, None, None, Precision::Minute));
     }
 
-    // -----------------------------------------------------------------------
-    // Gaps
-    // -----------------------------------------------------------------------
-
     /// The bridge goes away for three hours while four coffees are made. The
     /// count must survive (absolute counters), the *timing* must not be
     /// invented, and every hour the outage touched must be marked unknown.
@@ -5732,10 +5312,6 @@ mod tests {
         assert!(!bridge.gap(utc_at(2026, 2, 2, 12, 15)));
     }
 
-    // -----------------------------------------------------------------------
-    // Daylight saving
-    // -----------------------------------------------------------------------
-
     /// Spring forward: the local day is 23 hours long and local 02:00 never
     /// happens, so nothing may be credited to it.
     #[test]
@@ -5811,10 +5387,6 @@ mod tests {
         bridge.poll_until(midnight + 25 * SECS_PER_HOUR + 60);
         assert_eq!(bridge.baselines.len(), 1, "one daily baseline, not two");
     }
-
-    // -----------------------------------------------------------------------
-    // Epoch breaks and implausible movement
-    // -----------------------------------------------------------------------
 
     /// The machine is swapped for a loaner. The sanity window turns the new
     /// counters down three times and then gives in — which is exactly the
@@ -6009,10 +5581,6 @@ mod tests {
         assert_eq!(bridge.history.detail().implausible_deltas(), 1);
     }
 
-    // -----------------------------------------------------------------------
-    // Streaks and weekly windows
-    // -----------------------------------------------------------------------
-
     /// A streak is consecutive *local* days with at least one brew, and it is
     /// only alive while it reaches today or yesterday.
     #[test]
@@ -6091,10 +5659,6 @@ mod tests {
         }
         assert_eq!(bridge.history.detail().weeks_seen(), 2);
     }
-
-    // -----------------------------------------------------------------------
-    // The typical week
-    // -----------------------------------------------------------------------
 
     /// A fortnight of a fixed routine, read back as a weekday profile: each
     /// column divided by the days that actually fed it, quiet days counted as
@@ -6201,10 +5765,6 @@ mod tests {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Before the clock is set
-    // -----------------------------------------------------------------------
-
     /// A week of Wi-Fi downtime must not mean a blank display. Brews are
     /// counted, records are stamped with uptime (`TIME_VALID` clear), and
     /// nothing is put in a calendar bucket it cannot honestly claim.
@@ -6250,10 +5810,6 @@ mod tests {
                 .all(|w| w.start_unix.is_none())
         );
     }
-
-    // -----------------------------------------------------------------------
-    // Ticker
-    // -----------------------------------------------------------------------
 
     /// Every entry a counter delta produces is flagged approximate, so the
     /// ticker renders "~14:32" rather than a falsely precise time. A cup nobody
@@ -6354,10 +5910,6 @@ mod tests {
         let (_, deltas) = bridge.hourly.last().unwrap();
         assert_eq!(deltas.len(), extra.len());
     }
-
-    // -----------------------------------------------------------------------
-    // Care
-    // -----------------------------------------------------------------------
 
     /// "Cups since the last descale" is a difference of two absolute totals, so
     /// it needs the care counter to have been *seen to move* — and says nothing
@@ -6574,28 +6126,6 @@ mod tests {
         );
         // ... and it is still a ticker line, since it did happen.
         assert_eq!(history.detail().ticker().count(), 2);
-    }
-
-    /// The care events `bridge` wrote, by maintenance kind.
-    fn care_events(bridge: &Bridge, kind: usize) -> std::vec::Vec<Event> {
-        let code = care_code(kind).unwrap();
-        bridge
-            .events
-            .iter()
-            .filter(|e| e.entry.code == code)
-            .copied()
-            .collect()
-    }
-
-    /// The ticker's care lines, oldest first.
-    fn care_lines(bridge: &Bridge) -> std::vec::Vec<TickerEntry> {
-        bridge
-            .history
-            .detail()
-            .ticker()
-            .filter(|e| is_care_code(e.code))
-            .copied()
-            .collect()
     }
 
     #[test]
@@ -6873,20 +6403,6 @@ mod tests {
         assert_eq!(codes(&replayed), codes(&bridge.history));
     }
 
-    /// Replays one record into `history` through the codec.
-    fn replay_into(history: &mut History, ring: Ring, record: Record<'_>) {
-        let mut buf = [0u8; 512];
-        let view = round_trip(&mut buf, |b| record.encode(b).unwrap());
-        history.replay_record(ring, view);
-    }
-
-    /// A baseline record carrying only maintenance counters, stamped `unix`.
-    fn replay_care_baseline(history: &mut History, unix: i64, care: [u16; CARE_KINDS]) {
-        let baseline =
-            Baseline::new(Stamp::Unix((unix / 60) as u32), 1, START_TOTAL, &[]).with_care(care);
-        replay_into(history, Ring::Baseline, Record::Baseline(baseline));
-    }
-
     /// 2026-12-07: a descale and a clean were recorded at 11:06, after the
     /// newest baseline on flash, and the board rebooted at 11:35. The first
     /// maintenance read of the new boot differs from that baseline by the very
@@ -7043,10 +6559,6 @@ mod tests {
         assert!(events[0].prefix.flags.contains(Flags::APPROX));
         assert_eq!(i64::from(events[0].prefix.time), bridge.now / 60);
     }
-
-    // -----------------------------------------------------------------------
-    // Round trip: live aggregation against a replay of its own records
-    // -----------------------------------------------------------------------
 
     /// Replays hourly records through the codec, exactly as they would come back
     /// off flash.
@@ -7283,19 +6795,6 @@ mod tests {
             None,
             "nothing was ever written for the new day, so it is absent"
         );
-    }
-
-    // -----------------------------------------------------------------------
-    // Replay
-    // -----------------------------------------------------------------------
-
-    /// Encodes and re-decodes a record, as replay would see it off flash.
-    fn round_trip<T>(buf: &mut [u8; 512], record: T) -> RecordView<'_>
-    where
-        T: FnOnce(&mut [u8; 512]) -> usize,
-    {
-        let used = record(buf);
-        RecordView::decode(&buf[..used]).unwrap()
     }
 
     /// Replay rebuilds the aggregates from records alone — and must survive the
@@ -7682,16 +7181,6 @@ mod tests {
         assert_eq!(bridge.events[0].entry.delta, 1);
         assert_eq!(bridge.summary().today, Some(1));
         assert_eq!(bridge.history.detail().implausible_buckets(), 0);
-    }
-
-    /// An hourly record stamped with uptime, as a boot with no clock writes it.
-    fn unsynced_hourly(buf: &mut [u8; 512], boot: u16, minute: u32, brews: u8) -> RecordView<'_> {
-        let deltas = [ProductDelta::new(ESPRESSO, brews)];
-        round_trip(buf, |b| {
-            HourlyDelta::new(Stamp::Uptime(minute), boot, START_TOTAL, &deltas)
-                .encode(b)
-                .unwrap()
-        })
     }
 
     /// Records before the first sync are kept, not dropped: a week of Wi-Fi
@@ -8236,10 +7725,6 @@ mod tests {
         assert_eq!(next.history.detail().unclocked_brews(), 1);
     }
 
-    // -----------------------------------------------------------------------
-    // Small pieces
-    // -----------------------------------------------------------------------
-
     #[test]
     fn packed_sets_hold_and_count_what_does_not_fit() {
         let mut counters = CounterSet::<2>::new();
@@ -8388,10 +7873,6 @@ mod tests {
                 .all(|entry| !is_care_code(entry.code))
         );
     }
-
-    // -----------------------------------------------------------------------
-    // Restoring the product counters at boot
-    // -----------------------------------------------------------------------
 
     /// A Tuesday morning with Monday's midnight baseline on flash and one live
     /// and one unwatched brew recorded after it.
