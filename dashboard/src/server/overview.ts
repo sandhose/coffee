@@ -3,12 +3,13 @@ import { gapDates, workdayMean } from "@/lib/incomplete";
 import { activeAlerts } from "@/lib/machine/signals";
 import { PER_WORKDAY_WEEKS, brewsByDate, periodStats, windowStart } from "@/lib/periods";
 import { CARE_FILTER, isCare } from "@/lib/products";
+import { machineCount } from "@/lib/snapshots";
 import { median } from "@/lib/stats";
 import { addDays, localParts, midnightUtc } from "@/lib/time";
 import { totalsOf } from "@/lib/totals";
 import type { MachineSummary, Overview, PeriodPour } from "@/lib/types/overview";
 import { asMeasure } from "@/lib/volume";
-import { allEvents, allSignals, cachedUntilChange, careLog, machineStatus, missingBrews, nowS, primaryMachine, productMedians, toItem, type EventRow } from "./db";
+import { allEvents, allSignals, cachedUntilChange, careLog, countedByMachine, machineStatus, missingBrews, nowS, primaryMachine, productMedians, toItem, type EventRow } from "./db";
 
 function perMachine(brews: EventRow[], undated: Omit<EventRow, "ts">[], primary: number | null): MachineSummary[] {
   const machines = new Map<number, MachineSummary>();
@@ -53,6 +54,7 @@ export async function getOverview(db: D1Database): Promise<Overview> {
       },
       undated: undatedBrews,
       gaps,
+      count: machineCount(await countedByMachine(db)),
       lastBrew: last ? toItem(last, primary) : null,
       machine: status ? { status: status.status, since: status.ts, alerts: activeAlerts(signals) } : null,
       maintenance: {

@@ -6,6 +6,7 @@ import { REVISION_TTL_MS } from "@/lib/freshness";
 import { recordingGaps, type RecordingGap } from "@/lib/incomplete";
 import type { StatusPoint } from "@/lib/aggregate";
 import { careHistory, type CareHistory, type ReminderEdge } from "@/lib/care";
+import { allGaps, countedSpans, type CountedSpan } from "@/lib/snapshots";
 import { statusPoints } from "@/lib/machine/away";
 import { buildLog, type MachineLog } from "@/lib/machine/incidents";
 import type { StoredSignal } from "@/lib/machine/signals";
@@ -117,8 +118,8 @@ export function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): P
   return memoize(key, ttlMs, null, load);
 }
 
-// Every event batch bumps its machine's cursor, and signals are numbered per
-// run, so this changes on every ingest. The recursion hops from run to run on
+// Every event batch and every snapshot bumps its machine's cursor, and signals
+// are numbered per run, so this changes on every ingest. The recursion hops from run to run on
 // the primary key and reads a few rows per run instead of the whole table.
 const REVISION = `
   WITH RECURSIVE runs(run) AS (
@@ -127,14 +128,15 @@ const REVISION = `
     SELECT (SELECT MIN(run) FROM signals WHERE run > runs.run) FROM runs WHERE runs.run IS NOT NULL
   )
   SELECT (SELECT MAX(updated_ms) FROM cursors) AS events,
+         (SELECT MAX(updated_ms) FROM snapshot_cursors) AS snapshots,
          COUNT(run) AS runs,
          SUM((SELECT MAX(seq) FROM signals s WHERE s.run = runs.run)) AS seqs
   FROM runs`;
 
 function databaseRevision(db: D1Database): Promise<string> {
   return cached("revision", REVISION_TTL_MS, async () => {
-    const row = await db.prepare(REVISION).first<{ events: number | null; runs: number; seqs: number | null }>();
-    return `${row?.events}:${row?.runs}:${row?.seqs}`;
+    const row = await db.prepare(REVISION).first<{ events: number | null; snapshots: number | null; runs: number; seqs: number | null }>();
+    return `${row?.events}:${row?.snapshots}:${row?.runs}:${row?.seqs}`;
   });
 }
 
@@ -262,10 +264,24 @@ export async function firstBrewDate(db: D1Database): Promise<string | null> {
   return first ? localParts(first.ts).date : null;
 }
 
-/** When the regular machine's counter shows brews that never arrived. */
+/** What the regular machine counted between its snapshots, against the stored brews. */
+export function countedByMachine(db: D1Database): Promise<CountedSpan[]> {
+  return cachedUntilChange(db, "counted", async () => {
+    const [{ dated, undated }, primary] = await Promise.all([allEvents(db), primaryMachine(db)]);
+    const { results } = await db
+      .prepare(`SELECT ts, total, counters, care FROM (SELECT ${TS} AS ts, total, counters, care, machine FROM snapshots) WHERE machine = ?1 AND ts IS NOT NULL`)
+      .bind(primary)
+      .all<{ ts: number; total: number; counters: string; care: string | null }>();
+    const snapshots = results.map((r) => ({ ...r, counters: JSON.parse(r.counters), care: r.care === null ? null : JSON.parse(r.care) }));
+    const brews = [...dated, ...undated.map((e) => ({ ...e, ts: null }))].filter((e) => !isCare(e.code) && e.machine === primary);
+    return countedSpans(snapshots, brews);
+  });
+}
+
+/** When the regular machine made brews that never arrived. */
 export function missingBrews(db: D1Database): Promise<RecordingGap[]> {
   return cachedUntilChange(db, "missing-brews", async () => {
-    const [{ dated }, primary] = await Promise.all([allEvents(db), primaryMachine(db)]);
-    return recordingGaps(dated.filter((e) => !isCare(e.code) && e.machine === primary));
+    const [{ dated }, primary, spans] = await Promise.all([allEvents(db), primaryMachine(db), countedByMachine(db)]);
+    return allGaps(recordingGaps(dated.filter((e) => !isCare(e.code) && e.machine === primary)), spans);
   });
 }

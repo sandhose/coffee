@@ -1,6 +1,7 @@
 import type { CareSession, DueEpisode } from "../care";
 import type { RecordingGap, WorkdayMean } from "../incomplete";
 import type { MachineStatus } from "../products";
+import type { MachineCount } from "../snapshots";
 import type { EventItem } from "./event";
 import type { Poured } from "../volume";
 
@@ -71,6 +72,8 @@ export interface Overview {
   undated: number;
   /** Times when brews went unrecorded. */
   gaps: RecordingGap[];
+  /** What the regular machine counted itself; null without two snapshots of it. */
+  count: MachineCount | null;
   lastBrew: EventItem | null;
   machine: MachineNow | null;
   maintenance: Maintenance;

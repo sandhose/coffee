@@ -12,6 +12,11 @@ describe("recordingGaps", () => {
     expect([...gapDates(gaps)]).toEqual(["2026-09-10", "2026-09-11"]);
   });
 
+  it("ignores a jump that later records fill", () => {
+    const late = Array.from({ length: 19 }, (_, i) => ({ ts: after, total: 11 + i }));
+    expect(recordingGaps([{ ts: 0, total: 10 }, { ts: 60, total: 30 }, ...late])).toEqual([]);
+  });
+
   it("ignores small jumps", () => {
     expect(recordingGaps([{ ts: 0, total: 10 }, { ts: 60, total: 15 }])).toEqual([]);
   });

@@ -9,7 +9,7 @@ It is a TanStack Start app on a Cloudflare Worker, built with the `cf` CLI
 | Command | What it does |
 |---------|--------------|
 | `pnpm dev` | `cf dev`: serves <http://localhost:3000> on the local D1 copy |
-| `pnpm run seed` | Replaces the local D1 copy with `seed/prod.sql`, an SQL export of the production database (git-ignored) |
+| `pnpm run seed` | Replaces the local D1 copy with `seed/prod.sql`, an SQL export of the production database (git-ignored), and applies the migrations of `../backend` it does not have yet |
 | `pnpm test`, `pnpm run typecheck` | Unit tests, types |
 | `pnpm run build` | `cf build` |
 | `pnpm run deploy` | `cf deploy`; CI does this on every push to `main` |
@@ -68,7 +68,11 @@ counting again:
 - `products.ts`: cups, shots, alert bits and status names; `totals.ts`: all-time totals.
 - `volume.ts`: recorded and estimated volumes, and the measures. The estimates come
   from `productMedians`; `server/volume.ts` has the volumes that sections share.
-- `incomplete.ts`: missing brews, complete days, brews per workday, and the days
+- `snapshots.ts`: what the machine counted between two of its snapshots, against
+  the stored brews: missing brews by product, and rinses. Loaded with
+  `countedByMachine`.
+- `incomplete.ts`: missing brews (`missingBrews`), from the snapshots where there are
+  any and else guessed from jumps of the counter; complete days, brews per workday, and the days
   that "usual" is taken from.
 - `care.ts`: care sessions and reminders, loaded with `careLog`.
 - `machine/away.ts`: whether the machine was on, off or out of reach, loaded with
@@ -91,7 +95,10 @@ The page uses one word per quantity:
 | recorded | Volume that came with the brew. One above what its product can pour counts as none |
 | estimated | Volume of a brew without a recorded one: the median of its product over all brews. Drawn hatched, or named next to the total |
 | measure | What a chart adds up: brews, cups, or litres (recorded and estimated) |
-| missing | Brews that the machine counted and the database never got |
+| snapshot | The machine's own lifetime counters at one moment, taken at every midnight |
+| counted | Brews by the machine's own counters, between two snapshots |
+| missing | Brews that the machine counted and the database never got. They are in no total: only their product and an interval are known |
+| rinse | A coffee rinse the machine ran by itself or on request, by its own counter. Its water is in no volume |
 | incomplete day | A day with missing brews |
 | complete day | Over, not incomplete, and from 10 August 2026 on |
 | brews per workday | Also cups or litres per workday. Mean over the complete days from Monday to Friday, public holidays included. The label names the period |

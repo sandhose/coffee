@@ -1,5 +1,6 @@
 // Which days have complete records, and the averages that depend on it.
 
+import { codeName } from "./products";
 import { addDays, formatClock, formatDayMonth, isWorkday, localParts } from "./time";
 
 /** Monday of the first full week of data; only one brew was recorded before it. */
@@ -11,12 +12,22 @@ export interface RecordingGap {
   from: number;
   to: number;
   missing: number;
+  /**
+   * What they were. Set when the machine's own counters were compared, and empty
+   * when those disagree with the stored products; without it, `missing` is a guess.
+   */
+  products?: ProductCount[];
+}
+
+export interface ProductCount {
+  code: number;
+  n: number;
 }
 
 /** Smaller jumps of the machine's counter also come from double-cup brews and late replays. */
 const GAP_MIN = 10;
 
-/** Jumps in the lifetime counter `total` of one machine, oldest first. */
+/** Jumps in the lifetime counter `total` of one machine, oldest first: the guess where no snapshot tells (`snapshots.ts`). */
 export function recordingGaps(brews: { ts: number; total: number }[]): RecordingGap[] {
   // The machine's first few records carry total = 1.
   const sorted = brews.filter((b) => b.total > 1).sort((a, b) => a.total - b.total || a.ts - b.ts);
@@ -42,13 +53,15 @@ export function gapsIn(gaps: RecordingGap[], first: string, next: string): Recor
   return gaps.filter((g) => localParts(g.from).date < next && localParts(g.to).date >= first);
 }
 
-/** "about 16 brews between 09:23 and 14:18 on 13 Nov". */
-export function gapText({ from, to, missing }: RecordingGap): string {
+/** "about 16 brews between 09:23 and 14:18 on 13 Nov", or "2 brews (Coffee, Espresso) between ...". */
+export function gapText({ from, to, missing, products }: RecordingGap): string {
   const [a, b] = [localParts(from).date, localParts(to).date];
   const [start, end] = [formatClock(from), formatClock(to)];
   const when =
     a === b ? `${start} and ${end} on ${formatDayMonth(a)}` : `${formatDayMonth(a)} ${start} and ${formatDayMonth(b)} ${end}`;
-  return `about ${missing} brews between ${when}`;
+  if (!products) return `about ${missing} brews between ${when}`;
+  const names = products.map((p) => (p.n > 1 ? `${p.n} × ${codeName(p.code)}` : codeName(p.code))).join(", ");
+  return `${missing} ${missing === 1 ? "brew" : "brews"}${names && ` (${names})`} between ${when}`;
 }
 
 /** Whether a day's count can go into an average: recorded in full, and over. */

@@ -12,6 +12,8 @@ export interface DailyBar extends DailyBucket {
   cups: number;
   /** Mean of the last five complete workdays, on complete workdays of a daily chart. */
   trend: number | null;
+  /** Coffee rinses of the regular machine; null where its snapshots do not tell. */
+  rinses: number | null;
 }
 
 export interface DailyData {

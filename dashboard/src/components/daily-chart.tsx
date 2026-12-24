@@ -269,6 +269,7 @@ function BarTip({ data, bucket, lastDay }: { data: DailyData; bucket: DailyBar; 
       {measure === "ml" && <TipRow label="Litres" value={formatAmount(bucket.total, measure)} />}
       <TipRow label="Brews" value={fmt.format(bucket.brews)} />
       <TipRow label="Cups" value={fmt.format(bucket.cups)} />
+      {bucket.rinses !== null && <TipRow label="Rinses" value={fmt.format(bucket.rinses)} />}
       {bucket.trend !== null && <TipRow label="Last 5 workdays" value={formatAmount(bucket.trend, measure)} />}
       {bucket.total > 0 && (
         <div className="mt-1 border-t pt-1">

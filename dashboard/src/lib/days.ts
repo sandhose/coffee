@@ -1,7 +1,7 @@
 // Pure bucketing behind the calendar variants: one record per Paris day.
 
 import { emptySeries, type SeriesCounts } from "./aggregate";
-import { gapDates, recordingGaps, workdayMean, type WorkdayMean } from "./incomplete";
+import { workdayMean, type WorkdayMean } from "./incomplete";
 import { SERIES, isCare, seriesOf } from "./products";
 import { addDays, isWorkday, localParts, startOfWeek } from "./time";
 import { addBrew, noTotals, type Totals } from "./totals";
@@ -13,7 +13,6 @@ export interface DayEvent {
   n: number;
   volume_ml: number | null;
   machine: number;
-  total: number;
 }
 
 export interface Day extends Totals {
@@ -28,13 +27,12 @@ export interface Day extends Totals {
   care: number[];
 }
 
-/** Every day from the first brew to `today`, including days with none. */
-export function buildDays(events: DayEvent[], today: string, primary: number | null, medians: MedianVolumes): Day[] {
+/** Every day from the first brew to `today`, including days with none; `incomplete` are the dates with missing brews. */
+export function buildDays(events: DayEvent[], today: string, primary: number | null, medians: MedianVolumes, incomplete: ReadonlySet<string>): Day[] {
   const sorted = [...events].sort((a, b) => a.ts - b.ts);
   const brews = sorted.filter((e) => !isCare(e.code));
   if (!brews.length) return [];
   const first = localParts(brews[0]!.ts).date;
-  const holes = gapDates(recordingGaps(brews.filter((b) => b.machine === primary)));
 
   const days: Day[] = [];
   const index = new Map<string, Day>();
@@ -45,7 +43,7 @@ export function buildDays(events: DayEvent[], today: string, primary: number | n
       series: emptySeries(),
       weekend: !isWorkday(date),
       loaner: false,
-      incomplete: holes.has(date),
+      incomplete: incomplete.has(date),
       today: date === today,
       care: [],
     };

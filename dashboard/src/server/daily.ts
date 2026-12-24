@@ -3,17 +3,18 @@ import { rollingMean } from "@/lib/averages";
 import { FIRST_FULL_DATE, completeWorkdays, gapDates, gapsIn, workdayMean } from "@/lib/incomplete";
 import { brewsByDate } from "@/lib/periods";
 import { isCare } from "@/lib/products";
+import { rinsesByDate, rinsesOver } from "@/lib/snapshots";
 import { addDays, daysBetween, localParts, midnightUtc } from "@/lib/time";
 import type { DailyData, DailyRange } from "@/lib/types/daily";
 import { asMeasure, type Measure } from "@/lib/volume";
-import { allEvents, cachedUntilChange, firstBrewDate, missingBrews, primaryMachine, productMedians, type EventRow } from "./db";
+import { allEvents, cachedUntilChange, countedByMachine, firstBrewDate, missingBrews, primaryMachine, productMedians, type EventRow } from "./db";
 
 /** Weekly buckets past this many days keep the daily chart readable. */
 const MAX_DAILY_BARS = 180;
 
 export function getDaily(db: D1Database, range: DailyRange, measure: Measure): Promise<DailyData> {
   return cachedUntilChange(db, `daily:${range}:${measure}`, async (today) => {
-    const [{ dated }, primary, gaps, medians] = await Promise.all([allEvents(db), primaryMachine(db), missingBrews(db), productMedians(db)]);
+    const [{ dated }, primary, gaps, medians, spans] = await Promise.all([allEvents(db), primaryMachine(db), missingBrews(db), productMedians(db), countedByMachine(db)]);
     const next = addDays(today, 1);
     const firstBrew = (await firstBrewDate(db)) ?? today;
     const requested = range === "all" ? firstBrew : addDays(today, -(Number(range) - 1));
@@ -35,6 +36,7 @@ export function getDaily(db: D1Database, range: DailyRange, measure: Measure): P
     const estimates = bucket(brews.filter(isEstimate), measure);
     const counts = bucket(brews, "brews");
     const cups = bucket(brews, "cups");
+    const rinses = rinsesByDate(spans);
     return {
       range,
       measure,
@@ -48,6 +50,7 @@ export function getDaily(db: D1Database, range: DailyRange, measure: Measure): P
         brews: counts[i]!.total,
         cups: cups[i]!.total,
         trend: trend?.get(b.date) ?? null,
+        rinses: rinsesOver(rinses, b.date, unit === "week" ? 7 : 1),
       })),
       workdays: workdayMean(first, today, incomplete, amountOn),
       gaps: gapsIn(gaps, buckets[0]?.date ?? first, next),

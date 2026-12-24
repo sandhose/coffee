@@ -4,14 +4,13 @@ import { buildDays, byMonth, byWeek, extremeWeeks, workdayAverage, type DayEvent
 
 const MEDIANS = new Map([[0x0d, 250]]);
 
-let total = 100;
 function ev(date: string, code = 0x03, extra: Partial<DayEvent> = {}): DayEvent {
-  return { ts: midnightUtc(date) + 36_000, code, n: 1, volume_ml: 100, machine: 1, total: ++total, ...extra };
+  return { ts: midnightUtc(date) + 36_000, code, n: 1, volume_ml: 100, machine: 1, ...extra };
 }
 
 describe("buildDays", () => {
   it("keeps empty days and flags today", () => {
-    const days = buildDays([ev("2026-08-09"), ev("2026-08-11")], "2026-08-12", 1, MEDIANS);
+    const days = buildDays([ev("2026-08-09"), ev("2026-08-11")], "2026-08-12", 1, MEDIANS, new Set());
     expect(days.map((d) => [d.date, d.brews])).toEqual([
       ["2026-08-09", 1],
       ["2026-08-10", 0],
@@ -36,35 +35,20 @@ describe("buildDays", () => {
       "2026-09-01",
       1,
       MEDIANS,
+      new Set(),
     );
     expect(d).toMatchObject({ brews: 4, cups: 5, shots: 5, poured: { recorded: 300, estimated: 250 }, volumeKnown: 3, loaner: true, care: [0x80] });
   });
 
-  it("marks the days around a jump in the machine counter", () => {
-    const events = [
-      ev("2026-09-01", 3, { total: 10 }),
-      ev("2026-09-02", 3, { total: 11 }),
-      ev("2026-09-04", 3, { total: 30 }),
-      ev("2026-09-07", 3, { total: 31 }),
-    ];
-    const days = buildDays(events, "2026-09-08", 1, MEDIANS);
-    expect(days.filter((d) => d.incomplete).map((d) => d.date)).toEqual([
-      "2026-09-02",
-      "2026-09-03",
-      "2026-09-04",
-    ]);
-  });
-
-  it("ignores a jump that later records fill", () => {
-    const events = [ev("2026-09-01", 3, { total: 10 }), ev("2026-09-02", 3, { total: 30 })];
-    for (let t = 11; t < 30; t++) events.push(ev("2026-09-03", 3, { total: t }));
-    expect(buildDays(events, "2026-09-03", 1, MEDIANS).filter((d) => d.incomplete)).toEqual([]);
+  it("marks the days with missing brews", () => {
+    const days = buildDays([ev("2026-09-01"), ev("2026-09-04")], "2026-09-04", 1, MEDIANS, new Set(["2026-09-02", "2026-09-03"]));
+    expect(days.filter((d) => d.incomplete).map((d) => d.date)).toEqual(["2026-09-02", "2026-09-03"]);
   });
 });
 
 describe("periods", () => {
   const events = ["2026-08-09", "2026-08-10", "2026-08-10", "2026-08-17", "2026-08-24", "2026-09-01"].map((d) => ev(d));
-  const days = buildDays(events, "2026-09-02", 1, MEDIANS);
+  const days = buildDays(events, "2026-09-02", 1, MEDIANS, new Set());
 
   it("averages workdays from the first Monday, without today", () => {
     expect(workdayAverage(days)).toEqual({ mean: 5 / 17, days: 17 });
