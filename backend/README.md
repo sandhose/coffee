@@ -85,7 +85,7 @@ Content-Type: application/json
 
 {"machine":4660,
  "events":[
-  {"boot":17,"flags":1,"t":29942520,"total":10234,"code":3,"n":1,"ml":115,"strength":16,"dur":31,"raw":16,"target":100,"at":1796551242,"exact":true},
+  {"boot":17,"flags":1,"t":29942520,"total":10234,"code":3,"n":1,"ml":115,"strength":16,"dur":31,"raw":16,"raw2":16,"target":100,"at":1796551242,"exact":true},
   {"boot":17,"flags":9,"t":29942583,"total":10235,"code":2,"n":1,"at":1796554980,"exact":false},
   {"boot":1,"flags":0,"t":4,"total":10236,"code":130,"n":1}],
  "signals":[
@@ -122,7 +122,8 @@ same way: whatever the record holds.
 | `ml`       | integer 0..65534 | no | brew detail volume. Omit when unknown; never send `0xFFFF`. |
 | `strength` | integer 0..254   | no | brew detail strength (half-bean units, summed over shots). Omit when unknown; never send `0xFF`. |
 | `dur`      | integer 0..65535 | no | timing section: brew duration in seconds. With `APPROX`, the row is a brew seen to start but not to finish: `dur` and the time are estimates, and together give its real start. |
-| `raw`      | integer 0..254   | no | recipe section: the machine's strength byte, undecoded. A half-bean count on single products, a marker on pairs (`0x80` at the knob's lowest notch). Not a strength; stored as `strength_raw`. Omit when not applicable; never send `0xFF`. |
+| `raw`      | integer 0..254   | no | recipe section: the machine's strength byte, undecoded. A half-bean count on single products, a marker on pairs (`0x80`). Not a strength; stored as `strength_raw`. Omit when not applicable; never send `0xFF`. |
+| `raw2`     | integer 0..254   | no | recipe section: the machine's second strength byte in the brew's first sample, undecoded. On single products probably the strength stored in the recipe. Stored as `strength2_raw`. Omit when not applicable; never send `0xFF`. |
 | `target`   | integer 0..65534 | no | recipe section: the target volume in the brew's first sample, for one cup of a pair or one shot of a doppio. The stored recipe size, unless `PARTIAL` is set. Stored as `target_ml`. |
 | `at`       | integer 1704067200..2³²−1 | no, but with `exact` | the board's best dating of the completion, unix seconds. A clock running ahead is stored as sent; the board omits a time that does not fit, which a corrupt stamp can give. |
 | `exact`    | boolean          | with `at` | `true` when `at` is to the second from a wall-clock record (`t*60` + the timing section's second); `false` when it is an estimate, e.g. an uptime stamp dated through an anchor, or a unix minute with no second |
@@ -139,7 +140,7 @@ There is no separate seconds field: an exact `at` already carries the second.
 | `at`     | integer 1704067200..2³²−1 | no | wall-clock unix seconds of the transition; omit when the clock is not synced |
 | `alert`  | integer 0..63    | one of `alert`/`status` | alert bit index (`jura_protocol::status::alert_ef562`); the board does not send bit 13, `coffee_ready`, and sends bits 0, 1, 2, 4, 10, 33 and 34 at least once per boot even when they are clear |
 | `on`     | boolean          | with `alert` | new level of that bit |
-| `status` | string `[a-z][a-z0-9_]{0,31}` | one of `alert`/`status` | the board sends `booting` at once, once per boot, then `away` (no session with the machine), `machine_off` (no session because the machine switched off), `connected`, `machine_alert` (a blocking alert), `descaling`, `cleaning` and `care` (a care programme of a kind not yet known, which may later turn into `descaling`) once each has held for 60 s, dated when it began. A running programme outranks `connected` and `machine_alert`. Any name matching the pattern is stored. |
+| `status` | string `[a-z][a-z0-9_]{0,31}` | one of `alert`/`status` | the board sends `booting` at once, once per boot, then `away` (no session with the machine), `machine_off` (no session because the machine switched off), `connected`, `machine_alert` (a blocking alert), `descaling`, `cleaning` and `care` (a care programme it cannot name) once each has held for 60 s, dated when it began. A running programme outranks `connected` and `machine_alert`. Any name matching the pattern is stored. |
 
 The batch's `machine`, if present, is stored with the signal.
 
@@ -413,7 +414,7 @@ default 50:
 {"events":[{"at":"2026-12-06T10:00:42.000Z","exact":true,"received_at":"2026-12-06T10:00:44.000Z",
   "machine":4660,"boot":17,"kind":"brew","code":3,"name":"Coffee","n":1,"approx":false,
   "partial":false,"total":10234,"volume_ml":115,"strength_beans":8,"duration_s":31,"strength_raw":16,
-  "target_ml":100}]}
+  "strength2_raw":16,"target_ml":100}]}
 ```
 
 `exact` is `null` when `at` is `null`. Uptime-stamped rows also carry

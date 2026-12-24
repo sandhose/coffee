@@ -31,6 +31,7 @@ export interface EventRow {
   strength: number | null;
   duration_s: number | null;
   strength_raw: number | null;
+  strength2_raw: number | null;
   target_ml: number | null;
   at: number | null;
   exact: 0 | 1 | null;
@@ -105,7 +106,7 @@ function stamp(flags: number, t: number, at: string): 0 | 1 {
 
 export const BATCH_KEYS = ["machine", "events", "signals"] as const;
 export const EVENT_KEYS = [
-  "boot", "flags", "t", "total", "code", "n", "ml", "strength", "dur", "raw", "target", "at", "exact",
+  "boot", "flags", "t", "total", "code", "n", "ml", "strength", "dur", "raw", "raw2", "target", "at", "exact",
 ] as const;
 export const SIGNAL_KEYS = ["run", "seq", "boot", "at", "alert", "on", "status"] as const;
 const STATUS_RE = /^[a-z][a-z0-9_]{0,31}$/;
@@ -156,6 +157,7 @@ export function parseBatch(body: unknown): Batch {
       strength: optInt(e, "strength", 0, 0xfe, at),
       duration_s: optInt(e, "dur", 0, U16, at),
       strength_raw: optInt(e, "raw", 0, 0xfe, at),
+      strength2_raw: optInt(e, "raw2", 0, 0xfe, at),
       target_ml: optInt(e, "target", 0, U16 - 1, at),
       at: dated,
       exact: e.exact === undefined ? null : e.exact ? 1 : 0,

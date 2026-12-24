@@ -129,12 +129,13 @@ const EVENT_COLS = `json_extract(value, '$.machine') AS machine, json_extract(va
   json_extract(value, '$.total') AS total, json_extract(value, '$.code') AS code`;
 
 const INSERT_EVENTS = `INSERT OR IGNORE INTO events
-  (machine, boot, clock, t, total, code, n, flags, volume_ml, strength, duration_s, strength_raw, target_ml, at, exact,
-   received_ms)
+  (machine, boot, clock, t, total, code, n, flags, volume_ml, strength, duration_s, strength_raw, strength2_raw, target_ml,
+   at, exact, received_ms)
   SELECT ${EVENT_COLS}, json_extract(value, '$.n'), json_extract(value, '$.flags'),
     json_extract(value, '$.volume_ml'), json_extract(value, '$.strength'),
     json_extract(value, '$.duration_s'), json_extract(value, '$.strength_raw'),
-    json_extract(value, '$.target_ml'), json_extract(value, '$.at'), json_extract(value, '$.exact'), ?2
+    json_extract(value, '$.strength2_raw'), json_extract(value, '$.target_ml'),
+    json_extract(value, '$.at'), json_extract(value, '$.exact'), ?2
   FROM json_each(?1)`;
 
 // Fills in detail a stored row lacks when a duplicate carries it. A stored
@@ -145,12 +146,14 @@ const REFINE_EVENTS = `UPDATE events SET
     strength = COALESCE(events.strength, x.strength),
     duration_s = COALESCE(events.duration_s, x.duration_s),
     strength_raw = COALESCE(events.strength_raw, x.strength_raw),
+    strength2_raw = COALESCE(events.strength2_raw, x.strength2_raw),
     target_ml = COALESCE(events.target_ml, x.target_ml),
     at = CASE WHEN events.at IS NULL OR (events.exact = 0 AND x.exact = 1) THEN x.at ELSE events.at END,
     exact = CASE WHEN events.at IS NULL OR (events.exact = 0 AND x.exact = 1) THEN x.exact ELSE events.exact END
   FROM (SELECT ${EVENT_COLS}, json_extract(value, '$.volume_ml') AS volume_ml,
       json_extract(value, '$.strength') AS strength, json_extract(value, '$.duration_s') AS duration_s,
-      json_extract(value, '$.strength_raw') AS strength_raw, json_extract(value, '$.target_ml') AS target_ml,
+      json_extract(value, '$.strength_raw') AS strength_raw,
+      json_extract(value, '$.strength2_raw') AS strength2_raw, json_extract(value, '$.target_ml') AS target_ml,
       json_extract(value, '$.at') AS at, json_extract(value, '$.exact') AS exact
     FROM json_each(?1)) AS x
   WHERE events.machine = x.machine AND events.boot = x.boot AND events.clock = x.clock
@@ -182,6 +185,7 @@ async function ingest(env: Env, batch: Batch): Promise<Response> {
         e.strength !== null ||
         e.duration_s !== null ||
         e.strength_raw !== null ||
+        e.strength2_raw !== null ||
         e.target_ml !== null ||
         e.at !== null,
     );
@@ -282,6 +286,7 @@ interface EventDbRow {
   strength: number | null;
   duration_s: number | null;
   strength_raw: number | null;
+  strength2_raw: number | null;
   target_ml: number | null;
   at: number | null;
   exact: number | null;
@@ -327,6 +332,7 @@ async function listEvents(env: Env, url: URL): Promise<Response> {
       strength_beans: r.strength === null ? null : r.strength / 2,
       duration_s: r.duration_s,
       strength_raw: r.strength_raw,
+      strength2_raw: r.strength2_raw,
       target_ml: r.target_ml,
     })),
   });

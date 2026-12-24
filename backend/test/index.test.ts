@@ -178,9 +178,9 @@ describe("ingest", () => {
     const pair = brew({ code: 0x13, ml: 200, raw: 0x80 });
     await post({ machine: 7, events: [pair] });
     // A stored value stays; the missing one is filled.
-    await post({ machine: 7, events: [{ ...pair, raw: 0x90, target: 100 }] });
-    const row = await env.DB.prepare("SELECT strength, strength_raw, target_ml FROM events").first();
-    expect(row).toEqual({ strength: null, strength_raw: 0x80, target_ml: 100 });
+    await post({ machine: 7, events: [{ ...pair, raw: 0x90, raw2: 0x80, target: 100 }] });
+    const row = await env.DB.prepare("SELECT strength, strength_raw, strength2_raw, target_ml FROM events").first();
+    expect(row).toEqual({ strength: null, strength_raw: 0x80, strength2_raw: 0x80, target_ml: 100 });
   });
 
   it("lets an exact dating replace an estimate, and nothing replace an exact one", async () => {
@@ -305,7 +305,7 @@ describe("read endpoints", () => {
     await post({
       machine: 1,
       events: [
-        brew({ flags: TIME_VALID | PARTIAL, ml: 115, strength: 16, dur: 31, raw: 16, target: 100, at: T0 * 60 + 42, exact: true }),
+        brew({ flags: TIME_VALID | PARTIAL, ml: 115, strength: 16, dur: 31, raw: 3, raw2: 5, target: 100, at: T0 * 60 + 42, exact: true }),
         brew({ t: T0 + 5, code: 0x82, flags: TIME_VALID | APPROX }),
         brew({ boot: 3, flags: 0, t: 7, total: 1, at: T0 * 60 + 120, exact: false }),
         brew({ boot: 4, flags: 0, t: 7, total: 2 }),
@@ -325,6 +325,7 @@ describe("read endpoints", () => {
       approx: true,
       partial: false,
       strength_raw: null,
+      strength2_raw: null,
       target_ml: null,
     });
     expect(body.events[3]).toMatchObject({
@@ -334,7 +335,8 @@ describe("read endpoints", () => {
       strength_beans: 8,
       duration_s: 31,
       partial: true,
-      strength_raw: 16,
+      strength_raw: 3,
+      strength2_raw: 5,
       target_ml: 100,
     });
     const brews = (await (await get("/v1/events?kind=care")).json()) as { events: unknown[] };
