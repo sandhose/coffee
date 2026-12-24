@@ -148,17 +148,18 @@ export interface StoredEvents {
 /**
  * The whole `events` table. Dates are computed, so any selection by time reads
  * every row anyway: queries derive from this copy and share one scan per change.
+ * It is sorted here because D1 bills an ORDER BY as a second read of each row.
  */
 export function allEvents(db: D1Database): Promise<StoredEvents> {
   return cachedUntilChange(db, "events", async () => {
     const { results } = await db
       .prepare(
         `SELECT ${TS} AS ts, exact, code, n, flags, volume_ml, strength, duration_s, machine, total
-         FROM events ORDER BY ts, code`,
+         FROM events`,
       )
       .all<Omit<EventRow, "ts"> & { ts: number | null }>();
     return {
-      dated: results.filter((r): r is EventRow => r.ts !== null),
+      dated: results.filter((r): r is EventRow => r.ts !== null).sort((a, b) => a.ts - b.ts || a.code - b.code),
       undated: results.filter((r) => r.ts === null),
     };
   });
@@ -170,10 +171,10 @@ export function allSignals(db: D1Database): Promise<StoredSignal[]> {
     const { results } = await db
       .prepare(
         `SELECT ${SIGNAL_TS} AS ts, run, seq, status, bit, active, received_ms AS receivedMs
-         FROM signals ORDER BY ts, run, seq`,
+         FROM signals`,
       )
       .all<StoredSignal>();
-    return results;
+    return results.sort((a, b) => a.ts - b.ts || a.run - b.run || a.seq - b.seq);
   });
 }
 
