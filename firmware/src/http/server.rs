@@ -102,8 +102,9 @@ pub async fn serve(
         // `WithTimeout` on the acceptor is how the accepted sockets get their
         // per-operation timeout: it waits for a connection indefinitely, then
         // hands back an already-wrapped socket. [`Heartbeat`] goes on the
-        // outside, where it can see every accept — including the waits that
-        // never produce one (see the `http` module docs).
+        // outside, where it can bound a request as a whole and see every
+        // accept, including the waits that never produce one (see the `http`
+        // module docs).
         let result = server
             .run_with_socket_queue::<_, _, SOCKET_QUEUE>(
                 Some(IDLE_TIMEOUT_MS),

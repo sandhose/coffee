@@ -194,6 +194,13 @@
 //! a Prometheus outage would reboot the board, and during an OTA trial boot
 //! that reboot would roll back a good image.
 //!
+//! Clients must not be able to park every socket for `wdt::HTTP_GRACE_SECS`,
+//! or anyone could reboot the board. A client without the token holds a worker
+//! for under a minute: [`IDLE_TIMEOUT_MS`], the pace of
+//! [`PacedSocket`](toolkit::PacedSocket), then [`IO_TIMEOUT_MS`] each for a
+//! last read, the response and the close. Every response closes its
+//! connection, so a client cannot extend that by sending more requests.
+//!
 //! A genuinely wedged server still trips the watchdog, because the stamp
 //! requires the acceptor futures to be polled and to reach an accept: if
 //! [`serve`] stops being polled, or if all [`SOCKET_QUEUE`] slots are parked
@@ -276,9 +283,9 @@ const CONFIG_ERROR_LEN: usize = 224;
 /// Per-IO-operation timeout on an accepted socket, via [`WithTimeout`]. Drops a
 /// connection that stops making progress rather than pinning a worker forever.
 ///
-/// This does not bound a client that makes a little progress on
-/// every operation renews it indefinitely. [`RESPONSE_TIMEOUT`] is the bound
-/// that matters for the shared body buffer.
+/// This does not bound a client that makes a little progress on every
+/// operation. [`PacedSocket`](toolkit::PacedSocket) bounds what such a client
+/// sends, and [`RESPONSE_TIMEOUT`] how long it holds the shared body buffer.
 ///
 /// [`WithTimeout`]: edge_nal::WithTimeout
 const IO_TIMEOUT_MS: u32 = 10_000;
@@ -318,6 +325,7 @@ const TAG: &str = "http";
 const NOT_FOUND_BODY: &str = "not found; try /metrics\n";
 const NOT_ALLOWED_BODY: &str = "method not allowed\n";
 const UNAUTHORIZED_BODY: &str = "unauthorized\n";
+const UNWANTED_BODY: &str = "this path takes no request body\n";
 const UPDATED_BODY: &str = "image written and verified; rebooting into it\n";
 const REVERTING_BODY: &str = "this slot marked invalid; rebooting into the other one\n";
 const REBOOTING_BODY: &str = "rebooting; stored configuration takes effect on the way up\n";

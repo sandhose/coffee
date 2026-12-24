@@ -3,7 +3,7 @@
 
 use core::fmt::{Debug, Display};
 
-use coffee_core::request::{bearer_matches, clamp, content_length, strip_query};
+use coffee_core::request::{bearer_matches, clamp, content_length, declares_body, strip_query};
 use defmt::{Display2Format, info, warn};
 use edge_http::Method;
 use edge_http::io::Error as HttpError;
@@ -17,7 +17,7 @@ use super::toolkit::{Response, refuse, respond};
 use super::update::{serve_slot_size, serve_update};
 use super::{
     CONFIG_PATH, METRICS_PATHS, NO_CONFIG_BODY, NOT_ALLOWED_BODY, NOT_FOUND_BODY, REBOOT_PATH,
-    REVERT_PATH, TAG, UNAUTHORIZED_BODY, UPDATE_PATH,
+    REVERT_PATH, TAG, UNAUTHORIZED_BODY, UNWANTED_BODY, UPDATE_PATH,
 };
 use crate::config;
 use crate::ota::Updater;
@@ -97,7 +97,7 @@ impl Handler for Routes {
         // Decided up front, and nothing borrowed from `conn` is kept: the
         // response below needs `conn` mutably. That includes the token
         // comparison, which is the only thing that ever looks at a header.
-        let (method, route) = {
+        let (method, has_body, route) = {
             let headers = conn.headers()?;
             let path = strip_query(headers.path);
 
@@ -142,8 +142,19 @@ impl Handler for Routes {
                 _ => Route::Unknown,
             };
 
-            (headers.method, route)
+            let has_body = declares_body(
+                headers.headers.get("Content-Length"),
+                headers.headers.get("Transfer-Encoding"),
+            );
+            (headers.method, has_body, route)
         };
+
+        // `respond` drains the body first, for as long as an unauthenticated
+        // client cares to send one.
+        if has_body && matches!(route, Route::Metrics | Route::Unknown) {
+            warn!("http[{}]: unwanted body refused", Display2Format(&task_id));
+            return refuse(conn, Response::new(TAG, 400, "Bad Request", UNWANTED_BODY)).await;
+        }
 
         match (route, method) {
             (Route::Metrics, Method::Get) => serve_metrics(task_id, conn).await,
@@ -191,24 +202,7 @@ impl Handler for Routes {
                 )
                 .await
             }
-            // The `GET` has no body, so it can afford the ordinary 401 with a
-            // challenge header; the `POST` may be holding one, and gets the
-            // same drain-free treatment `/update` does.
-            (
-                Route::Config {
-                    authorized: false, ..
-                },
-                Method::Get,
-            ) => {
-                respond(
-                    task_id,
-                    conn,
-                    Response::new(TAG, 401, "Unauthorized", UNAUTHORIZED_BODY)
-                        .with_detail("config listing refused")
-                        .with_headers(&[("WWW-Authenticate", "Bearer")]),
-                )
-                .await
-            }
+            // `refuse` whatever the method: a `GET` can carry a body too.
             (
                 Route::Config {
                     authorized: false, ..
@@ -216,10 +210,11 @@ impl Handler for Routes {
                 | Route::Reboot { authorized: false },
                 _,
             ) => {
-                warn!("http[{}]: config change refused", Display2Format(&task_id));
+                warn!("http[{}]: config access refused", Display2Format(&task_id));
                 refuse(
                     conn,
-                    Response::new(TAG, 401, "Unauthorized", UNAUTHORIZED_BODY),
+                    Response::new(TAG, 401, "Unauthorized", UNAUTHORIZED_BODY)
+                        .with_headers(&[("WWW-Authenticate", "Bearer")]),
                 )
                 .await
             }

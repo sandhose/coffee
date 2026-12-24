@@ -82,6 +82,62 @@ pub fn body_length(declared: Option<u32>, max: usize) -> Result<usize, LengthRef
     Ok(declared as usize)
 }
 
+/// Whether a request announces a body, given its `Content-Length` and
+/// `Transfer-Encoding` headers.
+///
+/// An unparseable `Content-Length` counts as a body. The framing layer drains
+/// a body, however long, before it writes a response, so a route that takes
+/// none must refuse such a request without draining it.
+pub fn declares_body(content_length: Option<&str>, transfer_encoding: Option<&str>) -> bool {
+    transfer_encoding.is_some() || content_length.is_some_and(|value| value.trim() != "0")
+}
+
+/// How long a connection may live on no data at all, from its first read.
+pub const PACE_GRACE_MS: u64 = 15_000;
+
+/// The average rate, in bytes per second, a client must keep up once
+/// [`PACE_GRACE_MS`] has passed. A firmware upload runs at tens of kilobytes
+/// per second, flash writes included.
+pub const PACE_MIN_RATE: u64 = 512;
+
+/// Whether a client sends fast enough to keep its connection.
+///
+/// A timeout per read is renewed by every byte, so a client sending one byte
+/// at a time could hold a worker for hours. This bounds the whole request
+/// instead, in proportion to what was received, so that a firmware upload is
+/// not cut off.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Pace {
+    started_ms: Option<u32>,
+    received: u32,
+}
+
+impl Pace {
+    /// A connection nothing was read from yet.
+    pub const fn new() -> Self {
+        Self {
+            started_ms: None,
+            received: 0,
+        }
+    }
+
+    /// Whether another read may start at `now_ms`. The first call starts the
+    /// clock, so the time a connection spent queued does not count.
+    pub fn allows(&mut self, now_ms: u64) -> bool {
+        // Truncated: only the difference counts, and it stays far below 49 days.
+        let now = now_ms as u32;
+        let started = *self.started_ms.get_or_insert(now);
+        let earned = u64::from(self.received) * 1000 / PACE_MIN_RATE;
+        u64::from(now.wrapping_sub(started)) <= PACE_GRACE_MS + earned
+    }
+
+    /// Records the outcome of a read.
+    pub fn received(&mut self, bytes: usize) {
+        let bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
+        self.received = self.received.saturating_add(bytes);
+    }
+}
+
 /// A request-supplied string, clamped to [`MAX_ECHOED`] bytes on a UTF-8
 /// boundary.
 pub fn clamp(text: &str) -> &str {
@@ -327,6 +383,84 @@ mod tests {
             Err(LengthRefusal::TooLarge(u32::MAX))
         );
         assert_eq!(body_length(None, 512), Err(LengthRefusal::Missing));
+    }
+
+    #[test]
+    fn a_body_is_declared_by_either_framing_header() {
+        assert!(!declares_body(None, None));
+        assert!(!declares_body(Some("0"), None));
+        assert!(!declares_body(Some(" 0 "), None));
+        for length in ["1", "4294967296", "abc", "", "-1", "00"] {
+            assert!(declares_body(Some(length), None), "{length:?}");
+        }
+        assert!(declares_body(None, Some("chunked")));
+        assert!(declares_body(Some("0"), Some("chunked")));
+    }
+
+    /// Reads `chunk` bytes every `every_ms` and returns how many were read
+    /// before the pace refused, up to `total`.
+    fn read_at(chunk: usize, every_ms: u64, total: usize) -> usize {
+        let mut pace = Pace::new();
+        let mut now = 1_000_000;
+        let mut read = 0;
+        while read < total && pace.allows(now) {
+            now += every_ms;
+            pace.received(chunk);
+            read += chunk;
+        }
+        read
+    }
+
+    #[test]
+    fn a_firmware_upload_keeps_pace() {
+        const IMAGE: usize = 2 * 1024 * 1024;
+        // One flash sector at a time, on the LAN, over a bad link, and with
+        // the longest gap the per-read timeout lets through.
+        for every_ms in [80, 1_000, 7_900] {
+            assert_eq!(read_at(4096, every_ms, IMAGE), IMAGE, "{every_ms}");
+        }
+        assert_eq!(read_at(536, 1_000, IMAGE / 536 * 536), IMAGE / 536 * 536);
+    }
+
+    #[test]
+    fn a_stall_during_an_upload_is_forgiven() {
+        let mut pace = Pace::new();
+        assert!(pace.allows(0));
+        pace.received(1024 * 1024);
+        assert!(pace.allows(20 * 60 * 1000));
+    }
+
+    #[test]
+    fn a_trickle_is_cut_off_soon_after_the_grace() {
+        for (chunk, every_ms) in [(1, 9_000), (1, 100), (64, 1_000), (0, 1_000)] {
+            let mut pace = Pace::new();
+            let mut now = 0;
+            while pace.allows(now) {
+                now += every_ms;
+                pace.received(chunk);
+            }
+            assert!(
+                now <= PACE_GRACE_MS + 9_000,
+                "{chunk} B every {every_ms} ms: {now}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pace_clock_starts_at_the_first_read() {
+        let mut pace = Pace::new();
+        assert!(pace.allows(1_000_000));
+        assert!(pace.allows(1_000_000 + PACE_GRACE_MS));
+        assert!(!pace.allows(1_000_001 + PACE_GRACE_MS));
+    }
+
+    #[test]
+    fn the_pace_survives_the_millisecond_counter_wrapping() {
+        let start = u64::from(u32::MAX) - 1_000;
+        let mut pace = Pace::new();
+        assert!(pace.allows(start));
+        assert!(pace.allows(start + PACE_GRACE_MS));
+        assert!(!pace.allows(start + PACE_GRACE_MS + 1));
     }
 
     #[test]

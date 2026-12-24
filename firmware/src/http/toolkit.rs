@@ -1,18 +1,20 @@
 //! What the metrics server and the setup portal ([`crate::provisioning`])
-//! share: the short-response writers and the acceptor heartbeat.
+//! share: the short-response writers, and the acceptor heartbeat, which
+//! also holds every accepted connection to a minimum pace.
 
 use core::fmt::{Display, Write as _};
 use core::net::SocketAddr;
 use core::pin::pin;
 
+use coffee_core::request::Pace;
 use defmt::{Display2Format, debug, warn};
 use edge_http::Method;
 use edge_http::io::Error as HttpError;
 use edge_http::io::server::Connection;
-use edge_nal::TcpSplit;
+use edge_nal::{Close, Readable, TcpShutdown, TcpSplit};
 use embassy_futures::select::{Either, select};
-use embassy_time::{Duration, Timer};
-use embedded_io_async::{Read, Write};
+use embassy_time::{Duration, Instant, Timer};
+use embedded_io_async::{ErrorType, Read, Write};
 use heapless::String;
 
 /// What every short response here is, and what a [`Response`] is unless the
@@ -222,9 +224,10 @@ where
 /// connection — whether one arrived or not.
 ///
 /// This is the whole of the watchdog wiring for HTTP (see the `http` module
-/// docs). It sits outside [`edge_nal::WithTimeout`] and passes its socket type straight through,
-/// so it changes nothing about the accepted connections; it only turns
-/// `edge-http`'s acceptor tasks into a periodic checkpoint the feeder can see.
+/// docs): it turns `edge-http`'s acceptor tasks into a periodic checkpoint the
+/// feeder can see. It sits outside [`edge_nal::WithTimeout`], and hands the
+/// accepted connections on as [`PacedSocket`]s; a wrapper of its own for that
+/// would add an accept future to every acceptor task.
 ///
 /// The tick is a `select` against a pinned accept future rather than an
 /// `embassy_time::with_timeout` around it: `with_timeout` drops
@@ -257,7 +260,7 @@ where
     type Error = A::Error;
 
     type Socket<'a>
-        = A::Socket<'a>
+        = PacedSocket<A::Socket<'a>>
     where
         Self: 'a;
 
@@ -269,12 +272,83 @@ where
                 // Alive, and it has a client.
                 Either::First(accepted) => {
                     (self.stamp)();
-                    return accepted;
+                    return accepted.map(|(peer, socket)| {
+                        let pace = Pace::new();
+                        (peer, PacedSocket { socket, pace })
+                    });
                 }
                 // Alive with nobody knocking — the normal state of a scrape
                 // target between scrapes, and just as healthy.
                 Either::Second(()) => (self.stamp)(),
             }
         }
+    }
+}
+
+/// A socket that reports the end of the stream once its client falls behind
+/// [`Pace`].
+///
+/// Goes around [`edge_nal::WithTimeout`], which bounds the one read this cannot
+/// interrupt. Only reads through the whole socket are paced: `edge-http` splits
+/// one only for a protocol upgrade, which no handler here does.
+pub(crate) struct PacedSocket<T> {
+    socket: T,
+    pace: Pace,
+}
+
+impl<T: ErrorType> ErrorType for PacedSocket<T> {
+    type Error = T::Error;
+}
+
+impl<T: Read> Read for PacedSocket<T> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        if !self.pace.allows(Instant::now().as_millis()) {
+            warn!("http: dropping a client that sends too slowly");
+            return Ok(0);
+        }
+        let n = self.socket.read(buf).await?;
+        self.pace.received(n);
+        Ok(n)
+    }
+}
+
+impl<T: Write> Write for PacedSocket<T> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        self.socket.write(buf).await
+    }
+
+    async fn flush(&mut self) -> Result<(), Self::Error> {
+        self.socket.flush().await
+    }
+}
+
+impl<T: Readable> Readable for PacedSocket<T> {
+    async fn readable(&mut self) -> Result<(), Self::Error> {
+        self.socket.readable().await
+    }
+}
+
+impl<T: TcpSplit> TcpSplit for PacedSocket<T> {
+    type Read<'a>
+        = T::Read<'a>
+    where
+        Self: 'a;
+    type Write<'a>
+        = T::Write<'a>
+    where
+        Self: 'a;
+
+    fn split(&mut self) -> (Self::Read<'_>, Self::Write<'_>) {
+        self.socket.split()
+    }
+}
+
+impl<T: TcpShutdown> TcpShutdown for PacedSocket<T> {
+    async fn close(&mut self, what: Close) -> Result<(), Self::Error> {
+        self.socket.close(what).await
+    }
+
+    async fn abort(&mut self) -> Result<(), Self::Error> {
+        self.socket.abort().await
     }
 }
