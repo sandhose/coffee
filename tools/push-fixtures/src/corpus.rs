@@ -242,6 +242,8 @@ impl Corpus {
             boot: BOOT,
             up: 86_400,
             heap: 27_648,
+            heap_min: 13_312,
+            stack_min: 24_576,
             rssi: Some(-61),
             fw: "35a47aa7-dirty",
         };
@@ -257,6 +259,8 @@ impl Corpus {
             boot: u16::MAX,
             up: u32::MAX,
             heap: u32::MAX,
+            heap_min: u32::MAX,
+            stack_min: u32::MAX,
             rssi: Some(-128),
             fw: &"f".repeat(100),
         };

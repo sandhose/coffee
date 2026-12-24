@@ -30,6 +30,8 @@ async fn main(spawner: Spawner) -> ! {
     // generator version: 1.3.0
     // generator parameters: --chip esp32c6 -o unstable-hal -o alloc -o embassy -o wifi -o ble-trouble -o defmt -o esp-backtrace
 
+    firmware::memory::paint_stack();
+
     // The HAL, the heap, and the peripherals under the names of their jobs
     // (see `firmware::bsp`, and WIRING.md for the pin map).
     let board = firmware::bsp::init();
@@ -269,6 +271,13 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(
         firmware::ble::app::run(stack, central, sink)
             .expect("Failed to spawn the BLE application task"),
+    );
+
+    // This frame is the largest of the boot and is not on the stack again.
+    info!(
+        "boot: stack {=u32} B never used, heap {=u32} B free",
+        firmware::memory::stack_free_min(),
+        firmware::memory::heap_free()
     );
 
     // The main macro wants a `!`: park forever. The BLE host's own death is

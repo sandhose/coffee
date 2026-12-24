@@ -131,6 +131,18 @@
       "migration": "0003_contacts"
     },
     {
+      "name": "heap_min",
+      "optional": false,
+      "stored": "contacts.heap_min",
+      "migration": "0008_memory_marks"
+    },
+    {
+      "name": "stack_min",
+      "optional": false,
+      "stored": "contacts.stack_min",
+      "migration": "0008_memory_marks"
+    },
+    {
       "name": "rssi",
       "optional": true,
       "stored": "contacts.rssi",

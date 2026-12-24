@@ -50,6 +50,7 @@ const CONTACTS: &str = "0003_contacts";
 const RECIPE: &str = "0004_recipe_detail";
 const SNAPSHOTS: &str = "0005_snapshots";
 const READINGS: &str = "0007_readings";
+const MEMORY: &str = "0008_memory_marks";
 
 /// The `POST /v1/events` body. `machine` is stored with each item.
 pub const BATCH: &[Key] = &[
@@ -123,6 +124,8 @@ pub const HEARTBEAT: &[Key] = &[
     key("boot", "board_runs.boot", CONTACTS),
     key("up", "board_runs.started_ms", CONTACTS),
     key("heap", "contacts.heap", CONTACTS),
+    key("heap_min", "contacts.heap_min", MEMORY),
+    key("stack_min", "contacts.stack_min", MEMORY),
     key("rssi", "contacts.rssi", CONTACTS).optional(),
     key("fw", "board_runs.fw", CONTACTS),
 ];

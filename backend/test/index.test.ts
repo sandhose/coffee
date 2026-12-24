@@ -383,7 +383,7 @@ describe("read endpoints", () => {
 describe("contacts", () => {
   const MIN = 60_000;
   const beat = (machine: number, over = "") =>
-    get(`/v1/cursor?machine=${machine}&run=7&boot=17&up=60&heap=27648&rssi=-61&fw=35a47aa7-dirty${over}`, DEVICE);
+    get(`/v1/cursor?machine=${machine}&run=7&boot=17&up=60&heap=27648&heap_min=13312&stack_min=24576&rssi=-61&fw=35a47aa7-dirty${over}`, DEVICE);
   const all = async (table: string) => (await env.DB.prepare(`SELECT * FROM ${table}`).all()).results;
   /** Makes every contact so far `ms` older. */
   const age = (ms: number) => env.DB.prepare("UPDATE contacts SET last_ms = last_ms - ?1").bind(ms).run();
@@ -394,7 +394,7 @@ describe("contacts", () => {
     const res = await beat(1);
     expect(await res.json()).toEqual({ boot: 812, clock: 1, t: T0, total: 10_234, code: 3 });
     const [contact] = await all("contacts");
-    expect(contact).toMatchObject({ machine: 1, run: 7, heap: 27_648, rssi: -61 });
+    expect(contact).toMatchObject({ machine: 1, run: 7, heap: 27_648, heap_min: 13_312, stack_min: 24_576, rssi: -61 });
     expect(contact.last_ms).toBeGreaterThanOrEqual(before);
     const [run] = await all("board_runs");
     expect(run).toMatchObject({ run: 7, boot: 17, fw: "35a47aa7-dirty" });
@@ -406,7 +406,7 @@ describe("contacts", () => {
     await beat(1);
     await get("/v1/cursor?machine=1&run=7&boot=17&up=660&heap=20000&rssi=-70&fw=other", DEVICE);
     expect(await all("board_runs")).toMatchObject([{ run: 7, fw: "35a47aa7-dirty" }]);
-    expect(await all("contacts")).toMatchObject([{ machine: 1, heap: 20_000, rssi: -70 }]);
+    expect(await all("contacts")).toMatchObject([{ machine: 1, heap: 20_000, heap_min: null, stack_min: null, rssi: -70 }]);
   });
 
   it("counts a batch as a contact and keeps the heartbeat's facts", async () => {
@@ -462,7 +462,7 @@ describe("contacts", () => {
 
   describe("samples", () => {
     const HOUR = 60 * MIN;
-    const heartbeat = { run: 7, boot: 17, up: 60, heap: 27_648, rssi: -61, fw: null };
+    const heartbeat = { run: 7, boot: 17, up: 60, heap: 27_648, heapMin: 13_312, stackMin: 24_576, rssi: -61, fw: null };
     const at = (ms: number, over = {}) => env.DB.batch(contactStatements(env.DB, 1, ms, { ...heartbeat, ...over }));
     const start = Math.floor(Date.now() / HOUR) * HOUR;
 

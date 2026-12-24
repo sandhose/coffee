@@ -171,8 +171,9 @@ describe("requests of the firmware", () => {
       const path = `/v1/cursor?${beat}`;
       expect((await send("heartbeat", { path })).status).toBe(200);
       const number = (name: string) => (beat.has(name) ? Number(beat.get(name)) : null);
-      expect(await env.DB.prepare("SELECT machine, run, heap, rssi FROM contacts").all()).toMatchObject({
-        results: [{ machine: number("machine"), run: number("run"), heap: number("heap"), rssi: number("rssi") }],
+      const facts = ["machine", "run", "heap", "heap_min", "stack_min", "rssi"];
+      expect(await env.DB.prepare(`SELECT ${facts.join(", ")} FROM contacts`).all()).toMatchObject({
+        results: [Object.fromEntries(facts.map((name) => [name, number(name)]))],
       });
       const run = await env.DB.prepare("SELECT * FROM board_runs").first<Row>();
       expect(run).toMatchObject({ run: number("run"), boot: number("boot"), fw: beat.get("fw") });

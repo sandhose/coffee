@@ -27,6 +27,7 @@ pub mod http;
 pub mod led;
 pub mod machine;
 pub mod mdns;
+pub mod memory;
 pub mod net;
 pub mod nfc;
 pub mod observe;

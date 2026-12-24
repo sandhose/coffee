@@ -109,7 +109,7 @@ use self::connector::{AnyConnector, Connection, Connector, NetBuffers};
 use crate::scratch::{self, Placed};
 use crate::status::SystemStatus;
 use crate::storage::Rings;
-use crate::{boot, clock, config, history, machine};
+use crate::{boot, clock, config, history, machine, memory};
 
 /// Signals held while they wait to be sent.
 pub const SIGNAL_QUEUE: usize = 12;
@@ -396,7 +396,7 @@ impl Pusher {
         let machine = heartbeat_machine()?;
         (self.heartbeat.due_in(machine, clock::now_uptime()) == 0).then(|| Job::Heartbeat {
             machine,
-            heap: u32::try_from(esp_alloc::HEAP.free()).unwrap_or(u32::MAX),
+            heap: memory::heap_free(),
         })
     }
 
@@ -649,6 +649,8 @@ impl Pusher {
                     boot: boot::boot_count() as u16,
                     up: clock::now_uptime().as_secs() as u32,
                     heap,
+                    heap_min: memory::heap_free_min(),
+                    stack_min: memory::stack_free_min(),
                     rssi: crate::net::rssi_dbm(),
                     fw: crate::BUILD_ID,
                 };
@@ -745,10 +747,17 @@ impl Pusher {
                 }
                 self.delivery.cursor_read(machine, answer, now, random)
             }
-            Job::Heartbeat { machine, .. } => {
+            Job::Heartbeat { machine, heap } => {
                 if outcome == Outcome::Ok {
                     self.heartbeat.answered(machine, now);
-                    info!("push: heartbeat for machine {=u16}", machine);
+                    info!(
+                        "push: heartbeat for machine {=u16}; heap {=u32} B free, {=u32} at \
+                         least; stack {=u32} B never used",
+                        machine,
+                        heap,
+                        memory::heap_free_min(),
+                        memory::stack_free_min()
+                    );
                 }
                 self.delivery.heartbeat_settled(outcome, now, random)
             }

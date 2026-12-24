@@ -67,6 +67,10 @@ pub struct Facts<'a> {
     pub up: u32,
     /// Free heap, in bytes.
     pub heap: u32,
+    /// Lowest free heap since boot, in bytes.
+    pub heap_min: u32,
+    /// Main stack never used since boot, in bytes.
+    pub stack_min: u32,
     /// Wi-Fi signal strength in dBm.
     pub rssi: Option<i32>,
     /// Build id.
@@ -81,10 +85,15 @@ impl Facts<'_> {
             boot,
             up,
             heap,
+            heap_min,
+            stack_min,
             rssi,
             fw,
         } = self;
-        write!(out, "&run={run}&boot={boot}&up={up}&heap={heap}")?;
+        write!(
+            out,
+            "&run={run}&boot={boot}&up={up}&heap={heap}&heap_min={heap_min}&stack_min={stack_min}"
+        )?;
         if let Some(rssi) = rssi {
             write!(out, "&rssi={rssi}")?;
         }
@@ -150,10 +159,15 @@ mod tests {
             boot: 17,
             up: 60,
             heap: 27_648,
+            heap_min: 13_312,
+            stack_min: 24_576,
             rssi: None,
             fw: "v1 &x\r\n-dirty",
         };
         facts.write_query(&mut out).unwrap();
-        assert_eq!(out, "&run=7&boot=17&up=60&heap=27648&fw=v1x-dirty");
+        assert_eq!(
+            out,
+            "&run=7&boot=17&up=60&heap=27648&heap_min=13312&stack_min=24576&fw=v1x-dirty"
+        );
     }
 }

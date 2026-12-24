@@ -8,6 +8,8 @@ export interface Heartbeat {
   boot: number | null;
   up: number | null;
   heap: number | null;
+  heapMin: number | null;
+  stackMin: number | null;
   rssi: number | null;
   fw: string | null;
 }
@@ -27,6 +29,8 @@ export function parseHeartbeat(params: URLSearchParams): Heartbeat | null {
     boot: int("boot", 0, 0xffff),
     up: int("up", 0, 0xffff_ffff),
     heap: int("heap", 0, 0xffff_ffff),
+    heapMin: int("heap_min", 0, 0xffff_ffff),
+    stackMin: int("stack_min", 0, 0xffff_ffff),
     rssi: int("rssi", -128, 0),
     fw: /^[\w.-]{1,64}$/.test(fw) ? fw : null,
   };
@@ -41,9 +45,11 @@ const RECORD_OUTAGE = `INSERT OR IGNORE INTO outages (machine, from_ms, to_ms)
 const SET_CONTACT = `INSERT INTO contacts (machine, last_ms) VALUES (?1, ?2)
   ON CONFLICT (machine) DO UPDATE SET last_ms = MAX(last_ms, excluded.last_ms)`;
 
-const SET_HEARTBEAT = `INSERT INTO contacts (machine, last_ms, run, heap, rssi) VALUES (?1, ?2, ?3, ?4, ?5)
+const SET_HEARTBEAT = `INSERT INTO contacts (machine, last_ms, run, heap, heap_min, stack_min, rssi)
+  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
   ON CONFLICT (machine) DO UPDATE SET last_ms = MAX(last_ms, excluded.last_ms),
-    run = excluded.run, heap = excluded.heap, rssi = excluded.rssi`;
+    run = excluded.run, heap = excluded.heap, heap_min = excluded.heap_min,
+    stack_min = excluded.stack_min, rssi = excluded.rssi`;
 
 const ADD_RUN = `INSERT OR IGNORE INTO board_runs (run, boot, fw, started_ms) VALUES (?1, ?2, ?3, ?4)`;
 
@@ -69,7 +75,7 @@ export function contactStatements(
   const slot = Math.floor(now / HOUR_MS) % SAMPLE_SLOTS;
   return [
     outage,
-    db.prepare(SET_HEARTBEAT).bind(machine, now, beat.run, beat.heap, beat.rssi),
+    db.prepare(SET_HEARTBEAT).bind(machine, now, beat.run, beat.heap, beat.heapMin, beat.stackMin, beat.rssi),
     db.prepare(ADD_RUN).bind(beat.run, beat.boot, beat.fw, started),
     ...(beat.heap === null && beat.rssi === null ? [] : [db.prepare(ADD_SAMPLE).bind(slot, now, beat.run, beat.heap, beat.rssi)]),
   ];

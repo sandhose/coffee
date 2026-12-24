@@ -27,6 +27,7 @@ FIRMWARE = {
     "config": "storage",
     "crypto": "wdt",
     "machine": "clock",
+    "memory": "",
     "retained": "",
     "scratch": "",
     "status": "",
@@ -39,7 +40,7 @@ FIRMWARE = {
     "nfc": "clock",
     "net": "config observe restart status wdt",
     "ota": "crypto http storage wdt",
-    "push": "boot brew care clock config crypto history machine net scratch status storage wdt",
+    "push": "boot brew care clock config crypto history machine memory net scratch status storage wdt",
     "restart": "history",
     # Fan-out.
     "observe": "brew care machine push status",

@@ -55,8 +55,9 @@ pub const TLS_IN: usize = 4096;
 pub const TLS_OUT: usize = 1024;
 
 /// Room for the request head: request line, `Host`, the bearer token (at most
-/// 64 bytes) and the two content headers.
-pub const HEAD_LEN: usize = 320;
+/// 64 bytes) and the two content headers. A heartbeat's, whose request line
+/// carries its facts, is the longest.
+pub const HEAD_LEN: usize = 352;
 
 /// The request buffer: the head, then the body from [`HEAD_LEN`]. The plain
 /// connector reads the response through it too.

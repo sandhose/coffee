@@ -456,6 +456,8 @@ mod tests {
             boot: u16::MAX,
             up: u32::MAX,
             heap: u32::MAX,
+            heap_min: u32::MAX,
+            stack_min: u32::MAX,
             rssi: Some(-128),
             fw: &"f".repeat(100),
         };
@@ -471,7 +473,7 @@ mod tests {
         let head = core::str::from_utf8(&buf[..len]).unwrap();
         assert!(head.starts_with(
             "GET /v1/cursor?machine=65535&run=4294967295&boot=65535&up=4294967295\
-             &heap=4294967295&rssi=-128&fw=ffff"
+             &heap=4294967295&heap_min=4294967295&stack_min=4294967295&rssi=-128&fw=ffff"
         ));
         assert!(head.ends_with("\r\n\r\n"));
     }

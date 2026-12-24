@@ -163,7 +163,7 @@ An idle board repeats this request at least every 10 minutes, with what it
 knows about itself:
 
 ```http
-GET /v1/cursor?machine=4660&run=3735928559&boot=17&up=86400&heap=27648&rssi=-61&fw=35a47aa7 HTTP/1.1
+GET /v1/cursor?machine=4660&run=3735928559&boot=17&up=86400&heap=27648&heap_min=13312&stack_min=24576&rssi=-61&fw=35a47aa7 HTTP/1.1
 ```
 
 | Parameter | Type | Notes |
@@ -172,6 +172,8 @@ GET /v1/cursor?machine=4660&run=3735928559&boot=17&up=86400&heap=27648&rssi=-61&
 | `boot` | integer 0..65535 | boot id |
 | `up`   | integer 0..2³²−1 | seconds since boot |
 | `heap` | integer 0..2³²−1 | free heap, bytes |
+| `heap_min` | integer 0..2³²−1 | lowest free heap since boot, bytes |
+| `stack_min` | integer 0..2³²−1 | main stack never used since boot, bytes |
 | `rssi` | integer −128..0  | Wi-Fi signal strength, dBm |
 | `fw`   | `[A-Za-z0-9._-]{1,64}` | firmware build id (`git describe --always --dirty`) |
 
@@ -183,8 +185,8 @@ ignores.
 ## Contacts and outages
 
 `contacts` has a row per machine with `last_ms`, the time of the last
-heartbeat or accepted batch that named it, and the `run`, `heap` and `rssi` of
-the last heartbeat. A cursor read without `run` is not a contact: after a
+heartbeat or accepted batch that named it, and the `run`, `heap`,
+`heap_min`, `stack_min` and `rssi` of the last heartbeat. A cursor read without `run` is not a contact: after a
 reboot the board reads the cursor of every machine it has ever seen.
 A snapshot is not one either: it may come from a machine that left long ago.
 

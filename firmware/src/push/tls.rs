@@ -57,7 +57,6 @@ extern crate alloc;
 
 use alloc::sync::Arc;
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use coffee_core::push::endpoint::Scheme;
 use coffee_core::push::tls::{TlsError, TlsStats};
@@ -72,6 +71,7 @@ use self::provider::TicketStore;
 use self::stream::{Error, TlsStream};
 use super::connector::{ConnectError, Connection, Connector, NetBuffers, NotReady, TcpConnector};
 use crate::clock;
+use crate::memory::{self, HeapWatch};
 
 /// Free heap below which no handshake starts, in bytes.
 ///
@@ -110,8 +110,7 @@ static STATS: CsMutex<RefCell<TlsStats>> = CsMutex::new(RefCell::new(TlsStats {
 /// The TLS figures, for the pusher's statistics.
 pub fn stats() -> TlsStats {
     let mut stats = critical_section::with(|cs| *STATS.borrow_ref(cs));
-    let min = HEAP_FREE_MIN.load(Ordering::Relaxed);
-    stats.heap_free_min = (min != u32::MAX).then_some(min);
+    stats.heap_free_min = memory::watched_heap_free_min();
     stats
 }
 
@@ -137,52 +136,6 @@ fn class<E>(error: &Error<E>) -> TlsError {
         },
     }
 }
-
-// ---------------------------------------------------------- heap low-water
-
-/// Whether a TLS connection is open, so that allocations are watched.
-static WATCHING: AtomicBool = AtomicBool::new(false);
-
-/// The lowest free heap seen while [`WATCHING`]; `u32::MAX` before the first.
-static HEAP_FREE_MIN: AtomicU32 = AtomicU32::new(u32::MAX);
-
-/// Watches the free heap from creation to drop.
-struct HeapWatch;
-
-impl HeapWatch {
-    fn start() -> Self {
-        note_free(esp_alloc::HEAP.free());
-        WATCHING.store(true, Ordering::Relaxed);
-        Self
-    }
-}
-
-impl Drop for HeapWatch {
-    fn drop(&mut self) {
-        WATCHING.store(false, Ordering::Relaxed);
-    }
-}
-
-fn note_free(free: usize) {
-    HEAP_FREE_MIN.fetch_min(u32::try_from(free).unwrap_or(u32::MAX), Ordering::Relaxed);
-}
-
-/// Called by esp-alloc after every allocation, from any context, outside its
-/// lock.
-#[unsafe(no_mangle)]
-fn _esp_alloc_alloc(
-    heap: &esp_alloc::EspHeap,
-    _caps: esp_alloc::export::enumset::EnumSet<esp_alloc::MemoryCapability>,
-    _ptr: usize,
-    _size: usize,
-) {
-    if WATCHING.load(Ordering::Relaxed) {
-        note_free(heap.free());
-    }
-}
-
-#[unsafe(no_mangle)]
-fn _esp_alloc_dealloc(_heap: &esp_alloc::EspHeap, _ptr: usize, _size: usize) {}
 
 // --------------------------------------------------------------- connector
 
