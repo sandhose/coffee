@@ -1,0 +1,49 @@
+import { STATUS_LABEL, type MachineStatus } from "@/lib/products";
+
+export const STATUS_COLOR: Record<MachineStatus, string> = {
+  connected: "var(--status-good)",
+  away: "var(--chart-other)",
+  machine_alert: "var(--status-critical)",
+  care: "var(--seq-6)",
+  descaling: "var(--seq-6)",
+  cleaning: "var(--seq-6)",
+  booting: "var(--baseline)",
+};
+
+export interface MachineState {
+  label: string;
+  color: string;
+  /** The board hears the machine, so its alerts are current. */
+  inContact: boolean;
+}
+
+export function machineState(status: MachineStatus): MachineState {
+  return {
+    label: status === "away" ? "Switched off or out of reach" : STATUS_LABEL[status],
+    color: STATUS_COLOR[status],
+    inContact: status !== "away" && status !== "booting",
+  };
+}
+
+// The alerts a person can clear at the machine. Bits left out are transient
+// states, or the descaling and cleaning reminders of the maintenance section.
+const ACTIONS: Record<number, string> = {
+  0: "Put the drip tray and grounds drawer back",
+  1: "Fill the water tank",
+  2: "Empty the grounds drawer",
+  3: "Empty the drip tray",
+  4: "Put the drip tray and grounds drawer back",
+  5: "Put the coffee spout back",
+  6: "Put the rear cover back",
+  8: "Fill the water system",
+  10: "Add beans",
+  20: "Close the powder cover",
+  21: "Add ground coffee",
+  30: "Check the error on its display",
+  40: "Close the tap",
+};
+
+/** What to do about the active alert bits, each action once. */
+export function alertActions(bits: number[]): string[] {
+  return [...new Set(bits.flatMap((b) => ACTIONS[b] ?? []))];
+}
