@@ -114,7 +114,7 @@ mod data;
 mod panel;
 mod qr;
 
-use data::{build_dashboard, build_status, care_kind, care_step, link};
+use data::{build_dashboard, build_status, link};
 use panel::{PanelState, Surface, show, show_window};
 
 /// The shared SPI2 bus, as `main` builds it.
@@ -635,8 +635,8 @@ pub async fn run(mut panel: Panel) {
                         band_bars,
                         band_sim,
                     ),
-                    kind: care_kind(kind),
-                    step: care_step(step),
+                    kind,
+                    step,
                     elapsed_secs: elapsed,
                     eta_secs: coffee_core::care::eta_secs(kind, step, elapsed),
                     beat: director.care_beat(now),

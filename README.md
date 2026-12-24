@@ -38,7 +38,9 @@ Eleven workspace members:
   their view models (`view.rs`), moved out of `firmware/src/display/` once
   every module there stopped touching anything only the firmware knows. Every
   `draw` is generic over `D: DrawTarget, D::Color: ToneColor`, which is what
-  lets `coffee-preview` (below) exercise the same code on a host.
+  lets `coffee-preview` (below) exercise the same code on a host. The display
+  task's decisions are here too: which screen is up and when it is redrawn
+  (`director.rs`), and which refresh each frame gets (`glass.rs`).
 - **`coffee-preview/`** — host-only harness: renders every `coffee-screens`
   screen to PNG/GIF for review without hardware
   (`cargo run -p coffee-preview --bin gallery` → `target/screens/`) and

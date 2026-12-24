@@ -9,10 +9,12 @@
 use core::net::{Ipv4Addr, Ipv6Addr};
 
 use coffee_core::brew::Brew;
+use coffee_core::care::{Kind, Step};
 use coffee_core::clock::Uptime;
-use coffee_core::history::{TICKER_LEN, TickerEntry, WeekdayStat};
+use coffee_core::history::{Detail, Summary, TICKER_LEN, TickerEntry, WeekdayStat};
 use coffee_core::reader::{Health, State};
 use coffee_core::snapshot::MachineId;
+use coffee_core::time::{self, SECS_PER_HOUR};
 use heapless::String;
 
 use crate::brewing::Scene;
@@ -194,6 +196,71 @@ pub struct View {
 }
 
 impl View {
+    /// Everything but the parts [`View::fill`] reads out of the full aggregate.
+    ///
+    /// `alerts` are the badge-worthy bits, held across two polls. `summary` is
+    /// `None` before the first one is published.
+    #[expect(
+        clippy::large_stack_frames,
+        reason = "the lint counts unoptimised copies of the array fields; the \
+        release frame is about 500 bytes"
+    )]
+    #[inline(never)]
+    pub fn new(
+        band: Band,
+        alerts: u64,
+        machine_total: Option<u32>,
+        summary: Option<&Summary>,
+    ) -> Self {
+        let observed_hours = summary.map_or(0, |s| s.observed_hours_today);
+        // A day the board watched and on which nothing was brewed only gets a
+        // daily slot at the next local midnight, so on the board's first
+        // morning `today` is absent while `observed_hours` already counts real,
+        // empty hours. Every observed hour of today is a measured zero (had any
+        // of them counted, the slot would exist), so the reading is "nobody
+        // brewed, over the hours we watched": the figure is a plain count and
+        // the caption carries the day's one hedge (see
+        // `dashboard::today_metric` and `today_caption`).
+        let today = summary
+            .and_then(|s| s.today)
+            .or_else(|| (observed_hours > 0).then_some(0));
+
+        Self {
+            // Only ever shown while a machine is in range; see [`View::alerts`].
+            alerts: if band.connected { alerts } else { 0 },
+            machine_total,
+            today,
+            gap_hours: summary.map_or(0, |s| s.gap_hours_today),
+            observed_hours,
+            volume_today_ml: summary.and_then(|s| s.volume_today_ml),
+            this_week: summary.and_then(|s| s.this_week),
+            since_descale: summary.and_then(|s| s.cups_since_care[DESCALE]),
+            weekdays: [WeekdayStat::default(); 7],
+            weekday: band.now_unix.map(time::local_weekday_index),
+            hours: [Cell::Gap; 24],
+            ticker: [None; TICKER_LEN],
+            band,
+        }
+    }
+
+    /// Copies the typical week, today's hours and the ticker out of `detail`.
+    ///
+    /// In place, so that a caller holding `detail` under a lock needs no second
+    /// view on its stack.
+    #[inline(never)]
+    pub fn fill(&mut self, detail: &Detail) {
+        // The typical week, straight from the aggregate's own averaging — which
+        // divides each weekday by the days that fed it and leaves the ones it
+        // has never seen absent. Needs a clock to know which days are which;
+        // without one the array stays default, which is "nothing known about
+        // any weekday" and is what puts the screen in its first-day face.
+        if let Some(unix) = self.band.now_unix {
+            self.weekdays = detail.weekday_profile(unix);
+            fill_hours(&mut self.hours, detail, unix);
+        }
+        fill_ticker(&mut self.ticker, detail);
+    }
+
     /// The values on the glass, folded into one number (FNV-1a).
     ///
     /// Omits [`Band::machine_age`] and [`Band::now_unix`]: both change every
@@ -243,6 +310,42 @@ impl View {
         }
         hash.0
     }
+}
+
+/// Index of `descaling` in [`jura_protocol::stats::MAINTENANCE_KINDS`] — the
+/// one care counter the screen has room for.
+const DESCALE: usize = 2;
+
+/// Today by hour, walking the local day's real UTC hour marks — the same walk
+/// [`Summary`] does for its observed and gap counts, so the row and the caption
+/// beside it can never disagree.
+fn fill_hours(hours: &mut [Cell; 24], detail: &Detail, unix: i64) {
+    let start = time::local_day_start(unix);
+    for (index, cell) in hours.iter_mut().enumerate() {
+        let at = start + index as i64 * SECS_PER_HOUR;
+        if at > unix {
+            *cell = Cell::Future;
+            continue;
+        }
+        let slot = time::heatmap_slot(at);
+        let hour = time::utc(at).hour as usize;
+        let day = slot.index as usize;
+        *cell = match detail.heatmap_cell(day, hour, unix) {
+            Some(count) if !detail.is_gap(day, hour) => Cell::Count(u16::from(count)),
+            _ => Cell::Gap,
+        };
+    }
+}
+
+/// The ticker, newest first. The aggregate keeps it oldest-first and hands out
+/// a plain `Iterator`, so this reverses the copy rather than the iteration.
+fn fill_ticker(ticker: &mut [Option<TickerEntry>; TICKER_LEN], detail: &Detail) {
+    let mut filled = 0;
+    for (slot, entry) in ticker.iter_mut().zip(detail.ticker()) {
+        *slot = Some(*entry);
+        filled += 1;
+    }
+    ticker[..filled].reverse();
 }
 
 /// What the board says it is doing, as the badge on the status screen needs it.
@@ -756,110 +859,6 @@ pub(crate) const CARE_TICKS_PER_FRAME: u32 = 3;
 /// Frames in one cycle of the care screen's scene.
 pub(crate) const CARE_FRAMES: u32 = 3;
 
-/// Which care programme the machine is running.
-///
-/// [`CareKind::Unknown`] is not a defensive default: the machine announces
-/// that *a* programme is running before it announces which, and a screen that
-/// guessed would name the wrong one for the first few seconds of every clean.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CareKind {
-    /// The descaling programme.
-    Descaling,
-    /// The cleaning programme.
-    Cleaning,
-    /// A care programme the machine has not named.
-    Unknown,
-}
-
-impl CareKind {
-    /// What the screen calls this programme, in its own headline.
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Descaling => "DESCALING",
-            Self::Cleaning => "CLEANING",
-            Self::Unknown => "CARE PROGRAMME",
-        }
-    }
-
-    /// What this programme calls `step`.
-    ///
-    /// The four steps are the same four whichever programme is running — put
-    /// the agent in, empty the tray and refill, rinse, done — and only the
-    /// first two are worth naming differently, because only they name a thing
-    /// the operator has to go and fetch.
-    #[must_use]
-    pub const fn step_label(self, step: CareStep) -> &'static str {
-        match (self, step) {
-            (Self::Descaling, CareStep::Solution) => "Descaling solution",
-            (Self::Cleaning, CareStep::Solution) => "Cleaning tablet",
-            (Self::Unknown, CareStep::Solution) => "Programme",
-            (Self::Descaling, CareStep::TrayAndWater) => "Empty tray, fresh water",
-            (Self::Cleaning, CareStep::TrayAndWater) => "Empty tray",
-            (Self::Unknown, CareStep::TrayAndWater) => "Tray and water",
-            (_, CareStep::Rinse) => "Rinse",
-            (_, CareStep::Done) => "Done",
-        }
-    }
-
-    /// Where this kind sits in the hash, and nowhere else.
-    const fn code(self) -> u8 {
-        match self {
-            Self::Descaling => 0,
-            Self::Cleaning => 1,
-            Self::Unknown => 2,
-        }
-    }
-}
-
-/// How far through a care programme the machine has got.
-///
-/// Four steps rather than a percentage, because four is what the machine
-/// actually says: the status bits change when the operator is wanted and when
-/// the rinse starts, and everything between those points is a stretch of time
-/// with no reading in it at all.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CareStep {
-    /// The agent is going in and the programme is soaking.
-    Solution,
-    /// The machine is waiting for the drip tray and the water tank.
-    TrayAndWater,
-    /// The rinse cycle.
-    Rinse,
-    /// Finished.
-    Done,
-}
-
-impl CareStep {
-    /// Every step, in the order they happen.
-    pub const ALL: [Self; 4] = [Self::Solution, Self::TrayAndWater, Self::Rinse, Self::Done];
-
-    /// Where this step sits in [`CareStep::ALL`].
-    ///
-    /// What the checklist compares a row against to decide whether that row is
-    /// behind, on, or ahead of where the machine is.
-    #[must_use]
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Solution => 0,
-            Self::TrayAndWater => 1,
-            Self::Rinse => 2,
-            Self::Done => 3,
-        }
-    }
-
-    /// A short name, for a fixture's filename or a test's failure message.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Solution => "solution",
-            Self::TrayAndWater => "tray-and-water",
-            Self::Rinse => "rinse",
-            Self::Done => "done",
-        }
-    }
-}
-
 /// Everything the care screen shows, as one flat `Copy` snapshot.
 ///
 /// The one view on this panel whose fields are mostly *durations*, and the
@@ -869,9 +868,9 @@ pub struct CareView {
     /// The band across the top.
     pub band: Band,
     /// Which programme is running.
-    pub kind: CareKind,
+    pub kind: Kind,
     /// How far through it the machine is.
-    pub step: CareStep,
+    pub step: Step,
     /// Seconds since the programme was first seen.
     pub elapsed_secs: u32,
     /// Roughly how much longer it has to run, or `None` when nobody knows —
@@ -935,8 +934,12 @@ impl CareView {
     #[must_use]
     pub fn content(&self) -> u64 {
         let mut hash = Fnv::new();
-        hash.byte(self.kind.code());
-        hash.byte(self.step.index() as u8);
+        hash.byte(match self.kind {
+            Kind::Descaling => 0,
+            Kind::Cleaning => 1,
+            Kind::Unknown => 2,
+        });
+        hash.byte(crate::care::index(self.step) as u8);
         hash.word(u64::from(self.elapsed_mins()));
         hash.word(self.eta_mins().map_or(u64::MAX, u64::from));
         hash.word(u64::from(self.frame()));
@@ -1001,12 +1004,158 @@ pub const BREWING_TITLE: &str = "BREWING";
 /// One word, no wider than [`BREWING_TITLE`]: the band's left cluster shares
 /// its line with a centred date, and anything longer runs into it. What
 /// the programme is, the headline under the band says in full
-/// ([`CareKind::title`]); the band is read as "which screen is this".
+/// ([`crate::care::title`]); the band is read as "which screen is this".
 pub const CARE_TITLE: &str = "CARE";
 
 #[cfg(test)]
 mod tests {
+    use coffee_core::history::{History, Now};
+    use coffee_core::snapshot::{Candidate, Snapshot};
+
     use super::*;
+
+    /// 2026-08-07 00:00 local (CEST), a Friday.
+    const MIDNIGHT: i64 = 1_786_053_600;
+    const ESPRESSO: u8 = 2;
+
+    /// A board that reads the machine's counters once a minute.
+    struct Board {
+        booted: i64,
+        now: i64,
+        total: u32,
+        snapshot: Snapshot,
+        history: History,
+    }
+
+    impl Board {
+        fn new(now: i64) -> Self {
+            let mut snapshot = Snapshot::new();
+            snapshot.set_connected(true);
+            Self {
+                booted: now,
+                now,
+                total: 5_000,
+                snapshot,
+                history: History::new(),
+            }
+        }
+
+        fn at(&self) -> Now {
+            Now::synced(self.now, Uptime::from_secs((self.now - self.booted) as u64))
+        }
+
+        fn run_to(&mut self, to: i64) {
+            while self.now < to {
+                self.now = (self.now + 60).min(to);
+                let counters = [(0, self.total), (ESPRESSO, self.total)];
+                let at = self.at();
+                let verdict = self.snapshot.publish(
+                    Candidate::from_counters(counters.into_iter()),
+                    None,
+                    at.uptime,
+                );
+                if let Some(outcome) = verdict.outcome() {
+                    let _ = self
+                        .history
+                        .on_publish(at, &self.snapshot, outcome, &mut None);
+                }
+                if self.now % SECS_PER_HOUR == 0 {
+                    let _ = self.history.on_boundary(at, &self.snapshot);
+                }
+            }
+        }
+
+        fn view(&self) -> View {
+            let summary = self.history.summary(self.at(), &self.snapshot);
+            let mut view = View::new(
+                band(true, Some(self.now)),
+                0,
+                Some(self.total),
+                Some(&summary),
+            );
+            view.fill(self.history.detail());
+            view
+        }
+    }
+
+    fn band(connected: bool, now_unix: Option<i64>) -> Band {
+        Band::of(None, connected, Some(0), now_unix, 4, false)
+    }
+
+    #[test]
+    fn nothing_known_yet_is_all_gaps() {
+        let mut view = View::new(band(true, None), 0, Some(7), None);
+        view.fill(History::new().detail());
+        assert_eq!(view.today, None);
+        assert_eq!(view.weekday, None);
+        assert_eq!(view.hours, [Cell::Gap; 24]);
+        assert_eq!(view.weekdays, [WeekdayStat::default(); 7]);
+        assert!(view.ticker.iter().all(Option::is_none));
+        assert_eq!(view.machine_total, Some(7));
+    }
+
+    #[test]
+    fn alerts_need_a_machine_in_range() {
+        for (connected, shown) in [(true, 5), (false, 0)] {
+            let view = View::new(band(connected, None), 5, None, None);
+            assert_eq!(view.alerts, shown);
+        }
+    }
+
+    /// The day's slot only exists once something was counted, so a watched
+    /// morning without a brew has to be told apart from an unknown one.
+    #[test]
+    fn a_watched_day_without_a_brew_is_zero_and_an_unwatched_one_is_unknown() {
+        for (observed, today) in [(0, None), (3, Some(0))] {
+            let mut summary = Summary::new();
+            summary.observed_hours_today = observed;
+            let view = View::new(band(true, Some(MIDNIGHT)), 0, None, Some(&summary));
+            assert_eq!(view.today, today);
+        }
+    }
+
+    #[test]
+    fn the_hour_row_is_the_local_day() {
+        let mut board = Board::new(MIDNIGHT + 6 * SECS_PER_HOUR);
+        board.run_to(MIDNIGHT + 9 * SECS_PER_HOUR + 600);
+        board.total += 1;
+        board.run_to(MIDNIGHT + 11 * SECS_PER_HOUR + 1_800);
+
+        let view = board.view();
+        assert_eq!(view.weekday, Some(4), "a Friday");
+        assert_eq!(view.today, Some(1));
+        for (hour, cell) in view.hours.iter().enumerate() {
+            let expected = match hour {
+                9 => Cell::Count(1),
+                7..=11 => Cell::Count(0),
+                12.. => Cell::Future,
+                _ => continue,
+            };
+            assert_eq!(*cell, expected, "hour {hour}");
+        }
+        assert_eq!(view.hours[2], Cell::Gap, "before the board was on");
+    }
+
+    #[test]
+    fn the_ticker_is_newest_first() {
+        let mut board = Board::new(MIDNIGHT + 6 * SECS_PER_HOUR);
+        board.run_to(MIDNIGHT + 7 * SECS_PER_HOUR);
+        for _ in 0..3 {
+            board.total += 1;
+            board.run_to(board.now + 1_200);
+        }
+        let mut oldest_first: std::vec::Vec<_> = board
+            .history
+            .detail()
+            .ticker()
+            .take(TICKER_LEN)
+            .copied()
+            .collect();
+        assert_eq!(oldest_first.len(), 3);
+        oldest_first.reverse();
+        let shown: std::vec::Vec<_> = board.view().ticker.into_iter().flatten().collect();
+        assert_eq!(shown, oldest_first);
+    }
 
     /// The badge's verdict for every combination the heartbeat can report.
     #[test]

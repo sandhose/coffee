@@ -22,7 +22,7 @@
 //! # What it says, in the order it says it
 //!
 //! - The programme, as a headline across the top of the window
-//!   ([`crate::view::CareKind::title`]). It is a headline rather than a column heading
+//!   ([`title`]). It is a headline rather than a column heading
 //!   because `CARE PROGRAMME` — what the screen calls a programme the machine
 //!   has not yet named — is 278 px in the face this sets, and no column that
 //!   also holds a picture is that wide.
@@ -63,6 +63,7 @@
 
 use core::fmt::Write as _;
 
+use coffee_core::care::{Kind, Step};
 use coffee_l10n::L10n;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
@@ -70,7 +71,7 @@ use epd_ui::{HorizontalAlignment, Theme, Tone, ToneColor, layout};
 use heapless::String;
 
 use crate::band;
-use crate::view::{CareStep, CareView};
+use crate::view::CareView;
 
 /// The pixel-art picture this screen's window is half filled with.
 mod scene;
@@ -229,8 +230,55 @@ const _: () = assert!(SCENE_W < STAGE_W as i32 && TEXT_X >= SCENE_W);
 const _: () = assert!(BODY_H + HEADLINE_H == STAGE_H as i32);
 const _: () = assert!(TEXT_X - HALO >= SCENE_W);
 const _: () = assert!(LIST_DY - HALO > CAPTION_DY);
-const _: () =
-    assert!(LIST_DY + ROW_H * (CareStep::ALL.len() as i32 - 1) + MARKER + HALO <= STAGE_H as i32);
+const _: () = assert!(LIST_DY + ROW_H * (STEPS.len() as i32 - 1) + MARKER + HALO <= STAGE_H as i32);
+
+/// Every step, in the order they happen.
+const STEPS: [Step; 4] = [Step::Solution, Step::TrayAndWater, Step::Rinse, Step::Done];
+
+/// Where a step sits in [`STEPS`].
+///
+/// What the checklist compares a row against to decide whether that row is
+/// behind, on, or ahead of where the machine is.
+pub(crate) const fn index(step: Step) -> usize {
+    match step {
+        Step::Solution => 0,
+        Step::TrayAndWater => 1,
+        Step::Rinse => 2,
+        Step::Done => 3,
+    }
+}
+
+/// What the screen calls a programme, in its own headline.
+///
+/// [`Kind::Unknown`] is not a defensive default: the machine announces that
+/// *a* programme is running before it announces which, and a screen that
+/// guessed would name the wrong one for the first minutes of every clean.
+pub const fn title(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Descaling => "DESCALING",
+        Kind::Cleaning => "CLEANING",
+        Kind::Unknown => "CARE PROGRAMME",
+    }
+}
+
+/// What a programme calls one of its steps.
+///
+/// The four steps are the same four whichever programme is running — put
+/// the agent in, empty the tray and refill, rinse, done — and only the
+/// first two are worth naming differently, because only they name a thing
+/// the operator has to go and fetch.
+const fn step_label(kind: Kind, step: Step) -> &'static str {
+    match (kind, step) {
+        (Kind::Descaling, Step::Solution) => "Descaling solution",
+        (Kind::Cleaning, Step::Solution) => "Cleaning tablet",
+        (Kind::Unknown, Step::Solution) => "Programme",
+        (Kind::Descaling, Step::TrayAndWater) => "Empty tray, fresh water",
+        (Kind::Cleaning, Step::TrayAndWater) => "Empty tray",
+        (Kind::Unknown, Step::TrayAndWater) => "Tray and water",
+        (_, Step::Rinse) => "Rinse",
+        (_, Step::Done) => "Done",
+    }
+}
 
 /// Bytes a figure may compose into.
 ///
@@ -406,7 +454,7 @@ where
     epd_ui::text(
         target,
         theme.metric_small,
-        view.kind.title(),
+        title(view.kind),
         area.top_left + Point::new(MARGIN_X, TITLE_DY),
         HorizontalAlignment::Left,
         Tone::Paper,
@@ -471,9 +519,9 @@ where
     D: DrawTarget,
     D::Color: ToneColor,
 {
-    let here = view.step.index();
-    for step in CareStep::ALL {
-        let index = step.index();
+    let here = index(view.step);
+    for step in STEPS {
+        let index = index(step);
         let top =
             area.top_left + Point::new(TEXT_X, LIST_DY + ROW_H * i32::try_from(index).unwrap_or(0));
 
@@ -491,7 +539,7 @@ where
         epd_ui::text(
             target,
             theme.caption,
-            view.kind.step_label(step),
+            step_label(view.kind, step),
             area.top_left + Point::new(LABEL_X, top.y - area.top_left.y + ROW_BASELINE_DY),
             HorizontalAlignment::Left,
             Tone::Paper,
@@ -596,19 +644,19 @@ fn caption(view: &CareView) -> String<FIELD_LEN> {
     match (view.step, view.eta_mins()) {
         // Finished outranks any clock still running: a screen that offered a
         // remaining time under the word `Done` would be arguing with itself.
-        (CareStep::Done, _) => {
+        (Step::Done, _) => {
             let _ = out.push_str("finished");
         }
         (_, Some(mins)) => {
             let _ = write!(out, "about {mins} min left");
         }
-        (CareStep::TrayAndWater, None) => {
+        (Step::TrayAndWater, None) => {
             let _ = out.push_str("waiting for you");
         }
-        (CareStep::Rinse, None) => {
+        (Step::Rinse, None) => {
             let _ = out.push_str("almost done");
         }
-        (CareStep::Solution, None) => {
+        (Step::Solution, None) => {
             let _ = out.push_str("time unknown");
         }
     }
@@ -618,12 +666,11 @@ fn caption(view: &CareView) -> String<FIELD_LEN> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::CareKind;
     use crate::view::{CARE_FRAMES, CARE_TICKS_PER_FRAME, CARE_TITLE};
     use epd_ui::{SERIF, line_extent, text_width};
 
     /// Every programme, for the tests that sweep them.
-    const KINDS: [CareKind; 3] = [CareKind::Descaling, CareKind::Cleaning, CareKind::Unknown];
+    const KINDS: [Kind; 3] = [Kind::Descaling, Kind::Cleaning, Kind::Unknown];
 
     /// The glass's width, as every number in this module is measured against
     /// it. Its height is [`GLASS_H`].
@@ -665,7 +712,7 @@ mod tests {
     #[test]
     fn every_headline_fits_the_window() {
         for kind in KINDS {
-            let width = text_width(SERIF.metric_small, kind.title());
+            let width = text_width(SERIF.metric_small, title(kind));
             assert!(
                 MARGIN_X + width <= GLASS_W - MARGIN_X,
                 "{:?}'s title is {width} px wide",
@@ -674,7 +721,7 @@ mod tests {
         }
         let longest = KINDS
             .into_iter()
-            .map(|kind| text_width(SERIF.metric_small, kind.title()))
+            .map(|kind| text_width(SERIF.metric_small, title(kind)))
             .max()
             .unwrap_or(0);
         assert!(
@@ -687,8 +734,8 @@ mod tests {
     #[test]
     fn every_step_label_fits_its_column() {
         for kind in KINDS {
-            for step in CareStep::ALL {
-                let label = kind.step_label(step);
+            for step in STEPS {
+                let label = step_label(kind, step);
                 let width = text_width(SERIF.caption, label);
                 assert!(
                     LABEL_X + width <= GLASS_W - MARGIN_X,
@@ -717,7 +764,7 @@ mod tests {
             assert!(width <= room, "{figure:?} is {width} px wide");
         }
         for kind in KINDS {
-            for step in CareStep::ALL {
+            for step in STEPS {
                 for eta in [None, Some(0), Some(60), Some(59 * 60)] {
                     let view = view(kind, step, 14 * 60, eta);
                     let line = caption(&view);
@@ -734,7 +781,7 @@ mod tests {
     #[test]
     fn the_last_checklist_row_fits_the_window() {
         let (_, drop) = line_extent(SERIF.caption);
-        let last = LIST_DY + ROW_H * (CareStep::ALL.len() as i32 - 1);
+        let last = LIST_DY + ROW_H * (STEPS.len() as i32 - 1);
         assert!(last + ROW_BASELINE_DY + drop <= i32::from(STAGE_H));
     }
 
@@ -743,12 +790,7 @@ mod tests {
     /// of its picture — but the blink is every tick, and that is the floor.
     #[test]
     fn the_content_hash_moves_with_what_is_drawn() {
-        let base = view(
-            CareKind::Descaling,
-            CareStep::Solution,
-            14 * 60,
-            Some(26 * 60),
-        );
+        let base = view(Kind::Descaling, Step::Solution, 14 * 60, Some(26 * 60));
         let mut same = base;
         // A second inside the same minute, on the same beat, is the same glass.
         same.elapsed_secs += 1;
@@ -764,11 +806,11 @@ mod tests {
                 ..base
             },
             CareView {
-                step: CareStep::Rinse,
+                step: Step::Rinse,
                 ..base
             },
             CareView {
-                kind: CareKind::Cleaning,
+                kind: Kind::Cleaning,
                 ..base
             },
             CareView {
@@ -797,7 +839,7 @@ mod tests {
     /// the word `about` is not covering.
     #[test]
     fn an_eta_rounds_to_whole_minutes_and_floors_at_one() {
-        let at = |secs| view(CareKind::Descaling, CareStep::Solution, 0, Some(secs)).eta_mins();
+        let at = |secs| view(Kind::Descaling, Step::Solution, 0, Some(secs)).eta_mins();
         assert_eq!(at(0), Some(1));
         assert_eq!(at(20), Some(1));
         assert_eq!(at(89), Some(1));
@@ -816,7 +858,7 @@ mod tests {
     fn the_band_says_what_kind_of_screen_this_is() {
         assert!(!CARE_TITLE.is_empty());
         for kind in KINDS {
-            assert_ne!(CARE_TITLE, kind.title());
+            assert_ne!(CARE_TITLE, title(kind));
         }
         assert!(
             text_width(SERIF.caption, CARE_TITLE)
@@ -826,7 +868,7 @@ mod tests {
     }
 
     /// One view, for a test that only cares about some of it.
-    fn view(kind: CareKind, step: CareStep, elapsed_secs: u32, eta_secs: Option<u32>) -> CareView {
+    fn view(kind: Kind, step: Step, elapsed_secs: u32, eta_secs: Option<u32>) -> CareView {
         CareView {
             band: crate::view::Band::of(Some(CARE_TITLE), true, Some(12), Some(0), 3, false),
             kind,

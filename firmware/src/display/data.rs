@@ -1,9 +1,7 @@
 //! The data the screens are built from, gathered in one pass per render.
 
-use coffee_core::history::{TICKER_LEN, WeekdayStat};
 use coffee_core::snapshot::MachineId;
-use coffee_core::time::{self, SECS_PER_HOUR};
-use coffee_screens::view::{Band, CareKind, CareStep, Cell, Network, Status, StatusView, View};
+use coffee_screens::view::{Band, Network, Status, StatusView, View};
 
 use crate::status::SystemStatus;
 use crate::{BUILD_ID, VERSION, clock, config, history, metrics, net, ota, storage};
@@ -62,92 +60,10 @@ pub(super) fn network() -> Network {
 #[inline(never)]
 pub(super) async fn build_dashboard(band: Band, alerts: u64, machine_total: Option<u32>) -> View {
     let summary = history::summary();
-    let now_unix = band.now_unix;
-
-    let mut view = View {
-        // Only ever shown while a machine is in range; see [`View::alerts`].
-        alerts: if band.connected { alerts } else { 0 },
-        band,
-        machine_total,
-        today: summary.and_then(|s| s.today),
-        gap_hours: summary.map_or(0, |s| s.gap_hours_today),
-        observed_hours: summary.map_or(0, |s| s.observed_hours_today),
-        volume_today_ml: summary.and_then(|s| s.volume_today_ml),
-        this_week: summary.and_then(|s| s.this_week),
-        since_descale: summary.and_then(|s| s.cups_since_care[DESCALE]),
-        weekdays: [WeekdayStat::default(); 7],
-        weekday: now_unix.map(time::local_weekday_index),
-        hours: [Cell::Gap; 24],
-        ticker: [None; TICKER_LEN],
-    };
-
-    // A day the board watched and on which nothing was brewed only gets a
-    // daily slot at the next local midnight, so on the board's first morning
-    // `today` is absent while `observed_hours` already counts real, empty
-    // hours. Every observed hour of today is a measured zero (had any of them
-    // counted, the slot would exist), so the reading is "nobody brewed, over
-    // the hours we watched": the figure is a plain count and the caption
-    // carries the day's one hedge, a `0` under "brews today" when the board
-    // watched the whole day and a `0` under "N h missed" when it did not (see
-    // `dashboard::today_metric` and `today_caption`).
-    //
-    // `observed_hours` is the input to that decision and — uniquely on `View` —
-    // is not itself drawn anywhere; it stays plumbed through here because this
-    // is the promotion that reads it.
-    if view.today.is_none() && view.observed_hours > 0 {
-        view.today = Some(0);
-    }
-
-    history::with_detail(|history| {
-        let detail = history.detail();
-        // The typical week, straight from the aggregate's own averaging — which
-        // divides each weekday by the days that fed it and leaves the ones it
-        // has never seen absent. Needs a clock to know which days are which;
-        // without one the array stays default, which is "nothing known about
-        // any weekday" and is what puts the screen in its first-day face.
-        if let Some(unix) = now_unix {
-            view.weekdays = detail.weekday_profile(unix);
-        }
-
-        // Today by hour, walking the local day's real UTC hour marks — the
-        // same walk `Summary` does for its observed/gap counts, so the row and
-        // the caption beside it can never disagree.
-        if let Some(unix) = now_unix {
-            let start = time::local_day_start(unix);
-            for (index, cell) in view.hours.iter_mut().enumerate() {
-                let at = start + index as i64 * SECS_PER_HOUR;
-                if at > unix {
-                    *cell = Cell::Future;
-                    continue;
-                }
-                let slot = time::heatmap_slot(at);
-                let hour = time::utc(at).hour as usize;
-                let day = slot.index as usize;
-                *cell = match detail.heatmap_cell(day, hour, unix) {
-                    Some(count) if !detail.is_gap(day, hour) => Cell::Count(u16::from(count)),
-                    _ => Cell::Gap,
-                };
-            }
-        }
-
-        // Newest first: the aggregate keeps the ticker oldest-first (and hands
-        // out a plain `Iterator`, so this reverses the copy rather than the
-        // iteration), and the line reads right to left in time.
-        let mut filled = 0;
-        for entry in detail.ticker().take(TICKER_LEN) {
-            view.ticker[filled] = Some(*entry);
-            filled += 1;
-        }
-        view.ticker[..filled].reverse();
-    })
-    .await;
-
+    let mut view = View::new(band, alerts, machine_total, summary.as_ref());
+    history::with_detail(|history| view.fill(history.detail())).await;
     view
 }
-
-/// Index of `descaling` in [`jura_protocol::stats::MAINTENANCE_KINDS`] — the
-/// one care counter the screen has room for.
-const DESCALE: usize = 2;
 
 /// Builds the status screen's data in one pass.
 ///
@@ -211,27 +127,4 @@ pub(super) async fn build_status(
     .await;
 
     view
-}
-
-/// The tracker's programme, in the screen's own vocabulary.
-///
-/// Two enums rather than one across the seam, so that renaming a step on the
-/// glass is not a change to the state machine that reads the wire — and this
-/// function plus [`care_step`] are the whole of where they meet.
-pub(super) const fn care_kind(kind: coffee_core::care::Kind) -> CareKind {
-    match kind {
-        coffee_core::care::Kind::Descaling => CareKind::Descaling,
-        coffee_core::care::Kind::Cleaning => CareKind::Cleaning,
-        coffee_core::care::Kind::Unknown => CareKind::Unknown,
-    }
-}
-
-/// The tracker's step, in the screen's own vocabulary. See [`care_kind`].
-pub(super) const fn care_step(step: coffee_core::care::Step) -> CareStep {
-    match step {
-        coffee_core::care::Step::Solution => CareStep::Solution,
-        coffee_core::care::Step::TrayAndWater => CareStep::TrayAndWater,
-        coffee_core::care::Step::Rinse => CareStep::Rinse,
-        coffee_core::care::Step::Done => CareStep::Done,
-    }
 }
