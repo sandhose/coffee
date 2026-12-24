@@ -1,0 +1,16 @@
+[package]
+edition.workspace = true
+name         = "stats-dump"
+publish      = false
+rust-version.workspace = true
+version      = "0.1.0"
+description  = "Prints the records of a raw dump of the board's `stats` partition as JSON lines"
+
+[dependencies]
+# The record codec, the ring layout, and the dating of uptime stamps.
+coffee-core            = { workspace = true }
+embassy-futures        = "0.1.2"
+embedded-storage-async = "0.4.1"
+jura-protocol          = { workspace = true }
+# The queue the firmware writes the rings with; same version as in `firmware/`.
+sequential-storage     = "8.0.1"

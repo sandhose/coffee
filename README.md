@@ -14,7 +14,7 @@ counters over WiFi. Protocol details and firmware-path research:
 
 ## Layout
 
-Ten workspace members:
+Eleven workspace members:
 
 - **`jura-protocol/`** — pure-`core` `#![no_std]` crate: obfuscation codec,
   advertisement/About parsing, statistics framing and parsing, and a decoder
@@ -53,6 +53,11 @@ Ten workspace members:
 - **`drivers/pn532-async/`**, **`drivers/nfc-cards/`** — an async PN532 NFC
   reader driver and card-format helpers, imported alongside `epd-ui`;
   `firmware/src/nfc.rs` drives the reader with them.
+- **`tools/stats-dump/`** — host tool that prints the baselines and events of
+  a raw dump of the `stats` partition as JSON lines. It needs the board on USB,
+  not the network: `espflash read-flash 0x410000 0x200000 stats.bin`, then
+  `espflash reset` (the read leaves the board halted), then
+  `cargo run -p stats-dump -- stats.bin > records.jsonl`.
 
 ## Firmware
 
