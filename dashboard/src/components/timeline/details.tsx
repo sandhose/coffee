@@ -31,6 +31,7 @@ function EventDetails({ e, withDate }: { e: Entry; withDate: boolean }) {
       <TipRow label="Time" value={`${withDate ? `${formatDate(e.date)} ` : ""}${eventTime(e)}`} />
       {e.cups > 1 && <TipRow label="Cups" value={e.cups} />}
       {e.volumeMl !== null && <TipRow label="Volume" value={`${e.volumeMl} ml`} />}
+      {e.recipeMl !== null && <TipRow label="Recipe" value={`${e.recipeMl} ml`} />}
       {e.strengthBeans !== null && <TipRow label="Strength" value={`${fmt1.format(e.strengthBeans)} beans`} />}
       {e.fullDurationS !== null && <TipRow label="Duration" value={`${e.fullDurationS} s`} />}
       {e.approx && <div className="text-muted-foreground">Approximate time (caught up, not seen live)</div>}

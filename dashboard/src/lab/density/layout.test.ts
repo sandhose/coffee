@@ -7,7 +7,7 @@ const DAY = "2026-12-17";
 const at = (h: number, m = 0, s = 0) => midnightUtc(DAY) + h * 3600 + m * 60 + s;
 
 function event(ts: number, code = 0x03, n = 1): EventItem {
-  return { ts, code, n, exact: true, name: "", care: code >= 0x80, approx: false, volumeMl: null, strengthBeans: null, durationS: null, loaner: false };
+  return { ts, code, n, exact: true, name: "", care: code >= 0x80, approx: false, partial: false, volumeMl: null, recipeMl: null, strengthBeans: null, durationS: null, loaner: false };
 }
 
 describe("splitDays", () => {

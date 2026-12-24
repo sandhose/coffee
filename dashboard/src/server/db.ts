@@ -10,7 +10,7 @@ import { statusPoints } from "@/lib/machine/away";
 import { markOutages } from "@/lib/machine/contact";
 import { buildLog, type MachineLog } from "@/lib/machine/incidents";
 import type { StoredSignal } from "@/lib/machine/signals";
-import { ALERT_BIT, FLAG_APPROX, codeName, isCare } from "@/lib/products";
+import { ALERT_BIT, FLAG_APPROX, FLAG_PARTIAL, codeName, isCare, recipeMl } from "@/lib/products";
 import { localParts, todayParis } from "@/lib/time";
 import type { Outage } from "@/lib/types/contact";
 import type { EventItem } from "@/lib/types/event";
@@ -31,12 +31,15 @@ export interface EventRow {
   volume_ml: number | null;
   strength: number | null;
   duration_s: number | null;
+  /** The machine's first target, for one cup or shot. */
+  target_ml: number | null;
   machine: number;
   /** The machine's lifetime brew counter. */
   total: number;
 }
 
 export function toItem(r: EventRow, primary: number | null): EventItem {
+  const partial = (r.flags & FLAG_PARTIAL) !== 0;
   return {
     ts: r.ts,
     exact: r.exact === 1,
@@ -45,7 +48,10 @@ export function toItem(r: EventRow, primary: number | null): EventItem {
     care: isCare(r.code),
     n: r.n,
     approx: (r.flags & FLAG_APPROX) !== 0,
+    partial,
     volumeMl: r.volume_ml,
+    // A target first read mid-pour may already follow a turn of the knob.
+    recipeMl: r.target_ml === null || partial ? null : recipeMl(r.code, r.target_ml),
     strengthBeans: r.strength === null ? null : r.strength / 2,
     durationS: r.duration_s,
     loaner: primary !== null && r.machine !== primary,
@@ -161,7 +167,7 @@ export function allEvents(db: D1Database): Promise<StoredEvents> {
   return cachedUntilChange(db, "events", async () => {
     const { results } = await db
       .prepare(
-        `SELECT ${TS} AS ts, exact, code, n, flags, volume_ml, strength, duration_s, machine, total
+        `SELECT ${TS} AS ts, exact, code, n, flags, volume_ml, strength, duration_s, target_ml, machine, total
          FROM events`,
       )
       .all<Omit<EventRow, "ts"> & { ts: number | null }>();

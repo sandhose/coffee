@@ -1,5 +1,5 @@
 import { gapDates, isCompleteDay } from "@/lib/incomplete";
-import { FLAG_APPROX, isCare } from "@/lib/products";
+import { FLAG_APPROX, FLAG_PARTIAL, isCare } from "@/lib/products";
 import {
   NOW_SLOT_S, RUSH_GAP_S, bestOf, countBrews, detectRuns, latestBrews, longestRun, slotProfile, smooth, streaks, type Brew,
 } from "@/lib/rush";
@@ -15,7 +15,7 @@ export function loadBrews(db: D1Database): Promise<Brew[]> {
     const { dated } = await allEvents(db);
     return dated
       .filter((r) => !isCare(r.code))
-      .map((r) => ({ ts: r.ts, code: r.code, n: r.n, durationS: r.duration_s, exact: r.exact === 1, approx: (r.flags & FLAG_APPROX) !== 0 }));
+      .map((r) => ({ ts: r.ts, code: r.code, n: r.n, durationS: r.duration_s, partial: (r.flags & FLAG_PARTIAL) !== 0, exact: r.exact === 1, approx: (r.flags & FLAG_APPROX) !== 0 }));
   });
 }
 

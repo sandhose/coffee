@@ -9,6 +9,8 @@ export interface Brew {
   code: number;
   n: number;
   durationS: number | null;
+  /** `durationS` only covers the end of the brew. */
+  partial?: boolean;
   /** `ts` is to the second; otherwise it is to the minute. */
   exact: boolean;
   /** The board caught up on this brew later and only knows an interval. */
@@ -96,7 +98,7 @@ export function gapsBetween(brews: Brew[], include: (date: string) => boolean): 
 export function idleBetween(brews: Brew[], include: (date: string) => boolean): number[] {
   const out: number[] = [];
   for (const [a, b] of sameDayPairs(brews, include)) {
-    const duration = fullDuration(b.code, b.durationS);
+    const duration = fullDuration(b.code, b.durationS, b.partial);
     if (!a.exact || !b.exact || duration === null) continue;
     out.push(Math.max(0, b.ts - duration - a.ts));
   }
@@ -232,7 +234,7 @@ export function expectedInWindow(profile: number[], slotS: number, secondOfDay: 
 export function busyShare(brews: Brew[], dates: string[], slotS: number): number[] {
   const known = new Map<number, number[]>();
   for (const b of brews) {
-    const d = fullDuration(b.code, b.durationS);
+    const d = fullDuration(b.code, b.durationS, b.partial);
     if (d !== null) known.set(b.code, [...(known.get(b.code) ?? []), d]);
   }
   const overall = median([...known.values()].flat()) ?? 0;
@@ -242,7 +244,7 @@ export function busyShare(brews: Brew[], dates: string[], slotS: number): number
   for (const b of brews) {
     const l = localParts(b.ts);
     if (!wanted.has(l.date)) continue;
-    seconds[Math.floor(l.secondOfDay / slotS)]! += (fullDuration(b.code, b.durationS) ?? typical.get(b.code) ?? overall) * b.n;
+    seconds[Math.floor(l.secondOfDay / slotS)]! += (fullDuration(b.code, b.durationS, b.partial) ?? typical.get(b.code) ?? overall) * b.n;
   }
   return seconds.map((s) => s / (slotS * Math.max(1, dates.length)));
 }

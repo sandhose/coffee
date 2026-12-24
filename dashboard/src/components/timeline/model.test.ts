@@ -12,7 +12,9 @@ const event = (second: number, code: number, more: Partial<EventItem> = {}): Eve
   care: code >= 128,
   n: 1,
   approx: false,
+  partial: false,
   volumeMl: 100,
+  recipeMl: null,
   strengthBeans: null,
   durationS: 40,
   loaner: false,
@@ -35,6 +37,7 @@ describe("toEntries", () => {
   it("drops a coffee's truncated duration but keeps hot water's", () => {
     const duration = (code: number, durationS: number) => toEntries([event(0, code, { durationS })])[0]!.fullDurationS;
     expect([duration(0x02, 2), duration(0x02, 15), duration(0x0d, 11)]).toEqual([null, 15, 11]);
+    expect(toEntries([event(0, 0x03, { partial: true })])[0]!.fullDurationS).toBeNull();
   });
 });
 

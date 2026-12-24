@@ -2,6 +2,8 @@
 
 export const CARE_CODE_BASE = 0x80;
 export const FLAG_APPROX = 0x08;
+/** The brew was already pouring when the board first saw it. */
+export const FLAG_PARTIAL = 0x20;
 
 const PRODUCTS: Record<number, string> = {
   0x01: "Ristretto",
@@ -42,16 +44,22 @@ export function isCupOfCoffee(code: number): boolean {
   return !isHotWater(code) && code !== POT;
 }
 
+/** Volume of the whole product, from the machine's target for one cup of a pair or one shot of a doppio. */
+export function recipeMl(code: number, targetMl: number): number {
+  return targetMl * (code === DOPPIO ? 2 : cupsOf(code));
+}
+
 /** Half-beans of one shot; the machine reports the doppio's two shots added up. */
 export function strengthPerShot(code: number, strength: number): number {
   return code === DOPPIO ? strength / 2 : strength;
 }
 
-/** Under this many seconds the board joined a coffee already running. */
+/** Under this many seconds the board joined a coffee already running; records from before the partial flag say so no other way. */
 const MIN_COFFEE_S = 15;
 
 /** The duration, or null when it is unknown or only covers the end of the brew. */
-export function fullDuration(code: number, durationS: number | null): number | null {
+export function fullDuration(code: number, durationS: number | null, partial = false): number | null {
+  if (partial) return null;
   return durationS !== null && durationS < MIN_COFFEE_S && !isHotWater(code) ? null : durationS;
 }
 

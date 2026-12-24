@@ -8,7 +8,11 @@ export interface EventItem {
   care: boolean;
   n: number;
   approx: boolean;
+  /** The brew was already pouring when first seen, so `durationS` only covers its end. */
+  partial: boolean;
   volumeMl: number | null;
+  /** The size the machine set out to make, before anyone turned the volume knob. */
+  recipeMl: number | null;
   strengthBeans: number | null;
   durationS: number | null;
   /** Brewed on a machine other than the regular one (a loaner during a repair). */

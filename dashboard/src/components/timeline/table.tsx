@@ -33,7 +33,7 @@ const columns: ColumnDef<typeof features, Entry>[] = [
     header: "Volume",
     accessorFn: (e) => e.volumeMl ?? undefined,
     sortUndefined: "last",
-    cell: ({ row }) => (row.original.volumeMl === null ? "–" : `${row.original.volumeMl} ml`),
+    cell: ({ row }) => <VolumeCell e={row.original} />,
   },
   {
     id: "strength",
@@ -67,6 +67,19 @@ function ProductCell({ e }: { e: Entry }) {
       <ProductName e={e} />
       {e.cups > 1 && <span className="text-xs text-muted-foreground">{e.cups} cups</span>}
     </span>
+  );
+}
+
+/** The volume poured, with the machine's recipe size beside it when somebody changed it. */
+function VolumeCell({ e }: { e: Entry }) {
+  if (e.volumeMl === null) return "–";
+  return (
+    <>
+      {e.recipeMl !== null && e.recipeMl !== e.volumeMl && (
+        <span className="mr-2 text-xs text-muted-foreground">recipe {e.recipeMl}</span>
+      )}
+      {e.volumeMl} ml
+    </>
   );
 }
 

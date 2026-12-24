@@ -8,9 +8,10 @@ export interface EventColumns {
   ts: number[];
   code: number[];
   n: number[];
-  /** EXACT, APPROX and LOANER, added up. */
+  /** EXACT, APPROX, LOANER and PARTIAL, added up. */
   marks: number[];
   volumeMl: (number | null)[];
+  recipeMl: (number | null)[];
   strengthBeans: (number | null)[];
   durationS: (number | null)[];
 }
@@ -18,14 +19,16 @@ export interface EventColumns {
 const EXACT = 1;
 const APPROX = 2;
 const LOANER = 4;
+const PARTIAL = 8;
 
 export function packEvents(events: EventItem[]): EventColumns {
   return {
     ts: events.map((e) => e.ts),
     code: events.map((e) => e.code),
     n: events.map((e) => e.n),
-    marks: events.map((e) => (e.exact ? EXACT : 0) + (e.approx ? APPROX : 0) + (e.loaner ? LOANER : 0)),
+    marks: events.map((e) => (e.exact ? EXACT : 0) + (e.approx ? APPROX : 0) + (e.loaner ? LOANER : 0) + (e.partial ? PARTIAL : 0)),
     volumeMl: events.map((e) => e.volumeMl),
+    recipeMl: events.map((e) => e.recipeMl),
     strengthBeans: events.map((e) => e.strengthBeans),
     durationS: events.map((e) => e.durationS),
   };
@@ -43,7 +46,9 @@ export function unpackEvents(c: EventColumns): EventItem[] {
       care: isCare(code),
       n: c.n[i]!,
       approx: (marks & APPROX) !== 0,
+      partial: (marks & PARTIAL) !== 0,
       volumeMl: c.volumeMl[i]!,
+      recipeMl: c.recipeMl[i]!,
       strengthBeans: c.strengthBeans[i]!,
       durationS: c.durationS[i]!,
       loaner: (marks & LOANER) !== 0,
