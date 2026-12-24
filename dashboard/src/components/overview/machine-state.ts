@@ -1,6 +1,4 @@
 import { STATUS_LABEL, type MachineStatus } from "@/lib/products";
-import { DAY_FROM_H } from "@/lib/rush";
-import { localParts } from "@/lib/time";
 import type { MachineNow } from "@/lib/types/overview";
 import { formatWhen } from "./format";
 
@@ -58,7 +56,7 @@ export function alertActions(bits: number[]): string[] {
 }
 
 export interface MachineReading extends MachineState {
-  /** "today 09:12"; times before the shared hours are not told apart. */
+  /** "today 09:12" */
   since: string;
   /** What to do at the machine, or that there is nothing to do. */
   detail: string;
@@ -71,13 +69,12 @@ export function readMachine({ status, since, alerts }: MachineNow, now: number):
   const state = machineState(status);
   const actions = alertActions(alerts).join(" · ");
   const when = status === "off" ? "when it went off" : "at last contact";
-  const early = localParts(since).hour < DAY_FROM_H;
   let detail = state.inContact ? "Nothing to refill or empty" : `Nothing to refill or empty ${when}`;
   if (actions) detail = state.inContact ? actions : `${when[0]!.toUpperCase()}${when.slice(1)}: ${actions}`;
   else if (status === "machine_alert") detail = "See the message on its display";
   return {
     ...state,
-    since: early ? formatWhen(since, now).replace(/\d\d:\d\d$/, `before 0${DAY_FROM_H}:00`) : formatWhen(since, now),
+    since: formatWhen(since, now),
     detail,
     urgent: state.inContact && actions !== "",
   };

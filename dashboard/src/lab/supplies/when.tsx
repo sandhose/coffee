@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Swatch, TipRow, fmt1, useTip } from "@/components/common";
 import { hourLabel } from "@/components/heatmap";
+import { hourWindow } from "@/lib/hours";
 import { formatDayMonth, localParts } from "@/lib/time";
 import type { SupplyKind } from "@/lib/machine/signals";
-import { DAY_FROM, KIND, KIND_ORDER, Legend, MARK, Toggle, tipMark } from "@/components/machine/shared";
+import { KIND, KIND_ORDER, Legend, MARK, Toggle, tipMark } from "@/components/machine/shared";
 import { WithSupplies } from "./with-supplies";
 import type { SuppliesSummary } from "@/lib/supplies";
 
@@ -12,7 +13,6 @@ export const meta = {
   blurb: "Incidents by the hour or weekday they began, as a count or per 100 brews made in the same slot.",
 };
 
-const DAY_TO = 18;
 /** Below this, one incident more or less changes the rate too much to show it. */
 const MIN_BREWS = 25;
 const PLOT_PX = 160;
@@ -36,27 +36,23 @@ export function Variant() {
 
 function slotsOf(summary: SuppliesSummary, by: By): Slot[] {
   const empty = () => ({ water: 0, grounds: 0, tray: 0, beans: 0 });
-  // The quiet hours at both ends share a slot each.
+  const began = summary.incidents.filter((i) => !i.continues);
+  const [from, to] = hourWindow(
+    [...began.map((i) => localParts(i.start).hour), ...summary.brewsByHour.flatMap((n, h) => (n > 0 ? [h] : []))],
+    [8, 19],
+  );
   const slots: Slot[] =
     by === "weekday"
       ? WEEKDAYS.map((label, d) => ({ label, title: `${WEEKDAY_NAMES[d]}s`, brews: summary.brewsByWeekday[d]!, counts: empty() }))
-      : Array.from({ length: DAY_TO - DAY_FROM + 2 }, (_, i) => {
-          const h = DAY_FROM - 1 + i;
-          const early = h < DAY_FROM;
-          const late = h === DAY_TO;
-          const hours = summary.brewsByHour.slice(early ? 0 : h, late ? 24 : h + 1);
-          return {
-            label: early ? `<${DAY_FROM}` : late ? `${h}+` : String(h),
-            title: early ? `Before ${hourLabel(DAY_FROM)}` : late ? `After ${hourLabel(h)}` : `${hourLabel(h)} to ${hourLabel(h + 1)}`,
-            brews: hours.reduce((a, b) => a + b, 0),
-            counts: empty(),
-          };
-        });
-  for (const i of summary.incidents) {
-    if (i.continues) continue;
+      : Array.from({ length: to - from }, (_, i) => ({
+          label: String(from + i).padStart(2, "0"),
+          title: `${hourLabel(from + i)} to ${hourLabel(from + i + 1)}`,
+          brews: summary.brewsByHour[from + i]!,
+          counts: empty(),
+        }));
+  for (const i of began) {
     const l = localParts(i.start);
-    const index = by === "weekday" ? l.weekday : Math.min(DAY_TO, Math.max(DAY_FROM - 1, l.hour)) - DAY_FROM + 1;
-    slots[index]!.counts[i.kind]++;
+    slots[by === "weekday" ? l.weekday : l.hour - from]!.counts[i.kind]++;
   }
   return slots;
 }
@@ -115,8 +111,8 @@ function When({ summary }: { summary: SuppliesSummary }) {
           </div>
         </div>
         <div aria-hidden className="mt-1 flex gap-1 text-[11px] tabular-nums text-muted-foreground">
-          {slots.map((s) => (
-            <span key={s.label} className="min-w-0 flex-1 text-center">
+          {slots.map((s, i) => (
+            <span key={s.label} className={`min-w-0 flex-1 text-center ${slots.length > 12 && i % 2 ? "max-sm:invisible" : ""}`}>
               {s.label}
             </span>
           ))}

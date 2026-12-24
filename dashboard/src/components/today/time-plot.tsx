@@ -1,23 +1,24 @@
 import { useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { useTip } from "../common";
-import { DAY_END, DAY_START, clampMinute, minuteLabel } from "@/lib/pace";
+import { minuteLabel, type Pace } from "@/lib/pace";
 
-const X_TICKS = [8, 11, 14, 17, 20];
 const STEP = 15;
 
 /** Half the tooltip's width and a gap, to put it beside the crosshair. */
 const TIP_OFFSET = 122;
 
 /** Coordinates inside the plot's stretched 100 by 100 viewBox. */
+export type Span = Pick<Pace, "from" | "to">;
+
 export interface Scale {
   x: (minute: number) => number;
   y: (value: number) => number;
 }
 
-export const plotX = (minute: number) => ((minute - DAY_START) / (DAY_END - DAY_START)) * 100;
+const plotX = (minute: number, { from, to }: Span) => ((minute - from) / (to - from)) * 100;
 
-export function scaleOf(lo: number, hi: number): Scale {
-  return { x: plotX, y: (v) => 100 - ((v - lo) / (hi - lo)) * 100 };
+export function scaleOf(lo: number, hi: number, span: Span): Scale {
+  return { x: (m) => plotX(m, span), y: (v) => 100 - ((v - lo) / (hi - lo)) * 100 };
 }
 
 export type Point = [minute: number, value: number];
@@ -30,11 +31,12 @@ export function areaPath(upper: Point[], lower: Point[], scale: Scale): string {
   return `${linePath([...upper, ...[...lower].reverse()], scale)}Z`;
 }
 
-/** Holds `value(i)` from each minute until the next, ending at `until`. */
-export function stepPoints(minutes: number[], until: number, value: (count: number, minute: number) => number): Point[] {
-  const points: Point[] = [[DAY_START, value(0, DAY_START)]];
+/** Holds `value(i)` from each minute until the next, from `from` to `until`. */
+export function stepPoints(minutes: number[], from: number, until: number, value: (count: number, minute: number) => number): Point[] {
+  const points: Point[] = [[from, value(0, from)]];
   minutes.forEach((m, i) => points.push([m, value(i, m)], [m, value(i + 1, m)]));
-  points.push([until, value(minutes.length, until)]);
+  const end = Math.max(from, until);
+  points.push([end, value(minutes.length, end)]);
   return points;
 }
 
@@ -47,6 +49,7 @@ export function samples(from: number, to: number, step = 10): number[] {
 
 /** A time-of-day plot with a crosshair that follows the pointer or the arrow keys. */
 export function TimePlot({
+  span,
   ticks,
   tickLabel = String,
   scale,
@@ -57,6 +60,7 @@ export function TimePlot({
   describe,
   children,
 }: {
+  span: Span;
   ticks: number[];
   tickLabel?: (tick: number) => string;
   scale: Scale;
@@ -72,24 +76,32 @@ export function TimePlot({
   const tip = useTip();
   const [cursor, setCursor] = useState<number | null>(null);
 
+  const { from: first, to: last } = span;
+  const clamp = (minute: number) => Math.min(Math.max(minute, first), last);
+  const mark = marker === null ? null : clamp(marker);
+  const hours = (last - first) / 60;
+  const step = hours > 18 ? 4 : 3;
+  const xTicks = Array.from({ length: Math.floor(hours / step) + 1 }, (_, i) => first / 60 + i * step);
+
   const point = (el: Element, minute: number) => {
-    const m = clampMinute(minute);
+    const m = clamp(minute);
     const r = el.getBoundingClientRect();
     setCursor(m);
-    const side = plotX(m) > 50 ? -TIP_OFFSET : TIP_OFFSET;
-    tip.show(el, describe(m), r.left + (plotX(m) / 100) * r.width + side);
+    const x = plotX(m, span);
+    const side = x > 50 ? -TIP_OFFSET : TIP_OFFSET;
+    tip.show(el, describe(m), r.left + (x / 100) * r.width + side);
   };
   const onPointer = (e: PointerEvent) => {
     const r = e.currentTarget.getBoundingClientRect();
-    point(e.currentTarget, Math.round(DAY_START + ((e.clientX - r.left) / r.width) * (DAY_END - DAY_START)));
+    point(e.currentTarget, Math.round(first + ((e.clientX - r.left) / r.width) * (last - first)));
   };
   const clear = () => {
     setCursor(null);
     tip.hide();
   };
   const onKey = (e: KeyboardEvent) => {
-    const from = cursor ?? marker ?? DAY_END;
-    const to = { ArrowLeft: from - STEP, ArrowRight: from + STEP, Home: DAY_START, End: DAY_END }[e.key];
+    const from = cursor ?? mark ?? last;
+    const to = { ArrowLeft: from - STEP, ArrowRight: from + STEP, Home: first, End: last }[e.key];
     if (to === undefined) return;
     e.preventDefault();
     point(e.currentTarget, to);
@@ -111,15 +123,15 @@ export function TimePlot({
           role="slider"
           tabIndex={0}
           aria-label={label}
-          aria-valuemin={DAY_START}
-          aria-valuemax={DAY_END}
-          aria-valuenow={cursor ?? marker ?? DAY_END}
-          aria-valuetext={minuteLabel(cursor ?? marker ?? DAY_END)}
+          aria-valuemin={first}
+          aria-valuemax={last}
+          aria-valuenow={cursor ?? mark ?? last}
+          aria-valuetext={minuteLabel(cursor ?? mark ?? last)}
           className="relative h-56 min-w-0 flex-1 touch-pan-y rounded-sm outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
           onPointerMove={onPointer}
           onPointerDown={onPointer}
           onPointerLeave={(e) => e.pointerType === "mouse" && clear()}
-          onFocus={(e) => e.currentTarget.matches(":focus-visible") && point(e.currentTarget, marker ?? DAY_END)}
+          onFocus={(e) => e.currentTarget.matches(":focus-visible") && point(e.currentTarget, mark ?? last)}
           onBlur={clear}
           onKeyDown={onKey}
         >
@@ -129,15 +141,15 @@ export function TimePlot({
                 <line key={t} x1={0} x2={100} y1={scale.y(t)} y2={scale.y(t)} stroke={t === 0 ? "var(--baseline)" : "var(--grid)"} />
               ))}
               {children}
-              {marker !== null && <line x1={plotX(marker)} x2={plotX(marker)} y1={0} y2={100} stroke="var(--muted-foreground)" />}
-              {cursor !== null && <line x1={plotX(cursor)} x2={plotX(cursor)} y1={0} y2={100} stroke="var(--foreground)" />}
+              {mark !== null && <line x1={plotX(mark, span)} x2={plotX(mark, span)} y1={0} y2={100} stroke="var(--muted-foreground)" />}
+              {cursor !== null && <line x1={plotX(cursor, span)} x2={plotX(cursor, span)} y1={0} y2={100} stroke="var(--foreground)" />}
             </g>
           </svg>
-          {marker !== null && (
+          {mark !== null && (
             <span
               aria-hidden
               className="absolute -top-5 whitespace-nowrap text-foreground"
-              style={markerStyle(plotX(marker))}
+              style={markerStyle(plotX(mark, span))}
             >
               {markerLabel}
             </span>
@@ -154,8 +166,8 @@ export function TimePlot({
         )}
       </div>
       <div className={`relative ml-7 mt-1.5 h-4 ${labels.length > 0 ? "mr-[5.75rem]" : ""}`} aria-hidden>
-        {X_TICKS.map((h) => (
-          <span key={h} className="absolute -translate-x-1/2" style={{ left: `${plotX(h * 60)}%` }}>
+        {xTicks.map((h) => (
+          <span key={h} className="absolute -translate-x-1/2" style={{ left: `${plotX(h * 60, span)}%` }}>
             {String(h).padStart(2, "0")}h
           </span>
         ))}

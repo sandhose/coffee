@@ -24,8 +24,8 @@ describe("Glance", () => {
     expect(sentence(at(12), [540])).toBe("1 brew by 12:00, below the usual 3 for a Thursday. The day is likely to end at about 2; a usual one has 4.");
   });
 
-  it("does not compare before 08:00", () => {
-    expect(sentence(at(7, 30), [])).toBe("0 brews so far. A usual Thursday has 4.");
+  it("compares at the real time before working hours", () => {
+    expect(sentence(at(7, 30), [])).toBe("0 brews by 07:30, within the usual 0 for a Thursday. The day is likely to end at about 4; a usual one has 4.");
   });
 
   it("compares whole days in the evening", () => {

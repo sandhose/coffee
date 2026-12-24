@@ -72,30 +72,21 @@ export function averageWeek(brews: OverlaidBrew[], days: number[], cutoff = MINU
   return { hour: hour.map(round1), weekday: weekday.map(round1), weekdayFull: weekdayFull.map(round1), total: round1(total) };
 }
 
-/** Fewer weeks would show the habits of single people rather than of the office. */
-export const PROFILE_MIN_WEEKS = 4;
-export const PROFILE_FROM_HOUR = 8;
-export const PROFILE_TO_HOUR = 18;
-
 export interface QuarterProfile {
-  /** Average brews per workday in each quarter hour from PROFILE_FROM_HOUR to PROFILE_TO_HOUR. */
+  /** Brews in each quarter hour of the day. */
   slots: number[];
-  /** Share of the workday brews made outside of those hours. */
-  outside: number;
 }
 
-/** `brews` come from `workdays` complete workdays. Null when there are too few weeks to hide individual habits. */
-export function quarterProfile(brews: OverlaidBrew[], weeks: number, workdays: number): QuarterProfile | null {
-  if (!workdays || weeks < PROFILE_MIN_WEEKS) return null;
-  const slots = new Array<number>((PROFILE_TO_HOUR - PROFILE_FROM_HOUR) * 4).fill(0);
-  let total = 0;
-  let outside = 0;
+/**
+ * With `workdays`, the average per workday over the Monday to Friday brews of
+ * that many complete workdays; with null, the sums over all of `brews`.
+ */
+export function quarterProfile(brews: OverlaidBrew[], workdays: number | null): QuarterProfile {
+  const slots = new Array<number>(96).fill(0);
   for (const [minute, n] of brews) {
-    if (minute >= 5 * MINUTES_PER_DAY) continue;
-    total += n;
-    const slot = Math.floor((minute % MINUTES_PER_DAY) / 15) - PROFILE_FROM_HOUR * 4;
-    if (slot >= 0 && slot < slots.length) slots[slot]! += n;
-    else outside += n;
+    if (workdays !== null && minute >= 5 * MINUTES_PER_DAY) continue;
+    slots[Math.floor((minute % MINUTES_PER_DAY) / 15)]! += n;
   }
-  return { slots: slots.map((x) => Math.round((x / workdays) * 100) / 100), outside: total ? outside / total : 0 };
+  const days = Math.max(1, workdays ?? 1);
+  return { slots: slots.map((x) => Math.round((x / days) * 100) / 100) };
 }

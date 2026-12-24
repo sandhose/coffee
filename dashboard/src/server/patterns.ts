@@ -79,7 +79,9 @@ export async function getPatterns(
       grid,
       hour: averaged?.hour ?? hour,
       weekday: averaged?.weekday ?? byWeekday(grid),
-      quarters: average && quarterProfile(average.brews, weeks, average.days.slice(0, 5).reduce((a, b) => a + b, 0)),
+      quarters: average
+        ? quarterProfile(average.brews, average.days.slice(0, 5).reduce((a, b) => a + b, 0))
+        : quarterProfile(overlayWeeks(measured(rows)), null),
       products: productVolumes(rows, medians),
       ...summarizeRecipes(rows),
       ref: refPeriod && {

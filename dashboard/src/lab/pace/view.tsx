@@ -59,7 +59,8 @@ export function PaceFrame({ children }: { children: (view: PaceView) => ReactNod
           <input
             type="time"
             aria-label="Time to stop at"
-            value={minuteLabel(picked.minute === undefined ? minute : Math.min(picked.minute, latest))}
+            // A time input has no 24:00.
+            value={minuteLabel(Math.min(picked.minute ?? view.pace.minute, latest, 24 * 60 - 1))}
             onChange={(e) => {
               const [h, m] = e.target.value.split(":").map(Number);
               if (h !== undefined && m !== undefined) setReplay({ ...picked, minute: h * 60 + m });

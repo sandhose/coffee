@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { MIN_USUAL_DAYS } from "@/lib/incomplete";
-import { DAY_END, DAY_START, minuteLabel, paceOf, type Pace, type PaceData, type Verdict } from "@/lib/pace";
+import { minuteLabel, paceOf, type Pace, type PaceData, type Verdict } from "@/lib/pace";
 import { formatDate, localParts, weekdayOf } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
@@ -27,17 +27,15 @@ export interface PaceView {
   data: PaceData;
   pace: Pace;
   isToday: boolean;
-  /** Today, before the first hour that days are compared from. */
-  early: boolean;
   /** "Today" or the date, for legends. */
   dayLabel: string;
   weekday: string;
 }
 
-/** Minute of the Paris day at `now` on the current day, and the end of the day on earlier ones. */
+/** Minute of the Paris day at `now` on the current day, and midnight on earlier ones. */
 export function latestMinute(date: string, now: number): number {
   const clock = localParts(now);
-  return clock.date === date ? clock.hour * 60 + clock.minute : DAY_END;
+  return clock.date === date ? clock.hour * 60 + clock.minute : 24 * 60;
 }
 
 export function viewOf(data: PaceData, now: number, date = data.today, minute = latestMinute(date, now)): PaceView {
@@ -46,7 +44,6 @@ export function viewOf(data: PaceData, now: number, date = data.today, minute = 
     data,
     pace: paceOf(data.days, date, minute),
     isToday,
-    early: isToday && minute < DAY_START,
     dayLabel: isToday ? "Today" : formatDate(date),
     weekday: WEEKDAYS[weekdayOf(date)]!,
   };
@@ -77,11 +74,10 @@ export function Basis({ pace, weekday, children }: { pace: Pace; weekday: string
 
 /** The day in two sentences. */
 export function Glance({ view }: { view: PaceView }) {
-  const { pace, weekday, early } = view;
+  const { pace, weekday } = view;
   const { count, usual, usualTotal, expected, done, minute } = pace;
   const brews = `${count} ${count === 1 ? "brew" : "brews"}`;
   if (!hasUsual(view)) return <>{brews} so far.</>;
-  if (early) return <>{`${brews} so far. A usual ${weekday} has ${whole(usualTotal.mid)}.`}</>;
   const against = done ? usualTotal : usual;
   const where = count < against.low ? "below" : count > against.high ? "above" : "within";
   return (

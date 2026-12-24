@@ -39,7 +39,4 @@ describe("readMachine", () => {
     });
   });
 
-  it("does not give the time of an early start", () => {
-    expect(readMachine({ status: "connected", since: now - 8 * 3600, alerts: [] }, now).since).toBe("today before 08:00");
-  });
 });

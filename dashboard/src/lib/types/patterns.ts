@@ -27,6 +27,6 @@ export interface PatternsData extends Recipes {
   elapsed: number | null;
   /** The average of other weeks, up to `elapsed` when the week is not over. */
   reference: (AverageWeek & { label: string; weeks: number }) | null;
-  /** Null when the period has too few weeks. */
-  quarters: QuarterProfile | null;
+  /** The week's sums in week mode, otherwise the average per workday. */
+  quarters: QuarterProfile;
 }

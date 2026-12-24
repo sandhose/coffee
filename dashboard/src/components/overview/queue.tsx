@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { DAY_FROM_H, DAY_TO_H, NOW_SLOT_S, expectedInWindow, rightNow, type Pace } from "@/lib/rush";
+import { NOW_SLOT_S, expectedInWindow, rightNow, type Pace } from "@/lib/rush";
 import { formatClock, localParts } from "@/lib/time";
 import type { RushNow } from "@/lib/types/rush";
 import { useNow } from "@/lib/use-now";
@@ -34,8 +34,8 @@ export function QueueTile() {
 function Queue({ data }: { data: RushNow }) {
   const now = useNow(data.now);
   const { pace, run, recent } = rightNow(data.latest, now);
-  const { hour, secondOfDay } = localParts(now);
-  const usual = hour >= DAY_FROM_H && hour < DAY_TO_H && data.days > 0 ? expectedInWindow(data.profile, NOW_SLOT_S, secondOfDay) : null;
+  const { secondOfDay } = localParts(now);
+  const usual = data.days > 0 ? expectedInWindow(data.profile, NOW_SLOT_S, secondOfDay) : null;
   return (
     <>
       <div className="mt-1 flex items-center gap-2 text-lg font-semibold">
@@ -49,7 +49,7 @@ function Queue({ data }: { data: RushNow }) {
       </div>
       <div className="text-xs tabular-nums text-muted-foreground">
         {usual === null
-          ? "Mostly unused at this time of day"
+          ? "No earlier day to compare with"
           : `${fmt1.format(usual)} on average at this time of a ${data.workday ? "workday" : "weekend day"}`}
       </div>
     </>

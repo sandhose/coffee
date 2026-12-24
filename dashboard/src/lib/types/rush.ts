@@ -6,7 +6,7 @@ export interface RushNow {
   now: number;
   /** The last hour of brews and the rush they belong to, sorted by time. */
   latest: Brew[];
-  /** Mean brews per `NOW_SLOT_S` slot, smoothed over neighbouring slots; 0 outside the shared hours. */
+  /** Mean brews per `NOW_SLOT_S` slot, smoothed over neighbouring slots. */
   profile: number[];
   workday: boolean;
   /** Days the profile averages. */

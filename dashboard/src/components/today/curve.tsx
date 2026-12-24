@@ -1,5 +1,5 @@
 import { TipRow } from "../common";
-import { DAY_END, DAY_START, countBy, minuteLabel, projectAt, ticksUpTo, usualAt } from "@/lib/pace";
+import { countBy, minuteLabel, projectAt, ticksUpTo, usualAt } from "@/lib/pace";
 import { TimePlot, areaPath, linePath, samples, scaleOf, stepPoints, type Point } from "./time-plot";
 import { Basis, COLOR, Legend, range, whole, type PaceView } from "./parts";
 
@@ -17,29 +17,29 @@ export function RunningTotal({ view }: { view: PaceView }) {
       />
       <Curve view={view} />
       <Basis pace={pace} weekday={weekday}>
-        {!pace.done && "The likely range is where 8 in 10 of them would have ended from here, adjusted to the pace so far. "}
-        Brews before 08:00 are counted at 08:00, and those after 20:00 at 20:00.
+        {!pace.done && "The likely range is where 8 in 10 of them would have ended from here, adjusted to the pace so far."}
       </Basis>
     </>
   );
 }
 
-function Curve({ view: { pace, dayLabel, weekday, isToday, early } }: { view: PaceView }) {
-  const { reference, minute, count, done, expected, usualTotal } = pace;
+function Curve({ view: { pace, dayLabel, weekday, isToday } }: { view: PaceView }) {
+  const { reference, minute, count, done, expected, usualTotal, from, to } = pace;
   const ticks = ticksUpTo(Math.max(usualTotal.high, expected.high, 4));
-  const scale = scaleOf(0, ticks.at(-1)!);
-  const usual = samples(DAY_START, DAY_END).map((m) => ({ m, ...usualAt(reference, m) }));
-  const ahead = done ? [] : samples(minute, DAY_END).map((m) => ({ m, ...projectAt(reference, count, minute, m) }));
+  const scale = scaleOf(0, ticks.at(-1)!, pace);
+  const usual = samples(from, to).map((m) => ({ m, ...usualAt(reference, m) }));
+  const ahead = done ? [] : samples(Math.max(minute, from), to).map((m) => ({ m, ...projectAt(reference, count, minute, m) }));
   const line = (rows: { m: number; low: number; mid: number; high: number }[], key: "low" | "mid" | "high") =>
     rows.map((r): Point => [r.m, r[key]]);
 
   return (
     <div className="pt-5">
       <TimePlot
+        span={pace}
         ticks={ticks}
         scale={scale}
         marker={done ? null : minute}
-        markerLabel={early ? `Before ${minuteLabel(DAY_START)}` : `${isToday ? "Now" : "As of"} ${minuteLabel(minute)}`}
+        markerLabel={`${isToday ? "Now" : "As of"} ${minuteLabel(minute)}`}
         endLabels={[
           { value: usualTotal.mid, text: `${whole(usualTotal.mid)} usual` },
           { value: expected.mid, text: done ? `${count} brews` : `${whole(expected.mid)} likely` },
@@ -66,7 +66,7 @@ function Curve({ view: { pace, dayLabel, weekday, isToday, early } }: { view: Pa
         {!done && <path d={areaPath(line(ahead, "high"), line(ahead, "low"), scale)} fill={COLOR.day} fillOpacity={0.28} />}
         <path d={linePath(line(usual, "mid"), scale)} fill="none" stroke={COLOR.usual} strokeWidth={1.5} />
         {!done && <path d={linePath(line(ahead, "mid"), scale)} fill="none" stroke={COLOR.day} strokeWidth={2} strokeDasharray="5 4" />}
-        <path d={linePath(stepPoints(pace.minutes, minute, (n) => n), scale)} fill="none" stroke={COLOR.day} strokeWidth={2.5} strokeLinejoin="round" />
+        <path d={linePath(stepPoints(pace.minutes, from, minute, (n) => n), scale)} fill="none" stroke={COLOR.day} strokeWidth={2.5} strokeLinejoin="round" />
       </TimePlot>
     </div>
   );

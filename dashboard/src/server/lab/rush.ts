@@ -12,7 +12,7 @@ import { median } from "@/lib/stats";
 import { addDays, isWorkday, localParts, startOfWeek } from "@/lib/time";
 import { live } from "@/queries/live";
 import { cachedUntilChange, missingBrews, nowS } from "../db";
-import { loadBrews, sharedHours } from "../rush";
+import { loadBrews } from "../rush";
 
 const incompleteDates = async (db: D1Database) => gapDates(await missingBrews(db));
 
@@ -98,7 +98,7 @@ export function gapsQuery() {
 
 export interface BusyDay {
   now: number;
-  /** Share of each `BUSY_SLOT_S` slot spent brewing, 0 to 1; 0 outside the shared hours. */
+  /** Share of each `BUSY_SLOT_S` slot spent brewing, 0 to 1. */
   share: number[];
   brews: number[];
   first: string;
@@ -111,8 +111,8 @@ const fetchBusy = createServerFn({ method: "GET" }).handler(async (): Promise<Bu
     const first = addDays(startOfWeek(today), -12 * 7);
     const dates = completeWorkdays(first, today, await incompleteDates(env.DB));
     return {
-      share: sharedHours(busyShare(brews, dates, BUSY_SLOT_S)),
-      brews: sharedHours(slotProfile(brews, dates, BUSY_SLOT_S)),
+      share: busyShare(brews, dates, BUSY_SLOT_S),
+      brews: slotProfile(brews, dates, BUSY_SLOT_S),
       first,
       days: dates.length,
     };

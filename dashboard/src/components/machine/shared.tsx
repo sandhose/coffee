@@ -6,8 +6,7 @@ import type { SupplyKind } from "@/lib/machine/signals";
 import type { SupplyIncident } from "@/lib/machine/incidents";
 import { groundsForecast, type GroundsForecast, type SuppliesSummary } from "@/lib/supplies";
 import { ALERT_BIT } from "@/lib/products";
-import { isEarly } from "@/lib/early";
-import { DAY_FROM_H } from "@/lib/rush";
+import { hourWindow } from "@/lib/hours";
 
 interface KindInfo {
   label: string;
@@ -46,17 +45,18 @@ export function drawerForecast(summary: SuppliesSummary, alerts: number[]): Grou
   return forecast && { ...forecast, full, left: full ? 0 : forecast.left };
 }
 
-/** Times before this hour are not told apart, and reach the browser already blurred. */
-export const DAY_FROM = DAY_FROM_H;
-
 export function formatMoment(ts: number): string {
-  const l = localParts(ts);
-  return `${formatShortDate(l.date)}, ${isEarly(ts) ? `before 0${DAY_FROM}:00` : formatClock(ts)}`;
+  return `${formatShortDate(localParts(ts).date)}, ${formatClock(ts)}`;
 }
 
-/** How long an incident lasted; of one still open since the early hours only a minimum is known. */
-export function lastedText(incident: SupplyIncident, now: number): string {
-  return `${incident.end === null && isEarly(incident.start) ? "over " : ""}${formatDuration(secondsOf(incident, now))}`;
+/** Hours that rows of incidents show for each day; an end on a later day does not widen them. */
+export function incidentWindow(incidents: SupplyIncident[], now: number): [number, number] {
+  const hours = incidents.flatMap((i) => {
+    const start = localParts(i.start);
+    const end = localParts(i.end ?? now);
+    return (end.date === start.date ? [start, end] : [start]).map((t) => t.secondOfDay / 3600);
+  });
+  return hourWindow(hours, [8, 19]);
 }
 
 export function endingText(incident: SupplyIncident): string {
@@ -74,7 +74,7 @@ export function IncidentTip({ incident, now }: { incident: SupplyIncident; now: 
         {KIND[incident.kind].label}
       </div>
       <div className="mb-1 text-muted-foreground">{formatMoment(incident.start)}</div>
-      <TipRow label="Lasted" value={lastedText(incident, now)} />
+      <TipRow label="Lasted" value={formatDuration(secondsOf(incident, now))} />
       <TipRow label="Outcome" value={endingText(incident)} />
       {incident.brewsSincePrevious !== null && <TipRow label="Brews since previous" value={incident.brewsSincePrevious} />}
     </div>

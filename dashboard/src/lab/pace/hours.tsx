@@ -21,9 +21,7 @@ export function Variant() {
             ]}
           />
           <Hours pace={pace} dayLabel={dayLabel} />
-          <Basis pace={pace} weekday={weekday}>
-            The first bar includes anything before 08:00 and the last anything after 20:00.
-          </Basis>
+          <Basis pace={pace} weekday={weekday} />
         </>
       )}
     </PaceFrame>
@@ -34,8 +32,6 @@ const clock = (h: number) => `${String(h).padStart(2, "0")}:00`;
 
 function hourSpan(hours: HourPace[], i: number): string {
   const { hour } = hours[i]!;
-  if (i === 0) return `Before ${clock(hour + 1)}`;
-  if (i === hours.length - 1) return `From ${clock(hour)}`;
   return `${clock(hour)}–${clock(hour + 1)}`;
 }
 

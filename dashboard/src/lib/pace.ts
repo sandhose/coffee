@@ -1,16 +1,12 @@
 // How a day compares with earlier days on the same weekday. Times are minutes
-// since Paris midnight, clamped to [DAY_START, DAY_END].
+// since Paris midnight.
 
+import { hourWindow } from "./hours";
 import { FIRST_FULL_DATE, USUAL_WEEKS, usualDates } from "./incomplete";
 import { quantile } from "./stats";
 import { addDays, startOfWeek } from "./time";
 
-/**
- * Earlier and later brews are few enough to be one person's habit, so they are
- * only ever counted at the edge of the window, never at their own time.
- */
-export const DAY_START = 8 * 60;
-export const DAY_END = 20 * 60;
+const END_OF_DAY = 24 * 60;
 
 export interface PaceDay {
   date: string;
@@ -36,8 +32,11 @@ export interface Band {
 export interface Pace {
   date: string;
   incomplete: boolean;
-  /** Position in the day, between DAY_START and DAY_END. */
+  /** Position in the day, at most `to`. */
   minute: number;
+  /** The minutes of the day that charts span, wide enough for every brew of the data. */
+  from: number;
+  to: number;
   /** No more brews are expected. */
   done: boolean;
   /** Brews up to `minute`. */
@@ -53,8 +52,9 @@ export interface Pace {
   expected: Band;
 }
 
-export function clampMinute(minute: number): number {
-  return Math.min(Math.max(minute, DAY_START), DAY_END);
+export function paceWindow(days: PaceDay[]): [from: number, to: number] {
+  const [from, to] = hourWindow(days.flatMap((d) => d.minutes.map((m) => m / 60)));
+  return [from * 60, to * 60];
 }
 
 /** Groups brews into one entry per Paris day of [first, next). */
@@ -68,7 +68,7 @@ export function toDays(rows: { date: string; minute: number; n: number }[], firs
   }
   for (const r of rows) {
     const day = index.get(r.date);
-    for (let i = 0; day && i < r.n; i++) day.minutes.push(clampMinute(r.minute));
+    for (let i = 0; day && i < r.n; i++) day.minutes.push(r.minute);
   }
   for (const day of days) day.minutes.sort((a, b) => a - b);
   return days;
@@ -119,7 +119,8 @@ export function projectAt(reference: PaceDay[], count: number, minute: number, a
 }
 
 export function paceOf(days: PaceDay[], date: string, at: number): Pace {
-  const minute = clampMinute(at);
+  const [from, to] = paceWindow(days);
+  const minute = Math.min(at, to);
   const day = days.find((d) => d.date === date);
   const minutes = (day?.minutes ?? []).filter((m) => m <= minute);
   const reference = referenceDays(days, date);
@@ -127,13 +128,15 @@ export function paceOf(days: PaceDay[], date: string, at: number): Pace {
     date,
     incomplete: day?.incomplete ?? false,
     minute,
-    done: minute === DAY_END,
+    from,
+    to,
+    done: minute === to,
     minutes,
     count: minutes.length,
     reference,
     usual: usualAt(reference, minute),
-    usualTotal: usualAt(reference, DAY_END),
-    expected: projectAt(reference, minutes.length, minute, DAY_END),
+    usualTotal: usualAt(reference, END_OF_DAY),
+    expected: projectAt(reference, minutes.length, minute, END_OF_DAY),
   };
 }
 
@@ -151,17 +154,15 @@ export function verdictOf(count: number, usual: Band): Verdict {
  * when it never does or has them from the start.
  */
 export function usualTimeOf(reference: PaceDay[], count: number): number | null {
-  if (count === 0 || usualAt(reference, DAY_START).mid >= count) return null;
-  for (let m = DAY_START + 1; m <= DAY_END; m++) if (usualAt(reference, m).mid >= count) return m;
+  if (count === 0 || usualAt(reference, 0).mid >= count) return null;
+  for (let m = 1; m < END_OF_DAY; m++) if (usualAt(reference, m).mid >= count) return m;
   return null;
 }
 
-export const HOURS = Array.from({ length: (DAY_END - DAY_START) / 60 }, (_, i) => DAY_START / 60 + i);
-
-/** Brews per hour of HOURS; a brew at DAY_END counts in the last one. */
-export function hourly(minutes: number[]): number[] {
-  const counts = HOURS.map(() => 0);
-  for (const m of minutes) counts[Math.min(Math.floor((m - DAY_START) / 60), HOURS.length - 1)]!++;
+/** Brews per hour from `from` to `to`, both minutes on the hour. */
+export function hourly(minutes: number[], from: number, to: number): number[] {
+  const counts = new Array<number>((to - from) / 60).fill(0);
+  for (const m of minutes) counts[Math.floor((m - from) / 60)]!++;
   return counts;
 }
 
@@ -176,14 +177,15 @@ export interface HourPace {
 }
 
 export function hourPaces(pace: Pace): HourPace[] {
-  const own = hourly(pace.minutes);
-  const reference = pace.reference.map((d) => hourly(d.minutes));
-  return HOURS.map((hour, i) => {
+  const own = hourly(pace.minutes, pace.from, pace.to);
+  const reference = pace.reference.map((d) => hourly(d.minutes, pace.from, pace.to));
+  return own.map((count, i) => {
+    const hour = pace.from / 60 + i;
     const counts = reference.map((r) => r[i]!);
     const { low, high } = band(counts, 0.25);
     return {
       hour,
-      count: own[i]!,
+      count,
       mean: counts.reduce((a, b) => a + b, 0) / Math.max(1, counts.length),
       low,
       high,
@@ -197,9 +199,9 @@ export function weekPaces(days: PaceDay[], date: string, minute: number): { pace
   const monday = startOfWeek(date);
   return Array.from({ length: 7 }, (_, i) => {
     const d = addDays(monday, i);
-    if (d < date) return { pace: paceOf(days, d, DAY_END), state: "past" };
+    if (d < date) return { pace: paceOf(days, d, END_OF_DAY), state: "past" };
     if (d === date) return { pace: paceOf(days, d, minute), state: "current" };
-    return { pace: paceOf(days.filter((x) => x.date !== d), d, DAY_START), state: "future" };
+    return { pace: paceOf(days.filter((x) => x.date !== d), d, 0), state: "future" };
   });
 }
 

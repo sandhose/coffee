@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  DAY_END,
-  DAY_START,
   hourPaces,
   hourly,
   paceOf,
+  paceWindow,
   projectAt,
   raceLanes,
   referenceDays,
@@ -26,7 +25,7 @@ const history = (date: string, length: number, n: number) =>
   Array.from({ length }, (_, i) => day(addDays(date, i - length), n));
 
 describe("toDays", () => {
-  it("keeps empty days, expands n, sorts and clamps to the window", () => {
+  it("keeps empty days, expands n and sorts by the real time", () => {
     const days = toDays(
       [
         { date: "2026-12-02", minute: 1290, n: 1 },
@@ -39,7 +38,7 @@ describe("toDays", () => {
     );
     expect(days).toEqual([
       { date: "2026-12-01", minutes: [], incomplete: false },
-      { date: "2026-12-02", minutes: [DAY_START, DAY_START, DAY_END], incomplete: false },
+      { date: "2026-12-02", minutes: [350, 350, 1290], incomplete: false },
       { date: "2026-12-03", minutes: [], incomplete: true },
     ]);
   });
@@ -73,8 +72,11 @@ describe("paceOf", () => {
     expect(pace).toMatchObject({ count: 6, done: false, usual: { low: 6, mid: 6, high: 6 }, usualTotal: { mid: 12 } });
     expect(pace.expected.mid).toBeCloseTo(12);
   });
-  it("compares at the start of the window before it opens", () => {
-    expect(paceOf(days, "2026-12-24", 60)).toMatchObject({ minute: DAY_START, count: 0, usual: { mid: 0 } });
+  it("compares at the real time in the early hours", () => {
+    expect(paceOf(days, "2026-12-24", 60)).toMatchObject({ minute: 60, from: 480, to: 1200, count: 0, usual: { mid: 0 } });
+  });
+  it("widens the window to hold early and late brews", () => {
+    expect(paceWindow([{ date: "2026-12-23", incomplete: false, minutes: [350, 1210] }])).toEqual([300, 1260]);
   });
   it("expects nothing more once the day is over", () => {
     const pace = paceOf([...history("2026-12-24", 84, 12), day("2026-12-24", 3)], "2026-12-24", 1400);
@@ -89,7 +91,7 @@ describe("projectAt", () => {
   const reference = history("2026-12-24", 84, 40).filter((_, i) => i % 7 === 0);
   it("adds less than usual on a slow day, but not in proportion", () => {
     const at = 700; // the reference has 17 brews by then and 23 to come
-    const slow = projectAt(reference, 2, at, DAY_END).mid - 2;
+    const slow = projectAt(reference, 2, at, 1440).mid - 2;
     expect(slow).toBeLessThan(23);
     expect(slow).toBeGreaterThan((23 * 2) / 17);
   });
@@ -104,7 +106,7 @@ describe("verdictOf", () => {
     expect([1, 2, 6, 7].map((n) => verdictOf(n, usual))).toEqual(["below", "usual", "usual", "above"]);
   });
   it("finds nothing unusual in an empty early morning", () => {
-    expect(verdictOf(0, usualAt([day("2026-12-13", 5)], DAY_START))).toBe("usual");
+    expect(verdictOf(0, usualAt([day("2026-12-13", 5)], 480))).toBe("usual");
   });
 });
 
@@ -120,9 +122,9 @@ describe("usualTimeOf", () => {
 });
 
 describe("hours", () => {
-  it("puts the closing edge in the last hour", () => {
-    const counts = hourly([DAY_START, 539, 540, DAY_END]);
-    expect([counts[0], counts[1], counts.at(-1)]).toEqual([2, 1, 1]);
+  it("counts each brew in its own hour", () => {
+    const counts = hourly([350, 539, 540, 1200], 300, 1260);
+    expect([counts[0], counts[3], counts[4], counts.at(-1)]).toEqual([1, 1, 1, 1]);
   });
   it("averages the reference and marks the current hour", () => {
     const hours = hourPaces(paceOf([day("2026-12-10", 12), day("2026-12-17", 6), day("2026-12-24", 7)], "2026-12-24", 605));

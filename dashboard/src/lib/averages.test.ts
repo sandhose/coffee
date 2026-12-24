@@ -75,13 +75,13 @@ describe("quarterProfile", () => {
     [6 * 60, 10],
   ];
 
-  it("averages over workdays and folds the quiet hours", () => {
-    const p = quarterProfile(brews, 4, 20)!;
-    expect(p.slots).toHaveLength(40);
-    expect([p.slots[4], p.slots[5], p.outside]).toEqual([0.5, 1, 0.25]);
+  it("averages over workdays, at every hour", () => {
+    const { slots } = quarterProfile(brews, 20);
+    expect(slots).toHaveLength(96);
+    expect([slots[24], slots[36], slots[37]]).toEqual([0.5, 0.5, 1]);
   });
 
-  it("needs four weeks", () => {
-    expect(quarterProfile(brews, 3, 15)).toBeNull();
+  it("adds up every day without a workday count", () => {
+    expect(quarterProfile(brews, null).slots[36]).toBe(110);
   });
 });

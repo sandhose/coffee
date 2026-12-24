@@ -44,7 +44,7 @@ export function Machine() {
           </Panel>
           <Panel
             title="Incidents by day"
-            note="With the time the machine was stopped on the right. Incidents before 08:00 or after 19:00 sit at the edges."
+            note="With the time the machine was stopped on the right. Days span 08:00 to 19:00, wider when an incident falls outside."
           >
             <IncidentLanes summary={summary} data={supplies.data!} />
           </Panel>

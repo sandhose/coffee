@@ -58,12 +58,12 @@ function Strips({ incidents, now }: { incidents: SupplyIncident[]; now: number }
               <div className="relative mx-1 mt-1 border-b" style={{ height, borderColor: "var(--baseline)" }}>
                 <span aria-hidden className="absolute inset-y-0 right-0 bg-muted/60" style={{ left: `${x(LONG_S)}%` }} />
                 {median !== null && <span aria-hidden className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-foreground/70" style={{ left: `${x(median)}%` }} />}
-                {dots.map(({ incident, at, level }, n) => {
+                {dots.map(({ incident, at, level }) => {
                   const color = KIND[kind].color;
                   const open = incident.endedBy !== "fixed";
                   return (
                     <span
-                      key={n}
+                      key={incident.start}
                       className={`absolute rounded-full ${MARK}`}
                       style={{
                         left: `calc(${at}% - ${DOT / 2}px)`,

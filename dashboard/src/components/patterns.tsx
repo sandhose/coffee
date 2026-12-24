@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { SeriesCounts } from "@/lib/aggregate";
-import { MINUTES_PER_DAY, PROFILE_FROM_HOUR, PROFILE_MIN_WEEKS, PROFILE_TO_HOUR, type QuarterProfile } from "@/lib/averages";
+import { MINUTES_PER_DAY, type QuarterProfile } from "@/lib/averages";
+import { WORKING_HOURS, hourWindow } from "@/lib/hours";
 import { SERIES, seriesColor } from "@/lib/products";
 import { VOLUME_BINS, VOLUME_FROM_ML, VOLUME_STEP_ML } from "@/lib/recipes";
 import { resolveWeek } from "@/lib/search";
@@ -12,6 +13,7 @@ import { MEASURE_LABEL, MEASURE_NOUN, formatAmount, formatMeasure, formatTick, t
 import { overviewQuery } from "@/queries/overview";
 import { patternsQuery } from "@/queries/patterns";
 import { Columns, LegendItem, MarkerSwatch } from "./columns";
+import { Toggle } from "./machine/shared";
 import { DateJump, Panel, PlainLink, QueryFallback, Section, Segmented, StepLink, Swatch, TipRow, fmt, fmt1, useDashboardSearch, useSearchNavigate } from "./common";
 import { Heatmap, hourLabel, type HeatRow } from "./heatmap";
 import { useTimelineJump } from "./use-jump";
@@ -146,69 +148,87 @@ function HourChart({ data }: { data: PatternsData }) {
 
 const fmt2 = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 });
 
-function QuarterChart({ profile, measure }: { profile: QuarterProfile; measure: Measure }) {
-  const at = (slot: number) => clock(PROFILE_FROM_HOUR * 60 + slot * 15);
+function QuarterChart({ profile, hours: [from, to], measure, averaged }: { profile: QuarterProfile; hours: [number, number]; measure: Measure; averaged: boolean }) {
+  const at = (slot: number) => clock(slot * 15);
+  const valueLabel = averaged ? `Average ${MEASURE_NOUN[measure]}` : MEASURE_LABEL[measure];
   return (
     <Columns
-      label={`Average ${MEASURE_NOUN[measure]} per quarter hour of a workday`}
+      label={`${valueLabel} per quarter hour`}
       className="flex-1"
       integers={false}
       format={(v) => formatTick(v, measure)}
-      valueLabel={`Average ${MEASURE_NOUN[measure]}`}
-      gap="2px"
-      columns={profile.slots.map((v, i) => ({
-        key: String(i),
-        label: i % 8 === 0 ? pad2(PROFILE_FROM_HOUR + i / 4) : undefined,
-        name: `${at(i)}–${at(i + 1)}`,
-        segments: oneSeries(v),
-        tip: <TipRow label="Average per workday" value={measure === "ml" ? formatAmount(v, measure) : fmt2.format(v)} />,
-      }))}
+      valueLabel={valueLabel}
+      gap={to - from > 12 ? "1px" : "2px"}
+      columns={profile.slots.slice(from * 4, to * 4).map((v, i) => {
+        const slot = from * 4 + i;
+        return {
+          key: String(slot),
+          label: i % (to - from > 14 ? 16 : 8) === 0 ? pad2(slot / 4) : undefined,
+          name: `${at(slot)}–${at(slot + 1)}`,
+          segments: oneSeries(v),
+          tip: <TipRow label={averaged ? "Average per workday" : valueLabel} value={measure === "ml" ? formatAmount(v, measure) : fmt2.format(v)} />,
+        };
+      })}
     />
   );
 }
 
 /** The busiest quarter hours before and after noon. */
 function peaks({ slots }: QuarterProfile): string {
-  const noon = (12 - PROFILE_FROM_HOUR) * 4;
-  const start = (xs: number[], offset: number) => clock(PROFILE_FROM_HOUR * 60 + (offset + xs.indexOf(Math.max(...xs))) * 15);
+  const noon = 12 * 4;
+  const start = (xs: number[], offset: number) => clock((offset + xs.indexOf(Math.max(...xs))) * 15);
   return `Busiest quarter hours start at ${start(slots.slice(0, noon), 0)} and ${start(slots.slice(noon), noon)}.`;
 }
 
 function TimeOfDay({ data }: { data: PatternsData }) {
   const { slot } = useDashboardSearch();
-  const profile = slot === "15" ? data.quarters : null;
-  const why = `Needs a period of at least ${PROFILE_MIN_WEEKS} weeks, so that it shows the office and not single people`;
+  const [shown, setShown] = useState<"working" | "all">("working");
+  const quarters = slot === "15";
+  const averaged = data.mode !== "week";
+  const profile = data.quarters;
   const noun = MEASURE_NOUN[data.measure];
+  const [lo, hi] = WORKING_HOURS;
+  const total = profile.slots.reduce((a, b) => a + b, 0);
+  const outside = total - profile.slots.slice(lo * 4, hi * 4).reduce((a, b) => a + b, 0);
+  const hours = shown === "all" ? hourWindow(profile.slots.flatMap((v, i) => (v > 0 ? [i / 4] : []))) : WORKING_HOURS;
   let note = `Average ${noun} per week in each hour, over complete days.`;
-  if (profile) {
-    note = `Average ${noun} per 15 minutes, Monday to Friday, over the complete days of ${data.weeks} weeks. ${peaks(profile)} The ${percent(profile.outside)} of ${noun} before ${clock(PROFILE_FROM_HOUR * 60)} or after ${clock(PROFILE_TO_HOUR * 60)} are left out.`;
-  } else if (slot === "15") note = `Shown by hour. 15 minutes: ${why.charAt(0).toLowerCase()}${why.slice(1)}.`;
-  else if (data.mode === "week") note = data.elapsed === null ? `${MEASURE_LABEL[data.measure]} that week in each hour.` : `${MEASURE_LABEL[data.measure]} this week so far in each hour.`;
+  if (quarters) {
+    note = averaged
+      ? `Average ${noun} per 15 minutes, Monday to Friday, over the complete days of ${data.weeks} weeks. ${peaks(profile)}`
+      : `${MEASURE_LABEL[data.measure]} ${data.elapsed === null ? "that week" : "this week so far"} in each 15 minutes.`;
+  } else if (!averaged) note = data.elapsed === null ? `${MEASURE_LABEL[data.measure]} that week in each hour.` : `${MEASURE_LABEL[data.measure]} this week so far in each hour.`;
   return (
     <Panel
       title="By time of day"
       note={note}
       className={cn(FILL, "relative")}
     >
-      <div className="mb-3 self-start">
-        {data.quarters ? (
-          <Segmented
-            label="Column width"
-            items={[
-              { key: "60", label: "1 hour", active: !profile, update: { slot: undefined } },
-              { key: "15", label: "15 minutes", active: profile !== null, update: { slot: "15" } },
-            ]}
-          />
-        ) : (
-          <div role="group" aria-label="Column width" className="inline-flex rounded-md border bg-card p-0.5 text-sm">
-            <span className="rounded-[5px] bg-secondary px-2.5 py-1 font-medium text-foreground">1 hour</span>
-            <span aria-disabled="true" title={why} className="px-2.5 py-1 text-muted-foreground opacity-50">
-              15 minutes
+      <div className="mb-3 flex flex-wrap items-center gap-2 self-start">
+        <Segmented
+          label="Column width"
+          items={[
+            { key: "60", label: "1 hour", active: !quarters, update: { slot: undefined } },
+            { key: "15", label: "15 minutes", active: quarters, update: { slot: "15" } },
+          ]}
+        />
+        {quarters && outside > 0 && (
+          <>
+            <Toggle
+              label="Hours shown"
+              value={shown}
+              onChange={setShown}
+              options={[
+                { value: "working", label: `${clock(lo * 60)}–${clock(hi * 60)}` },
+                { value: "all", label: "All hours" },
+              ]}
+            />
+            <span className="text-xs text-muted-foreground">
+              {percent(outside / total)} of {noun} are before {clock(lo * 60)} or after {clock(hi * 60)}.
             </span>
-          </div>
+          </>
         )}
       </div>
-      {profile ? <QuarterChart profile={profile} measure={data.measure} /> : <HourChart data={data} />}
+      {quarters ? <QuarterChart profile={profile} hours={hours} measure={data.measure} averaged={averaged} /> : <HourChart data={data} />}
     </Panel>
   );
 }

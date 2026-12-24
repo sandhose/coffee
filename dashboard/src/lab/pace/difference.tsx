@@ -1,5 +1,5 @@
 import { TipRow } from "@/components/common";
-import { DAY_END, DAY_START, countBy, minuteLabel, usualAt, type Pace } from "@/lib/pace";
+import { countBy, minuteLabel, usualAt, type Pace } from "@/lib/pace";
 import { TimePlot, areaPath, linePath, samples, scaleOf, type Point } from "@/components/today/time-plot";
 import { Basis, COLOR, Legend, range, whole } from "@/components/today/parts";
 import { PaceFrame } from "./view";
@@ -44,16 +44,17 @@ function ticksAround(reach: number): number[] {
 }
 
 function Difference({ pace, dayLabel, weekday, markerLabel }: { pace: Pace; dayLabel: string; weekday: string; markerLabel: string }) {
-  const { reference, minute, count, minutes } = pace;
-  const usual = samples(DAY_START, DAY_END, 5).map((m) => ({ m, ...usualAt(reference, m) }));
+  const { reference, minute, count, minutes, from, to } = pace;
+  const usual = samples(from, to, 5).map((m) => ({ m, ...usualAt(reference, m) }));
   const gapAt = (n: number, m: number) => n - usualAt(reference, m).mid;
-  const gaps = samples(DAY_START, minute, 5).map((m): Point => [m, gapAt(countBy(minutes, m), m)]);
+  const gaps = samples(from, Math.max(minute, from), 5).map((m): Point => [m, gapAt(countBy(minutes, m), m)]);
   const ticks = ticksAround(Math.max(2, ...usual.flatMap((u) => [u.high - u.mid, u.mid - u.low]), ...gaps.map(([, g]) => Math.abs(g))));
-  const scale = scaleOf(ticks[0]!, ticks.at(-1)!);
+  const scale = scaleOf(ticks[0]!, ticks.at(-1)!, pace);
   const gap = gapAt(count, minute);
   return (
     <div className="pt-5">
       <TimePlot
+        span={pace}
         ticks={ticks}
         tickLabel={signed}
         scale={scale}

@@ -43,9 +43,9 @@ export function Refills({ tank }: { tank: TankUse }) {
           <span aria-hidden className="absolute inset-y-0 w-0 -translate-x-1/2 border-l-2 border-foreground" style={{ left: x(tank.median) }} />
           {bins.map((bin, i) => (
             <div key={i} className="absolute bottom-0.5 flex flex-col-reverse items-center" style={{ left: x(i * BIN_ML), width: x(BIN_ML) }}>
-              {bin.map((r, n) => (
+              {bin.map((r) => (
                 <span
-                  key={n}
+                  key={r.from}
                   tabIndex={0}
                   className="group flex items-center justify-center"
                   style={{ height: DOT_PX, width: DOT_PX }}

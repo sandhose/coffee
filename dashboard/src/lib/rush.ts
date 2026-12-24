@@ -199,10 +199,6 @@ const DAY_S = 86_400;
 export const NOW_SLOT_S = 600;
 export const BUSY_SLOT_S = 1800;
 
-/** Paris hours [from, to) that time-of-day profiles cover. */
-export const DAY_FROM_H = 8;
-export const DAY_TO_H = 20;
-
 /** Mean brews per day in each slot of `slotS` seconds from midnight, over `dates`. */
 export function slotProfile(brews: Brew[], dates: string[], slotS: number): number[] {
   const wanted = new Set(dates);

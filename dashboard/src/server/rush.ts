@@ -1,7 +1,7 @@
 import { gapDates, isCompleteDay } from "@/lib/incomplete";
 import { FLAG_APPROX, isCare } from "@/lib/products";
 import {
-  DAY_FROM_H, DAY_TO_H, NOW_SLOT_S, RUSH_GAP_S, bestOf, countBrews, detectRuns, latestBrews, longestRun, slotProfile, smooth, streaks, type Brew,
+  NOW_SLOT_S, RUSH_GAP_S, bestOf, countBrews, detectRuns, latestBrews, longestRun, slotProfile, smooth, streaks, type Brew,
 } from "@/lib/rush";
 import { addDays, isWorkday, localParts, midnightUtc, startOfWeek } from "@/lib/time";
 import { totalsOf } from "@/lib/totals";
@@ -21,12 +21,6 @@ export function loadBrews(db: D1Database): Promise<Brew[]> {
 
 const PROFILE_DAYS = 56;
 
-/** Only the hours many people share leave the server: earlier brews would single out individuals. */
-export function sharedHours(profile: number[]): number[] {
-  const slotsPerHour = profile.length / 24;
-  return profile.map((v, i) => (i >= DAY_FROM_H * slotsPerHour && i < DAY_TO_H * slotsPerHour ? v : 0));
-}
-
 export async function getRushNow(db: D1Database): Promise<RushNow> {
   const now = nowS();
   const data = await cachedUntilChange(db, "rush:now", async (today): Promise<Omit<RushNow, "now" | "latest">> => {
@@ -37,7 +31,7 @@ export async function getRushNow(db: D1Database): Promise<RushNow> {
     for (let d = addDays(today, -PROFILE_DAYS); d < today; d = addDays(d, 1)) {
       if (isCompleteDay(d, today, incomplete) && isWorkday(d) === workday) dates.push(d);
     }
-    return { profile: sharedHours(smooth(slotProfile(brews, dates, NOW_SLOT_S))), workday, days: dates.length };
+    return { profile: smooth(slotProfile(brews, dates, NOW_SLOT_S)), workday, days: dates.length };
   });
   return { now, latest: latestBrews(await loadBrews(db), now), ...data };
 }

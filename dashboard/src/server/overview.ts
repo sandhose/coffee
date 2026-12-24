@@ -1,5 +1,4 @@
 import { dueSince } from "@/lib/care";
-import { hideEarly } from "@/lib/early";
 import { gapDates, workdayMean } from "@/lib/incomplete";
 import { activeAlerts } from "@/lib/machine/signals";
 import { PER_WORKDAY_WEEKS, brewsByDate, periodStats, windowStart } from "@/lib/periods";
@@ -55,7 +54,7 @@ export async function getOverview(db: D1Database): Promise<Overview> {
       undated: undatedBrews,
       gaps,
       lastBrew: last ? toItem(last, primary) : null,
-      machine: status ? { status: status.status, since: hideEarly(status.ts), alerts: activeAlerts(signals) } : null,
+      machine: status ? { status: status.status, since: status.ts, alerts: activeAlerts(signals) } : null,
       maintenance: {
         sessions,
         due,

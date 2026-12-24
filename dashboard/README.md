@@ -62,8 +62,8 @@ counting again:
 - `machine/away.ts`: whether the machine was on, off or out of reach, loaded with
   `machineStatus`; `machine/incidents.ts` and `machine/spans.ts`: incidents and
   stops, loaded with `machineLog`.
-- `early.ts`: blurs the machine's times before 08:00. Apply it to any time of an
-  incident or a stop before it leaves the server.
+- `hours.ts`: the hours a time-of-day axis spans. Working hours are a readability
+  default: a chart widens to fit what it shows, or offers all hours.
 
 ## Glossary
 

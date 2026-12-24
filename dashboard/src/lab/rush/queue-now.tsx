@@ -4,7 +4,7 @@ import { codeName, seriesColor } from "@/lib/products";
 import { formatClock, formatRelative, localParts } from "@/lib/time";
 import { useNow } from "@/lib/use-now";
 import { rushNowQuery } from "@/queries/rush";
-import { DAY_FROM_H, DAY_TO_H, LAST_HOUR_S, NOW_SLOT_S, RECENT_S, expectedInWindow, rightNow, } from "@/lib/rush";
+import { LAST_HOUR_S, NOW_SLOT_S, RECENT_S, expectedInWindow, rightNow, } from "@/lib/rush";
 import { PACE } from "@/components/overview/queue";
 import { BrewTip, tipProps } from "./parts";
 
@@ -21,8 +21,8 @@ export function Variant() {
   const now = useNow(data.now);
   const tip = useTip();
   const state = rightNow(data.latest, now);
-  const { hour, secondOfDay } = localParts(now);
-  const usual = hour >= DAY_FROM_H && hour < DAY_TO_H && data.days > 0 ? expectedInWindow(data.profile, NOW_SLOT_S, secondOfDay) : null;
+  const { secondOfDay } = localParts(now);
+  const usual = data.days > 0 ? expectedInWindow(data.profile, NOW_SLOT_S, secondOfDay) : null;
   const kind = data.workday ? "workday" : "weekend day";
   const scale = Math.max(8, state.recent, Math.ceil(usual ?? 0));
   const strip = data.latest.filter((b) => b.ts > now - LAST_HOUR_S);
@@ -57,7 +57,7 @@ export function Variant() {
       </div>
       <p className="mt-1 text-xs text-muted-foreground">
         {usual === null ? (
-          `No usual figure outside ${DAY_FROM_H}:00–${DAY_TO_H}:00.`
+          `No earlier ${kind} to compare with.`
         ) : (
           <>
             <span aria-hidden className="mr-1.5 inline-block h-3 w-0.5 bg-foreground align-middle" />

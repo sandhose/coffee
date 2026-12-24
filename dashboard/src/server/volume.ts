@@ -1,7 +1,6 @@
 // What the sections that show litres share.
 
 import { tankUse, type TankUse } from "@/lib/machine/tank";
-import { hideEarlyRefills } from "@/lib/early";
 import { gapDates } from "@/lib/incomplete";
 import { isCare } from "@/lib/products";
 import { addDays } from "@/lib/time";
@@ -38,7 +37,7 @@ export function volumeDays(db: D1Database): Promise<VolumeBucket[]> {
 export function waterTank(db: D1Database): Promise<TankUse> {
   return cachedUntilChange(db, "volume:tank", async () => {
     const [{ dated, medians }, log, care] = await Promise.all([allBrews(db), machineLog(db), careLog(db)]);
-    return hideEarlyRefills(tankUse(log.incidents, care.careTimes, dated, medians));
+    return tankUse(log.incidents, care.careTimes, dated, medians);
   });
 }
 

@@ -2,7 +2,7 @@ import { TipRow, useTip } from "../common";
 import { MIN_USUAL_DAYS } from "@/lib/incomplete";
 import { formatDate, formatWeekdayDay } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { DAY_END, DAY_START, minuteLabel, ticksUpTo, usualAt, verdictOf, weekPaces, type Pace, type PaceDay } from "@/lib/pace";
+import { minuteLabel, ticksUpTo, usualAt, verdictOf, weekPaces, type Pace, type PaceDay } from "@/lib/pace";
 import { areaPath, linePath, samples, scaleOf, stepPoints, type Point, type Scale } from "./time-plot";
 import { COLOR, Legend, VERDICT, range, whole, type PaceView } from "./parts";
 
@@ -24,7 +24,7 @@ function Week({ days, pace }: { days: PaceDay[]; pace: Pace }) {
   const tip = useTip();
   const week = weekPaces(days, pace.date, pace.minute);
   const top = ticksUpTo(Math.max(4, ...week.flatMap((d) => [d.pace.usualTotal.high, d.pace.count]))).at(-1)!;
-  const scale = scaleOf(0, top);
+  const scale = scaleOf(0, top, pace);
   const soFar = week.filter((d) => d.state !== "future");
   const count = soFar.reduce((a, d) => a + d.pace.count, 0);
   const usual = soFar.reduce((a, d) => a + d.pace.usual.mid, 0);
@@ -89,7 +89,7 @@ function Week({ days, pace }: { days: PaceDay[]; pace: Pace }) {
 }
 
 function Spark({ pace, state, scale, known }: { pace: Pace; state: string; scale: Scale; known: boolean }) {
-  const usual = known ? samples(DAY_START, DAY_END, 30).map((m) => ({ m, ...usualAt(pace.reference, m) })) : [];
+  const usual = known ? samples(pace.from, pace.to, 30).map((m) => ({ m, ...usualAt(pace.reference, m) })) : [];
   return (
     <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="my-1.5 h-20 w-full lg:h-36 overflow-visible" aria-hidden>
       <g className="[&_*]:[vector-effect:non-scaling-stroke]">
@@ -98,7 +98,7 @@ function Spark({ pace, state, scale, known }: { pace: Pace; state: string; scale
         )}
         <line x1={0} x2={100} y1={100} y2={100} stroke="var(--baseline)" />
         {state !== "future" && (
-          <path d={linePath(stepPoints(pace.minutes, pace.minute, (n) => n), scale)} fill="none" stroke={COLOR.day} strokeWidth={2} strokeLinejoin="round" />
+          <path d={linePath(stepPoints(pace.minutes, pace.from, pace.minute, (n) => n), scale)} fill="none" stroke={COLOR.day} strokeWidth={2} strokeLinejoin="round" />
         )}
       </g>
     </svg>

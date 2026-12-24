@@ -4,10 +4,9 @@ import { cn } from "@/lib/utils";
 import { ALERT_BIT } from "@/lib/products";
 import { readMachine, type MachineReading } from "../overview/machine-state";
 import { useNow } from "@/lib/use-now";
-import { isEarly } from "@/lib/early";
 import { quantile } from "@/lib/stats";
 import type { SupplyKind } from "@/lib/machine/signals";
-import { KIND, KIND_ORDER, MARK, drawerForecast, formatDuration, formatMoment, lastedText, plural, secondsOf, tipMark } from "./shared";
+import { KIND, KIND_ORDER, MARK, drawerForecast, formatDuration, formatMoment, plural, secondsOf, tipMark } from "./shared";
 import type { SuppliesSummary } from "@/lib/supplies";
 
 /** The bits of the alerts behind the supplies that the card counts. */
@@ -24,7 +23,7 @@ function Headline({ summary, reading, now }: { summary: SuppliesSummary; reading
       <p className="mt-0.5 text-sm text-muted-foreground">
         <span className={cn(reading.urgent && "font-medium text-foreground")}>{reading.detail}</span>
         {" · "}
-        {reading.urgent && ongoing.length > 0 && !ongoing.some((i) => isEarly(i.start))
+        {reading.urgent && ongoing.length > 0
           ? `stopped for ${formatDuration(Math.max(...ongoing.map((i) => secondsOf(i, now))))}`
           : `since ${reading.since}`}
       </p>
@@ -62,7 +61,7 @@ export function NowCard({ summary, machine, serverNow }: { summary: SuppliesSumm
                   <div>
                     <div className="mb-1 font-medium">{KIND[kind].label}</div>
                     <TipRow label="Last alert" value={last ? formatMoment(last.start) : "none"} />
-                    {last && <TipRow label="Lasted" value={lastedText(last, now)} />}
+                    {last && <TipRow label="Lasted" value={formatDuration(secondsOf(last, now))} />}
                     <TipRow label="Usual brews between" value={usual(summary, kind)} />
                   </div>,
                 )}

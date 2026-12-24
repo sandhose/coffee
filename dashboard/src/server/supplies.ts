@@ -1,4 +1,3 @@
-import { hideEarlySupplies } from "@/lib/early";
 import { isCare } from "@/lib/products";
 import { dayUse, summarise } from "@/lib/supplies";
 import type { SuppliesData } from "@/lib/types/supplies";
@@ -12,5 +11,5 @@ export async function getSupplies(db: D1Database): Promise<SuppliesData> {
     return { log, tank, summary: summarise(log, brews) };
   });
   const now = nowS();
-  return { now, summary: summary && hideEarlySupplies(summary), tank, days: dayUse(log, summary?.incidents ?? [], now) };
+  return { now, summary, tank, days: dayUse(log, summary?.incidents ?? [], now) };
 }
