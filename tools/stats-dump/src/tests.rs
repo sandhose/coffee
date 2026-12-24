@@ -103,6 +103,34 @@ fn a_ring_that_wrapped_reads_oldest_first() {
 }
 
 #[test]
+fn a_dump_may_be_any_partition_size_that_holds_the_rings() {
+    let counters = [ProductCount::new(2, 512)];
+    let whole = partition(
+        &[baseline(Baseline::new(
+            Stamp::Unix(MIDNIGHT),
+            1,
+            9,
+            &counters,
+        ))],
+        &[event(Event::new(
+            Stamp::Unix(MIDNIGHT + 1),
+            1,
+            10,
+            ProductDelta::new(2, 1),
+        ))],
+    );
+    let (lines, report) = decode(&whole);
+    assert_eq!(lines.len(), 2);
+    assert!(report.iter().all(Result::is_ok));
+    for size in [layout::SIZE, layout::SIZE + 0x3_0000] {
+        assert_eq!(
+            decode(&whole[..size as usize]),
+            (lines.clone(), report.clone())
+        );
+    }
+}
+
+#[test]
 fn a_dump_of_something_else_is_refused() {
     let (lines, report) = decode(&vec![0xFF; 0x20_0000]);
     assert!(lines.is_empty());
