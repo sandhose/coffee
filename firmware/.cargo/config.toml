@@ -21,6 +21,8 @@ runner = "espflash flash --monitor --chip esp32c6 --log-format defmt --erase-par
 DEFMT_LOG="info,firmware::ble::app=debug,firmware::ble::session::poll=debug,firmware::ble::session::refresh=debug,firmware::ble::session::run=debug,firmware::http::routes=debug,firmware::http::scrape=debug,firmware::nfc=debug"
 
 [build]
+# Shortens the source paths baked into panic messages. Relative to firmware/.
+rustc-wrapper = "../scripts/rustc-remap.sh"
 rustflags = [
   # Required to obtain backtraces (e.g. when using the "esp-backtrace" crate.)
   # NOTE: May negatively impact performance of produced code
