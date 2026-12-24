@@ -1,56 +1,21 @@
-//! Facts about this boot: the persistent boot counter and why the chip reset.
-//!
-//! Both are esp-hal specifics (RTC-fast memory, the chip's reset reasons), so
-//! none of it is host-testable beyond [`coffee_core::retained::seal`].
+//! Facts about this boot: its number and why the chip reset.
 
-use coffee_core::retained::seal;
 use esp_hal::rtc_cntl::{SocResetReason, reset_reason};
 use esp_hal::system::Cpu;
-use portable_atomic::{AtomicU32, Ordering};
 
-/// The persistent boot counter's current value, for the `boot_id` field of the
-/// history's records.
+use crate::retained::RETAINED;
+
+/// This boot's number, for the `boot_id` field of the history's records.
 pub fn boot_count() -> u32 {
-    BOOT_COUNT.load(Ordering::Relaxed)
+    RETAINED.boot_count()
 }
 
-/// How many times this board has come up. Lives in RTC-fast memory with the
-/// `persistent` attribute, which — unlike the rest of RAM — is only zeroed on
-/// a genuine power-on reset, not on a software or watchdog reset (see
-/// `esp_hal::ram`'s docs). `Ordering::Relaxed` throughout: this is a plain
-/// counter with a single writer (whoever calls [`record_boot`], exactly once,
-/// very early in `main()`), not a synchronization point for anything else.
+/// Counts this boot and returns its number. Call exactly once, early in
+/// `main()`.
 ///
-/// `esp_hal::Persistable` (required by `#[esp_hal::ram(unstable(persistent))]`)
-/// is implemented for `portable_atomic`'s atomics, not `core::sync::atomic`'s
-/// — hence the `portable_atomic` import instead of the usual `core` one.
-///
-/// Only meaningful when [`BOOT_COUNT_SEAL`] matches it; see [`record_boot`].
-#[esp_hal::ram(unstable(rtc_fast, persistent))]
-static BOOT_COUNT: AtomicU32 = AtomicU32::new(0);
-
-/// The [`seal`] of [`BOOT_COUNT`]. `persistent` means "not zeroed on a
-/// software reset" — it does *not* mean "initialised": on the very first boot
-/// after a flash the region holds whatever the previous firmware (or the
-/// bootloader) left there.
-#[esp_hal::ram(unstable(rtc_fast, persistent))]
-static BOOT_COUNT_SEAL: AtomicU32 = AtomicU32::new(0);
-
-/// The boot counter's [`seal`] tag.
-const BOOT_TAG: u32 = 0xC0FF_EE33;
-
-/// Increments and returns the persistent boot counter (see [`BOOT_COUNT`]).
-/// Call exactly once, early in `main()`.
-///
-/// Restarts the count from 1 whenever the RTC-RAM contents cannot be trusted
-/// (see [`BOOT_COUNT_SEAL`]), losing the count across a reflash.
+/// The count restarts from 1 after a power loss.
 pub fn record_boot() -> u32 {
-    let stored = BOOT_COUNT.load(Ordering::Relaxed);
-    let sealed = BOOT_COUNT_SEAL.load(Ordering::Relaxed) == seal(BOOT_TAG, &[stored]);
-    let count = if sealed { stored.wrapping_add(1) } else { 1 };
-    BOOT_COUNT.store(count, Ordering::Relaxed);
-    BOOT_COUNT_SEAL.store(seal(BOOT_TAG, &[count]), Ordering::Relaxed);
-    count
+    RETAINED.count_boot()
 }
 
 /// Label for `jura_reset_info{reason=..}`. `SocResetReason`'s variants are

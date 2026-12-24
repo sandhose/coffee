@@ -100,7 +100,8 @@ An arrow means "is used by the row below". The edges read the domain modules' pu
 | Module | Owns | May depend on |
 |---|---|---|
 | `machine` (from `metrics`) | `SNAPSHOT`, `PUBLISHED`, `GENERATION` | core `snapshot` |
-| `boot` (from `metrics`) | Boot counter, reset reason | esp-hal |
+| `boot` (from `metrics`) | Boot counter, reset reason | `retained`, esp-hal |
+| `retained` | The one static in RTC memory: boot counter, clock anchor | core `retained`, esp-hal |
 | `exposition` (what remains of `metrics`) | Building `Diagnostics` and calling `render` | Everything, read-only |
 | `observe` (new) | Order of delivery, no state | `machine`, `brew`, `care`, `push`, `status` |
 | `restart` (from `ota`) | `RESET`, `request_reset`, `rebooter` | `history::flush_shutdown` |

@@ -54,7 +54,7 @@
 //! make that avoidable, both verified in esp-hal 1.2.3:
 //!
 //! - RTC-fast memory marked `persistent` is only zeroed on a genuine power-on
-//!   reset (the same mechanism [`crate::boot`]'s boot counter rides on).
+//!   reset (see [`crate::retained`]).
 //! - The LP timer's main counter, which [`Rtc::time_since_power_up`] reads,
 //!   keeps running across every reset that is not a power-up: esp-hal's own
 //!   doc comment says so ("any reset or sleep, other than a power-up reset,
@@ -87,7 +87,7 @@ use core::cell::RefCell;
 use core::net::{IpAddr, SocketAddr};
 
 use coffee_core::clock::{ClockAnchor, Uptime};
-use coffee_core::retained::seal;
+use coffee_core::retained::RetainedAnchor;
 use coffee_core::time::unix_from_civil;
 use critical_section::Mutex;
 use defmt::{error, info, warn};
@@ -98,11 +98,13 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::watch::{Receiver, Watch};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::rtc_cntl::Rtc;
-use portable_atomic::{AtomicU32, Ordering, compiler_fence};
+use portable_atomic::{AtomicU32, Ordering};
 use sntpc::{NtpContext, get_time};
 use sntpc_net_embassy::UdpSocketWrapper;
 use sntpc_time_embassy::EmbassyTimestampGenerator;
 use static_cell::ConstStaticCell;
+
+use crate::retained::RETAINED;
 
 /// Tracked receiver slots on [`CLOCK`].
 ///
@@ -120,7 +122,7 @@ static CLOCK: Watch<CriticalSectionRawMutex, ClockAnchor, CLOCK_SLOTS> = Watch::
 static FLOOR_MINUTE: AtomicU32 = AtomicU32::new(0);
 
 /// Unix seconds at which the clock was last set *from the network*, or 0 if it
-/// never has been. Survives a soft reset via [`ANCHOR_UNIX`]: it is the age of
+/// never has been. Survives a soft reset via [`RETAINED`]: it is the age of
 /// the underlying SNTP answer, not the age of the anchor object, that says
 /// whether the clock can still be trusted.
 static LAST_SYNC_UNIX: AtomicU32 = AtomicU32::new(0);
@@ -133,36 +135,12 @@ static LAST_SYNC_UNIX: AtomicU32 = AtomicU32::new(0);
 /// both do nothing but a couple of register reads under the lock.
 static RTC: Mutex<RefCell<Option<Rtc<'static>>>> = Mutex::new(RefCell::new(None));
 
-/// Unix seconds of the last accepted sync, in RTC-fast memory.
+/// Slow clock ticks per unit of [`RetainedAnchor::rtc_units`]: 7.5 ms at
+/// ~136 kHz.
 ///
-/// `u32` rather than `i64` because [`Persistable`](esp_hal::Persistable) is
-/// implemented for `portable_atomic`'s 32-bit atomics and not for a 64-bit one
-/// (this is a 32-bit chip), and because a u32 of unix seconds runs to 2106 —
-/// past [`LATEST_PLAUSIBLE_UNIX`], so the window check already covers the
-/// range.
-#[esp_hal::ram(unstable(rtc_fast, persistent))]
-static ANCHOR_UNIX: AtomicU32 = AtomicU32::new(0);
-
-/// The RTC counter at the moment [`ANCHOR_UNIX`] was taken, in units of
-/// [`TICKS_PER_UNIT`] slow clock ticks (see [`rtc_units`]).
-///
-/// It wraps after about a year of continuous power at the C6's ~136 kHz slow
-/// clock; [`restore`] takes the difference with wrapping arithmetic, so only
-/// an anchor more than half that old is lost.
-#[esp_hal::ram(unstable(rtc_fast, persistent))]
-static ANCHOR_RTC_UNITS: AtomicU32 = AtomicU32::new(0);
-
-/// The [`seal`] of the two statics above, or 0 while they are being written.
-/// `persistent` means "not zeroed on a software reset", *not* "initialised":
-/// on the first boot after a flash the region holds whatever was there before.
-/// Same pattern, and the same hazard, as [`crate::boot`]'s boot counter.
-#[esp_hal::ram(unstable(rtc_fast, persistent))]
-static ANCHOR_SEAL: AtomicU32 = AtomicU32::new(0);
-
-/// The anchor pair's [`seal`] tag, distinct from the boot counter's.
-const ANCHOR_TAG: u32 = 0xC0FF_EE7E;
-
-/// Slow clock ticks per unit of [`ANCHOR_RTC_UNITS`]: 7.5 ms at ~136 kHz.
+/// The count wraps after about a year of continuous power; [`restore`] takes
+/// the difference with wrapping arithmetic, so only an anchor more than half
+/// that old is lost.
 const TICKS_PER_UNIT: u64 = 1024;
 
 /// `LP_AON_STORE1`: the slow clock period esp-hal measures during clock
@@ -184,7 +162,7 @@ const EARLIEST_PLAUSIBLE_UNIX: i64 = unix_from_civil(2026, 1, 1, 0, 0, 0);
 /// Latest wall-clock time this firmware will believe: 2100-01-01 UTC.
 ///
 /// Comfortably before the 2106 wrap of the `u32` unix-minute stamp in the
-/// record format (and of [`ANCHOR_UNIX`]), so an absurd future answer is
+/// record format (and of [`RetainedAnchor::unix`]), so an absurd future answer is
 /// refused here rather than silently truncated in a record.
 const LATEST_PLAUSIBLE_UNIX: i64 = unix_from_civil(2100, 1, 1, 0, 0, 0);
 
@@ -268,17 +246,11 @@ pub fn init(rtc: Rtc<'static>) {
 /// Rebuilds the anchor from RTC-fast memory plus the still-running RTC
 /// counter, or `None` if there is nothing trustworthy to rebuild it from.
 fn restore(rtc: &Rtc<'static>) -> Option<ClockAnchor> {
-    // `Acquire`, pairing with the `Release` store in [`stamp_rtc_anchor`]: the
-    // two payload loads below must not be hoisted above it.
-    let sealed = ANCHOR_SEAL.load(Ordering::Acquire);
-    let synced_at = ANCHOR_UNIX.load(Ordering::Relaxed);
-    let rtc_at_sync = ANCHOR_RTC_UNITS.load(Ordering::Relaxed);
-    if sealed != seal(ANCHOR_TAG, &[synced_at, rtc_at_sync]) {
-        // A power-on reset (RTC memory zeroed), or the first
-        // boot after a flash (it holds whatever the previous image left).
-        // Either way there is no anchor, which is not an error.
-        return None;
-    }
+    // `None` after a power-up, which is not an error.
+    let RetainedAnchor {
+        unix: synced_at,
+        rtc_units: rtc_at_sync,
+    } = RETAINED.anchor()?;
 
     let Some(rtc_now) = rtc_units(rtc) else {
         error!("clock: the slow clock is not calibrated, the anchor is unusable");
@@ -400,32 +372,13 @@ pub fn resync(unix: i64, at: Uptime) -> bool {
 
 /// Writes the accepted sync into RTC-fast memory, paired with the RTC
 /// counter's current value.
-///
-/// Order matters: the seal is cleared first and re-armed last, so a
-/// reset landing anywhere in the middle leaves the pair marked invalid rather
-/// than half-updated.
-///
-/// The racing observer is the reset itself, with [`restore`] on the way back
-/// up, so `Relaxed` throughout would let the compiler sink the invalidating
-/// store past the payload stores, or drop it as dead. The `Release` fence pins
-/// the clear above the payload, the `Release` store of the seal pins the
-/// payload above the re-arm, and [`restore`]'s `Acquire` load pairs with it.
 fn stamp_rtc_anchor(unix: u32) {
-    ANCHOR_SEAL.store(0, Ordering::Relaxed);
-    compiler_fence(Ordering::Release);
-
     let rtc_now = critical_section::with(|cs| RTC.borrow_ref(cs).as_ref().and_then(rtc_units));
-    let Some(rtc_now) = rtc_now else {
+    if rtc_now.is_none() {
         // `init` was never called, or the slow clock has no calibration.
-        // The clock is set, it just will not survive the next reset. The pair
-        // stays marked invalid: `unix` was never paired with a counter reading.
         warn!("clock: no RTC counter reading, this sync will not survive a reset");
-        return;
-    };
-
-    ANCHOR_UNIX.store(unix, Ordering::Relaxed);
-    ANCHOR_RTC_UNITS.store(rtc_now, Ordering::Relaxed);
-    ANCHOR_SEAL.store(seal(ANCHOR_TAG, &[unix, rtc_now]), Ordering::Release);
+    }
+    RETAINED.set_anchor(rtc_now.map(|rtc_units| RetainedAnchor { unix, rtc_units }));
 }
 
 /// Raises the lower bound below which a sync is refused, as a unix minute.

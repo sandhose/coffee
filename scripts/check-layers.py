@@ -21,12 +21,13 @@ ROOT_ITEMS = {"BUILD_ID", "VERSION"}
 
 FIRMWARE = {
     # Leaves.
-    "boot": "",
+    "boot": "retained",
     "button": "",
-    "clock": "",
+    "clock": "retained",
     "config": "storage",
     "crypto": "wdt",
     "machine": "clock",
+    "retained": "",
     "scratch": "",
     "status": "",
     "storage": "",
