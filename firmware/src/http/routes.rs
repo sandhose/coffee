@@ -4,7 +4,7 @@
 use core::fmt::{Debug, Display};
 
 use coffee_core::request::{bearer_matches, clamp, content_length, declares_body, strip_query};
-use defmt::{Display2Format, info, warn};
+use defmt::{Display2Format, debug, info, warn};
 use edge_http::Method;
 use edge_http::io::Error as HttpError;
 use edge_http::io::server::{Connection, Handler};
@@ -104,18 +104,21 @@ impl Handler for Routes {
             let headers = conn.headers()?;
             let path = strip_query(headers.path);
 
-            info!(
-                "http[{}]: {} {}",
-                Display2Format(&task_id),
-                method_name(headers.method),
-                clamp(path)
-            );
+            // Prometheus asks every 30 s, which at `info` would fill the log
+            // ring with scrapes.
+            let scrape = METRICS_PATHS.contains(&path);
+            let (task, method) = (Display2Format(&task_id), method_name(headers.method));
+            if scrape {
+                debug!("http[{}]: {} {}", task, method, clamp(path));
+            } else {
+                info!("http[{}]: {} {}", task, method, clamp(path));
+            }
 
             // A missing token, or a missing handle, means the route simply does
             // not exist: a 404 rather than a 401, so a prober cannot tell a
             // build with the updater compiled in from one without it.
             let route = match path {
-                p if METRICS_PATHS.contains(&p) => Route::Metrics,
+                _ if scrape => Route::Metrics,
                 UPDATE_PATH | REVERT_PATH => match (self.updater, self.ota_token) {
                     (Some(updater), Some(token)) => Route::Update {
                         updater,

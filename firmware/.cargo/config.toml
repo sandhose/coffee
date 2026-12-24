@@ -15,9 +15,10 @@
 runner = "espflash flash --monitor --chip esp32c6 --log-format defmt --erase-parts otadata --partition-table ../partitions.csv"
 
 [env]
-# `debug` lines go to the serial port only: the log ring (firmware/src/logs.rs)
-# keeps `info` and above.
-DEFMT_LOG="info,firmware::nfc=debug"
+# The `debug` lines named here go to the serial port only: the log ring
+# (firmware/src/logs.rs) keeps `info` and above. Those of `nfc` identify cards;
+# the others are too frequent for it.
+DEFMT_LOG="info,firmware::ble::app=debug,firmware::ble::session::poll=debug,firmware::ble::session::refresh=debug,firmware::ble::session::run=debug,firmware::http::routes=debug,firmware::http::scrape=debug,firmware::nfc=debug"
 
 [build]
 rustflags = [

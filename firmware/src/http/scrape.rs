@@ -2,7 +2,7 @@
 
 use core::fmt::{Display, Write as _};
 
-use defmt::{Display2Format, info, warn};
+use defmt::{Display2Format, debug, warn};
 use edge_http::io::Error as HttpError;
 use edge_http::io::server::Connection;
 use edge_nal::TcpSplit;
@@ -76,7 +76,7 @@ where
     };
     written?;
 
-    info!(
+    debug!(
         "http[{}]: 200, {=usize} bytes of metrics",
         Display2Format(&task_id),
         len

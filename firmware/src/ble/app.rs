@@ -10,7 +10,7 @@
 use core::cell::Cell;
 
 use coffee_core::session::RoundBackoff;
-use defmt::{info, warn};
+use defmt::{debug, info, warn};
 use embassy_futures::select::{Either3, select3};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use trouble_host::prelude::*;
@@ -102,6 +102,8 @@ impl RoundFailure {
 #[embassy_executor::task]
 pub async fn run(stack: &'static BleStack, mut central: BleCentral, sink: &'static AdvSink) {
     let mut backoff = RoundBackoff::new();
+    // Whether the round before found no dongle.
+    let mut absent = false;
 
     loop {
         let peer = find_dongle(&mut central, sink).await;
@@ -117,12 +119,22 @@ pub async fn run(stack: &'static BleStack, mut central: BleCentral, sink: &'stat
         // The one place a round becomes a metric. Everything above logs what
         // it saw and returns; nothing above counts.
         let retry = Duration::from_millis(backoff.after_round(outcome.is_ok()));
+        let still_absent = absent && matches!(outcome, Err(RoundFailure::NoDongle));
+        absent = matches!(outcome, Err(RoundFailure::NoDongle));
         if let Err(cause) = outcome {
-            warn!(
-                "[ble] round failed ({}), retrying in {=u64} s",
-                cause.as_str(),
-                retry.as_secs()
-            );
+            if still_absent {
+                // A machine that is off fails a round every 50 s, all night.
+                debug!(
+                    "[ble] still no dongle, retrying in {=u64} s",
+                    retry.as_secs()
+                );
+            } else {
+                warn!(
+                    "[ble] round failed ({}), retrying in {=u64} s",
+                    cause.as_str(),
+                    retry.as_secs()
+                );
+            }
             machine::record_round(false);
         }
 
@@ -155,7 +167,7 @@ async fn find_dongle(central: &mut BleCentral, sink: &'static AdvSink) -> Option
     observe::status(SystemStatus::Scanning);
     sink.clear();
     let mut scanner = Scanner::new(central);
-    let found = match scanner
+    match scanner
         .scan(&ScanConfig {
             // Active: the name and the manufacturer data arrive in
             // separate reports, and the scan response carries half
@@ -207,11 +219,7 @@ async fn find_dongle(central: &mut BleCentral, sink: &'static AdvSink) -> Option
             warn!("[scan] could not start scanning: {:?}", e);
             None
         }
-    };
-    if found.is_none() {
-        warn!("[scan] no BlueFrog dongle seen");
     }
-    found
 }
 
 /// 2-5. Connect, hand the link to the session, and tear it down again.

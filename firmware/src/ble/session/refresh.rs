@@ -242,7 +242,7 @@ where
             };
             debug!("[{}] data {} bytes raw: {=[u8]:02x}", tag, n, &data[..n]);
             jura::decode_unchecked(&mut data[..n], self.key);
-            info!(
+            debug!(
                 "[{}] data {} bytes decoded: {=[u8]:02x}",
                 tag,
                 n,
@@ -254,9 +254,9 @@ where
                     Ok(()) => {
                         for (code, count) in jura::stats::counters(&data[..n]) {
                             if code == 0 {
-                                info!("[stats] block 0 (total) = {=u32}", count);
+                                debug!("[stats] block 0 (total) = {=u32}", count);
                             } else {
-                                info!(
+                                debug!(
                                     "[stats] 0x{=u8:02x} {} = {=u32}",
                                     code,
                                     jura::stats::product_name_ef562(code).unwrap_or("?"),
@@ -288,7 +288,7 @@ where
                 Query::Maintenance => match jura::stats::maintenance_values(&data[..n]) {
                     Ok(values) => {
                         for (kind, count) in jura::stats::maintenance_counters(&values) {
-                            info!("[care] {} = {=u16}", kind, count);
+                            debug!("[care] {} = {=u16}", kind, count);
                         }
                         machine::publish_care(values, Instant::now());
                         published = true;

@@ -2,7 +2,7 @@
 //! and LED status they drive.
 
 use coffee_core::session::EVENT_REFRESH_DELAY_MS;
-use defmt::{debug, info, warn};
+use defmt::{debug, info, trace, warn};
 use jura_protocol as jura;
 use jura_protocol::progress::BrewProgress;
 use trouble_host::prelude::*;
@@ -108,7 +108,7 @@ where
             }
             Err(e) => return Err(e),
         };
-        debug!("[status] {} bytes raw: {=[u8]:02x}", n, &status_buf[..n]);
+        trace!("[status] {} bytes raw: {=[u8]:02x}", n, &status_buf[..n]);
         if n == 0 {
             warn!("[status] empty read, not publishing alerts");
             return Ok(());
@@ -120,13 +120,17 @@ where
             return Ok(());
         }
 
-        debug!("[status] decoded: {=[u8]:02x}", &status_buf[..n]);
+        trace!("[status] decoded: {=[u8]:02x}", &status_buf[..n]);
         let mask = jura::status::alert_mask(&status_buf[..n]);
-        // Log the alert list only when it actually moved: at one read every
-        // few seconds, logging it every time would bury everything else.
+        // Only when the alerts moved, and only the new ones by name: at one
+        // read a second, anything more would bury everything else.
         if self.last_alerts != Some(mask) {
             info!("[status] alerts changed, mask 0x{=u64:012x}", mask);
+            let raised = mask & !self.last_alerts.unwrap_or(0);
             for bit in jura::status::alert_bits(&status_buf[..n]) {
+                if raised & (1 << bit) == 0 {
+                    continue;
+                }
                 match jura::status::alert_ef562(bit) {
                     Some((name, kind)) => {
                         info!("[status] alert {=u8}: {} ({})", bit, name, kind.as_str())
@@ -140,7 +144,7 @@ where
         // scrape, so early reads are logged but the previous session's values
         // stay published.
         let Some(trusted) = self.watch.observe(mask, now_uptime()) else {
-            debug!("[status] dongle snapshot still settling, not publishing");
+            trace!("[status] dongle snapshot still settling, not publishing");
             let progress = self.read_progress().await?;
             self.opening_log
                 .settling(self.watch.age_ms(now_uptime()), progress);
@@ -263,12 +267,18 @@ where
         // future values get captured for it. Idle payloads must not log —
         // only when the decoded bytes moved and the payload is active or
         // was active a moment ago (a brew going idle still gets its final
-        // frame logged).
+        // frame logged). A brew moves its percentage about twice a second,
+        // so only a new phase is worth the log ring's space.
         let active = parsed.is_some_and(|p| p.active());
         if buf[..n] != self.last_progress[..self.last_progress_len]
             && (active || self.last_progress_active)
         {
-            info!("[progress] {=[u8]:02x}", &buf[..n]);
+            let last = BrewProgress::parse(&self.last_progress[..self.last_progress_len]);
+            if last.map(|p| p.raw_phase) != parsed.map(|p| p.raw_phase) {
+                info!("[progress] {=[u8]:02x}", &buf[..n]);
+            } else {
+                debug!("[progress] {=[u8]:02x}", &buf[..n]);
+            }
         }
         self.last_progress[..n].copy_from_slice(&buf[..n]);
         self.last_progress_len = n;

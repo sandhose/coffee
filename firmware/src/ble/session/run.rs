@@ -4,7 +4,7 @@ use core::cell::Cell;
 
 use coffee_core::care::Programme;
 use coffee_core::session::{Due, HEARTBEAT_RETRY_MS};
-use defmt::{info, warn};
+use defmt::{debug, warn};
 use embassy_time::{Instant, Timer};
 use jura_protocol as jura;
 use trouble_host::prelude::*;
@@ -130,7 +130,7 @@ where
         match written {
             Ok(()) => {
                 self.heartbeat.sent(now_uptime());
-                info!("[ble] heartbeat sent");
+                debug!("[ble] heartbeat sent");
                 Ok(())
             }
             Err(e) if !is_fatal(&e) => {
