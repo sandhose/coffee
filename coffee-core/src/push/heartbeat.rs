@@ -4,9 +4,13 @@
 //! that name a machine and from heartbeats, and records an outage after 25
 //! silent minutes. A heartbeat also names the run and its firmware, so the
 //! first one of a boot does not wait for silence.
+//!
+//! A heartbeat that fails puts off the next heartbeat only. The pusher stays
+//! idle meanwhile, so a brew goes out as soon as it is recorded.
 
 use core::fmt::{self, Write};
 
+use super::delivery::{Backoff, REFUSED_SECS, Result, State};
 use crate::clock::Uptime;
 
 /// Longest silence before a heartbeat.
@@ -22,27 +26,45 @@ pub struct Heartbeat {
     /// The machine of the last answered heartbeat and when the backend last
     /// heard of it.
     heard: Option<(u16, Uptime)>,
+    backoff: Backoff,
+    /// After a failure, when to try again and the state until then.
+    retry: Option<(Uptime, State)>,
 }
 
 impl Heartbeat {
     /// A board that has not sent one.
     pub const fn new() -> Self {
-        Self { heard: None }
+        Self {
+            heard: None,
+            backoff: Backoff::new(),
+            retry: None,
+        }
     }
 
     /// Seconds until a heartbeat naming `machine` is due, 0 when it is.
     pub fn due_in(&self, machine: u16, now: Uptime) -> u32 {
-        match self.heard {
+        let due = match self.heard {
             Some((heard, at)) if heard == machine => {
                 let silent = u32::try_from(now.saturating_secs_since(at)).unwrap_or(u32::MAX);
                 PERIOD_SECS.saturating_sub(silent)
             }
             _ => 0,
-        }
+        };
+        let retry = self.retry.map_or(0, |(at, _)| {
+            let millis = at.as_millis().saturating_sub(now.as_millis());
+            u32::try_from(millis.div_ceil(1000)).unwrap_or(u32::MAX)
+        });
+        due.max(retry)
+    }
+
+    /// The state of a pusher with nothing else to do.
+    pub fn state(&self) -> State {
+        self.retry.map_or(State::Idle, |(_, state)| state)
     }
 
     /// The backend accepted a batch naming `machine`.
     pub fn batch_accepted(&mut self, machine: Option<u16>, now: Uptime) {
+        self.recovered();
         if let Some((heard, at)) = &mut self.heard
             && machine == Some(*heard)
         {
@@ -53,6 +75,23 @@ impl Heartbeat {
     /// The backend answered a heartbeat naming `machine`.
     pub fn answered(&mut self, machine: u16, now: Uptime) {
         self.heard = Some((machine, now));
+        self.recovered();
+    }
+
+    /// A heartbeat failed with `result`. `random` is any 32 random bits.
+    pub fn failed(&mut self, result: Result, now: Uptime, random: u32) {
+        let (secs, state) = if result == Result::Refused {
+            (REFUSED_SECS, State::Refused)
+        } else {
+            (self.backoff.fail(random), State::Backoff)
+        };
+        let at = Uptime::from_millis(now.as_millis() + u64::from(secs) * 1000);
+        self.retry = Some((at, state));
+    }
+
+    fn recovered(&mut self) {
+        self.backoff.reset();
+        self.retry = None;
     }
 }
 
@@ -149,6 +188,30 @@ mod tests {
         let mut beat = Heartbeat::new();
         beat.answered(100, at(0));
         assert_eq!(beat.due_in(5, at(1)), 0);
+    }
+
+    #[test]
+    fn a_failure_puts_off_the_next_one_until_the_backend_answers() {
+        let mut beat = Heartbeat::new();
+        assert_eq!(beat.state(), State::Idle);
+        let mut now = at(0);
+        for full in [5, 10, 20, 40, 80, 160, 320, 600, 600] {
+            beat.failed(Result::NetworkError, now, u32::MAX);
+            let wait = beat.due_in(100, now);
+            assert!(wait >= full / 2 && wait <= full, "{wait} vs {full}");
+            assert_eq!(beat.state(), State::Backoff);
+            now = at(now.as_secs() + u64::from(wait));
+            assert_eq!(beat.due_in(100, now), 0);
+        }
+        beat.failed(Result::Refused, now, 0);
+        assert_eq!(beat.due_in(100, now), REFUSED_SECS);
+        assert_eq!(beat.state(), State::Refused);
+
+        beat.batch_accepted(Some(100), now);
+        assert_eq!(beat.due_in(100, now), 0);
+        beat.answered(100, now);
+        assert_eq!(beat.due_in(100, now), PERIOD_SECS);
+        assert_eq!(beat.state(), State::Idle);
     }
 
     #[test]

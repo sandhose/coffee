@@ -221,6 +221,21 @@ describe("answers the firmware has to understand", () => {
     }
   });
 
+  // The firmware reads `at` and `error` to find the item, or to leave a key out.
+  it("names the item it refuses a batch for", async () => {
+    const spoiled = async (situation: string, list: "events" | "signals", index: number, over: Row) => {
+      const batch = JSON.parse(original("largest").body as string) as Record<typeof list, Row[]>;
+      Object.assign(batch[list][index], over);
+      const response = await send("largest", { body: JSON.stringify(batch) });
+      const { error, at } = (await response.clone().json()) as Row;
+      expect(await capture("largest", situation, response)).toBe(400);
+      return { error, at };
+    };
+    expect(await spoiled("bad-event", "events", 3, { raw: 255 })).toEqual({ error: "out_of_range", at: "events[3].raw" });
+    expect(await spoiled("bad-signal", "signals", 1, { run: -1 })).toEqual({ error: "out_of_range", at: "signals[1].run" });
+    expect(await spoiled("unknown-event-key", "events", 3, { later: 1 })).toEqual({ error: "unknown_field", at: "events[3].later" });
+  });
+
   it("refuses a wrong token, path, method and type", async () => {
     for (const name of ENDPOINTS) {
       const { path, headers, method } = original(name);

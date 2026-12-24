@@ -1,8 +1,8 @@
 //! The `jura_push_*` series on `/metrics`, and the reasons behind
 //! `jura_stats_push_errors_total`.
 //!
-//! `dropped` items are events and signals in batches a `4xx` refused plus
-//! signals the full queue let go.
+//! `dropped` items are events and signals a `4xx` refused alone plus signals
+//! the full queue let go.
 //!
 //! While the pusher is disabled (nothing provisioned) only `jura_push_state`
 //! is rendered: the counters would be a block of zeroes on every board that

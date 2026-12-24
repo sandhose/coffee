@@ -8,13 +8,17 @@ use std::collections::BTreeMap;
 
 use coffee_core::clock::Uptime;
 use coffee_core::push::delivery::{
-    BACKOFF_BASE_SECS, Batch, Delivery, REFUSED_SECS, Result, ScanOutcome,
+    BACKOFF_BASE_SECS, BATCH_EVENTS, Batch, Delivery, REFUSED_SECS, Result, ScanOutcome,
 };
+use coffee_core::push::heartbeat::Heartbeat;
 use coffee_core::push::http::ResponseParser;
-use coffee_core::push::json::{parse_ack, parse_cursor, parse_snapshot_cursor};
+use coffee_core::push::json::{
+    Item, Refusal, parse_ack, parse_cursor, parse_refusal, parse_snapshot_cursor,
+};
 use coffee_core::push::readings::{Reading, ReadingQueue};
 use coffee_core::push::snapshots::{SnapshotDelivery, SnapshotId};
 use coffee_core::push::{EventItem, Identity};
+use coffee_core::record::RecipeDetail;
 use push_fixtures::{Case, Sent, corpus, dir};
 use serde::Deserialize;
 
@@ -246,7 +250,9 @@ fn an_accepted_reading_settles_with_its_counts() {
 /// itself may cost the batch.
 fn expected(situation: &str) -> Result {
     match situation {
-        "unknown-key" | "too-large" => Result::Dropped,
+        "unknown-key" | "too-large" | "bad-event" | "bad-signal" | "unknown-event-key" => {
+            Result::Dropped
+        }
         "wrong-token" | "wrong-path" | "wrong-method" | "wrong-type" => Result::Refused,
         "database-down" | "no-secret" => Result::ServerError,
         other => panic!("no expectation for {other}"),
@@ -266,13 +272,22 @@ fn a_refusal_costs_the_batch_only_when_it_is_about_the_batch() {
         match &exchange.case.sent {
             Sent::Batch(batch) => {
                 let mut delivery = delivery(batch);
-                let settled = delivery.settle(batch, Err(result), NOW, 0);
-                let kept = pending(&delivery, &batch.events);
+                let kept = |delivery: &Delivery| pending(delivery, &batch.events);
                 if result == Result::Dropped {
-                    assert_eq!((settled.wait_secs, kept), (0, 0), "{name}");
+                    let refusal = parse_refusal(parse(&exchange.response).body());
+                    let settled = delivery.refused(batch, refusal, NOW);
+                    // Only an item refused alone is given up.
+                    let left = if batch.len() == 1 {
+                        0
+                    } else {
+                        batch.events.len()
+                    };
+                    assert_eq!(settled.wait_secs, 0, "{name}");
+                    assert_eq!(kept(&delivery), left as u32, "{name}");
                 } else {
+                    let settled = delivery.settle(batch, Err(result), NOW, 0);
                     assert!(waits(settled.wait_secs), "{name}");
-                    assert_eq!(kept, batch.events.len() as u32, "{name}");
+                    assert_eq!(kept(&delivery), batch.events.len() as u32, "{name}");
                 }
             }
             Sent::Cursor(machine) => {
@@ -283,8 +298,10 @@ fn a_refusal_costs_the_batch_only_when_it_is_about_the_batch() {
                     Some(*machine)
                 );
             }
-            Sent::Heartbeat(_) => {
-                assert!(waits(Delivery::new().heartbeat_settled(result, NOW, 0)));
+            Sent::Heartbeat(machine) => {
+                let mut heartbeat = Heartbeat::new();
+                heartbeat.failed(result, NOW, 0);
+                assert!(waits(heartbeat.due_in(*machine, NOW)), "{name}");
             }
             Sent::Snapshot(item) => {
                 let mut delivery = SnapshotDelivery::new();
@@ -315,5 +332,67 @@ fn a_refusal_costs_the_batch_only_when_it_is_about_the_batch() {
                 assert!(waits(delivery.wait_secs(NOW).unwrap()), "{name}");
             }
         }
+    }
+}
+
+/// The answer to a refused batch of several items, by its situation.
+fn refused(situation: &str) -> (Box<Batch>, String) {
+    let mut all = exchanges().into_iter();
+    let found = all.find(|e| e.response.situation == situation).unwrap();
+    let Sent::Batch(batch) = found.case.sent else {
+        panic!("{situation} is not about a batch");
+    };
+    (batch, found.response.body)
+}
+
+#[test]
+fn a_refused_batch_goes_again_up_to_the_item_the_answer_names() {
+    for (situation, item, sent_next) in [
+        ("bad-event", Item::Event(3), (3, 0)),
+        ("bad-signal", Item::Signal(1), (BATCH_EVENTS, 1)),
+    ] {
+        let (batch, body) = refused(situation);
+        let refusal = parse_refusal(body.as_bytes());
+        let expected = Refusal {
+            item: Some(item),
+            optional_key: false,
+        };
+        assert_eq!(refusal, expected, "{situation}");
+
+        let mut delivery = delivery(&batch);
+        let settled = delivery.refused(&batch, refusal, NOW);
+        assert_eq!((settled.signals_through, settled.wait_secs), (None, 0));
+        let mut outcome = ScanOutcome::default();
+        let mut scan = delivery.scan(&mut outcome).unwrap();
+        batch.events.iter().for_each(|e| scan.offer_item(*e));
+        let signals = batch.signals.iter().copied();
+        let next = delivery.prepare(Some(&outcome), |_| batch.machine, signals, batch.machine);
+        assert_eq!((next.events.len(), next.signals.len()), sent_next);
+    }
+}
+
+/// The answer of a backend that predates an optional key is the one to an
+/// unknown key, with the other name.
+#[test]
+fn a_batch_goes_again_without_the_optional_keys_a_backend_does_not_know() {
+    let (batch, body) = refused("unknown-event-key");
+    assert!(!parse_refusal(body.as_bytes()).optional_key);
+    for key in ["raw", "target"] {
+        let refusal = parse_refusal(body.replace("later", key).as_bytes());
+        assert!(refusal.optional_key, "{key}");
+
+        let mut delivery = delivery(&batch);
+        delivery.refused(&batch, refusal, NOW);
+        let mut outcome = ScanOutcome::default();
+        let mut scan = delivery.scan(&mut outcome).unwrap();
+        batch.events.iter().for_each(|e| scan.offer_item(*e));
+        let next = delivery.prepare(
+            Some(&outcome),
+            |_| batch.machine,
+            std::iter::empty(),
+            batch.machine,
+        );
+        assert_eq!(next.events.len(), batch.events.len(), "{key}");
+        assert!(next.events.iter().all(|e| e.recipe == RecipeDetail::NONE));
     }
 }

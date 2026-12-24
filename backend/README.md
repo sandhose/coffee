@@ -27,20 +27,34 @@ ASCII characters. The token check runs before the body is read.
 | Status | Meaning for the board |
 |--------|-----------------------|
 | `2xx`  | Acked. Every item in the batch is stored, either now or by an earlier push. |
-| `4xx`  | The batch will never be accepted as sent. Drop it, count it, move on. Do not retry it unchanged. |
+| `400`, `413` | The batch will never be accepted as sent. Do not retry it unchanged: find the bad item, drop it alone and count it. |
+| other `4xx` | The board is misconfigured, or should slow down (`408`, `429`). Keep the batch and retry it later. |
 | `5xx`, timeout, connection error | Nothing is known. Retry the same batch later. Retrying is always safe: ingestion is idempotent. |
 
 A batch is atomic: if it is rejected, nothing from it is stored and the
-cursor does not move. A board that re-reads the cursor after a `4xx` gets the
-same answer as before the dropped batch, so it must keep its replay position
-locally and step past that batch.
+cursor does not move. A board that re-reads the cursor after dropping an item
+gets the same answer as before it, so it must keep its replay position locally
+and step past that item.
 
-Error bodies (all non-2xx) look like this. The board doesn't need to parse
-them:
+The board sends a refused batch again in smaller pieces and drops only an item
+that was refused alone. After three drops in a row it doubts the backend rather
+than the items: it waits 30 minutes between tries and drops one more item every
+16 refusals.
+
+Error bodies (all non-2xx) look like this:
 
 ```json
 {"error":"out_of_range","message":"TIME_VALID stamp before 2024-01-01","at":"events[0].t"}
 ```
+
+`at` is the path of the first problem, events before signals. The board reads
+two things from a `400` to `POST /v1/events`, so keep their form and the
+compact JSON:
+
+- `"at":"events[3]…"` or `"at":"signals[0]…"` says which item to isolate. Without
+  it the board halves the batch until it finds the item.
+- `"error":"unknown_field"` with `at` ending in `.raw` or `.target` makes it send
+  the batch again without those two keys. The rows are stored without them.
 
 | Status | `error` | Cause |
 |--------|---------|-------|
@@ -178,8 +192,8 @@ GET /v1/cursor?machine=4660&run=3735928559&boot=17&up=86400&heap=27648&heap_min=
 | `fw`   | `[A-Za-z0-9._-]{1,64}` | firmware build id (`git describe --always --dirty`) |
 
 All are optional. A malformed one counts as absent and unknown parameters are
-ignored: a refused heartbeat would make the board back off and delay the
-brews behind it. The answer is the cursor as above, which a heartbeat
+ignored: the board only retries a refused heartbeat, and a silent board looks
+like an outage. The answer is the cursor as above, which a heartbeat
 ignores.
 
 ## Contacts and outages

@@ -19,23 +19,36 @@
 //! | answer | position | signals | next |
 //! |---|---|---|---|
 //! | `2xx` | past the batch | settled | send again at once |
-//! | `400`, `413`, other `4xx` | past the batch, counted as dropped | settled, counted | send again at once |
+//! | `400`, `413`, other `4xx` | see below | see below | send again at once |
 //! | `401`, `403`, `404`, `405`, `415`, `3xx` | unchanged | kept | wait [`REFUSED_SECS`] |
 //! | `408`, `429`, `5xx`, network, unreadable answer | unchanged | kept | exponential backoff |
 //!
-//! The middle row is not the README's "drop on 4xx": those statuses say the
-//! board is misconfigured (token, URL), not that the batch is bad, and dropping
-//! on them would discard the whole ring one batch at a time.
+//! The third row's statuses say the board is misconfigured (token, URL), not
+//! that the batch is bad, and dropping on them would discard the whole ring one
+//! batch at a time.
+//!
+//! # A refused batch
+//!
+//! The backend refuses a batch whole for one bad item. Only an item refused
+//! alone is dropped, so a refused batch is sent again in smaller pieces, each
+//! smaller than the last refused one: up to the item the answer names, or else
+//! half. A bad item among [`BATCH_EVENTS`] costs at most seven requests.
+//!
+//! When the backend does not know `raw` or `target`, the batch goes again
+//! without them. The next one carries them again.
+//!
+//! A backend that refuses item after item is more likely at fault than the
+//! items; [`Doubt`] then limits the loss.
 
 use heapless::Vec;
 
-use super::json::Ack;
+use super::json::{Ack, Item, Refusal};
 use super::position::{Marks, Position};
 use super::signal::SignalItem;
 use super::tls::TlsStats;
 use super::{EventItem, Identity};
 use crate::clock::Uptime;
-use crate::record::RecordView;
+use crate::record::{RecipeDetail, RecordView};
 
 /// Events per request. With [`BATCH_SIGNALS`] the worst-case body is
 /// [`WORST_BODY`] bytes. Bounded by the request region of the borrowed buffer
@@ -58,6 +71,51 @@ pub const BACKOFF_CAP_SECS: u32 = 600;
 
 /// Delay after a status that says the board is misconfigured.
 pub const REFUSED_SECS: u32 = 1800;
+
+/// Items dropped in a row before the backend is doubted.
+pub const DROPS_IN_A_ROW: u8 = 3;
+
+/// Refusals, [`REFUSED_SECS`] apart, before a doubted backend costs another
+/// item: eight hours.
+pub const DOUBTED_REFUSALS: u8 = 16;
+
+/// Whether an item the backend refused alone is dropped.
+///
+/// The first [`DROPS_IN_A_ROW`] are. After that the backend has to refuse an
+/// item [`DOUBTED_REFUSALS`] times, so one that refuses everything costs about
+/// three items a day, and a long run of bad items is still got past.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Doubt {
+    drops: u8,
+    refusals: u8,
+}
+
+impl Doubt {
+    /// No refusal yet.
+    pub const fn new() -> Self {
+        Self {
+            drops: 0,
+            refusals: 0,
+        }
+    }
+
+    /// The backend refused an item alone. Returns whether to drop it; if not,
+    /// it is to be sent again after [`REFUSED_SECS`].
+    pub fn refused(&mut self) -> bool {
+        self.refusals = self.refusals.saturating_add(1);
+        let drop = self.drops < DROPS_IN_A_ROW || self.refusals >= DOUBTED_REFUSALS;
+        if drop {
+            self.drops = self.drops.saturating_add(1);
+            self.refusals = 0;
+        }
+        drop
+    }
+
+    /// The backend accepted something.
+    pub fn accepted(&mut self) {
+        *self = Self::new();
+    }
+}
 
 /// What the pusher is doing, for `jura_push_state`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +189,7 @@ impl State {
 pub enum Result {
     /// `2xx`.
     Ok,
-    /// A `4xx` that refuses the batch; it was stepped past.
+    /// A `4xx` that refuses the content of the request.
     Dropped,
     /// A status that refuses the board's configuration.
     Refused,
@@ -193,7 +251,7 @@ pub struct Stats {
     pub inserted: u32,
     /// Events and signals the backend already had.
     pub duplicates: u32,
-    /// Events and signals in batches a `4xx` refused.
+    /// Events and signals a `4xx` refused alone.
     pub dropped: u32,
     /// Requests by [`Result::index`].
     pub requests: [u32; Result::ALL.len()],
@@ -267,9 +325,14 @@ pub struct Batch {
 }
 
 impl Batch {
+    /// Events and signals together.
+    pub fn len(&self) -> usize {
+        self.events.len() + self.signals.len()
+    }
+
     /// Whether there is nothing to send.
     pub fn is_empty(&self) -> bool {
-        self.events.is_empty() && self.signals.is_empty()
+        self.len() == 0
     }
 }
 
@@ -325,11 +388,25 @@ impl Scan<'_> {
     }
 }
 
+/// The search for the item a batch was refused for. Items are counted in
+/// sending order: the events, then the signals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Hunt {
+    /// How many of the next items hold the refused one.
+    suspects: usize,
+    /// How many of them to send next, at least one.
+    send: usize,
+}
+
 /// The delivery state machine. See the module docs.
 #[derive(Debug)]
 pub struct Delivery {
     position: Position<Identity>,
     backoff: Backoff,
+    hunt: Option<Hunt>,
+    /// Leave the optional keys out of the next batch.
+    plain: bool,
+    doubt: Doubt,
     stats: Stats,
 }
 
@@ -344,7 +421,10 @@ impl Delivery {
     pub const fn new() -> Self {
         Self {
             position: Position::new(),
-            backoff: Backoff { failures: 0 },
+            backoff: Backoff::new(),
+            hunt: None,
+            plain: false,
+            doubt: Doubt::new(),
             stats: Stats::new(State::Idle),
         }
     }
@@ -389,18 +469,13 @@ impl Delivery {
         }
     }
 
-    /// Records how a heartbeat ended. Returns the seconds to wait before the
-    /// next request.
+    /// Counts a heartbeat. A failed one leaves the backoff of the batches
+    /// alone; [`Heartbeat`](super::heartbeat::Heartbeat) has its own.
     ///
     /// The cursor in its answer is not used: the position already is at or
     /// past it.
-    pub fn heartbeat_settled(&mut self, result: Result, now: Uptime, random: u32) -> u32 {
-        if result == Result::Ok {
-            self.count(result, now);
-            0
-        } else {
-            self.fail(result, random)
-        }
+    pub fn heartbeat_settled(&mut self, result: Result, now: Uptime) {
+        self.count(result, now);
     }
 
     /// Starts a pass over the Events ring that fills `outcome`, or `None`
@@ -444,10 +519,11 @@ impl Delivery {
         batch.machine = None;
         batch.events.clear();
         batch.signals.clear();
+        let limit = self.hunt.map_or(usize::MAX, |hunt| hunt.send);
         if let Some(scan) = scan {
             self.stats.backlog = scan.pending;
             let mut blocked = false;
-            for event in &scan.candidates {
+            for event in scan.candidates.iter().take(limit) {
                 let Some(machine) = machine_of(event) else {
                     blocked = batch.events.is_empty();
                     break;
@@ -456,7 +532,11 @@ impl Delivery {
                     break;
                 }
                 batch.machine = Some(machine);
-                let _ = batch.events.push(*event);
+                let mut event = *event;
+                if self.plain {
+                    event.recipe = RecipeDetail::NONE;
+                }
+                let _ = batch.events.push(event);
             }
             if blocked {
                 self.stats.state = State::NoMachine;
@@ -466,14 +546,16 @@ impl Delivery {
             if batch.events.is_empty() {
                 batch.machine = live_machine;
             }
-            for signal in signals.take(BATCH_SIGNALS) {
+            let room = limit.saturating_sub(batch.events.len());
+            for signal in signals.take(BATCH_SIGNALS.min(room)) {
                 let _ = batch.signals.push(signal);
             }
         }
     }
 
     /// Records how a request for `batch` ended: `Ok` with the parsed `2xx`
-    /// body, or the result of a failed one.
+    /// body, or the result of a failed one. [`Delivery::refused`] takes the
+    /// body of a [`Result::Dropped`] into account.
     pub fn settle(
         &mut self,
         batch: &Batch,
@@ -481,35 +563,94 @@ impl Delivery {
         now: Uptime,
         random: u32,
     ) -> Settled {
-        let past = |delivery: &mut Self| {
-            if let Some(last) = batch.events.last() {
-                delivery.position.step_past(last.identity());
-            }
-            Settled {
-                signals_through: batch.signals.last().map(|s| s.seq),
-                wait_secs: 0,
-            }
-        };
         match answer {
             Ok(ack) => {
                 self.count(Result::Ok, now);
+                self.doubt.accepted();
+                self.plain = false;
+                self.hunt = self.hunt.and_then(|hunt| {
+                    let suspects = hunt.suspects.checked_sub(batch.len())?;
+                    (suspects > 0).then_some(Hunt {
+                        suspects,
+                        send: suspects.div_ceil(2),
+                    })
+                });
                 self.stats.inserted = self.stats.inserted.saturating_add(ack.inserted);
                 self.stats.duplicates = self.stats.duplicates.saturating_add(ack.duplicates);
-                self.stats.backlog = self.stats.backlog.saturating_sub(batch.events.len() as u32);
-                past(self)
+                self.step_past(batch)
             }
-            Err(Result::Dropped) => {
-                self.count(Result::Dropped, now);
-                self.backoff.reset();
-                let items = batch.events.len() + batch.signals.len();
-                self.stats.dropped = self.stats.dropped.saturating_add(items as u32);
-                self.stats.backlog = self.stats.backlog.saturating_sub(batch.events.len() as u32);
-                past(self)
-            }
+            Err(Result::Dropped) => self.refused(batch, Refusal::default(), now),
             Err(result) => Settled {
                 signals_through: None,
                 wait_secs: self.fail(result, random),
             },
+        }
+    }
+
+    /// Records that a `4xx` ([`Result::Dropped`]) refused `batch`, and what its
+    /// body said. See the module docs.
+    pub fn refused(&mut self, batch: &Batch, refusal: Refusal, now: Uptime) -> Settled {
+        const AGAIN: Settled = Settled {
+            signals_through: None,
+            wait_secs: 0,
+        };
+        self.count(Result::Dropped, now);
+        self.backoff.reset();
+
+        let has_optional = batch.events.iter().any(|e| e.recipe != RecipeDetail::NONE);
+        if refusal.optional_key && has_optional {
+            self.plain = true;
+            return AGAIN;
+        }
+
+        let items = batch.len();
+        if items > 1 {
+            let named = refusal
+                .item
+                .map(|item| match item {
+                    Item::Event(i) => i,
+                    Item::Signal(i) => batch.events.len() + i,
+                })
+                .filter(|i| *i < items);
+            self.hunt = Some(match named {
+                Some(i) => Hunt {
+                    suspects: i + 1,
+                    send: i.max(1),
+                },
+                None => Hunt {
+                    suspects: items,
+                    send: items / 2,
+                },
+            });
+            return AGAIN;
+        }
+
+        self.plain = false;
+        if self.doubt.refused() {
+            self.hunt = None;
+            self.stats.dropped = self.stats.dropped.saturating_add(1);
+            return self.step_past(batch);
+        }
+        self.hunt = Some(Hunt {
+            suspects: 1,
+            send: 1,
+        });
+        self.stats.state = State::Refused;
+        Settled {
+            signals_through: None,
+            wait_secs: REFUSED_SECS,
+        }
+    }
+
+    /// Moves on to what follows `batch`.
+    fn step_past(&mut self, batch: &Batch) -> Settled {
+        self.stats.backlog = self.stats.backlog.saturating_sub(batch.events.len() as u32);
+        if let Some(last) = batch.events.last() {
+            self.position.step_past(last.identity());
+        }
+        Settled {
+            signals_through: batch.signals.last().map(|s| s.seq),
+            wait_secs: 0,
         }
     }
 
@@ -711,13 +852,12 @@ mod tests {
         ring.push(brew(5, 1005));
 
         let position = delivery.position.clone();
-        assert_eq!(
-            delivery.heartbeat_settled(Result::Ok, Uptime::from_secs(600), 0),
-            0
-        );
+        delivery.heartbeat_settled(Result::Ok, Uptime::from_secs(600));
         assert_eq!(delivery.stats().last_success, Some(Uptime::from_secs(600)));
-        assert!(delivery.heartbeat_settled(Result::ServerError, Uptime::from_secs(1200), 0) > 0);
-        assert_eq!(delivery.stats().state, State::Backoff);
+        for _ in 0..10 {
+            delivery.heartbeat_settled(Result::ServerError, Uptime::from_secs(1200));
+        }
+        assert_eq!(delivery.backoff, Backoff::new());
         assert_eq!(delivery.position, position);
         assert_eq!(delivery.cursor_needed([MACHINE].into_iter()), None);
         assert_eq!(ring.scan(&delivery).unwrap().pending, 1);
@@ -911,8 +1051,263 @@ mod tests {
         }
     }
 
+    /// How a backend refuses: which items, and what it says about them.
+    struct Picky<'a> {
+        store: Backend,
+        bad: &'a dyn Fn(&EventItem) -> bool,
+        bad_signal: &'a dyn Fn(&SignalItem) -> bool,
+        /// Names the first bad item, as `at`.
+        names: bool,
+        /// Predates `raw` and `target`.
+        old: bool,
+    }
+
+    impl Picky<'_> {
+        fn new<'a>(bad: &'a dyn Fn(&EventItem) -> bool, names: bool) -> Picky<'a> {
+            Picky {
+                store: Backend::default(),
+                bad,
+                bad_signal: &|_| false,
+                names,
+                old: false,
+            }
+        }
+
+        fn ingest(&mut self, batch: &Batch) -> core::result::Result<Ack, Refusal> {
+            for (i, e) in batch.events.iter().enumerate() {
+                let optional_key = self.old && e.recipe != RecipeDetail::NONE;
+                if optional_key || (self.bad)(e) {
+                    return Err(Refusal {
+                        item: self.names.then_some(Item::Event(i)),
+                        optional_key,
+                    });
+                }
+            }
+            if let Some(i) = batch.signals.iter().position(|s| (self.bad_signal)(s)) {
+                return Err(Refusal {
+                    item: self.names.then_some(Item::Signal(i)),
+                    optional_key: false,
+                });
+            }
+            Ok(self.store.ingest(batch))
+        }
+    }
+
+    /// Pushes until everything is settled or the delivery asks for a wait.
+    /// Returns the requests made and the wait.
+    fn push_all(
+        delivery: &mut Delivery,
+        ring: &FlashRing,
+        queue: &mut SignalQueue<12>,
+        backend: &mut Picky<'_>,
+    ) -> (usize, u32) {
+        for requests in 0..500 {
+            let scan = ring.scan(delivery);
+            let batch = delivery.prepare(
+                scan.as_ref(),
+                one_machine,
+                queue.iter().map(|s| s.item(7, 17, |_| None)),
+                Some(MACHINE),
+            );
+            if batch.is_empty() {
+                return (requests, 0);
+            }
+            let settled = match backend.ingest(&batch) {
+                Ok(ack) => delivery.settle(&batch, Ok(ack), Uptime::ZERO, 0),
+                Err(refusal) => delivery.refused(&batch, refusal, Uptime::ZERO),
+            };
+            if let Some(seq) = settled.signals_through {
+                queue.settle_through(seq);
+            }
+            if settled.wait_secs > 0 {
+                return (requests + 1, settled.wait_secs);
+            }
+        }
+        panic!("no progress");
+    }
+
+    fn started() -> Delivery {
+        let mut delivery = Delivery::new();
+        start(&mut delivery, &Backend::default(), &[MACHINE]);
+        delivery
+    }
+
     #[test]
-    fn a_refused_batch_is_dropped_and_stepped_past() {
+    fn one_bad_event_costs_that_event_wherever_it_is() {
+        let n = BATCH_EVENTS as u32;
+        for names in [false, true] {
+            for at in 0..n {
+                let ring = ring_of(n);
+                let bad = move |e: &EventItem| e.total == 1000 + at;
+                let mut backend = Picky::new(&bad, names);
+                let mut delivery = started();
+                let mut queue = SignalQueue::new();
+                queue.push_alerts(Uptime::ZERO, 0b1111, true);
+                let (requests, wait) = push_all(&mut delivery, &ring, &mut queue, &mut backend);
+                assert_eq!(wait, 0);
+                assert_eq!(backend.store.stored.len(), BATCH_EVENTS - 1, "event {at}");
+                assert_eq!(backend.store.signals.len(), 4);
+                assert_eq!(delivery.stats().dropped, 1);
+                assert_eq!(delivery.stats().backlog, 0);
+                // The search and the rest of the batch.
+                let most = if names { 4 } else { 8 };
+                assert!(requests <= most, "{requests} for event {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bad_signal_costs_that_signal() {
+        for names in [false, true] {
+            for seq in 0..4 {
+                let ring = ring_of(6);
+                let mut backend = Picky::new(&|_| false, names);
+                let bad = move |s: &SignalItem| s.seq == seq;
+                backend.bad_signal = &bad;
+                let mut delivery = started();
+                let mut queue = SignalQueue::new();
+                queue.push_alerts(Uptime::ZERO, 0b1111, true);
+                push_all(&mut delivery, &ring, &mut queue, &mut backend);
+                assert_eq!(backend.store.stored.len(), 6);
+                assert_eq!(backend.store.signals.len(), 3);
+                assert_eq!(delivery.stats().dropped, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn scattered_bad_events_cost_only_themselves() {
+        for names in [false, true] {
+            let ring = ring_of(200);
+            let bad = |e: &EventItem| e.total.is_multiple_of(7);
+            let lost = (1000..1200).filter(|t| t % 7 == 0).count();
+            let mut backend = Picky::new(&bad, names);
+            let mut delivery = started();
+            let (_, wait) = push_all(&mut delivery, &ring, &mut SignalQueue::new(), &mut backend);
+            assert_eq!(wait, 0);
+            assert_eq!(backend.store.stored.len(), 200 - lost);
+            assert_eq!(delivery.stats().dropped as usize, lost);
+        }
+    }
+
+    #[test]
+    fn a_wrong_hint_loses_nothing_but_the_bad_event() {
+        let ring = ring_of(BATCH_EVENTS as u32);
+        for claimed in [
+            Item::Event(0),
+            Item::Event(3),
+            Item::Event(999),
+            Item::Signal(2),
+        ] {
+            let bad = |e: &EventItem| e.total == 1020;
+            let mut backend = Picky::new(&bad, false);
+            let mut delivery = started();
+            for _ in 0..200 {
+                let batch = delivery.prepare(
+                    ring.scan(&delivery).as_ref(),
+                    one_machine,
+                    core::iter::empty(),
+                    Some(MACHINE),
+                );
+                if batch.is_empty() {
+                    break;
+                }
+                match backend.ingest(&batch) {
+                    Ok(ack) => delivery.settle(&batch, Ok(ack), Uptime::ZERO, 0),
+                    Err(_) => {
+                        let item = Some(claimed);
+                        let refusal = Refusal {
+                            item,
+                            optional_key: false,
+                        };
+                        delivery.refused(&batch, refusal, Uptime::ZERO)
+                    }
+                };
+            }
+            assert_eq!(backend.store.stored.len(), BATCH_EVENTS - 1);
+            assert_eq!(delivery.stats().dropped, 1);
+        }
+    }
+
+    #[test]
+    fn a_backend_without_the_optional_keys_loses_only_them() {
+        let mut ring = FlashRing::default();
+        for i in 0..60 {
+            ring.push(brew(i, 1000 + i).with_recipe(RecipeDetail::new(16, 100)));
+        }
+        let bad = |e: &EventItem| e.total == 1030;
+        let mut backend = Picky::new(&bad, true);
+        backend.old = true;
+        let mut delivery = started();
+        let (requests, wait) =
+            push_all(&mut delivery, &ring, &mut SignalQueue::new(), &mut backend);
+        assert_eq!(wait, 0);
+        assert_eq!(backend.store.stored.len(), 59);
+        assert_eq!(delivery.stats().dropped, 1);
+        assert!(requests <= 14, "{requests}");
+
+        // Once the backend knows the keys, they are sent again.
+        backend.old = false;
+        ring.push(brew(60, 1060).with_recipe(RecipeDetail::new(16, 100)));
+        let batch = delivery.prepare(
+            ring.scan(&delivery).as_ref(),
+            one_machine,
+            core::iter::empty(),
+            Some(MACHINE),
+        );
+        assert_ne!(batch.events[0].recipe, RecipeDetail::NONE);
+        assert!(backend.ingest(&batch).is_ok());
+    }
+
+    #[test]
+    fn a_backend_that_refuses_everything_costs_a_few_events_a_day() {
+        let ring = ring_of(200);
+        let mut backend = Picky::new(&|_| true, false);
+        let mut delivery = started();
+        let mut queue = SignalQueue::new();
+        let mut secs = 0;
+        let mut requests = 0;
+        while secs < 86_400 {
+            let (made, wait) = push_all(&mut delivery, &ring, &mut queue, &mut backend);
+            assert_eq!(wait, REFUSED_SECS);
+            assert_eq!(delivery.stats().state, State::Refused);
+            requests += made;
+            secs += wait;
+        }
+        assert!(
+            delivery.stats().dropped <= 6,
+            "{}",
+            delivery.stats().dropped
+        );
+        assert!(requests < 100, "{requests}");
+
+        // Fixed, it gets everything else without delay.
+        backend.bad = &|_| false;
+        let (_, wait) = push_all(&mut delivery, &ring, &mut queue, &mut backend);
+        assert_eq!(wait, 0);
+        let lost = delivery.stats().dropped as usize;
+        assert_eq!(backend.store.stored.len(), 200 - lost);
+    }
+
+    #[test]
+    fn an_outage_during_the_search_resumes_it() {
+        let ring = ring_of(8);
+        let mut delivery = started();
+        let prepare = |delivery: &mut Delivery| {
+            let scan = ring.scan(delivery);
+            delivery.prepare(scan.as_ref(), one_machine, core::iter::empty(), None)
+        };
+        let batch = prepare(&mut delivery);
+        delivery.settle(&batch, Err(Result::Dropped), Uptime::ZERO, 0);
+        let half = prepare(&mut delivery);
+        assert_eq!(half.events.len(), 4);
+        let settled = delivery.settle(&half, Err(Result::NetworkError), Uptime::ZERO, 0);
+        assert!(settled.wait_secs > 0);
+        assert_eq!(prepare(&mut delivery), half);
+    }
+
+    #[test]
+    fn a_refused_batch_is_kept_until_an_item_is_refused_alone() {
         let ring = ring_of(BATCH_EVENTS as u32 + 4);
         let mut delivery = Delivery::new();
         start(&mut delivery, &Backend::default(), &[MACHINE]);
@@ -930,14 +1325,13 @@ mod tests {
         assert_eq!(
             settled,
             Settled {
-                signals_through: Some(0),
+                signals_through: None,
                 wait_secs: 0
             }
         );
-        assert_eq!(delivery.stats().dropped, BATCH_EVENTS as u32 + 1);
+        assert_eq!(delivery.stats().dropped, 0);
         let scan = ring.scan(&delivery).unwrap();
-        assert_eq!(scan.pending, 4);
-        assert_eq!(scan.candidates[0].total, 1000 + BATCH_EVENTS as u32);
+        assert_eq!(scan.pending, BATCH_EVENTS as u32 + 4);
     }
 
     #[test]

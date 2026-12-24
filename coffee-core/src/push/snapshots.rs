@@ -17,14 +17,14 @@
 //! | answer | position | next |
 //! |---|---|---|
 //! | `2xx` | past the record | at once within a burst |
-//! | `400`, `413`, other `4xx` | past the record | at once within a burst |
+//! | `400`, `413`, other `4xx` | past the record, unless in [`Doubt`] | at once within a burst, or after [`REFUSED_SECS`] |
 //! | `401`, `403`, `404`, `405`, `415`, `3xx` | unchanged | after [`REFUSED_SECS`] |
 //! | anything else | unchanged | after a backoff |
 
 use heapless::Vec;
 
 use super::MIN_UNIX_MINUTE;
-use super::delivery::{Backoff, REFUSED_SECS, Result};
+use super::delivery::{Backoff, Doubt, REFUSED_SECS, Result};
 use super::position::{Marks, Position};
 use crate::clock::Uptime;
 use crate::record::{
@@ -156,6 +156,7 @@ impl SnapshotScan<'_> {
 pub struct SnapshotDelivery {
     position: Position<SnapshotId>,
     backoff: Backoff,
+    doubt: Doubt,
     /// No request before this instant.
     not_before: Option<Uptime>,
     /// Requests settled since the last pause.
@@ -226,8 +227,11 @@ impl SnapshotDelivery {
 
     /// Records how the request for the snapshot `id` ended.
     pub fn settle(&mut self, id: SnapshotId, result: Result, now: Uptime, random: u32) {
-        if !matches!(result, Result::Ok | Result::Dropped) {
-            return self.put_off(result, now, random);
+        match result {
+            Result::Ok => self.doubt.accepted(),
+            Result::Dropped if self.doubt.refused() => {}
+            Result::Dropped => return self.put_off(Result::Refused, now, random),
+            _ => return self.put_off(result, now, random),
         }
         self.backoff.reset();
         self.position.step_past(id);
@@ -443,6 +447,24 @@ mod tests {
             .map(|r| (r.t - MIDNIGHT) / 1440)
             .collect();
         assert_eq!(days, [0, 2, 3]);
+    }
+
+    #[test]
+    fn a_backend_that_refuses_every_snapshot_does_not_empty_the_ring() {
+        let ring = FlashRing::of_days(300);
+        let mut delivery = started();
+        let mut now = Uptime::ZERO;
+        let mut requests = 0;
+        while now.as_secs() < 86_400 {
+            let id = ring.next(&delivery).unwrap().id();
+            delivery.settle(id, Result::of_status(400), now, 0);
+            requests += 1;
+            now = after(now, delivery.wait_secs(now).unwrap());
+        }
+        assert!(requests <= 56, "{requests} requests in a day");
+        let next = ring.next(&delivery).unwrap();
+        let lost = (next.prefix.time - MIDNIGHT) / 1440;
+        assert!(lost <= 6, "{lost} snapshots lost in a day");
     }
 
     #[test]

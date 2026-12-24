@@ -49,6 +49,7 @@
 //! With nothing to send, the task still talks to the backend when a
 //! [`Heartbeat`] is due, so that a silent board can be told from a quiet
 //! machine. It names the machine in range, or else the last one on record.
+//! Its failures end the session without a wait too.
 //!
 //! # Memory
 //!
@@ -81,6 +82,7 @@ pub mod tls;
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use coffee_core::clock::Uptime;
 use coffee_core::push::arena::{self, HEAD_LEN, Work};
 use coffee_core::push::delivery::{Delivery, Result as Outcome, ScanOutcome, State, Stats};
 use coffee_core::push::endpoint::{Endpoint, Scheme};
@@ -111,7 +113,7 @@ use crate::status::SystemStatus;
 use crate::storage::Rings;
 use crate::{boot, clock, config, history, machine, memory};
 
-/// Signals held while they wait to be sent.
+/// Slots for signals waiting to be sent. Alerts that move together share one.
 pub const SIGNAL_QUEUE: usize = 12;
 
 /// Service percentage readings held while they wait to be sent.
@@ -363,7 +365,7 @@ impl Pusher {
             match end {
                 End::Drained => {
                     if self.delivery.stats().state == State::Sending {
-                        self.delivery.set_state(State::Idle);
+                        self.delivery.set_state(self.heartbeat.state());
                     }
                     publish(&self.delivery);
                     let _ = select(NUDGE.wait(), Timer::after(self.idle_wait())).await;
@@ -416,6 +418,10 @@ impl Pusher {
         let Some(mut job) = self.next_job(&mut work, request).await else {
             return End::Drained;
         };
+        // The ring passes above take a good part of a scrape's patience.
+        if scratch::scrape_waiting() {
+            return End::Again;
+        }
         if let Err(not_ready) = connector.ready() {
             info!("push: not connecting yet: {}", not_ready);
             self.delivery.set_state(not_ready.state());
@@ -699,13 +705,20 @@ impl Pusher {
                     .settle(&work.batch, Err(outcome), now, random)
                     .wait_secs
             }
-            Job::Heartbeat { .. } => self.delivery.heartbeat_settled(outcome, now, random),
+            Job::Heartbeat { .. } => {
+                self.delivery.heartbeat_settled(outcome, now);
+                self.heartbeat.failed(outcome, now, random);
+                self.put_off_due(outcome, now, random);
+                publish(&self.delivery);
+                return End::Drained;
+            }
             Job::Reading { seq, .. } => {
                 critical_section::with(|cs| {
                     READINGS
                         .borrow_ref_mut(cs)
                         .settle(seq, outcome, now, random)
                 });
+                self.put_off_due(outcome, now, random);
                 return End::Drained;
             }
             Job::SnapshotCursor(_) | Job::Snapshot { .. } => {
@@ -715,6 +728,20 @@ impl Pusher {
         };
         publish(&self.delivery);
         End::Wait(wait)
+    }
+
+    /// Puts off the reading and the snapshot that are due. They would meet the
+    /// same dead network, and each holds the buffer for a connect timeout.
+    fn put_off_due(&mut self, outcome: Outcome, now: Uptime, random: u32) {
+        critical_section::with(|cs| {
+            let mut readings = READINGS.borrow_ref_mut(cs);
+            if readings.wait_secs(now) == Some(0) {
+                readings.put_off(outcome, now, random);
+            }
+        });
+        if self.snapshots.wait_secs(now) == Some(0) {
+            self.snapshots.put_off(outcome, now, random);
+        }
     }
 
     /// Settles a request from its parsed response; returns how the session
@@ -748,18 +775,21 @@ impl Pusher {
                 self.delivery.cursor_read(machine, answer, now, random)
             }
             Job::Heartbeat { machine, heap } => {
-                if outcome == Outcome::Ok {
-                    self.heartbeat.answered(machine, now);
-                    info!(
-                        "push: heartbeat for machine {=u16}; heap {=u32} B free, {=u32} at \
-                         least; stack {=u32} B never used",
-                        machine,
-                        heap,
-                        memory::heap_free_min(),
-                        memory::stack_free_min()
-                    );
+                self.delivery.heartbeat_settled(outcome, now);
+                if outcome != Outcome::Ok {
+                    self.heartbeat.failed(outcome, now, random);
+                    return Some(End::Drained);
                 }
-                self.delivery.heartbeat_settled(outcome, now, random)
+                self.heartbeat.answered(machine, now);
+                info!(
+                    "push: heartbeat for machine {=u16}; heap {=u32} B free, {=u32} at \
+                     least; stack {=u32} B never used",
+                    machine,
+                    heap,
+                    memory::heap_free_min(),
+                    memory::stack_free_min()
+                );
+                0
             }
             Job::Batch => {
                 let answer: core::result::Result<Ack, Outcome> = match outcome {
@@ -773,7 +803,13 @@ impl Pusher {
                 if answer.is_ok() {
                     self.heartbeat.batch_accepted(work.batch.machine, now);
                 }
-                let settled = self.delivery.settle(&work.batch, answer, now, random);
+                let settled = if outcome == Outcome::Dropped {
+                    let refusal = json::parse_refusal(parser.body());
+                    warn!("push: refused {=usize} items", work.batch.len());
+                    self.delivery.refused(&work.batch, refusal, now)
+                } else {
+                    self.delivery.settle(&work.batch, answer, now, random)
+                };
                 if let Some(seq) = settled.signals_through {
                     critical_section::with(|cs| SIGNALS.borrow_ref_mut(cs).settle_through(seq));
                 }

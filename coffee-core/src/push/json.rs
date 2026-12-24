@@ -252,6 +252,65 @@ fn write_reading(out: &mut Out<'_>, run: u32, r: &Reading, at: Option<i64>) -> f
     out.write_str("}}")
 }
 
+/// An item of a batch, by its index in the array it was sent in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    /// `events[i]`.
+    Event(usize),
+    /// `signals[i]`.
+    Signal(usize),
+}
+
+/// What a `4xx` body says about the refused batch. The default says nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Refusal {
+    /// The item the backend objects to: the first bad one, events first.
+    pub item: Option<Item>,
+    /// The objection is that it does not know a key the board can leave out
+    /// ([`RecipeDetail`](crate::record::RecipeDetail)'s `raw` or `target`).
+    pub optional_key: bool,
+}
+
+/// Reads an error body, `{"error":…,"message":…,"at":"events[3].raw"}`.
+///
+/// Searched for rather than parsed: the message may hold escapes, and a quote
+/// inside it is escaped, so neither pattern can match there.
+pub fn parse_refusal(body: &[u8]) -> Refusal {
+    let Some(at) = after(body, b"\"at\":\"") else {
+        return Refusal::default();
+    };
+    let (item, rest) = if let Some(rest) = at.strip_prefix(b"events[") {
+        let (index, rest) = array_index(rest);
+        (index.map(Item::Event), rest)
+    } else if let Some(rest) = at.strip_prefix(b"signals[") {
+        let (index, rest) = array_index(rest);
+        (index.map(Item::Signal), rest)
+    } else {
+        (None, at)
+    };
+    Refusal {
+        item,
+        optional_key: matches!(item, Some(Item::Event(_)))
+            && after(body, b"\"error\":\"unknown_field\"").is_some()
+            && (rest.starts_with(b".raw\"") || rest.starts_with(b".target\"")),
+    }
+}
+
+/// What follows the first `pattern` in `body`.
+fn after<'a>(body: &'a [u8], pattern: &[u8]) -> Option<&'a [u8]> {
+    let at = body.windows(pattern.len()).position(|w| w == pattern)?;
+    Some(&body[at + pattern.len()..])
+}
+
+/// Splits `3].raw` into 3 and `.raw`.
+fn array_index(s: &[u8]) -> (Option<usize>, &[u8]) {
+    let mut p = Parser { s, i: 0 };
+    match (p.uint(), p.next()) {
+        (Some(index), Some(b']')) => (usize::try_from(index).ok(), &s[p.i..]),
+        _ => (None, &[]),
+    }
+}
+
 /// A `200` answer to `POST /v1/events`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Ack {
@@ -614,6 +673,51 @@ mod tests {
             None
         );
         assert_eq!(parse_ack(br#"{"error":"bad_json","message":"x"}"#), None);
+    }
+
+    #[test]
+    fn refusals_name_the_item_and_the_optional_key() {
+        let parse = |body: &str| parse_refusal(body.as_bytes());
+        let refusal = |item, optional_key| Refusal { item, optional_key };
+        assert_eq!(
+            parse(
+                r#"{"error":"unknown_field","message":"unknown field \"raw\"","at":"events[24].raw"}"#
+            ),
+            refusal(Some(Item::Event(24)), true)
+        );
+        assert_eq!(
+            parse(
+                r#"{"error":"unknown_field","message":"unknown field \"x\"","at":"events[0].x"}"#
+            ),
+            refusal(Some(Item::Event(0)), false)
+        );
+        assert_eq!(
+            parse(
+                r#"{"error":"out_of_range","message":"raw must be in 0..254","at":"events[2].raw"}"#
+            ),
+            refusal(Some(Item::Event(2)), false)
+        );
+        assert_eq!(
+            parse(
+                r#"{"error":"bad_dating","message":"\"at\" and \"exact\" come together","at":"events[1]"}"#
+            ),
+            refusal(Some(Item::Event(1)), false)
+        );
+        assert_eq!(
+            parse(r#"{"error":"bad_type","message":"m","at":"signals[3].status"}"#),
+            refusal(Some(Item::Signal(3)), false)
+        );
+        for silent in [
+            "",
+            "<html>",
+            r#"{"error":"too_large","message":"m"}"#,
+            r#"{"error":"missing_field","message":"m","at":"machine"}"#,
+            r#"{"error":"bad_type","message":"m","at":"events"}"#,
+            r#"{"error":"bad_type","message":"m","at":"events[1"#,
+            r#"{"error":"bad_type","message":"m","at":"events[99999999999]"}"#,
+        ] {
+            assert_eq!(parse(silent), Refusal::default(), "{silent}");
+        }
     }
 
     #[test]

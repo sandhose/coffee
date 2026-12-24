@@ -21,7 +21,7 @@ Nothing here was flashed or tried on the machine.
 | 4 | Keep the brew a link drop interrupts | 11 brews in 17 days lost their volume and time | None | None | About 24 B | **Done**, but for the faster reconnect |
 | 5 | Trust a running brew during the first 10 s | 15 brews began within 14-23 s of a reconnect | Flag bit 5 | None | None | **Done** |
 | 6 | Brews stopped early | About 8 of 558 stored at the full recipe | None | None | None | S, after a test at the machine |
-| 7 | Do not lose a batch to one bad row | A 400 drops up to 30 brews; never happened so far | None | None | 1 B | S |
+| 7 | Do not lose a batch to one bad row | A 400 drops up to 30 brews; never happened so far | None | None | About 24 B | **Done** |
 | 8 | Grounds countdown on the panel | 22 of 25 intervals were 22-24 brews | None | None | About 8 B | S/M |
 | 9 | "Usual by now" and care due on the panel | Both are already on the board | None | None | None | S |
 | 10 | Explain the statistics timeouts | 276 of 2,560 refreshes (11%) | None | None | None | S, log only |
@@ -148,7 +148,7 @@ The likely cause is somebody pressing stop. The machine ends such a brew with th
 
 **Then.** Believe the recipe only when the last reading was within about 20 ml of it; otherwise record the reading. The margin depends on the test.
 
-## 7. Do not lose a batch to one bad row
+## 7. Do not lose a batch to one bad row (done)
 
 **Risk.** Any 400 drops the whole batch: up to 30 brews and 4 signals. The backend answers 400 to one unknown key or one value out of range. It has not happened, but P5, P7 and P8 each change what is sent. A firmware that arrives before its backend would then discard history batch by batch. The rows stay in the flash ring, but the board moves its position past them.
 
@@ -158,6 +158,11 @@ The likely cause is somebody pressing stop. The machine ends such a brew with th
 - After three single items refused in a row, treat the board as misconfigured: keep the position and wait 30 minutes, as for a 401.
 
 It fits in `Delivery::settle` and `prepare_into`, and is fully testable on the host.
+
+**Built.** The backend's `at` narrows the search when it names the row. After three
+drops in a row the board tries every 30 minutes and gives up one more row every 8
+hours, so a long run of bad rows cannot block the ring for good. A backend that
+does not know `raw` or `target` gets the batch without them.
 
 **Accept when** a bad row among 30 costs one row, and a backend that refuses everything costs at most three.
 

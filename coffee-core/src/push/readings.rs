@@ -10,12 +10,13 @@
 //!
 //! As with [`super::snapshots`], nothing here asks the pusher to sleep, and the
 //! outcomes that keep a reading are the same: a `404` from a backend that does
-//! not know the endpoint puts the next attempt off by [`REFUSED_SECS`].
+//! not know the endpoint puts the next attempt off by [`REFUSED_SECS`], and so
+//! does a `400` once the backend is in [`Doubt`].
 
 use heapless::Deque;
 use jura_protocol::stats::Wear;
 
-use super::delivery::{Backoff, REFUSED_SECS, Result};
+use super::delivery::{Backoff, Doubt, REFUSED_SECS, Result};
 use crate::clock::Uptime;
 
 /// The longest body [`super::json::render_reading`] can produce.
@@ -44,6 +45,7 @@ pub struct ReadingQueue<const N: usize> {
     /// The last machine and percentages observed.
     last: Option<(u16, Wear)>,
     backoff: Backoff,
+    doubt: Doubt,
     /// No request before this instant.
     not_before: Uptime,
 }
@@ -56,6 +58,7 @@ impl<const N: usize> ReadingQueue<N> {
             next_seq: 0,
             last: None,
             backoff: Backoff::new(),
+            doubt: Doubt::new(),
             not_before: Uptime::ZERO,
         }
     }
@@ -107,15 +110,22 @@ impl<const N: usize> ReadingQueue<N> {
 
     /// Records how the request for the reading `seq` ended.
     pub fn settle(&mut self, seq: u32, result: Result, now: Uptime, random: u32) {
+        match result {
+            Result::Ok => self.doubt.accepted(),
+            Result::Dropped if self.doubt.refused() => {}
+            Result::Dropped => return self.put_off(Result::Refused, now, random),
+            _ => return self.put_off(result, now, random),
+        }
+        self.backoff.reset();
+        // The queue may have dropped this reading while it was in flight.
+        while self.items.front().is_some_and(|r| r.seq <= seq) {
+            self.items.pop_front();
+        }
+    }
+
+    /// Waits before trying again after a failure.
+    pub fn put_off(&mut self, result: Result, now: Uptime, random: u32) {
         let secs = match result {
-            Result::Ok | Result::Dropped => {
-                self.backoff.reset();
-                // The queue may have dropped this reading while it was in flight.
-                while self.items.front().is_some_and(|r| r.seq <= seq) {
-                    self.items.pop_front();
-                }
-                return;
-            }
             Result::Refused => REFUSED_SECS,
             _ => self.backoff.fail(random),
         };
@@ -234,6 +244,20 @@ mod tests {
         queue.observe(at(1), MACHINE, 1010, wear(20, 10));
         queue.settle(0, Result::of_status(400), at(2), 0);
         assert_eq!(drain(&mut queue, at(2), Result::Ok), [1]);
+    }
+
+    #[test]
+    fn a_backend_that_refuses_every_reading_does_not_empty_the_queue() {
+        let mut queue = ReadingQueue::<8>::new();
+        for i in 0..5 {
+            queue.observe(at(0), MACHINE, 1000, wear(i, 0));
+        }
+        assert_eq!(drain(&mut queue, at(0), Result::Dropped), [0, 1, 2, 3]);
+        assert_eq!(queue.wait_secs(at(0)), Some(REFUSED_SECS));
+        assert_eq!(
+            drain(&mut queue, at(REFUSED_SECS.into()), Result::Ok),
+            [3, 4]
+        );
     }
 
     fn render(reading: &Reading, run: u32, at: Option<i64>) -> String {
