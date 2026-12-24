@@ -185,6 +185,8 @@ pub struct Snapshot {
     /// When [`Snapshot::care`] was read. Maintenance is a separate query from
     /// the lifetime counters, so this is not [`Snapshot::last_success`].
     pub care_at: Option<Uptime>,
+    /// Service-interval percentages; `None` until the first successful read.
+    pub wear: Option<jura::stats::Wear>,
     /// Machine alert bitfield (bit `i` = alert `i` of
     /// [`jura::status::alert_ef562`]); `None` until the first successful status
     /// read.
@@ -224,6 +226,7 @@ impl Snapshot {
             counters: Vec::new(),
             care: None,
             care_at: None,
+            wear: None,
             alerts: None,
             machine: None,
             last_success: None,
@@ -288,6 +291,17 @@ impl Snapshot {
         self.care_at = Some(at);
     }
 
+    /// Stores freshly read service-interval percentages, and returns the change
+    /// if they moved. The first reading after boot counts as one.
+    pub fn record_wear(&mut self, wear: jura::stats::Wear) -> Option<WearChange> {
+        let previous = self.wear.replace(wear);
+        (previous != Some(wear)).then_some(WearChange {
+            previous,
+            wear,
+            total: self.total,
+        })
+    }
+
     /// Counts one statistics read thrown away before it reached the counters.
     pub fn record_rejected(&mut self, reason: Rejected) {
         let slot = reason as usize;
@@ -327,6 +341,19 @@ impl Default for Snapshot {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// A movement of the machine's service-interval percentages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct WearChange {
+    /// The reading before, `None` for the first one since boot.
+    pub previous: Option<jura::stats::Wear>,
+    /// The new reading.
+    pub wear: jura::stats::Wear,
+    /// The machine's total counter as last published, which can trail the
+    /// percentages by one lifetime refresh.
+    pub total: Option<u32>,
 }
 
 /// What [`Snapshot::publish`] did with a candidate, and why.
@@ -459,6 +486,37 @@ mod tests {
     /// blob parser hands them over.
     fn candidate(pairs: &[(u8, u32)]) -> Candidate {
         Candidate::from_counters(pairs.iter().copied())
+    }
+
+    #[test]
+    fn wear_is_reported_only_when_it_moves() {
+        let wear = |cleaning| jura::stats::Wear {
+            cleaning: Some(cleaning),
+            filter_change: None,
+            descaling: Some(10),
+        };
+        let mut snapshot = Snapshot::new();
+        assert_eq!(
+            snapshot.record_wear(wear(10)),
+            Some(WearChange {
+                previous: None,
+                wear: wear(10),
+                total: None,
+            })
+        );
+        assert_eq!(snapshot.record_wear(wear(10)), None);
+
+        let published = snapshot.publish(candidate(&[(0, 7), (1, 7)]), None, Uptime::ZERO);
+        assert!(published.accepted);
+        assert_eq!(
+            snapshot.record_wear(wear(20)),
+            Some(WearChange {
+                previous: Some(wear(10)),
+                wear: wear(20),
+                total: Some(7),
+            })
+        );
+        assert_eq!(snapshot.wear, Some(wear(20)));
     }
 
     /// A snapshot with one accepted reading in it: total 1000, two products.

@@ -296,6 +296,9 @@ Useful queries:
   `jura_care_total{kind=...}` — e.g. days since last descaling:
   `time() - max_over_time(timestamp(changes(jura_care_total{kind="descaling"}[1d]) > 0)[90d:1d])`
   (or simply graph the counter and eyeball the steps)
+- How close the next clean or descale is, by the machine's own reckoning:
+  `jura_care_wear_percent{kind="cleaning"|"descaling"}`, 100 = due, re-read
+  about every 20 min
 - Machine alerts (bitfield from the status characteristic), two families:
   `jura_alert{alert="fill_water"} == 1` for things a human should fix (empty
   water/beans, full grounds, missing tray, descale/clean/filter due, ...) and

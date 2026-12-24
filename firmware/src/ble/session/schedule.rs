@@ -61,6 +61,9 @@ pub(super) struct Schedule {
     /// (`None` = nothing pending).
     pub(super) next_lifetime: Instant,
     pub(super) next_care: Option<Instant>,
+    /// The service-interval percentages ride on the maintenance counters: one
+    /// read after each successful maintenance refresh, never retried.
+    pub(super) next_wear: Option<Instant>,
     pub(super) lifetime_trigger: Trigger,
     pub(super) care_trigger: Trigger,
     /// Background lifetime refreshes since the last maintenance one; see
@@ -78,6 +81,7 @@ impl Schedule {
             next_status: Instant::now(),
             next_lifetime: Instant::now(),
             next_care: Some(Instant::now()),
+            next_wear: None,
             lifetime_trigger: Trigger::Initial,
             care_trigger: Trigger::Initial,
             lifetime_since_care: 0,
@@ -89,6 +93,9 @@ impl Schedule {
     /// Takes the refresh that is about to run off the schedule and returns
     /// what triggered it (5c).
     pub(super) fn take(&mut self, lifetime: bool, now: Instant) -> Trigger {
+        if let Some(at) = self.next_wear {
+            self.next_wear = Some(at.max(now + STATS_STAGGER));
+        }
         if lifetime {
             // Whatever maintenance was waiting for, it waits a
             // stagger longer — including a care event that landed
@@ -120,6 +127,21 @@ impl Schedule {
             self.care_trigger = Trigger::Interval;
             self.lifetime_since_care = 0;
             trigger
+        }
+    }
+
+    /// Schedules the wear read that follows a maintenance refresh.
+    pub(super) fn wear_after_care(&mut self) {
+        self.next_wear = Some(Instant::now() + STATS_STAGGER);
+    }
+
+    /// Takes the wear read that is about to run off the schedule, keeping the
+    /// other two queries a stagger away from it.
+    pub(super) fn take_wear(&mut self, now: Instant) {
+        self.next_wear = None;
+        self.next_lifetime = self.next_lifetime.max(now + STATS_STAGGER);
+        if let Some(at) = self.next_care {
+            self.next_care = Some(at.max(now + STATS_STAGGER));
         }
     }
 

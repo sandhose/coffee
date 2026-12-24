@@ -45,7 +45,7 @@ use core::cell::RefCell;
 use coffee_core::render::{BufWriter, Diagnostics, Ipv6, render_into};
 use coffee_core::snapshot::Candidate;
 use critical_section::Mutex;
-use defmt::warn;
+use defmt::{info, warn};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::watch::{Receiver, Watch};
 use embassy_time::Instant;
@@ -175,6 +175,18 @@ pub fn publish_care(values: [u16; 6], at: Instant) {
     critical_section::with(|cs| {
         SNAPSHOT.borrow_ref_mut(cs).record_care(values, uptime(at));
     });
+}
+
+/// Stores freshly read service-interval percentages, and logs them when they
+/// moved.
+pub fn publish_wear(wear: jura_protocol::stats::Wear) {
+    let change = critical_section::with(|cs| SNAPSHOT.borrow_ref_mut(cs).record_wear(wear));
+    if let Some(change) = change {
+        info!(
+            "[wear] {:?} -> {:?} at total {:?}",
+            change.previous, change.wear, change.total
+        );
+    }
 }
 
 /// Counts one statistics read thrown away before it reached the snapshot.

@@ -6,6 +6,7 @@
 //! jura_brews_total{code="0x02",product="espresso"}    counter
 //! jura_machine_total_counter                          counter, machine block 0
 //! jura_care_total{kind="descaling"}                   counter, maintenance ops
+//! jura_care_wear_percent{kind="descaling"}            gauge, service interval used up
 //! jura_alert{alert="fill_water"}                      gauge, 1 = alert active
 //! jura_state{state="coffee_ready"}                    gauge, 1 = state active
 //! jura_ble_last_success_age_seconds                  gauge, data freshness
@@ -128,10 +129,11 @@ use crate::snapshot::{Rejected, Snapshot, Trigger};
 ///
 /// 16.5 KiB: the test's worst case (24 products, a care programme running, the
 /// network info series with their longest label values, and the pusher's
-/// `jura_push_*` series at their widest) renders 14,937 bytes, and the test
+/// `jura_push_*` series at their widest) renders 15,787 bytes, and the test
 /// insists on 1 KiB to spare. A realistic three-product machine
-/// renders ~11.9 KiB. The most the stats blob can describe, 63 products with
-/// every alert bit set, renders 16,622 bytes. Running out produces a silently
+/// renders ~12.4 KiB. The most the stats blob can describe, 63 products with
+/// every alert bit set, renders 16,863 bytes before the pusher's 1,684 and so
+/// does not fit. Running out produces a silently
 /// incomplete exposition rather than an error, hence the margin.
 pub const BODY_LEN: usize = 16_896;
 
@@ -1090,6 +1092,23 @@ pub fn render_into(
         }
     }
 
+    if let Some(wear) = snapshot.wear {
+        let _ = out.write_str(
+            "# HELP jura_care_wear_percent Service interval used up, 100 = due.\n\
+             # TYPE jura_care_wear_percent gauge\n",
+        );
+        // Labels as in `MAINTENANCE_KINDS`, so the two series join on `kind`.
+        for (kind, percent) in [
+            ("cleaning", wear.cleaning),
+            ("filter_change", wear.filter_change),
+            ("descaling", wear.descaling),
+        ] {
+            if let Some(percent) = percent {
+                let _ = writeln!(out, "jura_care_wear_percent{{kind=\"{kind}\"}} {percent}");
+            }
+        }
+    }
+
     if let Some(alerts) = snapshot.alerts {
         // The status bitfield splits into two families by the machine XML's
         // alert type: `jura_alert` for things a human should fix (block =
@@ -1435,6 +1454,31 @@ mod tests {
         snapshot.rejected = [3, 1, 0];
         snapshot.refreshes = [1, 8, 5];
         snapshot
+    }
+
+    /// Every service due, the widest the percentages render.
+    const DUE: jura::stats::Wear = jura::stats::Wear {
+        cleaning: Some(100),
+        filter_change: Some(100),
+        descaling: Some(100),
+    };
+
+    #[test]
+    fn wear_series_need_a_reading_and_an_interval() {
+        let mut snapshot = full();
+        assert!(!render(&snapshot, &diagnostics()).contains("jura_care_wear_percent"));
+
+        snapshot.wear = Some(jura::stats::Wear {
+            cleaning: Some(0),
+            filter_change: None,
+            descaling: Some(40),
+        });
+        let body = render(&snapshot, &diagnostics());
+        assert!(body.contains(
+            "# TYPE jura_care_wear_percent gauge\n\
+             jura_care_wear_percent{kind=\"cleaning\"} 0\n\
+             jura_care_wear_percent{kind=\"descaling\"} 40\n#"
+        ));
     }
 
     /// A history summary with every window populated.
@@ -1962,6 +2006,7 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
             .accepted
         );
         busy.care = Some([1, 2, 3, 4, 5, 6]);
+        busy.wear = Some(DUE);
         busy.alerts = Some((1 << 1) | (1 << 13) | (1 << 63));
         let body = render(&busy, &worst_case_diagnostics());
         // The firmware appends the pusher's series to the same buffer.
@@ -1999,6 +2044,7 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
             .accepted
         );
         most.care = Some([u16::MAX; 6]);
+        most.wear = Some(DUE);
         most.alerts = Some(u64::MAX);
         let body = render(&most, &worst_case_diagnostics());
         std::println!("63 products, every alert bit: {} bytes", body.len());

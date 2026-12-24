@@ -2,12 +2,15 @@
 
 use core::cell::Cell;
 
+use coffee_core::care::Programme;
 use defmt::{info, warn};
 use embassy_time::{Duration, Instant, Timer};
 use jura_protocol as jura;
 use trouble_host::prelude::*;
 
+use super::refresh::Query;
 use super::{Session, is_fatal};
+use crate::metrics::Trigger;
 use crate::{metrics, wdt};
 
 /// The dongle drops an unattended connection ~20 s after it was established
@@ -56,7 +59,11 @@ where
     //   on a care event or every MAINTENANCE_FALLBACK_EVERY
     //   background lifetime refresh. They move a handful of times
     //   a week, so a cadence of their own would be pure link
-    //   traffic.
+    //   traffic;
+    // - the service-interval percentages once after each
+    //   maintenance refresh that published. The machine may refuse
+    //   them while a care programme runs, so their outcome reaches
+    //   neither the round counters, the backoff nor the LED.
     //
     // A refresh whose deadline is pulled in is never pushed out
     // by a later trigger (see `pull_in`), and only one runs per
@@ -80,7 +87,10 @@ where
                 .next_status
                 .min(self.sched.next_lifetime)
                 .min(self.heartbeat_due_at());
-            if let Some(at) = self.sched.next_care {
+            for at in [self.sched.next_care, self.sched.next_wear]
+                .into_iter()
+                .flatten()
+            {
                 wake = wake.min(at);
             }
             Timer::at(wake).await;
@@ -118,19 +128,30 @@ where
             let lifetime = now >= self.sched.next_lifetime;
             let care_due = self.sched.next_care.is_some_and(|at| now >= at);
             if !lifetime && !care_due {
-                // Nothing due: back to sleep.
+                if self.sched.next_wear.is_some_and(|at| now >= at) {
+                    self.sched.take_wear(now);
+                    // The maintenance refresh after the programme brings the
+                    // next read.
+                    if !matches!(crate::care::snapshot(), Programme::Running { .. }) {
+                        self.refresh(Query::Wear, Trigger::Interval).await?;
+                    }
+                }
                 continue;
             }
 
             let trigger = self.sched.take(lifetime, now);
             metrics::record_refresh(trigger);
 
-            let tag = if lifetime { "stats" } else { "care" };
+            let query = if lifetime {
+                Query::Lifetime
+            } else {
+                Query::Maintenance
+            };
             // The refresh's verdict also drives the LED: a session
             // that stays up but stops producing usable counters is
             // `Degraded`, not `Connected` (and not, on its own,
             // enough to clear a `MachineAlert`).
-            if self.refresh(lifetime, trigger).await? {
+            if self.refresh(query, trigger).await? {
                 refreshes.set(refreshes.get() + 1);
                 metrics::record_round(true);
                 // This query is healthy again: the next failure starts
@@ -140,12 +161,13 @@ where
                     self.sched.lifetime_failures = 0;
                 } else {
                     self.sched.care_failures = 0;
+                    self.sched.wear_after_care();
                 }
                 self.refresh_failed = false;
             } else {
                 metrics::record_round(false);
                 let delay = self.sched.retry(lifetime);
-                warn!("[{}] retrying in {=u64} s", tag, delay.as_secs());
+                warn!("[{}] retrying in {=u64} s", query.tag(), delay.as_secs());
                 self.refresh_failed = true;
             }
             self.publish_status();

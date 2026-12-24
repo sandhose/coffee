@@ -1,4 +1,5 @@
-//! The statistics handshake that reads the lifetime and maintenance counters.
+//! The statistics handshake that reads the lifetime and maintenance counters
+//! and the service-interval percentages.
 
 use defmt::{debug, info, warn};
 use embassy_time::{Duration, Instant, Timer};
@@ -24,6 +25,44 @@ const STATS_POLL_ATTEMPTS: usize = 20;
 /// not have the shape the query asked for.
 const STATS_DATA_ATTEMPTS: usize = 3;
 
+/// What one statistics handshake asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Query {
+    /// The lifetime per-product counters.
+    Lifetime,
+    /// The maintenance counters.
+    Maintenance,
+    /// The service-interval percentages.
+    Wear,
+}
+
+impl Query {
+    /// Log prefix.
+    pub(super) const fn tag(self) -> &'static str {
+        match self {
+            Self::Lifetime => "stats",
+            Self::Maintenance => "care",
+            Self::Wear => "wear",
+        }
+    }
+
+    const fn command(self) -> [u8; 5] {
+        match self {
+            Self::Lifetime => jura::stats::QUERY_LIFETIME_ALL,
+            Self::Maintenance => jura::stats::QUERY_MAINTENANCE_COUNTERS,
+            Self::Wear => jura::stats::QUERY_MAINTENANCE_PERCENT,
+        }
+    }
+
+    /// Counts a discarded read on `/metrics`. A refused wear read is routine
+    /// and would drown the failures those series exist to show.
+    fn record_rejected(self, reason: Rejected) {
+        if self != Self::Wear {
+            metrics::record_rejected(reason);
+        }
+    }
+}
+
 impl<'a, 'd, C, P> Session<'a, 'd, C, P>
 where
     C: Controller,
@@ -34,21 +73,15 @@ where
     /// query, waits for the dongle to take it up, reads the answer back and
     /// publishes it if its shape matches what was asked for.
     ///
-    /// Returns whether anything was published. A `false` is the caller's cue
-    /// to count a failed round and reschedule on the backoff; the reason it
-    /// failed has already been logged and counted here.
+    /// Returns whether anything was published; the reason for a `false` has
+    /// already been logged and counted here.
     pub(super) async fn refresh(
         &mut self,
-        lifetime: bool,
+        query: Query,
         trigger: Trigger,
     ) -> Result<bool, BleHostError<C::Error>> {
-        let (tag, mut cmd) = if lifetime {
-            ("stats", jura::stats::QUERY_LIFETIME_ALL)
-        } else {
-            ("care", jura::stats::QUERY_MAINTENANCE_COUNTERS)
-        };
-        // The query's mode selector (1 = lifetime per product,
-        // 4 = maintenance counters).
+        let tag = query.tag();
+        let mut cmd = query.command();
         let mode = cmd[2];
 
         // Plaintext form of what we write, for the log: only byte
@@ -165,7 +198,7 @@ where
                 "[{}] no answer (busy, or out of poll budget), keeping the previous values",
                 tag
             );
-            metrics::record_rejected(Rejected::Timeout);
+            query.record_rejected(Rejected::Timeout);
             return Ok(false);
         }
 
@@ -218,8 +251,8 @@ where
                 &data[..n]
             );
 
-            if lifetime {
-                match jura::stats::validate_lifetime(&data[..n]) {
+            match query {
+                Query::Lifetime => match jura::stats::validate_lifetime(&data[..n]) {
                     Ok(()) => {
                         for (code, count) in jura::stats::counters(&data[..n]) {
                             if code == 0 {
@@ -253,9 +286,8 @@ where
                         "[stats] read {} is not a lifetime response: {:?}",
                         attempt, e
                     ),
-                }
-            } else {
-                match jura::stats::maintenance_values(&data[..n]) {
+                },
+                Query::Maintenance => match jura::stats::maintenance_values(&data[..n]) {
                     Ok(values) => {
                         for (kind, count) in jura::stats::maintenance_counters(&values) {
                             info!("[care] {} = {=u16}", kind, count);
@@ -268,10 +300,18 @@ where
                         "[care] read {} is not a maintenance response: {:?}",
                         attempt, e
                     ),
-                }
+                },
+                Query::Wear => match jura::stats::maintenance_wear(&data[..n]) {
+                    Ok(wear) => {
+                        metrics::publish_wear(wear);
+                        published = true;
+                        break;
+                    }
+                    Err(e) => warn!("[wear] read {} is not a wear response: {:?}", attempt, e),
+                },
             }
 
-            metrics::record_rejected(Rejected::Length);
+            query.record_rejected(Rejected::Length);
             Timer::after(STATS_POLL_INTERVAL).await;
         }
 
