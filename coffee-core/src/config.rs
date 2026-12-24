@@ -240,6 +240,27 @@ pub fn check(key: Key, value: &str) -> Result<(), SetError> {
     Ok(())
 }
 
+/// Whether the pairs of one request may be stored together.
+///
+/// A new `push_url` must come with a `push_token`: the board sends the token
+/// to whatever the URL names, so a request that could change the URL alone
+/// could collect a token its sender does not have.
+///
+/// # Errors
+///
+/// What is missing, for the response body.
+pub fn check_together(entries: &[(Key, &str)]) -> Result<(), &'static str> {
+    let has = |wanted| {
+        entries
+            .iter()
+            .any(|(key, value)| *key == wanted && !value.is_empty())
+    };
+    if has(Key::PushUrl) && !entries.iter().any(|(key, _)| *key == Key::PushToken) {
+        return Err("push_url needs push_token in the same request");
+    }
+    Ok(())
+}
+
 /// Whether `label` is a plain lowercase DNS label. See [`check`].
 fn is_dns_label(label: &str) -> bool {
     !label.starts_with('-')
@@ -355,6 +376,22 @@ mod tests {
         assert_eq!(check(Key::PushToken, "!abc~123"), Ok(()));
         assert_eq!(check(Key::PushToken, "a b"), Err(SetError::Invalid));
         assert_eq!(check(Key::PushToken, "é"), Err(SetError::Invalid));
+    }
+
+    #[test]
+    fn a_push_url_never_inherits_the_stored_token() {
+        const URL: (Key, &str) = (Key::PushUrl, "https://example.com");
+        assert!(check_together(&[URL]).is_err());
+        assert!(check_together(&[(Key::Hostname, "coffee"), URL]).is_err());
+        assert!(check_together(&[(Key::PushUrl, ""), URL]).is_err());
+        assert_eq!(check_together(&[URL, (Key::PushToken, "t")]), Ok(()));
+        assert_eq!(check_together(&[(Key::PushToken, "t"), URL]), Ok(()));
+        // Clearing the token leaves nothing to send.
+        assert_eq!(check_together(&[(Key::PushToken, ""), URL]), Ok(()));
+        assert_eq!(check_together(&[(Key::PushUrl, "")]), Ok(()));
+        assert_eq!(check_together(&[(Key::PushToken, "t")]), Ok(()));
+        assert_eq!(check_together(&[(Key::OtaToken, "t")]), Ok(()));
+        assert_eq!(check_together(&[]), Ok(()));
     }
 
     #[test]

@@ -171,6 +171,9 @@ pub enum ConfigRefusal<'a> {
     },
     /// More pairs than one request may carry.
     TooMany,
+    /// Pairs that may not be stored without another one, with the store's
+    /// reason.
+    Incomplete(&'static str),
 }
 
 impl ConfigRefusal<'_> {
@@ -181,6 +184,7 @@ impl ConfigRefusal<'_> {
             Self::UnknownKey(_) => "unknown key",
             Self::BadValue { reason, .. } => reason,
             Self::TooMany => "too many key=value lines",
+            Self::Incomplete(reason) => reason,
         }
     }
 
@@ -191,7 +195,7 @@ impl ConfigRefusal<'_> {
     /// The writer's own.
     pub fn write_body(&self, out: &mut impl fmt::Write) -> fmt::Result {
         match self {
-            Self::NotAPair => writeln!(out, "{}", self.reason()),
+            Self::NotAPair | Self::Incomplete(_) => writeln!(out, "{}", self.reason()),
             Self::UnknownKey(key) | Self::BadValue { key, .. } => writeln!(
                 out,
                 "{}: {}; GET /config lists the keys this build accepts",
@@ -614,6 +618,13 @@ mod tests {
             body_of(refusal),
             "too many key=value lines in one request\n"
         );
+    }
+
+    #[test]
+    fn an_incomplete_config_is_refused_with_its_reason() {
+        let refusal = ConfigRefusal::Incomplete("a needs b");
+        assert_eq!(refusal.reason(), "a needs b");
+        assert_eq!(body_of(refusal), "a needs b\n");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use core::fmt::{Display, Write as _};
 
-use coffee_core::config::{Key, SetError, check};
+use coffee_core::config::{Key, SetError, check, check_together};
 use coffee_core::request::{self, ConfigRefusal, LengthRefusal};
 use defmt::{Display2Format, info, warn};
 use edge_http::io::Error as HttpError;
@@ -142,6 +142,10 @@ where
             Ok(entries) => entries,
             Err(refusal) => return reject_config(task_id, conn, refusal).await,
         };
+
+    if let Err(reason) = check_together(&entries) {
+        return reject_config(task_id, conn, ConfigRefusal::Incomplete(reason)).await;
+    }
 
     for &(key, value) in &entries {
         let stored = if value.is_empty() {

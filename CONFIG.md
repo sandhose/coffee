@@ -177,7 +177,10 @@ event and alert/status transition to that backend (`firmware/src/push.rs`).
 With either unset it does nothing, and `jura_push_state{state="disabled"}`
 says so. This build has a plain-TCP connector only: an `https://` URL leaves
 the pusher at `state="no_connector"`, and `http://` works against a LAN server.
-The token is never logged and never on `/metrics`.
+The token is never logged and never on `/metrics`. A request that sets
+`push_url` must also carry `push_token` (`coffee_core::config::check_together`):
+the board sends the token to whatever the URL names, so setting the URL alone
+would let someone who only holds the OTA token collect it.
 
 ```sh
 OTA_TOKEN=... ./config.sh set push_url https://coffee-log.example push_token ...
