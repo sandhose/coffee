@@ -2,7 +2,7 @@
 
 How to make the firmware's subsystems more independent without changing what the board does. It maps today's couplings, sets the target shape, and lists work packages that can run in parallel.
 
-**Line numbers are those of commit `35a47aa7`.** The feature work from `firmware-data-proposals.md` lands before this plan runs and will move them. Find code by symbol name and use the line only as a hint.
+**The plan has been carried out.** Sections 1 to 4 are the plan as written against commit `35a47aa7`: the paths and names in them are those of that tree. [Section 5](#5-as-built) records what was built, where it differs and the final numbers.
 
 ## Baseline
 
@@ -16,8 +16,6 @@ Measured on `35a47aa7`, default features unless stated.
 | Stack, `sim` build | 51,528 B | Same floor, 2,376 B margin |
 | `.bss` | 293,880 B | every byte added comes out of the stack |
 
-Re-measure after the feature work merges, and use that as the reference for "unchanged or better".
-
 ## In short
 
 - `coffee-core` is in good shape. Its problem is two oversized files, `history.rs` (3,638 lines of code and 4,250 of tests) and `render.rs`, plus three edges pointing the wrong way.
@@ -25,7 +23,7 @@ Re-measure after the feature work merges, and use that as the reference for "unc
 - The largest untested logic is the display's screen selection, a 700-line `select` loop. The BLE refresh schedule comes second.
 - The plan is 14 packages in three parallel waves (7, 4, 3), then a closing pass by one agent. No new tasks and no event bus.
 
-## 1. Today
+## 1. Before
 
 ### Subsystems and their couplings
 
@@ -33,40 +31,40 @@ Re-measure after the feature work merges, and use that as the reference for "unc
 
 | Subsystem | Files | Uses, and through what | Used by |
 |---|---|---|---|
-| BLE session | `firmware/src/ble/**` | Calls `metrics::publish*`/`record_*`, `status::set`, `push::observe_alerts` (`poll.rs:143`), `brew::observe` (149), `care::observe` (150), `care::take_finished` (210), `brew::reset`/`care::reset` (`app.rs:374-375`), `wdt` | Nobody |
+| BLE session | `firmware/src/ble/**` | Calls `metrics::publish*`/`record_*`, `status::set`, `push::observe_alerts`, `brew::observe`, `care::observe`, `care::take_finished`, `brew::reset`/`care::reset`, `wdt` | Nobody |
 | Protocol decode | `jura-protocol` | Nothing | BLE, trackers, screens |
 | Brew tracker | `coffee-core/src/brew.rs`, `firmware/src/brew.rs` | `clock` | BLE and `demo`/`sim` feed it. `BREW` Watch: display. `EVENTS` channel: history |
-| Care tracker | `coffee-core/src/care.rs`, `firmware/src/care.rs` | `clock`, and `brew::START_CONFIRM_POLLS` (core `care.rs:59`) | `CARE` Watch: display. `snapshot()`: push. `ENDS`: history. `FINISHED`: BLE |
-| Machine counters | `coffee-core/src/snapshot.rs`, `firmware/src/metrics.rs:59-227` | `SNAPSHOT` mutex, `PUBLISHED` Watch | BLE and `sim` write. History, push, display and exposition read |
-| History | `coffee-core/src/history.rs`, `firmware/src/history.rs` | Subscribes to `metrics` and `brew`, calls `care::take_ends`, `storage`, `clock::set_floor`, `push::note_replayed` (167), `push::note_written` (508) | `summary()`: exposition, display. `with_detail()`: display, push. `flush_shutdown()`: `ota` |
+| Care tracker | `coffee-core/src/care.rs`, `firmware/src/care.rs` | `clock`, and `brew::START_CONFIRM_POLLS` (core `care.rs`) | `CARE` Watch: display. `snapshot()`: push. `ENDS`: history. `FINISHED`: BLE |
+| Machine counters | `coffee-core/src/snapshot.rs`, `firmware/src/metrics.rs` | `SNAPSHOT` mutex, `PUBLISHED` Watch | BLE and `sim` write. History, push, display and exposition read |
+| History | `coffee-core/src/history.rs`, `firmware/src/history.rs` | Subscribes to `metrics` and `brew`, calls `care::take_ends`, `storage`, `clock::set_floor`, `push::note_replayed`, `push::note_written` | `summary()`: exposition, display. `with_detail()`: display, push. `flush_shutdown()`: `ota` |
 | Flash rings | `firmware/src/storage/**` | Nothing upward | History writes. Push scans. Exposition and display read health |
-| Push | `coffee-core/src/push/**`, `firmware/src/push/**` | `storage::Rings`, `history::with_detail` (`push.rs:415`), `metrics::snapshot`/`boot_count`, `care::snapshot` (181), `config`, `clock`, `scratch` | `status::set`, BLE and history call into it. Exposition calls `render_metrics` |
-| Exposition | `coffee-core/src/render.rs`, `firmware/src/metrics.rs:326-395` | Calls `clock`, `ota`, `storage`, `net`, `brew`, `care`, `history`, `push`, `push::tls::hw::report` | `http/scrape.rs:41` |
-| HTTP server | `firmware/src/http/**` | `config`, `ota`, `metrics::render`, `scratch`, `wdt` | `provisioning` borrows its responder. `ota` polls `is_listening()` (856, 872). `net.rs:192` reads its socket count |
-| Provisioning | `firmware/src/provisioning.rs`, `net/ap.rs` | `http` helpers, `config`, `ota::request_reset` (666) | `net/ap.rs:274` reads its socket count |
-| Display | `firmware/src/display/**`, `coffee-screens` | Watches of `metrics`, `clock`, `status`, `nfc`, `net`, `brew`, `care`, the `button` channel; `data.rs` also calls `history`, `storage`, `ota`, `config` | `nfc` watches `display::Screen` (`nfc.rs:81`, 322) |
+| Push | `coffee-core/src/push/**`, `firmware/src/push/**` | `storage::Rings`, `history::with_detail`, `metrics::snapshot`/`boot_count`, `care::snapshot`, `config`, `clock`, `scratch` | `status::set`, BLE and history call into it. Exposition calls `render_metrics` |
+| Exposition | `coffee-core/src/render.rs`, `firmware/src/metrics.rs` | Calls `clock`, `ota`, `storage`, `net`, `brew`, `care`, `history`, `push`, `push::tls::hw::report` | `http/scrape.rs` |
+| HTTP server | `firmware/src/http/**` | `config`, `ota`, `metrics::render`, `scratch`, `wdt` | `provisioning` borrows its responder. `ota` polls `is_listening()`. `net.rs` reads its socket count |
+| Provisioning | `firmware/src/provisioning.rs`, `net/ap.rs` | `http` helpers, `config`, `ota::request_reset` | `net/ap.rs` reads its socket count |
+| Display | `firmware/src/display/**`, `coffee-screens` | Watches of `metrics`, `clock`, `status`, `nfc`, `net`, `brew`, `care`, the `button` channel; `data.rs` also calls `history`, `storage`, `ota`, `config` | `nfc` watches `display::Screen` |
 | NFC | `firmware/src/nfc.rs`, `coffee-core/src/reader.rs` | `display::screens()` for poll pacing | `STATE` Watch: display |
-| Network | `firmware/src/net/**` | `config`, `status::set`, `ota::request_reset` (`link.rs:386`), socket counts | Four accessors over one sample: `rssi_dbm`, `ip_v4`, `ipv6_state`, `net_info` (`link.rs:237-320`) |
+| Network | `firmware/src/net/**` | `config`, `status::set`, `ota::request_reset`, socket counts | Four accessors over one sample: `rssi_dbm`, `ip_v4`, `ipv6_state`, `net_info` (`net/link.rs`) |
 | Clock | `coffee-core/src/{clock,time}.rs`, `firmware/src/clock.rs` | The network stack | Almost everyone. A leaf in practice |
 | Config | `firmware/src/config.rs` | `storage` partition types | `net`, `http`, `push`, `display`, `provisioning` |
-| OTA | `firmware/src/ota.rs` | `storage`, `http::is_listening`, `history::flush_shutdown` (828), `push::tls::hw::sha::Sha256` (118) | `http`, and `net`/`provisioning` only for the restart |
-| Status LED | `firmware/src/{status,led}.rs` | `status` calls `push::observe_status` (39) | BLE, net and main write |
+| OTA | `firmware/src/ota.rs` | `storage`, `http::is_listening`, `history::flush_shutdown`, `push::tls::hw::sha::Sha256` | `http`, and `net`/`provisioning` only for the restart |
+| Status LED | `firmware/src/{status,led}.rs` | `status::set` calls `push::observe_status` | BLE, net and main write |
 
 ### What is wrong
 
 1. **`metrics` is three modules.** It holds the machine's counters, the boot count and reset reason, and the exposition. The first two are read by everyone and the third reads everyone, which gives the cycles `metrics` ↔ `history` and `metrics` ↔ `push`.
-2. **Hidden fan-out.** `status::set` looks like a leaf and calls the push. `poll.rs:142-150` calls four consumers by name. `sim` repeats a subset, so it exercises neither the push signals nor the care tracker.
-3. **Push depends on the 18 KiB aggregate to date a record.** `date_record` (core `history.rs:2594`) needs only the boot anchors, a table of 8 small entries, about 130 B. The push holds the `DETAIL` lock while it encodes a batch to get at them.
+2. **Hidden fan-out.** `status::set` looks like a leaf and calls the push. The status poll in `ble/session/poll.rs` calls four consumers by name. `sim` repeats a subset, so it exercises neither the push signals nor the care tracker.
+3. **Push depends on the 18 KiB aggregate to date a record.** `History::date_record` needs only the boot anchors, a table of 8 small entries, about 130 B. The push holds the `DETAIL` lock while it encodes a batch to get at them.
 4. **Shared services live inside one user.** Restart is in `ota` and used by `net`, `http` and `provisioning`. The crypto accelerators are in `push::tls::hw` and used by `ota`. HTTP response helpers are in the metrics server and used by the setup portal.
-5. **Core edges pointing the wrong way.** `status` knows the push vocabulary (`status.rs:5-6`, 81-93). `push` depends on `history` (`push.rs:50`). `render.rs` defines types that are not rendering: `BufWriter`, `NetInfo`, `Ipv6`, `Replay`, `PushFailure`.
-6. **Pure logic without host tests.** The display loop (`display.rs:539` onward), `ble/session/schedule.rs`, the alert-edge rules in `poll.rs:173-215`, the round backoff in `ble/app.rs`, the config table and validation (`config.rs:635`, 656, 739), request parsing (`http/routes.rs`, `http/settings.rs:74-200`) and form parsing (`provisioning.rs:456-600`).
+5. **Core edges pointing the wrong way.** `status` knows the push vocabulary (`SystemStatus::pushed`). `push` depends on `history`. `render.rs` defines types that are not rendering: `BufWriter`, `NetInfo`, `Ipv6`, `Replay`, `PushFailure`.
+6. **Pure logic without host tests.** The display loop (`display::run`), `ble/session/schedule.rs`, the alert-edge rules in `ble/session/poll.rs`, the round backoff in `ble/app.rs`, the config table and validation (`check`, `is_dns_label`, `describe`), request parsing (`http/routes.rs`, `http/settings.rs`) and form parsing (`provisioning.rs`).
 7. **Duplicates.**
-   - Progress payload builders in `sim.rs:316-360` and `demo.rs`.
-   - Two `Ring` enums: `storage/rings.rs:89` and core `record.rs:373`.
-   - `CareKind`/`CareStep` in `coffee-screens/src/view.rs:765,822` and `care::{Kind, Step}` in core, with a mapping in `display/data.rs:239-248`.
-   - The literal `[u16; 6]` beside `CARE_KINDS` (`snapshot.rs:184,286`, firmware `metrics.rs:174`).
+   - Progress payload builders in `sim.rs` and `demo.rs`.
+   - Two `Ring` enums: `storage::rings::Ring` and core `record::Ring`.
+   - `CareKind`/`CareStep` in `coffee-screens/src/view.rs` and `care::{Kind, Step}` in core, with a mapping in `display/data.rs`.
+   - The literal `[u16; 6]` beside `CARE_KINDS` (`snapshot.rs`, firmware `metrics.rs`).
 
-`History::replayed_event` (core `history.rs:2570`) and `BrewEvent::synthetic` (`event.rs:120`) have no callers outside tests at this commit. Check again after the feature work, then delete them if that still holds.
+`History::replayed_event` and `BrewEvent::synthetic` have no callers outside tests at this commit. Check again after the feature work, then delete them if that still holds.
 
 ### How the budgets shape the design
 
@@ -124,7 +122,7 @@ pub fn record_replayed(ring: Ring, view: RecordView<'_>);
 pub fn record_written(record: &Record<'_>);
 ```
 
-`alerts` and `sample` are separate because the session awaits the PROGRESS read between them (`poll.rs:142-150`). Merging them would hold alerts back by a BLE round trip, or lose them when that read fails and the `?` returns.
+`alerts` and `sample` are separate because the session awaits the PROGRESS read between them. Merging them would hold alerts back by a BLE round trip, or lose them when that read fails and the `?` returns.
 
 ## 3. Work packages
 
@@ -160,50 +158,50 @@ pub fn record_written(record: &Record<'_>);
 
 **1A. Split `history.rs`.** Move only, then fix visibility with `pub(super)`. `History` stays one struct with several `impl` blocks. Suggested lines:
 
-| New file | Content (line ranges in today's file) |
+| New file | Content |
 |---|---|
-| `mod.rs` | Module docs, shared constants, `History` (1715) and its accessors (1933-1985), `on_publish` (2204), `on_boundary` (2411), `on_clock_sync` (2627), `on_shutdown` (2703), re-exports |
-| `containers.rs` | `Recent`, `CounterSet`, `DeltaSet` (350-605) |
-| `now.rs` | `Now` (617-647), `stamp_at` (3617), `end_secs_at` (3626) |
-| `detail.rs` | `TickerEntry`, windows, `CareState`, `Records`, `WeekdayStat`, `Detail` (649-1411) |
-| `summary.rs` | `Summary` (1413-1520), `summary()` and `volume_on` (2992-3100) |
-| `batch.rs` | `Batch` and pending records (1522-1649), `baseline_record` (3543) |
-| `live.rs` | `on_brew` (2005), `Unreconciled`, `Movement`, event emission (3261-3335), `credit` (3336) |
-| `coverage.rs` | `observation_gap` to `bucket_instant` (3107-3260) |
-| `care.rs` | `CareDone`, `on_care_done` (2156), `fold_care` (3405-3530) |
-| `replay.rs` | `ReplayKey`, `Deferred`, `replay_record` (2498), `finish_replay` (2534), internals (2782-2985), `replay_duplicate` (3571) |
-| `anchors.rs` | `BootAnchor` (1835) becomes a public `BootAnchors` holding the table and its cursor, with `register`, `unix` (from `replay_unix`, 2769) and `date_record` (2594). `Precision` (751) goes with it |
-| `tests/` | `harness.rs` with `Machine` and `Bridge` (3660-4005), then one file per section comment already in the module: `budget`, `live`, `timing`, `coverage`, `plausibility`, `typical`, `care`, `replay`, `containers` |
+| `mod.rs` | Module docs, shared constants, `History` and its accessors, `on_publish`, `on_boundary`, `on_clock_sync`, `on_shutdown`, re-exports |
+| `containers.rs` | `Recent`, `CounterSet`, `DeltaSet` |
+| `now.rs` | `Now`, `stamp_at`, `end_secs_at` |
+| `detail.rs` | `TickerEntry`, windows, `CareState`, `Records`, `WeekdayStat`, `Detail` |
+| `summary.rs` | `Summary`, `summary()` and `volume_on` |
+| `batch.rs` | `Batch` and pending records, `baseline_record` |
+| `live.rs` | `on_brew`, `Unreconciled`, `Movement`, event emission, `credit` |
+| `coverage.rs` | `observation_gap` to `bucket_instant` |
+| `care.rs` | `CareDone`, `on_care_done`, `fold_care` |
+| `replay.rs` | `ReplayKey`, `Deferred`, `replay_record`, `finish_replay`, internals, `replay_duplicate` |
+| `anchors.rs` | `BootAnchor` becomes a public `BootAnchors` holding the table and its cursor, with `register`, `unix` (from `replay_unix`) and `date_record`. `Precision` goes with it |
+| `tests/` | `harness.rs` with `Machine` and `Bridge`, then one file per section comment already in the module: `budget`, `live`, `timing`, `coverage`, `plausibility`, `typical`, `care`, `replay`, `containers` |
 
 - `History` delegates `date_record` to `BootAnchors`, so callers do not change here. 2C uses the new type.
-- Risk: the all-zero `const` initialiser must stay all-zero, or the linker moves 18 KiB from `.bss` to `.data` and flash. The budget test (4014) guards the size and checks this.
+- Risk: the all-zero `const` initialiser must stay all-zero, or the linker moves 18 KiB from `.bss` to `.data` and flash. The budget test guards the size and checks this.
 - Verify: 82 history tests before and after, and `size_of` budgets unchanged.
 
-**1B. Split `render.rs`.** `BufWriter` (1272) to `text.rs`. `Ipv6`, `IpInfo`, `WifiInfo`, `NetInfo` (254-353) to `netinfo.rs`. `PushFailure` (167) to `push/metrics.rs`. Then split `render_into` (577) into one function per family group, in the same order.
+**1B. Split `render.rs`.** `BufWriter` to `text.rs`. `Ipv6`, `IpInfo`, `WifiInfo`, `NetInfo` to `netinfo.rs`. `PushFailure` to `push/metrics.rs`. Then split `render_into` into one function per family group, in the same order.
 
 - `push/metrics.rs` and `push/arena.rs` stop importing `render`, except for `BODY_LEN`.
 - Risk: a reordered or altered line. Before splitting, add a test that pins the complete body for one full and one empty `Diagnostics`.
 
-**1C. One PROGRESS encoder.** Add `progress::encode` beside the decoder, with round-trip tests, and use it in `sim.rs` (316-360) and `demo.rs`. The two scripts stay separate because they serve different purposes. Proposal 8 touches `progress.rs`, so its layout facts must already be merged.
+**1C. One PROGRESS encoder.** Add `progress::encode` beside the decoder, with round-trip tests, and use it in `sim.rs` and `demo.rs`. The two scripts stay separate because they serve different purposes. Proposal 8 touches `progress.rs`, so its layout facts must already be merged.
 
-**1D. `crypto` and `restart`.** Move `push/tls/hw/**` to `crypto/`. Move `RESET`, `request_reset` (`ota.rs:787`), `rebooter` (812) and `RESET_DELAY` to `restart.rs`. Leave re-exports at both old paths so `main.rs`, `http`, `net` and `metrics.rs` are untouched.
+**1D. `crypto` and `restart`.** Move `push/tls/hw/**` to `crypto/`. Move `RESET`, `request_reset`, `rebooter` and `RESET_DELAY` to `restart.rs`. Leave re-exports at both old paths so `main.rs`, `http`, `net` and `metrics.rs` are untouched.
 
 - `self_test` keeps its direct `software_reset()`: a failed trial must not wait for a flush.
 - Risk: `#[ram]` or linker attributes lost in the move. Check that `selftest` still builds behind its feature and the image size is within a few hundred bytes.
 
-**1E. Config rules to core.** Move `Key`, its table, `check` (635), `is_dns_label` (656) and `describe` (739). The firmware keeps `Store`, `ACTIVE` and flash access.
+**1E. Config rules to core.** Move `Key`, its table, `check`, `is_dns_label` and `describe`. The firmware keeps `Store`, `ACTIVE` and flash access.
 
 - Risk: key ids are a flash format, and ids 4 and 5 are reserved. Pin every id in a test. Never let `Debug` print a secret.
 
-**1F. HTTP and form parsing to core.** Move `strip_query`, `bearer_matches` (`routes.rs:292`), `content_length`, the `POST /config` parser (`settings.rs:74-200`), and form collection (`provisioning.rs:526-600`). Shared responder code (`Response`, `respond`, `refuse`, `Heartbeat`) moves out of the metrics server's namespace into `http/toolkit.rs`.
+**1F. HTTP and form parsing to core.** Move `strip_query`, `bearer_matches`, `content_length`, the `POST /config` parser (`http/settings.rs`), and form collection (`provisioning.rs`). Shared responder code (`Response`, `respond`, `refuse`, `Heartbeat`) moves out of the metrics server's namespace into `http/toolkit.rs`.
 
-- Both socket counts move to `net.rs`, next to the sum they feed (`net.rs:192`, `ap.rs:274`). `http` and `provisioning` read them, which removes both cycles.
+- Both socket counts move to `net.rs`, next to the sum they feed in `net.rs`. `http` and `provisioning` read them, which removes both cycles.
 - Risk: `bearer_matches` must keep its constant-time comparison. Error statuses and bodies must not change. Test each refusal.
 
 **1G. BLE policy to core.** Put these in `coffee_core::session`, on `Uptime` and plain milliseconds:
 
 - `Schedule` (all of `ble/session/schedule.rs`): coalescing, stagger, backoff;
-- the settling window and edge rules from `poll.rs:120-215`, as `AlertWatch::observe(mask, now) -> Option<Trusted { rising }>`, plus which refreshes `rising` asks for;
+- the settling window and edge rules from `ble/session/poll.rs`, as `AlertWatch::observe(mask, now) -> Option<Trusted { rising }>`, plus which refreshes `rising` asks for;
 - the retry backoff in `ble/app.rs`.
 
 The session keeps every GATT call and every `await`. Risk: this is the least observable code without the machine, and proposals 1 and 4 have just changed it. Tests must cover: the first trusted read is only a baseline, an event never delays an earlier deadline, and a failed refresh backs off. Check that the session future does not grow (`ble::app::run::POOL` is 2,280 B).
@@ -217,20 +215,20 @@ The session keeps every GATT call and every `await`. Risk: this is the least obs
 | 2C | Push without `History` | `coffee-core/src/{push,status}.rs`, `push/signal.rs`, `history/anchors.rs`, `firmware/src/{push,history}.rs` | M | opus |
 | 2D | Display director | `firmware/src/display.rs`, `display/{screen,schedule}.rs`, `nfc.rs`, new `coffee-screens/src/director.rs` | L | opus |
 
-**2A. Split `metrics`.** Lines 59-227 go to `machine.rs`, 233-325 to `boot.rs`, 326-395 to `exposition.rs`. `metrics.rs` is left as re-exports. Replace `[u16; 6]` with `CARE_KINDS`. Risk: `BOOT_COUNT` and its magic are RTC-persistent, so keep the section attribute and check `.rtc_fast.persistent` is still 20 B.
+**2A. Split `metrics`.** The machine counters go to `machine.rs`, the boot count and reset reason to `boot.rs`, the `/metrics` glue to `exposition.rs`. `metrics.rs` is left as re-exports. Replace `[u16; 6]` with `CARE_KINDS`. Risk: `BOOT_COUNT` and its magic are RTC-persistent, so keep the section attribute and check `.rtc_fast.persistent` is still 20 B.
 
-**2B. `observe` seam.** Add `status`, `alerts`, `sample` and `disconnected` (`ble/app.rs:373-375`). Remove the push call from `status.rs:39`, and replace the eleven `status::set` call sites (`grep 'status::set('`).
+**2B. `observe` seam.** Add `status`, `alerts`, `sample` and `disconnected` (the session teardown in `ble/app.rs`). Remove the push call from `status::set`, and replace the eleven `status::set` call sites (`grep 'status::set('`).
 
 - Preserve order: counters before push for alerts, brew before care for a sample. `care::take_finished` stays a return path to the session, called after `sample`.
 - `sim` currently feeds neither push alerts nor care. Moving it to the seam changes simulator behaviour, so say so in the commit. Build the simulator and confirm it still clears the stack floor: its margin is 2,376 B. If push must stay silent in a simulator, gate that in `observe`.
 - Risk: a missed call site means a missing push signal. After the change, `push::observe_*` must have callers only in `observe.rs`.
 
-**2C. Push without `History`.** `EventItem::date` takes `&BootAnchors`. `history::anchors().await` returns a copy, about 130 B, taken and dropped between awaits. The push then prepares its batch without holding `DETAIL`. Move `SystemStatus::pushed` (`status.rs:81`) into `push/signal.rs` as `PushedStatus::of(status, programme)`.
+**2C. Push without `History`.** `EventItem::date` takes `&BootAnchors`. `history::anchors().await` returns a copy, about 130 B, taken and dropped between awaits. The push then prepares its batch without holding `DETAIL`. Move `SystemStatus::pushed` into `push/signal.rs` as `PushedStatus::of(status, programme)`.
 
 - Risk: the copy must not live across an `await`, or it lands in `push::run`'s future. Dating a batch from a snapshot is equivalent because anchors change only at replay and on a clock sync.
 - Verify: the existing push tests, and `history::with_detail` no longer used by `push.rs`. If proposal 5 or 6 added another use, extend the narrow accessor and do not bring the lock back.
 
-**2D. Display director.** The largest gain in testable behaviour, and the riskiest package. Extract a `Director` holding the locals of `run` that decide things: `screen`, `return_at`, `brew`, `brew_leave`, `dismissed`, `programme`, `care_since`, `care_dismissed`, `seen`, `held`, `last_*`, `armed`, and the refresh-hygiene counters (`display.rs:658-738`).
+**2D. Display director.** The largest gain in testable behaviour, and the riskiest package. Extract a `Director` holding the locals of `run` that decide things: `screen`, `return_at`, `brew`, `brew_leave`, `dismissed`, `programme`, `care_since`, `care_dismissed`, `seen`, `held`, `last_*`, `armed`, and the refresh-hygiene counters.
 
 ```rust
 pub enum Input { Publish, Scan(..), Provisioning(..), Brew(..), Care(..), Status(..), Clock, Button, Deadline }
@@ -255,9 +253,9 @@ impl Director {
 | 3B | Ring type and record hooks | `firmware/src/storage/**`, `history.rs`, `push.rs`, `observe.rs`, `coffee-core/src/record.rs` | M | opus |
 | 3C | One network sample | `firmware/src/net/link.rs`, `exposition.rs` | S | sonnet |
 
-**3A.** `build_dashboard` (`data.rs:65`) becomes a pure `view::dashboard(&Summary, &Detail, ..)`, called inside the `with_detail` closure so nothing is copied. Screens use `care::{Kind, Step}` directly, and `CareKind`/`CareStep` go. Verify: preview images are byte-identical before and after.
+**3A.** `build_dashboard` (`display/data.rs`) becomes a pure `view::dashboard(&Summary, &Detail, ..)`, called inside the `with_detail` closure so nothing is copied. Screens use `care::{Kind, Step}` directly, and `CareKind`/`CareStep` go. Verify: preview images are byte-identical before and after.
 
-**3B.** Delete `storage::rings::Ring`. The flash layout becomes a private table in `storage`, indexed by core's `Ring`. `history.rs:167` and `508` call `observe::record_replayed` and `observe::record_written`. Risk: **the offsets and sizes are a flash format.** Pin every ring's base, size and identity bytes as compile-time assertions before the change. Keep the single `write` call site.
+**3B.** Delete `storage::rings::Ring`. The flash layout becomes a private table in `storage`, indexed by core's `Ring`. `history::replay` and the history task's write site call `observe::record_replayed` and `observe::record_written`. Risk: **the offsets and sizes are a flash format.** Pin every ring's base, size and identity bytes as compile-time assertions before the change. Keep the single `write` call site.
 
 **3C.** One mutex holds one `NetInfo` plus RSSI, written once per sample. `rssi_dbm()` and `net_info()` keep their signatures, so 3A is unaffected. Remove `ip_v4()`, which has no callers, and fold `ipv6_state()` into the sample. Risk: a reader seeing fields from two samples today would now see one, which is an improvement but may shift a scrape by one sample.
 
@@ -296,3 +294,56 @@ Do 1A, 1D, 2A, 2B and 2C. They remove every cycle except display ↔ NFC and the
 
 - Nothing here was tried on the board. Host tests cannot see BLE timing, panel ghosting or radio coexistence, so 1G, 2B and 2D need a run on the real machine.
 - File lists assume the feature work stays in the files its proposals name. Re-check the wave tables against the merged tree before starting.
+
+## 5. As built
+
+All packages of waves 1 to 3 and the closing pass are merged, together with the feature work that ran alongside them. Nothing has been flashed or run against the machine.
+
+### Packages
+
+| Package | State | Where it ended up |
+|---|---|---|
+| 1A | Done | `coffee-core/src/history/`: `anchors`, `batch`, `care`, `containers`, `coverage`, `detail`, `live`, `now`, `replay`, `summary`, and `testing` |
+| 1B | Done | `coffee-core/src/{render,netinfo,text}.rs`, `push/metrics.rs` |
+| 1C | Done | `jura_protocol::progress::encode` |
+| 1D | Done | `firmware/src/crypto/`, `firmware/src/restart.rs` |
+| 1E | Done | `coffee-core/src/config.rs` |
+| 1F | Done | `coffee-core/src/{request,setup}.rs`, `firmware/src/http/toolkit.rs`, socket counts in `net.rs` |
+| 1G | Done | `coffee-core/src/session.rs` |
+| 2A | Done | `firmware/src/{machine,boot,exposition}.rs` |
+| 2B | Done | `firmware/src/observe.rs`, its order pinned by `coffee-core/tests/observe.rs` |
+| 2C | Done | `history::anchors()`, `push::signal::PushedStatus::of` |
+| 2D | Done | `coffee-screens/src/{director,glass}.rs` |
+| 3A | Done | `View::new` and `View::fill` in `coffee-screens/src/view.rs` |
+| 3B | Done | `coffee-core/src/layout.rs`, `observe::record_replayed` and `record_written` |
+| 3C | Done | `net::Sample` in `net/link.rs` |
+| 4 | Done | Re-exports removed, `scripts/check-layers.py` in CI, docs updated |
+
+### Where it differs from the plan
+
+- `BootAnchors` and `Precision` live at the crate top level, in `coffee-core/src/anchors.rs`. `history/anchors.rs` holds what `History` does with them.
+- `history::anchors()` is a plain function over its own critical-section static, which the history task writes. Dating a batch takes no `DETAIL` lock and no `await`.
+- `push` also reads `brew::snapshot()`, `net::rssi_dbm()` and the `SystemStatus` type.
+- `observe` has `status`, `connected`, `disconnected`, `alerts`, `sample`, `settling`, `record_replayed`, `record_written` and `synthetic`. `status` calls `status::set`. `synthetic` is the simulator's poll and reaches neither the push nor the care tracker.
+- The display is two types. `Director` decides the screen and the redraw deadline (`on`, `wake_at`, `poll_due`, `go_home`). `Glass` decides the refresh: unchanged, windowed, quiet or flashing.
+- The ring layout is a table in `coffee_core::layout`, not a private one in `storage`, so that `tools/stats-dump` reads the same one.
+- The history tests sit beside the code they test, with the shared harness in `history/testing.rs`.
+- `crypto` also holds `ecdsa`, `rsa_verify` and the software fallback `soft`. `push/tls/rsa.rs` only implements the rustls trait.
+- `metrics.rs` is gone, so callers name `machine`, `boot` or `exposition`.
+- `replayed_event` moved into the history test harness and `BrewEvent::synthetic` is compiled for tests only.
+- The layer check also covers `coffee-core`, and narrows `push` to `history::anchors` and `render::BODY_LEN`.
+
+### Final numbers
+
+| | Default | `sim` | `crypto-selftest` |
+|---|---|---|---|
+| App image | 2,031,344 B (65,808 B free) | 2,035,040 B | 2,052,576 B |
+| Stack | 52,912 B (3,760 B margin) | 51,952 B (2,800 B margin) | 52,624 B (3,472 B margin) |
+| `.bss` | 292,232 B | 293,152 B | 292,240 B |
+
+893 host tests, and 13 in `tools/tls-proof`. `.rtc_fast.persistent` is 20 B. The closing pass changed none of these figures. Against the baseline above, which predates the feature work, the default image grew by 15,696 B and the stack by 448 B.
+
+### Left open
+
+- 1G, 2B and 2D need a run on the real machine, and 2D a day on the panel.
+- CI builds the firmware with default features only, so `sim` and `crypto-selftest` are checked by hand.
