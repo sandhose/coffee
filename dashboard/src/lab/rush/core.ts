@@ -1,4 +1,7 @@
-import { addDays, daysBetween, localParts, startOfWeek, weekdayOf } from "@/lib/time";
+import { FIRST_FULL_DATE, completeWorkdays } from "@/lib/incomplete";
+import { fullDuration } from "@/lib/products";
+import { median } from "@/lib/stats";
+import { addDays, daysBetween, localParts, startOfWeek } from "@/lib/time";
 
 /** A dated brew. `ts` is when it finished, in unix seconds. */
 export interface Brew {
@@ -18,41 +21,6 @@ export const RUSH_MIN_BREWS = 5;
 
 /** A brew started within this long of the previous one finishing counts as queued. */
 export const QUEUE_IDLE_S = 60;
-
-/** The first full Monday-started week; the days before it hold a single brew. */
-export const FIRST_FULL_DAY = "2026-08-10";
-
-/** Days on which some brews never reached the database. */
-export const INCOMPLETE_DAYS: ReadonlySet<string> = new Set(["2026-09-10", "2026-09-11", "2026-11-13"]);
-
-export function isWorkday(date: string): boolean {
-  return weekdayOf(date) < 5;
-}
-
-/** Whether a day's count can go into an average: recorded in full, and over. */
-export function isCompleteDay(date: string, today: string): boolean {
-  return date >= FIRST_FULL_DAY && date < today && !INCOMPLETE_DAYS.has(date);
-}
-
-export function completeWorkdays(first: string, today: string): string[] {
-  const out: string[] = [];
-  for (let d = first; d < today; d = addDays(d, 1)) if (isWorkday(d) && isCompleteDay(d, today)) out.push(d);
-  return out;
-}
-
-const HOT_WATER = new Set([0x0d, 0x2d]);
-const DOUBLES = new Set([0x11, 0x12, 0x13, 0x3f]);
-const DOPPIO = 0x30;
-
-export function cupsOf(code: number, n: number): number {
-  return DOUBLES.has(code) ? 2 * n : n;
-}
-
-/** Grinds of coffee: one per cup, two for a doppio, none for hot water. */
-export function shotsOf(code: number, n: number): number {
-  if (HOT_WATER.has(code)) return 0;
-  return code === DOPPIO ? 2 * n : cupsOf(code, n);
-}
 
 export interface Run {
   /** When the first and the last brew of the run finished. */
@@ -107,14 +75,6 @@ export function gapsBetween(brews: Brew[], include: (date: string) => boolean): 
     .map(([a, b]) => b.ts - a.ts);
 }
 
-/** A coffee shorter than this was joined midway by the board, so its start is unknown. */
-const MIN_COFFEE_S = 15;
-
-function knownDuration(b: Brew): number | null {
-  if (b.durationS === null) return null;
-  return b.durationS < MIN_COFFEE_S && !HOT_WATER.has(b.code) ? null : b.durationS;
-}
-
 /**
  * Seconds the machine stood idle between consecutive brews of the same day,
  * where both times are to the second and the later brew's duration is known.
@@ -122,7 +82,7 @@ function knownDuration(b: Brew): number | null {
 export function idleBetween(brews: Brew[], include: (date: string) => boolean): number[] {
   const out: number[] = [];
   for (const [a, b] of sameDayPairs(brews, include)) {
-    const duration = knownDuration(b);
+    const duration = fullDuration(b.code, b.durationS);
     if (!a.exact || !b.exact || duration === null) continue;
     out.push(Math.max(0, b.ts - duration - a.ts));
   }
@@ -141,13 +101,6 @@ export function binGaps(gaps: number[], edges: number[]): Bin[] {
   const bins: Bin[] = [...edges, null].map((to, i) => ({ from: i === 0 ? 0 : edges[i - 1]!, to, n: 0 }));
   for (const g of gaps) bins.find((b) => b.to === null || g <= b.to)!.n++;
   return bins;
-}
-
-export function median(xs: number[]): number | null {
-  if (xs.length === 0) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const mid = s.length >> 1;
-  return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
 }
 
 /** The highest count, the earliest one on a tie, and the best of the others. */
@@ -200,7 +153,7 @@ export function streaks(days: Map<string, number>, today: string): { current: St
   let longest: Streak | null = null;
   let current: Streak | null = null;
   let zeroDays = 0;
-  for (let d = FIRST_FULL_DAY; d <= today; d = addDays(d, 1)) {
+  for (let d = FIRST_FULL_DATE; d <= today; d = addDays(d, 1)) {
     if ((days.get(d) ?? 0) > 0) {
       current = current ? { first: current.first, days: current.days + 1 } : { first: d, days: 1 };
       if (!longest || current.days > longest.days) longest = current;
@@ -220,9 +173,9 @@ export interface MonthMean {
   days: number;
 }
 
-export function monthlyMeans(days: Map<string, number>, today: string): MonthMean[] {
+export function monthlyMeans(days: Map<string, number>, today: string, incomplete: ReadonlySet<string>): MonthMean[] {
   const sums = new Map<string, { sum: number; days: number }>();
-  for (const d of completeWorkdays(FIRST_FULL_DAY, today)) {
+  for (const d of completeWorkdays(FIRST_FULL_DATE, today, incomplete)) {
     const month = `${d.slice(0, 7)}-01`;
     const m = sums.get(month) ?? { sum: 0, days: 0 };
     sums.set(month, { sum: m.sum + (days.get(d) ?? 0), days: m.days + 1 });
@@ -272,7 +225,7 @@ export function expectedInWindow(profile: number[], slotS: number, secondOfDay: 
 export function busyShare(brews: Brew[], dates: string[], slotS: number): number[] {
   const known = new Map<number, number[]>();
   for (const b of brews) {
-    const d = knownDuration(b);
+    const d = fullDuration(b.code, b.durationS);
     if (d !== null) known.set(b.code, [...(known.get(b.code) ?? []), d]);
   }
   const overall = median([...known.values()].flat()) ?? 0;
@@ -282,7 +235,7 @@ export function busyShare(brews: Brew[], dates: string[], slotS: number): number
   for (const b of brews) {
     const l = localParts(b.ts);
     if (!wanted.has(l.date)) continue;
-    seconds[Math.floor(l.secondOfDay / slotS)]! += (knownDuration(b) ?? typical.get(b.code) ?? overall) * b.n;
+    seconds[Math.floor(l.secondOfDay / slotS)]! += (fullDuration(b.code, b.durationS) ?? typical.get(b.code) ?? overall) * b.n;
   }
   return seconds.map((s) => s / (slotS * Math.max(1, dates.length)));
 }

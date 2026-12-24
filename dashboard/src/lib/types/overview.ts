@@ -1,3 +1,4 @@
+import type { RecordingGap } from "../incomplete";
 import type { MachineStatus } from "../products";
 import type { EventItem } from "./event";
 
@@ -75,6 +76,8 @@ export interface Overview {
   periods: { today: PeriodStat; week: PeriodStat; month: PeriodStat };
   allTime: { brews: number; cups: number; perWorkday: number | null };
   undated: number;
+  /** Times when brews went unrecorded. */
+  gaps: RecordingGap[];
   lastBrew: EventItem | null;
   machine: MachineNow | null;
   maintenance: Maintenance;

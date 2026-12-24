@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { TipRow } from "@/components/common";
 import { formatClock, formatShortDate, localParts } from "@/lib/time";
 import { daySecond, swarm, type DayEvents } from "./layout";
-import { REASON_LABEL, blockSpans, machineSpans, totalSeconds, type BlockSpan, type MachineSpan, type MachineState } from "./machine";
+import { REASON_LABEL, blockSpans, machineSpans, totalSeconds, type BlockSpan, type MachineSpan, type MachineState } from "@/lib/machine/spans";
 import { BrewDot, BrewTip, DayRow, DensityPanel, HourAxis, HourGrid, Legend, LegendItem, NowLine, ScrubRow, eventText, type Mark, type Plot } from "./shared";
 
 export const meta = {

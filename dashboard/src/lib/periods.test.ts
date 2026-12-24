@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { median, perWorkday, periodStats, wallClock, windowStart, type TimedCount } from "./periods";
+import { periodStats, wallClock, windowStart, type TimedCount } from "./periods";
 
 const paris = (date: string, clock: string) => {
   const [h, m, s = 0] = clock.split(":").map(Number);
@@ -12,14 +12,6 @@ describe("wallClock", () => {
     expect(wallClock("2026-10-25", 9 * 3600)).toBe(Date.parse("2026-10-25T08:00:00Z") / 1000);
     expect(wallClock("2026-03-29", 9 * 3600)).toBe(Date.parse("2026-03-29T07:00:00Z") / 1000);
     expect(wallClock("2026-12-24", 0)).toBe(Date.parse("2026-12-23T23:00:00Z") / 1000);
-  });
-});
-
-describe("median", () => {
-  it("averages the middle two of an even list", () => {
-    expect(median([])).toBeNull();
-    expect(median([9, 1, 5])).toBe(5);
-    expect(median([1, 2, 10, 4])).toBe(3);
   });
 });
 
@@ -88,18 +80,5 @@ describe("periodStats", () => {
   it("loads far enough back for every comparison", () => {
     expect(windowStart("2026-12-24")).toBe("2026-08-10");
     expect(windowStart("2027-06-15")).toBe("2027-01-01");
-  });
-});
-
-describe("perWorkday", () => {
-  it("averages Monday to Friday of full weeks only", () => {
-    const brews = [
-      brew("2026-08-10", "09:00", 30),
-      brew("2026-08-14", "09:00", 20),
-      brew("2026-08-15", "09:00", 99),
-      brew("2026-08-17", "09:00", 99),
-    ];
-    expect(perWorkday(brews, "2026-08-19")).toBe(10);
-    expect(perWorkday(brews, "2026-08-14")).toBeNull();
   });
 });

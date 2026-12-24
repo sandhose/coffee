@@ -2,12 +2,13 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useCallback, useDeferredValue, useRef, useState, type ReactNode } from "react";
 import { DateJump, Swatch, TipRow, fmt, fmt1, useTip } from "@/components/common";
+import { collapseCare } from "@/lib/care";
 import { SERIES, seriesColor } from "@/lib/products";
 import { formatClock, formatPeriod, formatShortDate, formatWeekdayDay, isDate, localParts, periodOf } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
 import { cn } from "@/lib/utils";
 import { densityQuery, type DensityData, type DensityPeriod, type DensityZoom } from "@/server/lab/density";
-import { DAY_S, daySecond, dropRepeatedCare, hourRange, nearestMark, splitDays, type DayEvents } from "./layout";
+import { DAY_S, daySecond, hourRange, nearestMark, splitDays, type DayEvents } from "./layout";
 
 const ZOOMS: DensityZoom[] = ["day", "week"];
 /** Width drawn before the browser has measured the panel. */
@@ -66,7 +67,7 @@ export function DensityPanel({ children, legend }: { children: (plot: Plot) => R
     return () => observer.disconnect();
   }, []);
 
-  const days = splitDays(dropRepeatedCare(data.events), data.first, data.next);
+  const days = splitDays(collapseCare(data.events), data.first, data.next);
   const total = days.reduce((sum, d) => sum + d.total, 0);
   const stamps = data.events.map((e) => e.ts);
   if (data.now >= data.start && data.now < data.end) stamps.push(data.now);

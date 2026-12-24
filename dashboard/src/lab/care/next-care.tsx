@@ -1,8 +1,9 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { fmt, useTip } from "@/components/common";
+import { median } from "@/lib/stats";
 import { daysBetween, formatClock, formatDate, formatShortDate, localParts, weekdayOf } from "@/lib/time";
 import { careQuery } from "@/server/lab/care";
-import { median, type CareSession } from "./sessions";
+import type { CareSession } from "./sessions";
 import { SessionTip, days, kindsLabel } from "./shared";
 
 export const meta = {

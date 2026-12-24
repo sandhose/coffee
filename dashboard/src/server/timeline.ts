@@ -1,9 +1,10 @@
 import { statusSegments, type StatusPoint } from "@/lib/aggregate";
 import { CARE_REPEAT_S, collapseCare } from "@/lib/care";
+import { gapsIn } from "@/lib/incomplete";
 import { CARE_CODE_BASE } from "@/lib/products";
 import { periodOf, type Zoom } from "@/lib/time";
 import type { TimelineData } from "@/lib/types/timeline";
-import { EVENT_COLS, cachedUntilChange, nowS, primaryMachine, toItem, type EventRow } from "./db";
+import { EVENT_COLS, cachedUntilChange, missingBrews, nowS, primaryMachine, toItem, type EventRow } from "./db";
 import { readStatusPoints, statusStatements } from "./status";
 
 export async function getTimeline(db: D1Database, zoom: Zoom, anchor: string): Promise<TimelineData> {
@@ -24,6 +25,7 @@ export async function getTimeline(db: D1Database, zoom: Zoom, anchor: string): P
     const rows = collapseCare(periodRes!.results as unknown as EventRow[]).filter((r) => r.ts >= p.start);
     return {
       ...p,
+      gaps: gapsIn(await missingBrews(db), p.first, p.next),
       events: rows.map((r) => toItem(r, primary)),
       statusPoints: readStatusPoints(statusRes) satisfies StatusPoint[],
     };

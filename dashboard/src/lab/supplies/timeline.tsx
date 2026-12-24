@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useTip } from "@/components/common";
 import { addDays, daysBetween, formatWeekdayDay, localParts } from "@/lib/time";
 import { IncidentTip, KIND, KIND_ORDER, MARK, Toggle, WithSupplies, formatDuration, hatch, plural, secondsOf, tipMark } from "./shared";
-import type { SupplyIncident } from "./summary";
+import type { SupplyIncident } from "@/lib/machine/incidents";
 
 export const meta = {
   title: "Incident log by supply",

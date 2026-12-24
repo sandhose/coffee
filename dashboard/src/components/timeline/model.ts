@@ -1,4 +1,5 @@
-import { SERIES, isCare, seriesOf, type SeriesKey } from "@/lib/products";
+import { SERIES, cupsOf, fullDuration, isCare, seriesOf, type SeriesKey } from "@/lib/products";
+import { median } from "@/lib/stats";
 import { localParts } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
 
@@ -13,12 +14,6 @@ export const KINDS: { key: Kind; label: string }[] = [
 export function kindOf(code: number): Kind {
   return isCare(code) ? "care" : seriesOf(code);
 }
-
-const DOUBLES = new Set([0x11, 0x12, 0x13, 0x3f]);
-const HOT_WATER = new Set([0x0d, 0x2d]);
-
-/** Under this many seconds the monitor joined a coffee already running. */
-const MIN_COFFEE_S = 15;
 
 /** An event with what the charts and the table derive from it. */
 export interface Entry extends EventItem {
@@ -43,7 +38,6 @@ export function toEntries(events: EventItem[]): Entry[] {
     const nth = seen.get(key) ?? 0;
     seen.set(key, nth + 1);
     const l = localParts(e.ts);
-    const truncated = !e.care && !HOT_WATER.has(e.code) && e.durationS !== null && e.durationS < MIN_COFFEE_S;
     return {
       ...e,
       id: `${key}-${nth}`,
@@ -51,8 +45,8 @@ export function toEntries(events: EventItem[]): Entry[] {
       date: l.date,
       hour: l.hour,
       second: l.secondOfDay,
-      cups: e.care ? 0 : e.n * (DOUBLES.has(e.code) ? 2 : 1),
-      fullDurationS: truncated ? null : e.durationS,
+      cups: e.care ? 0 : e.n * cupsOf(e.code),
+      fullDurationS: e.care ? e.durationS : fullDuration(e.code, e.durationS),
     };
   });
 }
@@ -72,13 +66,6 @@ export function isFiltering(f: Filter): boolean {
 export function applyFilter(entries: Entry[], f: Filter): Entry[] {
   if (!isFiltering(f)) return entries;
   return entries.filter((e) => (f.kinds.size === 0 || f.kinds.has(e.kind)) && (!f.approxOnly || e.approx));
-}
-
-export function median(values: number[]): number | null {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = sorted.length >> 1;
-  return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
 export interface Summary {
@@ -164,19 +151,4 @@ export function binByTime(entries: Entry[], binS: number): Bin[] {
   return [...bins]
     .sort(([a], [b]) => a - b)
     .map(([from, list]) => ({ from, entries: [...list.filter((e) => !e.care), ...list.filter((e) => e.care)] }));
-}
-
-/** Days where the machine's own counter shows brews that never reached the database. */
-export const INCOMPLETE_DAYS: Record<string, string> = {
-  "2026-09-10": "About 17 brews between 10 Sep 16:59 and 11 Sep 10:47 were not recorded",
-  "2026-09-11": "About 17 brews between 10 Sep 16:59 and 11 Sep 10:47 were not recorded",
-  "2026-11-13": "About 16 brews between 09:23 and 14:18 on 13 Nov were not recorded",
-};
-
-/** The gaps touching [first, next), each once. */
-export function gapsIn(first: string, next: string): string[] {
-  const notes = Object.entries(INCOMPLETE_DAYS)
-    .filter(([d]) => d >= first && d < next)
-    .map(([, note]) => note);
-  return [...new Set(notes)];
 }

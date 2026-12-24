@@ -1,14 +1,15 @@
-import { careSessions, dueEpisodes, dueSince, type CareRow, type ReminderEdge } from "@/lib/overview/care";
-import { TWO_CUP_CODES } from "@/lib/overview/cups";
-import { median, perWorkday, periodStats, windowStart, type TimedCount } from "@/lib/overview/periods";
-import { CARE_CLEANING, CARE_DESCALING, CARE_FILTER } from "@/lib/products";
+import { careSessions, dueEpisodes, dueSince, type CareRow, type ReminderEdge } from "@/lib/care";
+import { recentWeeksWorkdayMean } from "@/lib/incomplete";
+import { brewsByDate, periodStats, windowStart, type TimedCount } from "@/lib/periods";
+import { ALERT_BIT, CARE_CLEANING, CARE_DESCALING, CARE_FILTER, TWO_CUP_CODES } from "@/lib/products";
+import { median } from "@/lib/stats";
 import { localParts, midnightUtc } from "@/lib/time";
 import type { Overview } from "@/lib/types/overview";
-import { EVENT_COLS, SIGNAL_TS, TS, cachedUntilChange, nowS, primaryMachine, toItem, type EventRow } from "./db";
+import { EVENT_COLS, SIGNAL_TS, TS, cachedUntilChange, missingBrews, nowS, primaryMachine, toItem, type EventRow } from "./db";
 import { readStatusPoints, statusStatements } from "./status";
 
-const DECALC_ALERT = 33;
-const CLEANING_ALERT = 34;
+/** Full weeks behind the overview's mean per workday. */
+const WORKDAY_WEEKS = 12;
 
 /** Past every timestamp the tables accept. */
 const END_OF_TIME = 2 ** 32;
@@ -51,7 +52,7 @@ export async function getOverview(db: D1Database): Promise<Overview> {
           `SELECT run, bit, active, ${SIGNAL_TS} AS ts FROM signals
            WHERE kind = 'alert' AND bit IN (?1, ?2) ORDER BY ts, received_ms, seq`,
         )
-        .bind(DECALC_ALERT, CLEANING_ALERT),
+        .bind(ALERT_BIT.decalc, ALERT_BIT.cleaning),
       // Only runs that heard the machine's alerts can tell whether it asks for care.
       db.prepare(
         `SELECT run, MAX(${SIGNAL_TS}) AS end FROM signals
@@ -75,6 +76,7 @@ export async function getOverview(db: D1Database): Promise<Overview> {
     );
 
     const brews = recent!.results as unknown as TimedCount[];
+    const perDay = brewsByDate(brews);
     const careRows = care!.results as unknown as CareRow[];
     const programmes = careRows.filter((r) => r.code !== CARE_FILTER);
     const careTimes = programmes.map((r) => r.ts);
@@ -88,9 +90,10 @@ export async function getOverview(db: D1Database): Promise<Overview> {
       allTime: {
         brews: t.brews,
         cups: t.cups,
-        perWorkday: perWorkday(brews, today),
+        perWorkday: recentWeeksWorkdayMean(WORKDAY_WEEKS, today, (d) => perDay.get(d) ?? 0),
       },
       undated: t.undated,
+      gaps: await missingBrews(db),
       lastBrew: lastRow ? toItem(lastRow, primary) : null,
       machine: latestStatus
         ? { status: latestStatus.status, since: latestStatus.ts, alerts: (alerts!.results as { bit: number }[]).map((a) => a.bit) }

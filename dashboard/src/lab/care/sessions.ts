@@ -1,14 +1,10 @@
 // Pure aggregation of care events, brews and "due" reminders into the office's
 // descale-and-clean sessions.
 
-import { CARE_CLEANING, CARE_DESCALING } from "@/lib/products";
+import { brewsBetween } from "@/lib/aggregate";
+import { groupCare } from "@/lib/care";
+import { ALERT_BIT, CARE_CLEANING, CARE_DESCALING } from "@/lib/products";
 import { daysBetween, localParts } from "@/lib/time";
-
-export const DECALC_ALERT = 33;
-export const CLEANING_ALERT = 34;
-
-/** Events of one session, and repeats of one code, fall within this span. */
-const SESSION_S = 86_400;
 
 export type CareKind = "descaling" | "cleaning";
 
@@ -51,33 +47,16 @@ export interface CareHistory {
   remindersSince: number | null;
 }
 
+const KINDS: CareKind[] = ["descaling", "cleaning"];
 const KIND_BY_CODE: Record<number, CareKind> = { [CARE_DESCALING]: "descaling", [CARE_CLEANING]: "cleaning" };
-const KIND_BY_BIT: Record<number, CareKind> = { [DECALC_ALERT]: "descaling", [CLEANING_ALERT]: "cleaning" };
-
-function brewsBetween(brews: CareInput["brews"], after: number, upTo: number): number {
-  let sum = 0;
-  for (const b of brews) if (b.ts > after && b.ts <= upTo) sum += b.n;
-  return sum;
-}
-
-function groupSessions(care: CareInput["care"]): { ts: number; end: number; kinds: CareKind[] }[] {
-  const groups: { ts: number; end: number; kinds: Set<CareKind> }[] = [];
-  for (const e of [...care].sort((a, b) => a.ts - b.ts)) {
-    const kind = KIND_BY_CODE[e.code];
-    if (!kind) continue;
-    const last = groups.at(-1);
-    if (last && e.ts - last.ts < SESSION_S) {
-      last.end = e.ts;
-      last.kinds.add(kind);
-    } else {
-      groups.push({ ts: e.ts, end: e.ts, kinds: new Set([kind]) });
-    }
-  }
-  return groups.map((g) => ({ ...g, kinds: (["descaling", "cleaning"] as const).filter((k) => g.kinds.has(k)) }));
-}
+const KIND_BY_BIT: Record<number, CareKind> = { [ALERT_BIT.decalc]: "descaling", [ALERT_BIT.cleaning]: "cleaning" };
 
 export function careHistory({ care, brews, due, signals }: CareInput): CareHistory {
-  const groups = groupSessions(care);
+  const groups = groupCare([...care].sort((a, b) => a.ts - b.ts)).map((g) => ({
+    ts: g[0]!.ts,
+    end: g[g.length - 1]!.ts,
+    kinds: KINDS.filter((k) => g.some((e) => KIND_BY_CODE[e.code] === k)),
+  }));
   const firstRise = (after: number, upTo: number) =>
     due.find((d) => d.active === 1 && d.ts > after && d.ts <= upTo)?.ts;
 
@@ -110,7 +89,7 @@ export function careHistory({ care, brews, due, signals }: CareInput): CareHisto
     // may never have reported that it cleared.
     const state = new Map<number, number>();
     for (const d of due) if (d.run === signals?.newestRun) state.set(d.bit, d.active);
-    const kinds = [DECALC_ALERT, CLEANING_ALERT].filter((bit) => state.get(bit) === 1).map((bit) => KIND_BY_BIT[bit]!);
+    const kinds = [ALERT_BIT.decalc, ALERT_BIT.cleaning].filter((bit) => state.get(bit) === 1).map((bit) => KIND_BY_BIT[bit]!);
     const since = kinds.length > 0 ? firstRise(last.end, Infinity) : undefined;
     current = {
       brews: brewsBetween(brews, last.end, Infinity),
@@ -118,11 +97,4 @@ export function careHistory({ care, brews, due, signals }: CareInput): CareHisto
     };
   }
   return { sessions, current, remindersSince: signals?.since ?? null };
-}
-
-export function median(values: number[]): number | null {
-  if (values.length === 0) return null;
-  const s = [...values].sort((a, b) => a - b);
-  const mid = s.length >> 1;
-  return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
 }

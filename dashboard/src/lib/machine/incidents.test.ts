@@ -1,18 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { buildLog, type Transition } from "./incidents";
+import { buildLog, foldDrawer, type Incident } from "./incidents";
+import type { Signal, SupplyKind } from "./signals";
 
 const T0 = 1_796_630_400;
 
 /** Rows as `[seconds after T0, bit, active]` or `[seconds after T0, status]`. */
-function run(rows: ([number, number, 0 | 1] | [number, string])[], id = 1): Transition[] {
+function run(rows: ([number, number, 0 | 1] | [number, string])[], id = 1): Signal[] {
   return rows.map((r, seq) =>
     r.length === 3
-      ? { run: id, seq, at: T0 + r[0], bit: r[1], active: r[2], status: null }
-      : { run: id, seq, at: T0 + r[0], bit: null, active: null, status: r[1] },
+      ? { run: id, seq, ts: T0 + r[0], bit: r[1], active: r[2], status: null }
+      : { run: id, seq, ts: T0 + r[0], bit: null, active: null, status: r[1] },
   );
 }
 
-const shape = (rows: Transition[], brews: { at: number; n: number }[] = []) =>
+const shape = (rows: Signal[], brews: { ts: number; n: number }[] = []) =>
   buildLog(rows, brews).incidents.map((i) => [i.kind, i.start - T0, i.end === null ? null : i.end - T0, i.endedBy]);
 
 describe("buildLog", () => {
@@ -71,8 +72,28 @@ describe("buildLog", () => {
   });
 
   it("counts brews since the previous incident of the same kind", () => {
-    const brews = [{ at: T0 + 50, n: 1 }, { at: T0 + 300, n: 1 }, { at: T0 + 400, n: 2 }, { at: T0 + 600, n: 1 }];
+    const brews = [{ ts: T0 + 50, n: 1 }, { ts: T0 + 300, n: 1 }, { ts: T0 + 400, n: 2 }, { ts: T0 + 600, n: 1 }];
     const log = buildLog(run([[0, "connected"], [100, 1, 1], [150, 1, 0], [500, 1, 1], [550, 1, 0]]), brews);
     expect(log.incidents.map((i) => i.brewsSincePrevious)).toEqual([null, 3]);
+  });
+});
+
+function incident(kind: SupplyKind, start: number, end: number | null, endedBy: Incident["endedBy"] = end === null ? "ongoing" : "fixed"): Incident {
+  return { kind, start: T0 + start, end: end === null ? null : T0 + end, endedBy, brewsSincePrevious: null };
+}
+
+describe("foldDrawer", () => {
+  it("extends the grounds incident until the drawer is back", () => {
+    const folded = foldDrawer([incident("grounds", 0, 14), incident("tray", 6, 52)], []);
+    expect(folded).toMatchObject([{ kind: "grounds", end: T0 + 52 }]);
+  });
+
+  it("keeps a drawer pulled at another time", () => {
+    expect(foldDrawer([incident("grounds", 0, 14), incident("tray", 600, 700)], [])).toHaveLength(2);
+  });
+
+  it("marks an alert raised again after a shutdown", () => {
+    const folded = foldDrawer([incident("water", 0, 3600, "machine_off"), incident("water", 9000, 9100)], []);
+    expect(folded.map((i) => i.continues)).toEqual([false, true]);
   });
 });

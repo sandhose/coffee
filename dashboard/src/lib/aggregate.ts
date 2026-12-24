@@ -8,6 +8,11 @@ export interface CompactRow {
   n: number;
 }
 
+/** Brews that finished after `after`, up to and including `upTo`. */
+export function brewsBetween(brews: { ts: number; n: number }[], after: number, upTo: number): number {
+  return brews.reduce((sum, b) => (b.ts > after && b.ts <= upTo ? sum + b.n : sum), 0);
+}
+
 export type SeriesCounts = Record<SeriesKey, number>;
 
 export function emptySeries(): SeriesCounts {

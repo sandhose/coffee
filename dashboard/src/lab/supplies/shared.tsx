@@ -4,8 +4,9 @@ import { Swatch, TipRow, type useTip } from "@/components/common";
 import { formatClock, formatShortDate, localParts } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { suppliesQuery, type SuppliesData } from "@/server/lab/supplies";
-import type { SupplyKind } from "./incidents";
-import type { SuppliesSummary, SupplyIncident } from "./summary";
+import type { SupplyKind } from "@/lib/machine/signals";
+import type { SupplyIncident } from "@/lib/machine/incidents";
+import type { SuppliesSummary } from "./summary";
 
 interface KindInfo {
   label: string;

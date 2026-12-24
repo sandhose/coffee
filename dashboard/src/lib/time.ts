@@ -94,6 +94,11 @@ export function weekdayOf(date: string): number {
   return (new Date(dateToUtcMs(date)).getUTCDay() + 6) % 7;
 }
 
+/** Monday to Friday; public holidays count as workdays. */
+export function isWorkday(date: string): boolean {
+  return weekdayOf(date) < 5;
+}
+
 export function startOfWeek(date: string): string {
   return addDays(date, -weekdayOf(date));
 }

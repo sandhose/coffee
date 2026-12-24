@@ -32,18 +32,6 @@ export function splitDays(events: EventItem[], first: string, next: string): Day
   return days;
 }
 
-/** Keeps the first of the same care programme reported several times within a day. */
-export function dropRepeatedCare(events: EventItem[]): EventItem[] {
-  const last = new Map<number, number>();
-  return events.filter((e) => {
-    if (!e.care) return true;
-    const previous = last.get(e.code);
-    if (previous !== undefined && e.ts - previous < DAY_S) return false;
-    last.set(e.code, e.ts);
-    return true;
-  });
-}
-
 /** Whole hours an axis shows: at least 07h-20h, widened to fit every timestamp. */
 export function hourRange(timestamps: number[]): [number, number] {
   let lo = 7;

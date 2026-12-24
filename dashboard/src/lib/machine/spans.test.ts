@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { blockSpans, machineSpans, totalSeconds, type Signal } from "./machine";
+import type { Signal } from "./signals";
+import { blockSpans, machineSpans, totalSeconds } from "./spans";
 
 let seq = 0;
 const status = (ts: number, name: string, run = 1): Signal => ({ ts, run, seq: seq++, status: name, bit: null, active: null });

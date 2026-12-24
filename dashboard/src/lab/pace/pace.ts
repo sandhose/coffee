@@ -1,6 +1,8 @@
 // How a day compares with earlier days on the same weekday. Times are minutes
 // since Paris midnight, clamped to [DAY_START, DAY_END].
 
+import { FIRST_FULL_DATE } from "@/lib/incomplete";
+import { quantile } from "@/lib/stats";
 import { addDays, startOfWeek, weekdayOf } from "@/lib/time";
 
 /**
@@ -9,12 +11,6 @@ import { addDays, startOfWeek, weekdayOf } from "@/lib/time";
  */
 export const DAY_START = 8 * 60;
 export const DAY_END = 20 * 60;
-
-/** Monday of the first full week of data. */
-export const FIRST_DAY = "2026-08-10";
-
-/** Days on which some brews never reached the database. */
-export const INCOMPLETE_DAYS: ReadonlySet<string> = new Set(["2026-09-10", "2026-09-11", "2026-11-13"]);
 
 export const REFERENCE_WEEKS = 12;
 
@@ -25,6 +21,8 @@ export interface PaceDay {
   date: string;
   /** Minute of each brew, ascending. */
   minutes: number[];
+  /** Some brews never reached the database. */
+  incomplete: boolean;
 }
 
 export interface PaceData {
@@ -42,6 +40,7 @@ export interface Band {
 
 export interface Pace {
   date: string;
+  incomplete: boolean;
   /** Position in the day, between DAY_START and DAY_END. */
   minute: number;
   /** No more brews are expected. */
@@ -64,11 +63,11 @@ export function clampMinute(minute: number): number {
 }
 
 /** Groups brews into one entry per Paris day of [first, next). */
-export function toDays(rows: { date: string; minute: number; n: number }[], first: string, next: string): PaceDay[] {
+export function toDays(rows: { date: string; minute: number; n: number }[], first: string, next: string, incomplete: ReadonlySet<string>): PaceDay[] {
   const days: PaceDay[] = [];
   const index = new Map<string, PaceDay>();
   for (let date = first; date < next; date = addDays(date, 1)) {
-    const day = { date, minutes: [] };
+    const day = { date, minutes: [], incomplete: incomplete.has(date) };
     days.push(day);
     index.set(date, day);
   }
@@ -80,18 +79,9 @@ export function toDays(rows: { date: string; minute: number; n: number }[], firs
   return days;
 }
 
-/** Linear-interpolation quantile; 0 for an empty list. */
-export function quantile(values: number[], p: number): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const at = (sorted.length - 1) * p;
-  const lo = Math.floor(at);
-  const a = sorted[lo]!;
-  return a + ((sorted[lo + 1] ?? a) - a) * (at - lo);
-}
-
 function band(values: number[], tail: number): Band {
-  return { low: quantile(values, tail), mid: quantile(values, 0.5), high: quantile(values, 1 - tail) };
+  const at = (q: number) => quantile(values, q) ?? 0;
+  return { low: at(tail), mid: at(0.5), high: at(1 - tail) };
 }
 
 export function countBy(minutes: number[], minute: number): number {
@@ -107,9 +97,9 @@ export function referenceDays(days: PaceDay[], date: string): PaceDay[] {
       (d) =>
         d.date < date &&
         d.date >= oldest &&
-        d.date >= FIRST_DAY &&
+        d.date >= FIRST_FULL_DATE &&
         weekdayOf(d.date) === weekday &&
-        !INCOMPLETE_DAYS.has(d.date),
+        !d.incomplete,
     )
     .sort((a, b) => (a.date < b.date ? 1 : -1));
 }
@@ -144,10 +134,12 @@ export function projectAt(reference: PaceDay[], count: number, minute: number, a
 
 export function paceOf(days: PaceDay[], date: string, at: number): Pace {
   const minute = clampMinute(at);
-  const minutes = (days.find((d) => d.date === date)?.minutes ?? []).filter((m) => m <= minute);
+  const day = days.find((d) => d.date === date);
+  const minutes = (day?.minutes ?? []).filter((m) => m <= minute);
   const reference = referenceDays(days, date);
   return {
     date,
+    incomplete: day?.incomplete ?? false,
     minute,
     done: minute === DAY_END,
     minutes,
@@ -244,7 +236,7 @@ export function raceLanes(days: PaceDay[], pace: Pace): Lane[] {
   });
   const lanes: Lane[] = [];
   const before = days.find((d) => d.date === addDays(pace.date, -1));
-  if (before && before.date >= FIRST_DAY && !INCOMPLETE_DAYS.has(before.date)) lanes.push(lane("before", "Day before", before));
+  if (before && before.date >= FIRST_FULL_DATE && !before.incomplete) lanes.push(lane("before", "Day before", before));
   const recent = pace.reference.slice(0, 3);
   for (const day of recent) {
     const weeks = Math.round((Date.parse(pace.date) - Date.parse(day.date)) / (7 * 86_400_000));

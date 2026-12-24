@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { gapText } from "@/lib/incomplete";
 import { formatDate, localParts } from "@/lib/time";
 import { overviewQuery } from "@/queries/overview";
 import { fmt } from "../common";
@@ -15,10 +16,12 @@ export function Footnotes() {
         A brew is one press of a product button, hot water included. Cups count the double products (2 Ristretti, 2 Espressi,
         2 Coffees, 2 Coffee specials) as two and everything else as one, an Espresso doppio too.
       </li>
-      <li>
-        About 1% of brews are missing, going by the machine's own counter. Most fall in two breaks in the recording: about 17
-        between 10 September 2026, 16:59 and 11 September, 10:47, and about 16 on 13 November 2026 between 09:23 and 14:18.
-      </li>
+      {overview.gaps.length > 0 && (
+        <li>
+          About 1% of brews are missing, going by the machine's own counter. Most fall in {overview.gaps.length}{" "}
+          {overview.gaps.length === 1 ? "break" : "breaks"} in the recording: {overview.gaps.map(gapText).join("; ")}.
+        </li>
+      )}
       {loaners.map((m, i) => (
         <li key={i}>
           {fmt.format(m.brews)} brews from {formatDate(localParts(m.first!).date)} to {formatDate(localParts(m.last!).date)} were

@@ -4,7 +4,7 @@ import { useState, type PointerEvent } from "react";
 import { TipRow, useTip } from "@/components/common";
 import { addDays, addMonths, daysBetween, formatDate } from "@/lib/time";
 import { trendQuery, type WorkdayTrend } from "@/server/lab/rush";
-import { INCOMPLETE_DAYS, datePosition } from "./core";
+import { datePosition } from "./core";
 
 export const meta = {
   title: "Brews per workday, month by month",
@@ -129,7 +129,7 @@ export function Variant() {
         </div>
       </div>
       <p className="mt-2 text-muted-foreground">
-        Hollow dots are left out of the averages: today, and {INCOMPLETE_DAYS.size} days on which some brews went unrecorded.
+        Hollow dots are left out of the averages: today, and {data.days.filter((d) => !d.complete && d.date !== data.today).length} days on which some brews went unrecorded.
       </p>
       {tip.node}
     </div>

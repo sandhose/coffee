@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { midnightUtc } from "@/lib/time";
 import {
-  bestOf, binGaps, busyShare, completeWorkdays, countBrews, cupsOf, detectRuns, expectedInWindow, gapsBetween, idleBetween,
-  longestRun, median, monthlyMeans, packLanes, rightNow, shotsOf, slotProfile, streaks, type Brew,
+  bestOf, binGaps, busyShare, countBrews, detectRuns, expectedInWindow, gapsBetween, idleBetween,
+  longestRun, monthlyMeans, packLanes, rightNow, slotProfile, streaks, type Brew,
 } from "./core";
 
 const NINE = midnightUtc("2026-12-17") + 9 * 3600;
@@ -55,9 +55,6 @@ describe("gaps", () => {
   it("bins with inclusive upper edges and an open last bin", () => {
     expect(binGaps([0, 60, 61, 120, 121, 9999], [60, 120]).map((b) => b.n)).toEqual([2, 2, 2]);
   });
-  it("takes the median of odd, even and empty lists", () => {
-    expect([median([3, 1, 2]), median([1, 2, 3, 4]), median([])]).toEqual([2, 2.5, null]);
-  });
 });
 
 describe("records", () => {
@@ -80,14 +77,9 @@ describe("records", () => {
     });
     expect(streaks(days, "2026-08-15").current).toBeNull();
   });
-  it("counts cups and shots per product", () => {
-    expect([cupsOf(0x12, 1), cupsOf(0x30, 1), cupsOf(0x0d, 1)]).toEqual([2, 1, 1]);
-    expect([shotsOf(0x12, 1), shotsOf(0x30, 1), shotsOf(0x0d, 1), shotsOf(0x03, 2)]).toEqual([2, 2, 0, 2]);
-  });
   it("averages complete workdays only", () => {
     const days = new Map([["2026-09-09", 40], ["2026-09-10", 5], ["2026-09-12", 90], ["2026-09-14", 60], ["2026-09-15", 3]]);
-    expect(completeWorkdays("2026-09-09", "2026-09-15")).toEqual(["2026-09-09", "2026-09-14"]);
-    const september = monthlyMeans(days, "2026-09-15").at(-1)!;
+    const september = monthlyMeans(days, "2026-09-15", new Set(["2026-09-10", "2026-09-11"])).at(-1)!;
     expect(september.month).toBe("2026-09-01");
     expect(september.days).toBe(8);
     expect(september.mean).toBeCloseTo(100 / 8);

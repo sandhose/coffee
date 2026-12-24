@@ -1,17 +1,15 @@
 // Period-to-date counts and what to compare them with, in Paris time.
 
-import { addDays, addMonths, daysBetween, localParts, midnightUtc, offsetSeconds, startOfMonth, startOfWeek, weekdayOf } from "../time";
-import type { PeriodStat, SparkPoint } from "../types/overview";
-
-/** The first full week of data; only one brew was recorded in the week before. */
-export const FIRST_FULL_DATE = "2026-08-10";
+import { addDays, addMonths, daysBetween, localParts, midnightUtc, offsetSeconds, startOfMonth, startOfWeek } from "./time";
+import { FIRST_FULL_DATE } from "./incomplete";
+import { median } from "./stats";
+import type { PeriodStat, SparkPoint } from "./types/overview";
 
 export const MEDIAN_WEEKS = 8;
 const MIN_MEDIAN_WEEKS = 3;
 const SPARK_DAYS = 14;
 const SPARK_WEEKS = 12;
 const SPARK_MONTHS = 6;
-export const WORKDAY_WEEKS = 12;
 
 export interface TimedCount {
   ts: number;
@@ -25,11 +23,13 @@ export function wallClock(date: string, secondOfDay: number): number {
   return ts + offsetSeconds(midnight) - offsetSeconds(ts);
 }
 
-export function median(values: number[]): number | null {
-  if (values.length === 0) return null;
-  const s = [...values].sort((a, b) => a - b);
-  const mid = s.length >> 1;
-  return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+export function brewsByDate(brews: TimedCount[]): Map<string, number> {
+  const days = new Map<string, number>();
+  for (const b of brews) {
+    const { date } = localParts(b.ts);
+    days.set(date, (days.get(date) ?? 0) + b.n);
+  }
+  return days;
 }
 
 function countBetween(brews: TimedCount[], from: number, to: number): number {
@@ -38,7 +38,7 @@ function countBetween(brews: TimedCount[], from: number, to: number): number {
   return sum;
 }
 
-/** First date whose brews `periodStats` and `perWorkday` can need on `today`. */
+/** First date whose brews `periodStats` and the overview's workday mean can need on `today`. */
 export function windowStart(today: string): string {
   const start = addMonths(today, 1 - SPARK_MONTHS);
   return start < FIRST_FULL_DATE ? FIRST_FULL_DATE : start;
@@ -51,12 +51,7 @@ export function periodStats(brews: TimedCount[], now: number): { today: PeriodSt
   const upTo = (date: string) => wallClock(date, secondOfDay) + 1;
   const count = (first: string, to: number) => countBetween(brews, midnightUtc(first), to);
 
-  const daily = new Map<string, number>();
-  for (const b of brews) {
-    if (b.ts >= until) continue;
-    const date = localParts(b.ts).date;
-    daily.set(date, (daily.get(date) ?? 0) + b.n);
-  }
+  const daily = brewsByDate(brews.filter((b) => b.ts < until));
   /** Consecutive periods from their first dates; what precedes the first full week is cut off. */
   const spark = (starts: string[], nextOf: (start: string) => string): SparkPoint[] =>
     starts.flatMap((start) => {
@@ -106,19 +101,4 @@ export function periodStats(brews: TimedCount[], now: number): { today: PeriodSt
       spark: spark(back(SPARK_MONTHS, (i) => addMonths(today, -i)), (d) => addMonths(d, 1)),
     },
   };
-}
-
-/** Mean brews per Monday-to-Friday day over the last full weeks. */
-export function perWorkday(brews: TimedCount[], today: string): number | null {
-  const monday = startOfWeek(today);
-  const earliest = addDays(monday, -7 * WORKDAY_WEEKS);
-  const first = earliest < FIRST_FULL_DATE ? FIRST_FULL_DATE : earliest;
-  const weeks = daysBetween(first, monday) / 7;
-  if (weeks < 1) return null;
-  let sum = 0;
-  for (const b of brews) {
-    const date = localParts(b.ts).date;
-    if (date >= first && date < monday && weekdayOf(date) < 5) sum += b.n;
-  }
-  return sum / (weeks * 5);
 }

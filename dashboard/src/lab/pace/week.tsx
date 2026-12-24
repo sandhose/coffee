@@ -1,7 +1,7 @@
 import { TipRow, useTip } from "@/components/common";
 import { formatDate, formatWeekdayDay } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { DAY_END, DAY_START, INCOMPLETE_DAYS, MIN_REFERENCE, minuteLabel, ticksUpTo, usualAt, verdictOf, weekPaces, type Pace, type PaceDay } from "./pace";
+import { DAY_END, DAY_START, MIN_REFERENCE, minuteLabel, ticksUpTo, usualAt, verdictOf, weekPaces, type Pace, type PaceDay } from "./pace";
 import { areaPath, linePath, samples, scaleOf, stepPoints, type Point, type Scale } from "./time-plot";
 import { COLOR, Legend, PaceFrame, VERDICT, range, whole, type PaceProps } from "./view";
 
@@ -52,7 +52,7 @@ function Week({ days, pace }: { days: PaceDay[]; pace: Pace }) {
               <TipRow label="Median day total" value={whole(p.usualTotal.mid)} />
               <TipRow label="Middle half" value={range(p.usualTotal.low, p.usualTotal.high)} />
               {state !== "future" && known && <div className="mt-1">{VERDICT[verdictOf(p.count, p.usual)]}</div>}
-              {INCOMPLETE_DAYS.has(p.date) && <div className="mt-1">Some brews were not recorded</div>}
+              {p.incomplete && <div className="mt-1">Some brews were not recorded</div>}
             </>
           );
           return (

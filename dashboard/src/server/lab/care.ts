@@ -1,8 +1,8 @@
 import { queryOptions } from "@tanstack/react-query";
 import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
-import { CLEANING_ALERT, DECALC_ALERT, careHistory, type CareHistory, type CareInput } from "@/lab/care/sessions";
-import { CARE_CLEANING, CARE_DESCALING } from "@/lib/products";
+import { careHistory, type CareHistory, type CareInput } from "@/lab/care/sessions";
+import { ALERT_BIT, CARE_CLEANING, CARE_DESCALING } from "@/lib/products";
 import { todayParis } from "@/lib/time";
 import { live } from "@/queries/live";
 import { SIGNAL_TS, TS, cachedUntilChange, nowS } from "../db";
@@ -20,7 +20,7 @@ async function load(db: D1Database): Promise<CareHistory> {
         `SELECT ${SIGNAL_TS} AS ts, run, bit, active FROM signals
          WHERE kind = 'alert' AND bit IN (?1, ?2) ORDER BY ts, seq`,
       )
-      .bind(DECALC_ALERT, CLEANING_ALERT),
+      .bind(ALERT_BIT.decalc, ALERT_BIT.cleaning),
     db.prepare(`SELECT MIN(${SIGNAL_TS}) AS since FROM signals`),
     db.prepare(`SELECT run FROM signals ORDER BY ${SIGNAL_TS} DESC, seq DESC LIMIT 1`),
   ]);

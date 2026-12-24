@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { midnightUtc } from "@/lib/time";
-import type { Incident, MachineLog, SupplyKind } from "./incidents";
-import { covered, dayUse, foldDrawer, groundsForecast, quantile, summarise } from "./summary";
+import type { Incident, MachineLog } from "@/lib/machine/incidents";
+import type { SupplyKind } from "@/lib/machine/signals";
+import { covered, dayUse, groundsForecast, summarise } from "./summary";
 
 const T0 = midnightUtc("2026-12-08") + 36_000;
 
@@ -9,27 +10,11 @@ function incident(kind: SupplyKind, start: number, end: number | null, endedBy: 
   return { kind, start: T0 + start, end: end === null ? null : T0 + end, endedBy, brewsSincePrevious: null };
 }
 
-const brewsAt = (from: number, count: number) => Array.from({ length: count }, (_, i) => ({ at: T0 + from + i, n: 1 }));
+const brewsAt = (from: number, count: number) => Array.from({ length: count }, (_, i) => ({ ts: T0 + from + i, n: 1 }));
 
 function log(incidents: Incident[], extra: Partial<MachineLog> = {}): MachineLog {
   return { incidents, on: [{ start: T0, end: null }], care: [], state: "on", ...extra };
 }
-
-describe("foldDrawer", () => {
-  it("extends the grounds incident until the drawer is back", () => {
-    const folded = foldDrawer([incident("grounds", 0, 14), incident("tray", 6, 52)], []);
-    expect(folded).toMatchObject([{ kind: "grounds", end: T0 + 52 }]);
-  });
-
-  it("keeps a drawer pulled at another time", () => {
-    expect(foldDrawer([incident("grounds", 0, 14), incident("tray", 600, 700)], [])).toHaveLength(2);
-  });
-
-  it("marks an alert raised again after a shutdown", () => {
-    const folded = foldDrawer([incident("water", 0, 3600, "machine_off"), incident("water", 9000, 9100)], []);
-    expect(folded.map((i) => i.continues)).toEqual([false, true]);
-  });
-});
 
 describe("summarise", () => {
   it("restarts the grounds count when the drawer is pulled between two alerts", () => {
@@ -66,11 +51,6 @@ describe("dayUse", () => {
 
 it("covered merges overlaps and clips to the window", () => {
   expect(covered([{ start: 0, end: 10 }, { start: 5, end: 20 }, { start: 30, end: 90 }], 2, 40)).toBe(28);
-});
-
-it("quantile interpolates", () => {
-  expect(quantile([4, 1, 3, 2], 0.5)).toBe(2.5);
-  expect(quantile([], 0.5)).toBeNull();
 });
 
 describe("groundsForecast", () => {

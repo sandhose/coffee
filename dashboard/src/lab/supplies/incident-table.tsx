@@ -15,9 +15,9 @@ import { useMemo } from "react";
 import { Swatch } from "@/components/common";
 import { ChevronLeft, ChevronRight } from "@/components/icons";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { SupplyKind } from "./incidents";
+import type { SupplyKind } from "@/lib/machine/signals";
 import { KIND, KIND_ORDER, Toggle, WithSupplies, endingText, formatDuration, formatMoment, plural, secondsOf } from "./shared";
-import type { SupplyIncident } from "./summary";
+import type { SupplyIncident } from "@/lib/machine/incidents";
 
 export const meta = {
   title: "Incident table",

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { midnightUtc } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
-import { NO_FILTER, applyFilter, binByTime, gapsIn, hourRange, median, summarize, swarm, toEntries } from "./model";
+import { NO_FILTER, applyFilter, binByTime, hourRange, summarize, swarm, toEntries } from "./model";
 
 const START = midnightUtc("2026-12-17");
 const event = (second: number, code: number, more: Partial<EventItem> = {}): EventItem => ({
@@ -58,11 +58,6 @@ it("summarizes brews apart from care and unknown values", () => {
   expect(s).toEqual({ brews: 3, care: 1, cups: 4, volumeMl: 300, volumes: 2, durations: 2, medianS: 40 });
 });
 
-it("takes the median", () => {
-  expect(median([])).toBeNull();
-  expect(median([10, 2, 9])).toBe(9);
-});
-
 it("widens the axis only for what falls outside", () => {
   expect(hourRange([])).toEqual([7, 20]);
   expect(hourRange([6 * 3600 + 5, 20 * 3600])).toEqual([6, 21]);
@@ -80,9 +75,4 @@ it("bins by time of day with care last", () => {
     [0, [3, 0x80]],
     [900, [3]],
   ]);
-});
-
-it("lists each data gap once", () => {
-  expect(gapsIn("2026-09-01", "2026-10-01")).toHaveLength(1);
-  expect(gapsIn("2026-12-01", "2026-12-02")).toEqual([]);
 });

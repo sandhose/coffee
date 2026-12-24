@@ -2,9 +2,10 @@ import { queryOptions } from "@tanstack/react-query";
 import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
 import { REFERENCE_WEEKS, toDays, type PaceData } from "@/lab/pace/pace";
+import { gapDates } from "@/lib/incomplete";
 import { addDays, isDate, localParts, midnightUtc, startOfWeek } from "@/lib/time";
 import { live } from "@/queries/live";
-import { TS, cachedUntilChange, nowS } from "../db";
+import { TS, cachedUntilChange, missingBrews, nowS } from "../db";
 
 /** Monday of the week to compare, or undefined for the current week. */
 interface PaceInput {
@@ -25,7 +26,7 @@ async function getPace(db: D1Database, week: string | undefined): Promise<PaceDa
       const l = localParts(r.ts);
       return { date: l.date, minute: l.hour * 60 + l.minute, n: r.n };
     });
-    return { today, days: toDays(rows, first, next) };
+    return { today, days: toDays(rows, first, next, gapDates(await missingBrews(db))) };
   });
   return { now: nowS(), ...settled };
 }

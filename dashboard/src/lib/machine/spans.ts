@@ -1,17 +1,7 @@
-import { MACHINE_STATUSES } from "@/lib/products";
-
-/** A row of the signals table; `status` is set on status changes, `bit` and `active` on alerts. */
-export interface Signal {
-  ts: number;
-  run: number;
-  seq: number;
-  status: string | null;
-  bit: number | null;
-  active: number | null;
-}
+import { ALERT_BIT, MACHINE_STATUSES } from "../products";
+import { CARE_STATUSES, FLAP_S, ON_STATUSES, SUPPLY_OF_BIT, type Signal, type SupplyKind } from "./signals";
 
 export type MachineState = "on" | "off" | "care";
-export type BlockReason = "water" | "grounds" | "tray" | "beans";
 
 export interface MachineSpan {
   from: number;
@@ -22,17 +12,12 @@ export interface MachineSpan {
 export interface BlockSpan {
   from: number;
   to: number;
-  reasons: BlockReason[];
+  reasons: SupplyKind[];
   /** The machine went off with the alert still up, so nobody is known to have dealt with it. */
   abandoned: boolean;
 }
 
-export const PLEASE_WAIT_BIT = 17;
-
-/** Alert bits that stop the machine until someone acts. The tray and the grounds bin come out together. */
-export const BLOCK_BITS: Record<number, BlockReason> = { 0: "tray", 4: "tray", 1: "water", 2: "grounds", 10: "beans" };
-
-export const REASON_LABEL: Record<BlockReason, string> = {
+export const REASON_LABEL: Record<SupplyKind, string> = {
   water: "Water tank empty",
   grounds: "Grounds bin full",
   tray: "Tray or grounds bin out",
@@ -43,19 +28,14 @@ export const REASON_LABEL: Record<BlockReason, string> = {
 const DROPOUT_S = 300;
 /** The machine raises please_wait this long before it goes off, at most. */
 const SHUTDOWN_NOTICE_S = 20;
-/** Off/on flaps around reconnects are shorter than this. */
-const FLAP_S = 45;
 /** Alerts that clear this shortly before the machine goes off were cleared by the shutdown. */
 const FROZEN_S = 20;
 
-const STATE_OF: Record<string, MachineState> = {
-  connected: "on",
-  machine_alert: "on",
-  care: "care",
-  descaling: "care",
-  cleaning: "care",
-  away: "off",
-};
+function stateOf(status: string): MachineState | null {
+  if (CARE_STATUSES.has(status)) return "care";
+  if (ON_STATUSES.has(status)) return "on";
+  return status === "away" ? "off" : null;
+}
 
 /** Statuses the server has to fetch: the machine's own, and the monitor's while it searches for it. */
 export const SPAN_STATUSES = [...MACHINE_STATUSES, "scanning", "no_dongle", "connecting", "wifi_down", "ble_down"];
@@ -80,13 +60,13 @@ function joinEqual(spans: Span[]): Span[] {
  */
 export function machineSpans(signals: Signal[], start: number, end: number, now: number): MachineSpan[] {
   const sorted = [...signals].sort(byTime);
-  const waits = sorted.filter((s) => s.bit === PLEASE_WAIT_BIT && s.active === 1).map((s) => s.ts);
+  const waits = sorted.filter((s) => s.bit === ALERT_BIT.pleaseWait && s.active === 1).map((s) => s.ts);
   const statuses = sorted.filter((s) => s.status !== null);
   const spans: Span[] = [];
   statuses.forEach((s, i) => {
     const to = Math.min(statuses[i + 1]?.ts ?? now, now);
     if (to <= s.ts) return;
-    let state = STATE_OF[s.status!] ?? null;
+    let state = stateOf(s.status!);
     const announced = waits.some((w) => w >= s.ts - SHUTDOWN_NOTICE_S && w <= s.ts + 5);
     const previous = spans[spans.length - 1];
     if ((state === null || state === "off") && !announced && to - s.ts < DROPOUT_S && previous) state = previous.state;
@@ -107,19 +87,19 @@ export function machineSpans(signals: Signal[], start: number, end: number, now:
  * Alerts only count while the machine is on: the alert mask freezes when it goes off.
  */
 export function blockSpans(signals: Signal[], machine: MachineSpan[], now: number): BlockSpan[] {
-  const raw: { from: number; to: number; reason: BlockReason }[] = [];
+  const raw: { from: number; to: number; reason: SupplyKind }[] = [];
   const open = new Map<number, number>();
   let run: number | null = null;
   const close = (bit: number, to: number) => {
     const from = open.get(bit);
-    if (from !== undefined) raw.push({ from, to, reason: BLOCK_BITS[bit]! });
+    if (from !== undefined) raw.push({ from, to, reason: SUPPLY_OF_BIT.get(bit)! });
     open.delete(bit);
   };
   for (const s of [...signals].sort(byTime)) {
     // The board forgets its alerts when it restarts, and raises the active ones again.
     if (run !== null && s.run !== run) for (const bit of [...open.keys()]) close(bit, s.ts);
     run = s.run;
-    if (s.bit === null || !(s.bit in BLOCK_BITS)) continue;
+    if (s.bit === null || !SUPPLY_OF_BIT.has(s.bit)) continue;
     if (s.active === 0) close(s.bit, s.ts);
     else if (!open.has(s.bit)) open.set(s.bit, s.ts);
   }

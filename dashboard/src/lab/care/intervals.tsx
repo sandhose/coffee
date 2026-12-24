@@ -1,10 +1,10 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { TipRow, fmt, useTip } from "@/components/common";
+import { median } from "@/lib/stats";
 import { daysBetween, formatClock, formatDate, formatDayMonth, localParts } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { careQuery } from "@/server/lab/care";
-import { median } from "./sessions";
 import { Key, SessionTip, days } from "./shared";
 
 export const meta = {

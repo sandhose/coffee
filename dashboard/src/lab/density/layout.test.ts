@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { midnightUtc } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
-import { DAY_S, binDay, daySecond, dropRepeatedCare, hourRange, hourSlice, nearestMark, rateAt, splitDays, swarm } from "./layout";
+import { DAY_S, binDay, daySecond, hourRange, hourSlice, nearestMark, rateAt, splitDays, swarm } from "./layout";
 
 const DAY = "2026-12-17";
 const at = (h: number, m = 0, s = 0) => midnightUtc(DAY) + h * 3600 + m * 60 + s;
@@ -24,13 +24,6 @@ describe("splitDays", () => {
     const [day] = splitDays([event(midnightUtc("2026-10-26") - 1)], "2026-10-25", "2026-10-26");
     expect(day!.end - day!.start).toBe(25 * 3600);
     expect(day!.total).toBe(1);
-  });
-});
-
-describe("dropRepeatedCare", () => {
-  it("drops the same care programme within a day of the first, and no brew", () => {
-    const events = [event(0, 0x80), event(10, 0x82), event(20, 0x80), event(25), event(26), event(DAY_S + 20, 0x80)];
-    expect(dropRepeatedCare(events).map((e) => e.ts)).toEqual([0, 10, 25, 26, DAY_S + 20]);
   });
 });
 

@@ -2,6 +2,7 @@
 // coffee-log D1 database; time bucketing happens in the Worker (see lib/time.ts).
 
 import { REVISION_TTL_MS } from "@/lib/freshness";
+import { recordingGaps, type RecordingGap } from "@/lib/incomplete";
 import { FLAG_APPROX, MACHINE_STATUSES, codeName, isCare } from "@/lib/products";
 import { localParts, todayParis } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
@@ -124,5 +125,16 @@ export function firstBrewDate(db: D1Database): Promise<string | null> {
   return cached("first-date", TEN_MINUTES, async () => {
     const row = await db.prepare(`SELECT MIN(${TS}) AS first FROM events WHERE code < 128`).first<{ first: number | null }>();
     return row?.first == null ? null : localParts(row.first).date;
+  });
+}
+
+/** When the regular machine's counter shows brews that never arrived. */
+export function missingBrews(db: D1Database): Promise<RecordingGap[]> {
+  return cachedUntilChange(db, "missing-brews", async () => {
+    const { results } = await db
+      .prepare(`SELECT ${TS} AS ts, total FROM events WHERE code < 128 AND machine = ?1 AND ${TS} IS NOT NULL`)
+      .bind(await primaryMachine(db))
+      .all<{ ts: number; total: number }>();
+    return recordingGaps(results);
   });
 }

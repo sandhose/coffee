@@ -1,7 +1,9 @@
 import { queryOptions } from "@tanstack/react-query";
 import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
-import { BLOCK_BITS, PLEASE_WAIT_BIT, SPAN_STATUSES, type Signal } from "@/lab/density/machine";
+import { SUPPLY_OF_BIT, type Signal } from "@/lib/machine/signals";
+import { SPAN_STATUSES } from "@/lib/machine/spans";
+import { ALERT_BIT } from "@/lib/products";
 import { resolveAnchor } from "@/lib/search";
 import { isDate, periodOf, todayParis } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
@@ -32,7 +34,7 @@ export interface DensityData {
 
 const LOOKBACK_S = 2 * 86_400;
 const STATUSES = SPAN_STATUSES.map((s) => `'${s}'`).join(", ");
-const BITS = [...Object.keys(BLOCK_BITS), PLEASE_WAIT_BIT].join(", ");
+const BITS = [...SUPPLY_OF_BIT.keys(), ALERT_BIT.pleaseWait].join(", ");
 
 async function getDensity(db: D1Database, zoom: DensityZoom, anchor: string): Promise<Omit<DensityData, "now">> {
   const p = periodOf(zoom, anchor);

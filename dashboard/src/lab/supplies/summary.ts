@@ -1,7 +1,10 @@
 // Everything the supplies variants show, from a machine log.
 
+import { brewsBetween } from "@/lib/aggregate";
+import { foldDrawer, type Incident, type MachineLog, type SupplyIncident } from "@/lib/machine/incidents";
+import type { SupplyKind } from "@/lib/machine/signals";
+import { quantile } from "@/lib/stats";
 import { addDays, localParts, midnightUtc } from "@/lib/time";
-import { MERGE_GAP_S, brewsBetween, type Incident, type MachineLog, type SupplyKind } from "./incidents";
 
 /** In the order that decides which one a moment with several alerts counts for. */
 export const KINDS: SupplyKind[] = ["grounds", "water", "tray", "beans"];
@@ -10,13 +13,8 @@ export const KINDS: SupplyKind[] = ["grounds", "water", "tray", "beans"];
 const DRAWER_RESET_S = 5;
 
 export interface Brew {
-  at: number;
+  ts: number;
   n: number;
-}
-
-export interface SupplyIncident extends Incident {
-  /** The same need as the previous incident, raised again when the machine was switched back on. */
-  continues: boolean;
 }
 
 export interface DayUse {
@@ -49,36 +47,6 @@ export interface SuppliesSummary {
   brewsByWeekday: number[];
 }
 
-/**
- * Emptying the grounds takes the drawer out, which raises the tray alert: such
- * a tray incident becomes part of the grounds one, which lasts until the drawer is back.
- */
-export function foldDrawer(incidents: Incident[], brews: Brew[]): SupplyIncident[] {
-  const out: SupplyIncident[] = [];
-  const lastByKind = new Map<SupplyKind, SupplyIncident>();
-  const grounds = incidents.filter((i) => i.kind === "grounds").map((i) => ({ ...i }));
-  const rest: Incident[] = [];
-  for (const incident of incidents) {
-    if (incident.kind === "grounds") continue;
-    const host =
-      incident.kind === "tray" &&
-      grounds.find((g) => incident.start >= g.start && (g.end === null || incident.start <= g.end + MERGE_GAP_S));
-    if (!host) rest.push(incident);
-    else if (host.end !== null && (incident.end === null || incident.end > host.end)) {
-      host.end = incident.end;
-      host.endedBy = incident.endedBy;
-    }
-  }
-  for (const incident of [...grounds, ...rest].sort((a, b) => a.start - b.start)) {
-    const previous = lastByKind.get(incident.kind);
-    const since = previous ? brewsBetween(brews, previous.start, incident.start) : null;
-    const next = { ...incident, brewsSincePrevious: since, continues: previous?.endedBy === "machine_off" && since === 0 };
-    out.push(next);
-    lastByKind.set(next.kind, next);
-  }
-  return out;
-}
-
 export function summarise(log: MachineLog, brews: Brew[]): SuppliesSummary | null {
   const observedSince = log.on[0]?.start;
   if (observedSince === undefined) return null;
@@ -107,8 +75,8 @@ export function summarise(log: MachineLog, brews: Brew[]): SuppliesSummary | nul
   const brewsByHour = Array.from({ length: 24 }, () => 0);
   const brewsByWeekday = Array.from({ length: 7 }, () => 0);
   for (const b of brews) {
-    if (b.at < observedSince) continue;
-    const l = localParts(b.at);
+    if (b.ts < observedSince) continue;
+    const l = localParts(b.ts);
     brewsByHour[l.hour]! += b.n;
     brewsByWeekday[l.weekday]! += b.n;
   }
@@ -168,14 +136,6 @@ export function dayUse(log: MachineLog, incidents: Incident[], now: number): Day
     days.push({ date, on: covered(on, lo, hi), care: covered(care, lo, hi), blocked });
   }
   return days;
-}
-
-export function quantile(values: number[], q: number): number | null {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const pos = (sorted.length - 1) * q;
-  const lo = Math.floor(pos);
-  return sorted[lo]! + (sorted[Math.ceil(pos)]! - sorted[lo]!) * (pos - lo);
 }
 
 export interface GroundsForecast {

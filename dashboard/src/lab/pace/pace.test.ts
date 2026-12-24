@@ -6,7 +6,6 @@ import {
   hourly,
   paceOf,
   projectAt,
-  quantile,
   raceLanes,
   referenceDays,
   ticksUpTo,
@@ -20,7 +19,7 @@ import {
 import { addDays } from "@/lib/time";
 
 /** `n` brews every 10 minutes from 09:00. */
-const day = (date: string, n: number): PaceDay => ({ date, minutes: Array.from({ length: n }, (_, i) => 540 + i * 10) });
+const day = (date: string, n: number): PaceDay => ({ date, incomplete: false, minutes: Array.from({ length: n }, (_, i) => 540 + i * 10) });
 
 /** Consecutive days ending the day before `date`, `n` brews each. */
 const history = (date: string, length: number, n: number) =>
@@ -36,21 +35,13 @@ describe("toDays", () => {
       ],
       "2026-12-01",
       "2026-12-04",
+      new Set(["2026-12-03"]),
     );
     expect(days).toEqual([
-      { date: "2026-12-01", minutes: [] },
-      { date: "2026-12-02", minutes: [DAY_START, DAY_START, DAY_END] },
-      { date: "2026-12-03", minutes: [] },
+      { date: "2026-12-01", minutes: [], incomplete: false },
+      { date: "2026-12-02", minutes: [DAY_START, DAY_START, DAY_END], incomplete: false },
+      { date: "2026-12-03", minutes: [], incomplete: true },
     ]);
-  });
-});
-
-describe("quantile", () => {
-  it("interpolates and tolerates empty input", () => {
-    expect(quantile([4, 1, 3, 2], 0.5)).toBe(2.5);
-    expect(quantile([1, 2, 3, 4, 5], 0.25)).toBe(2);
-    expect(quantile([7], 0.9)).toBe(7);
-    expect(quantile([], 0.5)).toBe(0);
   });
 });
 
@@ -63,10 +54,10 @@ describe("referenceDays", () => {
     expect(dates.at(-1)).toBe("2026-10-01");
   });
   it("skips incomplete days", () => {
-    const dates = referenceDays(history("2026-12-04", 120, 1), "2026-12-04").map((d) => d.date);
-    expect(dates).toHaveLength(10);
+    const days = history("2026-12-04", 120, 1).map((d) => ({ ...d, incomplete: d.date === "2026-11-13" }));
+    const dates = referenceDays(days, "2026-12-04").map((d) => d.date);
+    expect(dates).toHaveLength(11);
     expect(dates).not.toContain("2026-11-13");
-    expect(dates).not.toContain("2026-09-11");
   });
   it("starts at the first full week", () => {
     const dates = referenceDays(history("2026-08-24", 60, 1), "2026-08-24").map((d) => d.date);

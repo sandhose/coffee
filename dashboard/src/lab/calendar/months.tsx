@@ -30,7 +30,7 @@ export function Variant() {
         {byMonth(days)
           .reverse()
           .map((month) => {
-            const { average } = workdayAverage(month.days, days[0]!.date);
+            const { average } = workdayAverage(month.days);
             const current = month.days.some((d) => d.today);
             return (
               <div key={month.key} className="min-w-0 space-y-1.5">

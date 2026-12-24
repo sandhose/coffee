@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyAway } from "./status";
+import { classifyAway } from "./away";
 
 const T = 1_798_000_000;
 const away = [{ ts: T, status: "away" as const }];

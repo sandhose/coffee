@@ -1,3 +1,4 @@
+import { gapText, gapsIn } from "@/lib/incomplete";
 import { addDays, daysBetween, formatDate, formatWeekdayDay, localParts } from "@/lib/time";
 import type { TimelineData } from "@/lib/types/timeline";
 import { cn } from "@/lib/utils";
@@ -5,7 +6,7 @@ import { PlainLink, TipRow, useSearchNavigate, useTip } from "../common";
 import { hourLabel, stepOf } from "../heatmap";
 import type { Hours } from "./axis";
 import type { ChartLink } from "./link";
-import { INCOMPLETE_DAYS, type Entry } from "./model";
+import type { Entry } from "./model";
 
 const STEPS = [0, 1, 2, 3, 4, 5, 6, 7];
 
@@ -78,7 +79,8 @@ export function MonthView({
           const update = { zoom: undefined, date: date === today ? undefined : date, page: undefined };
           const future = date > today;
           const names = care.get(date);
-          const gap = INCOMPLETE_DAYS[date];
+          const missed = gapsIn(data.gaps, date, addDays(date, 1));
+          const gap = missed.length > 0 && `Not recorded: ${missed.map(gapText).join("; ")}`;
           const total = hours.reduce((a, h) => a + brewsOf(cells.get(`${date} ${h}`) ?? []), 0);
           return (
             <div role="row" key={date} className="contents">

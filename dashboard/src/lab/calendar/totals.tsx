@@ -73,7 +73,7 @@ export function Variant() {
   const all = sumDays(days);
   const covered = daysBetween(first, last) + 1;
   const incomplete = days.filter((d) => d.incomplete).length;
-  const { average, workdays } = workdayAverage(days, first);
+  const { average, workdays } = workdayAverage(days);
   const count = (v: number) => fmt.format(Math.round(v));
   const litres = (v: number) => `${fmt1.format(v / 1000)} L`;
 
@@ -90,7 +90,7 @@ export function Variant() {
           value={average === null ? "–" : fmt.format(Math.round(average))}
           note={`Brews, over ${workdays} complete Mon–Fri days`}
           months={months}
-          valueOf={(m) => workdayAverage(m.days, first).average ?? 0}
+          valueOf={(m) => workdayAverage(m.days).average ?? 0}
           format={count}
           trend="a workday"
         />

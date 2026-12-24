@@ -1,11 +1,12 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useDeferredValue, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { DateJump } from "@/components/common";
+import { FIRST_FULL_DATE } from "@/lib/incomplete";
 import { formatDate, localParts, startOfWeek } from "@/lib/time";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { paceQuery } from "@/server/lab/pace";
-import { DAY_END, FIRST_DAY, INCOMPLETE_DAYS, MIN_REFERENCE, minuteLabel, paceOf, type Pace, type PaceData, type Verdict } from "./pace";
+import { DAY_END, MIN_REFERENCE, minuteLabel, paceOf, type Pace, type PaceData, type Verdict } from "./pace";
 
 export interface PaceProps {
   /** Shows this day instead of the one picked in the lab, and hides the picker. */
@@ -90,9 +91,9 @@ export function PaceFrame({ date: fixed, children }: PaceProps & { children: (vi
           <DateJump
             label="Day to compare"
             value={picked.date ?? data.today}
-            min={FIRST_DAY}
+            min={FIRST_FULL_DATE}
             max={data.today}
-            onPick={(d) => d >= FIRST_DAY && d <= data.today && setReplay({ ...picked, date: d === data.today ? undefined : d })}
+            onPick={(d) => d >= FIRST_FULL_DATE && d <= data.today && setReplay({ ...picked, date: d === data.today ? undefined : d })}
           />
           <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
             as of
@@ -124,7 +125,7 @@ export function PaceFrame({ date: fixed, children }: PaceProps & { children: (vi
           children({ data, pace, isToday, dayLabel, weekday })
         )}
       </div>
-      {INCOMPLETE_DAYS.has(date) && (
+      {pace.incomplete && (
         <p className="mt-2 text-xs text-muted-foreground">Some brews of this day were never recorded, so its count is too low.</p>
       )}
     </div>

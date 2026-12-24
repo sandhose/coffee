@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CARE_CLEANING, CARE_DESCALING } from "@/lib/products";
-import { careHistory, median, type CareInput } from "./sessions";
+import { careHistory, type CareInput } from "./sessions";
 
 // Care events recorded from August to 23 December 2026, as [unix seconds, code].
 const RECORDED: [number, number][] = [
@@ -69,12 +69,5 @@ describe("careHistory", () => {
     expect(still.current!.due).toMatchObject({ since: at("2026-12-11T08:42:00Z"), kinds: ["cleaning"] });
     const stale = careHistory(input({ care: [sessionsDue[0]!], due, signals: { ...signals, newestRun: 3 } }));
     expect(stale.current!.due).toBeNull();
-  });
-});
-
-describe("median", () => {
-  it("averages the middle pair and is null when empty", () => {
-    expect(median([7, 16, 5, 9])).toBe(8);
-    expect(median([])).toBeNull();
   });
 });

@@ -18,6 +18,32 @@ const PRODUCTS: Record<number, string> = {
   0x3f: "2 Coffee specials",
 };
 
+/** Products that fill two cups in one brew: 2 Ristretti, 2 Espressi, 2 Coffees and 2 Coffee specials. */
+export const TWO_CUP_CODES = [0x11, 0x12, 0x13, 0x3f];
+const DOPPIO = 0x30;
+
+export function isHotWater(code: number): boolean {
+  return code === 0x0d || code === 0x2d;
+}
+
+/** Cups that one press of a product button fills. */
+export function cupsOf(code: number): number {
+  return TWO_CUP_CODES.includes(code) ? 2 : 1;
+}
+
+/** Grinds of coffee per press, estimated: one per cup, two for a doppio, none for hot water. */
+export function shotsOf(code: number): number {
+  return isHotWater(code) ? 0 : code === DOPPIO ? 2 : cupsOf(code);
+}
+
+/** Under this many seconds the board joined a coffee already running. */
+const MIN_COFFEE_S = 15;
+
+/** The duration, or null when it is unknown or only covers the end of the brew. */
+export function fullDuration(code: number, durationS: number | null): number | null {
+  return durationS !== null && durationS < MIN_COFFEE_S && !isHotWater(code) ? null : durationS;
+}
+
 const CARE = ["Cleaning", "Filter change", "Descaling", "Cappuccino rinse", "Coffee rinse", "Cappuccino clean"];
 
 export const CARE_CLEANING = 0x80;
@@ -72,6 +98,20 @@ export const ALERTS = [
   "info_coffee_clean", "info_decalc", "info_filter_used_up", "steam_ready",
   "switchoff_delay_active",
 ];
+
+/** Bits of the alerts that the dashboard gives a meaning to. */
+export const ALERT_BIT = {
+  insertTray: 0,
+  fillWater: 1,
+  emptyGrounds: 2,
+  insertCoffeeBin: 4,
+  noBeans: 10,
+  coffeeReady: 13,
+  /** Raised while the machine shuts down, and at other busy moments. */
+  pleaseWait: 17,
+  decalc: 33,
+  cleaning: 34,
+} as const;
 
 export function alertLabel(bit: number): string {
   const name = ALERTS[bit] ?? `alert ${bit}`;

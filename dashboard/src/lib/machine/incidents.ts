@@ -1,20 +1,12 @@
 // Turns the board's raw alert and status transitions into the times someone
 // had to do something for the machine to make coffee again.
 
-export type SupplyKind = "water" | "grounds" | "tray" | "beans";
+import { brewsBetween } from "../aggregate";
+import { ALERT_BIT } from "../products";
+import { CARE_STATUSES, FLAP_S, ON_STATUSES, SUPPLY_OF_BIT, type Signal, type SupplyKind } from "./signals";
 
 /** `lost`: the monitor restarted before it saw the end. */
 export type IncidentEnd = "fixed" | "machine_off" | "ongoing" | "lost";
-
-/** A row of `signals`, dated. `status` is null for an alert, `bit` for a status. */
-export interface Transition {
-  run: number;
-  seq: number;
-  at: number;
-  bit: number | null;
-  active: number | null;
-  status: string | null;
-}
 
 export interface Incident {
   kind: SupplyKind;
@@ -41,23 +33,11 @@ export interface MachineLog {
   state: "on" | "off" | "care" | "unknown";
 }
 
-// insert_tray and insert_coffee_bin always rise together: one drawer holds both.
-const KIND_OF_BIT = new Map<number, SupplyKind>([
-  [1, "water"],
-  [2, "grounds"],
-  [0, "tray"],
-  [4, "tray"],
-  [10, "beans"],
-]);
 const KINDS: SupplyKind[] = ["water", "grounds", "tray", "beans"];
-const PLEASE_WAIT = 17;
-const COFFEE_READY = 13;
 
 /** Alert bits `buildLog` reads; coffee_ready only shows that the machine is on. */
-export const LOG_BITS = [...KIND_OF_BIT.keys(), COFFEE_READY, PLEASE_WAIT];
+export const LOG_BITS = [...SUPPLY_OF_BIT.keys(), ALERT_BIT.coffeeReady, ALERT_BIT.pleaseWait];
 
-/** Alerts of one kind this close together are one incident. */
-export const MERGE_GAP_S = 45;
 /** The board reports `away` 5-8 s after the machine announces its shutdown with please_wait. */
 const SHUTDOWN_LEAD_S = 30;
 /** A longer silence without please_wait is a missed shutdown, a shorter one lost radio contact. */
@@ -65,35 +45,32 @@ const DROPOUT_MAX_S = 20 * 60;
 /** The machine drops its alerts in the seconds around a shutdown. */
 const SHUTDOWN_CLEAR_S = 3;
 
-const CARE_STATUSES = new Set(["care", "descaling", "cleaning"]);
-const ON_STATUSES = new Set(["connected", "machine_alert", ...CARE_STATUSES]);
-
 /** When the machine switched off within one run, from transitions in time order. */
-function shutdowns(rows: Transition[]): Set<number> {
+function shutdowns(rows: Signal[]): Set<number> {
   const starts = new Set<number>();
   let waitingSince: number | null = null;
   rows.forEach((row, i) => {
-    if (row.bit === PLEASE_WAIT) waitingSince = row.active ? row.at : null;
+    if (row.bit === ALERT_BIT.pleaseWait) waitingSince = row.active ? row.ts : null;
     if (row.status !== "away") return;
-    if (waitingSince !== null && row.at - waitingSince <= SHUTDOWN_LEAD_S) {
+    if (waitingSince !== null && row.ts - waitingSince <= SHUTDOWN_LEAD_S) {
       starts.add(waitingSince);
       return;
     }
-    const back = rows.slice(i + 1).find((r) => r.at > row.at && (r.bit !== null || ON_STATUSES.has(r.status!)));
-    if (back && back.at - row.at > DROPOUT_MAX_S) starts.add(row.at);
+    const back = rows.slice(i + 1).find((r) => r.ts > row.ts && (r.bit !== null || ON_STATUSES.has(r.status!)));
+    if (back && back.ts - row.ts > DROPOUT_MAX_S) starts.add(row.ts);
   });
   return starts;
 }
 
-export function buildLog(transitions: Transition[], brews: { at: number; n: number }[]): MachineLog {
-  const runs = new Map<number, Transition[]>();
+export function buildLog(transitions: Signal[], brews: { ts: number; n: number }[]): MachineLog {
+  const runs = new Map<number, Signal[]>();
   for (const t of transitions) {
     const rows = runs.get(t.run);
     if (rows) rows.push(t);
     else runs.set(t.run, [t]);
   }
-  const ordered = [...runs.values()].map((rows) => rows.sort((a, b) => a.at - b.at || a.seq - b.seq));
-  ordered.sort((a, b) => a[0]!.at - b[0]!.at);
+  const ordered = [...runs.values()].map((rows) => rows.sort((a, b) => a.ts - b.ts || a.seq - b.seq));
+  ordered.sort((a, b) => a[0]!.ts - b[0]!.ts);
 
   const raw: Incident[] = [];
   const on: Span[] = [];
@@ -119,11 +96,11 @@ export function buildLog(transitions: Transition[], brews: { at: number; n: numb
     };
 
     for (let i = 0; i < rows.length; ) {
-      const ts = rows[i]!.at;
-      // Transitions of the same second are one refresh of the alert mask.
+      const ts = rows[i]!.ts;
+      // Signals of the same second are one refresh of the alert mask.
       let sawAlert = false;
       let status: string | null = null;
-      for (; i < rows.length && rows[i]!.at === ts; i++) {
+      for (; i < rows.length && rows[i]!.ts === ts; i++) {
         const row = rows[i]!;
         if (row.bit !== null) {
           sawAlert = true;
@@ -159,7 +136,7 @@ export function buildLog(transitions: Transition[], brews: { at: number; n: numb
 
       const active = new Set<SupplyKind>();
       // A care programme freezes the alerts it started with.
-      if (!careSpan) for (const bit of levels) if (KIND_OF_BIT.has(bit)) active.add(KIND_OF_BIT.get(bit)!);
+      if (!careSpan) for (const bit of levels) if (SUPPLY_OF_BIT.has(bit)) active.add(SUPPLY_OF_BIT.get(bit)!);
       close(ts, "fixed", KINDS.filter((k) => !active.has(k)));
       for (const kind of active) {
         if (open.has(kind)) continue;
@@ -170,7 +147,7 @@ export function buildLog(transitions: Transition[], brews: { at: number; n: numb
     }
 
     if (r < ordered.length - 1) {
-      const last = rows[rows.length - 1]!.at;
+      const last = rows[rows.length - 1]!.ts;
       close(last, "lost", KINDS);
       if (onSpan) (onSpan as Span).end = last;
       if (careSpan) (careSpan as Span).end = last;
@@ -197,7 +174,7 @@ function mergeFlaps(raw: Incident[]): Incident[] {
   const last = new Map<SupplyKind, Incident>();
   for (const incident of [...raw].sort((a, b) => a.start - b.start)) {
     const before = last.get(incident.kind);
-    if (before && before.end !== null && incident.start - before.end <= MERGE_GAP_S) {
+    if (before && before.end !== null && incident.start - before.end <= FLAP_S) {
       before.end = incident.end;
       before.endedBy = incident.endedBy;
       continue;
@@ -209,7 +186,37 @@ function mergeFlaps(raw: Incident[]): Incident[] {
   return out;
 }
 
-/** Brews completed after `from`, up to and including `to`. */
-export function brewsBetween(brews: { at: number; n: number }[], from: number, to: number): number {
-  return brews.reduce((sum, b) => (b.at > from && b.at <= to ? sum + b.n : sum), 0);
+export interface SupplyIncident extends Incident {
+  /** The same need as the previous incident, raised again when the machine was switched back on. */
+  continues: boolean;
+}
+
+/**
+ * Emptying the grounds takes the drawer out, which raises the tray alert: such
+ * a tray incident becomes part of the grounds one, which lasts until the drawer is back.
+ */
+export function foldDrawer(incidents: Incident[], brews: { ts: number; n: number }[]): SupplyIncident[] {
+  const out: SupplyIncident[] = [];
+  const lastByKind = new Map<SupplyKind, SupplyIncident>();
+  const grounds = incidents.filter((i) => i.kind === "grounds").map((i) => ({ ...i }));
+  const rest: Incident[] = [];
+  for (const incident of incidents) {
+    if (incident.kind === "grounds") continue;
+    const host =
+      incident.kind === "tray" &&
+      grounds.find((g) => incident.start >= g.start && (g.end === null || incident.start <= g.end + FLAP_S));
+    if (!host) rest.push(incident);
+    else if (host.end !== null && (incident.end === null || incident.end > host.end)) {
+      host.end = incident.end;
+      host.endedBy = incident.endedBy;
+    }
+  }
+  for (const incident of [...grounds, ...rest].sort((a, b) => a.start - b.start)) {
+    const previous = lastByKind.get(incident.kind);
+    const since = previous ? brewsBetween(brews, previous.start, incident.start) : null;
+    const next = { ...incident, brewsSincePrevious: since, continues: previous?.endedBy === "machine_off" && since === 0 };
+    out.push(next);
+    lastByKind.set(next.kind, next);
+  }
+  return out;
 }

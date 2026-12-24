@@ -65,7 +65,7 @@ describe("periods", () => {
   const days = buildDays(events, "2026-09-02", 1);
 
   it("averages workdays from the first Monday, without today", () => {
-    const { average, workdays } = workdayAverage(days, days[0]!.date);
+    const { average, workdays } = workdayAverage(days);
     expect(workdays).toBe(17);
     expect(average).toBeCloseTo(5 / 17);
   });

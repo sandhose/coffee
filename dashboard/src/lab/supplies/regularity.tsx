@@ -1,7 +1,8 @@
 import { Swatch, TipRow, fmt1, useTip } from "@/components/common";
-import type { SupplyKind } from "./incidents";
+import type { SupplyKind } from "@/lib/machine/signals";
 import { KIND, MARK, WithSupplies, formatMoment, plural, tipMark } from "./shared";
-import { quantile, type Interval, type SuppliesSummary } from "./summary";
+import { quantile } from "@/lib/stats";
+import type { Interval, SuppliesSummary } from "./summary";
 
 export const meta = {
   title: "How predictable each supply is",

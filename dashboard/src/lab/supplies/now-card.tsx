@@ -2,9 +2,10 @@ import { TipRow, Swatch, useTip } from "@/components/common";
 import { formatWhen } from "@/components/overview";
 import { localParts } from "@/lib/time";
 import { useNow } from "@/lib/use-now";
-import type { SupplyKind } from "./incidents";
+import { quantile } from "@/lib/stats";
+import type { SupplyKind } from "@/lib/machine/signals";
 import { DAY_FROM, KIND, KIND_ORDER, MARK, WithSupplies, formatDuration, formatMoment, plural, secondsOf, tipMark } from "./shared";
-import { groundsForecast, quantile, type SuppliesSummary } from "./summary";
+import { groundsForecast, type SuppliesSummary } from "./summary";
 
 export const meta = {
   title: "Right now",

@@ -1,7 +1,7 @@
 import { seriesColor } from "@/lib/products";
 import { formatShortDate } from "@/lib/time";
 import { daySecond, type DayEvents } from "./layout";
-import { machineSpans } from "./machine";
+import { machineSpans } from "@/lib/machine/spans";
 import { BrewTip, DayRow, DensityPanel, HourAxis, Legend, LegendItem, NowLine, ScrubRow, eventText, type Mark, type Plot } from "./shared";
 
 export const meta = {

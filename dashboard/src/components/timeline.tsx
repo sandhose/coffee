@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { gapText } from "@/lib/incomplete";
 import { STATUS_LABEL } from "@/lib/products";
 import { resolveAnchor } from "@/lib/search";
 import { formatPeriod, localParts, periodOf, shiftAnchor, type Zoom } from "@/lib/time";
@@ -26,13 +27,13 @@ import { DayView } from "./timeline/day";
 import { eventTime } from "./timeline/details";
 import { Filters } from "./timeline/filters";
 import { useChartLink, useFreshIds } from "./timeline/link";
-import { NO_FILTER, applyFilter, gapsIn, hourRange, summarize, toEntries, type Entry } from "./timeline/model";
+import { NO_FILTER, applyFilter, hourRange, summarize, toEntries, type Entry } from "./timeline/model";
 import { CareMark, IncompleteMark, MonthView } from "./timeline/month";
 import { EventTable } from "./timeline/table";
 import { WEEK_BIN_MIN, WeekView } from "./timeline/week";
 
 /** What the marks mean beyond the product colours, which the filter chips show. */
-function Legend({ data, gaps }: { data: TimelineData; gaps: string[] }) {
+function Legend({ data }: { data: TimelineData }) {
   const item = "flex items-center gap-1.5";
   return (
     <div className="space-y-1 text-xs text-muted-foreground">
@@ -42,7 +43,7 @@ function Legend({ data, gaps }: { data: TimelineData; gaps: string[] }) {
             <span className={item}>
               <CareMark /> care programme that day
             </span>
-            {gaps.length > 0 && (
+            {data.gaps.length > 0 && (
               <span className={item}>
                 <IncompleteMark /> incomplete day
               </span>
@@ -58,8 +59,8 @@ function Legend({ data, gaps }: { data: TimelineData; gaps: string[] }) {
           </span>
         ))}
       </div>
-      {gaps.map((note) => (
-        <p key={note}>{note}.</p>
+      {data.gaps.map((gap) => (
+        <p key={gap.from}>Not recorded: {gapText(gap)}.</p>
       ))}
     </div>
   );
@@ -94,7 +95,7 @@ function TimelineBody({ data, entries, page }: { data: TimelineData; entries: En
         {data.zoom === "day" && <DayView {...view} />}
         {data.zoom === "week" && <WeekView {...view} />}
         {data.zoom === "month" && <MonthView {...view} />}
-        <Legend data={data} gaps={gapsIn(data.first, data.next)} />
+        <Legend data={data} />
       </div>
       <EventTable entries={shown} total={entries.length} withDate={data.zoom !== "day"} page={page} link={link} revealed={revealed} />
       <div role="status" className="sr-only">

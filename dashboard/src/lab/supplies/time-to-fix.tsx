@@ -1,6 +1,7 @@
 import { Swatch, useTip } from "@/components/common";
 import { IncidentTip, KIND, KIND_ORDER, MARK, WithSupplies, formatDuration, secondsOf, tipMark } from "./shared";
-import { quantile, type SupplyIncident } from "./summary";
+import type { SupplyIncident } from "@/lib/machine/incidents";
+import { quantile } from "@/lib/stats";
 
 export const meta = {
   title: "Time to fix",
