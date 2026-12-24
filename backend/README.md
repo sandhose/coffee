@@ -393,5 +393,33 @@ pnpm run deploy
 pnpm exec cf workers secrets update DEVICE_TOKEN --worker coffee-log --type secret_text   # and READ_TOKEN
 ```
 
+### Wire fixtures
+
+`test/fixtures/` ties this Worker to the firmware. Each side's tests run on what
+the other side produced:
+
+| File | Written by | Read by |
+|------|------------|---------|
+| `requests.jsonl` | `tools/push-fixtures`: one request per situation, from the firmware's own push code | `test/firmware.test.ts`, and the dashboard's `src/server/firmware.test.ts` |
+| `wire-keys.json` | `tools/push-fixtures`, from `coffee-core/src/push/wire.rs`: every key the board can send, and the column and migration that store it | `test/firmware.test.ts` |
+| `responses.jsonl` | `test/firmware.test.ts`: the answers to those requests, and to spoiled ones | `tools/push-fixtures/tests/responses.rs`, through the firmware's response parser |
+
+After a change to what the board sends or to what the Worker answers, regenerate
+them from the workspace root and commit the result:
+
+```sh
+cargo run -p push-fixtures                          # requests.jsonl, wire-keys.json
+(cd backend && pnpm test -u)                        # responses.jsonl
+cargo test -p push-fixtures
+(cd dashboard && pnpm test)
+```
+
+A new key needs an entry in `wire.rs`, a case in
+`tools/push-fixtures/src/corpus.rs` and a place in `src/validate.ts`; the tests
+fail until all three agree. In CI nothing is regenerated: a stale file fails the
+job of the side that writes it. The fixtures only cover the two sides at the same
+commit, so the backend still has to be deployed before a firmware that sends a
+new key.
+
 The deployed tokens are kept in `backend/.dev.vars`, which is gitignored.
 `pnpm dev` reads the same file. `.dev.vars.example` shows its format.

@@ -86,6 +86,10 @@ Eleven workspace members:
   not the network: `espflash read-flash 0x410000 0x200000 stats.bin`, then
   `espflash reset` (the read leaves the board halted), then
   `cargo run -p stats-dump -- stats.bin > records.jsonl`.
+- **`tools/push-fixtures/`** — host tool that writes the requests the board
+  sends to the backend, built by `coffee-core`'s push code, as fixtures for the
+  tests of `backend/` and `dashboard/`; see "Wire fixtures" in
+  [backend/README.md](backend/README.md).
 
 ## Firmware
 

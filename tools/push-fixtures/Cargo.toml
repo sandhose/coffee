@@ -1,0 +1,13 @@
+[package]
+edition.workspace = true
+name         = "push-fixtures"
+publish      = false
+rust-version.workspace = true
+version      = "0.1.0"
+description  = "Writes the requests the board sends to the coffee-log backend, as fixtures for the backend's and the dashboard's tests"
+
+[dependencies]
+coffee-core   = { workspace = true }
+jura-protocol = { workspace = true }
+serde         = { version = "1.0.229", features = ["derive"] }
+serde_json    = "1.0.140"

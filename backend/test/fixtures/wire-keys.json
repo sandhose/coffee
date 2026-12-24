@@ -1,0 +1,240 @@
+{
+  "batch": [
+    {
+      "name": "machine",
+      "optional": true,
+      "stored": null,
+      "migration": null
+    },
+    {
+      "name": "events",
+      "optional": true,
+      "stored": null,
+      "migration": null
+    },
+    {
+      "name": "signals",
+      "optional": true,
+      "stored": null,
+      "migration": null
+    }
+  ],
+  "event": [
+    {
+      "name": "boot",
+      "optional": false,
+      "stored": "events.boot",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "flags",
+      "optional": false,
+      "stored": "events.flags",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "t",
+      "optional": false,
+      "stored": "events.t",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "total",
+      "optional": false,
+      "stored": "events.total",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "code",
+      "optional": false,
+      "stored": "events.code",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "n",
+      "optional": false,
+      "stored": "events.n",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "ml",
+      "optional": true,
+      "stored": "events.volume_ml",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "strength",
+      "optional": true,
+      "stored": "events.strength",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "dur",
+      "optional": true,
+      "stored": "events.duration_s",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "raw",
+      "optional": true,
+      "stored": "events.strength_raw",
+      "migration": "0004_recipe_detail"
+    },
+    {
+      "name": "target",
+      "optional": true,
+      "stored": "events.target_ml",
+      "migration": "0004_recipe_detail"
+    },
+    {
+      "name": "at",
+      "optional": true,
+      "stored": "events.at",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "exact",
+      "optional": true,
+      "stored": "events.exact",
+      "migration": "0002_board_dated_cursor"
+    }
+  ],
+  "heartbeat": [
+    {
+      "name": "machine",
+      "optional": false,
+      "stored": "contacts.machine",
+      "migration": "0003_contacts"
+    },
+    {
+      "name": "run",
+      "optional": false,
+      "stored": "contacts.run",
+      "migration": "0003_contacts"
+    },
+    {
+      "name": "boot",
+      "optional": false,
+      "stored": "board_runs.boot",
+      "migration": "0003_contacts"
+    },
+    {
+      "name": "up",
+      "optional": false,
+      "stored": "board_runs.started_ms",
+      "migration": "0003_contacts"
+    },
+    {
+      "name": "heap",
+      "optional": false,
+      "stored": "contacts.heap",
+      "migration": "0003_contacts"
+    },
+    {
+      "name": "rssi",
+      "optional": true,
+      "stored": "contacts.rssi",
+      "migration": "0003_contacts"
+    },
+    {
+      "name": "fw",
+      "optional": false,
+      "stored": "board_runs.fw",
+      "migration": "0003_contacts"
+    }
+  ],
+  "signal": [
+    {
+      "name": "run",
+      "optional": false,
+      "stored": "signals.run",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "seq",
+      "optional": false,
+      "stored": "signals.seq",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "boot",
+      "optional": false,
+      "stored": "signals.boot",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "at",
+      "optional": true,
+      "stored": "signals.at",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "alert",
+      "optional": true,
+      "stored": "signals.bit",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "on",
+      "optional": true,
+      "stored": "signals.active",
+      "migration": "0002_board_dated_cursor"
+    },
+    {
+      "name": "status",
+      "optional": true,
+      "stored": "signals.status",
+      "migration": "0002_board_dated_cursor"
+    }
+  ],
+  "snapshot": [
+    {
+      "name": "machine",
+      "optional": false,
+      "stored": "snapshots.machine",
+      "migration": "0005_snapshots"
+    },
+    {
+      "name": "boot",
+      "optional": false,
+      "stored": "snapshots.boot",
+      "migration": "0005_snapshots"
+    },
+    {
+      "name": "flags",
+      "optional": false,
+      "stored": "snapshots.flags",
+      "migration": "0005_snapshots"
+    },
+    {
+      "name": "t",
+      "optional": false,
+      "stored": "snapshots.t",
+      "migration": "0005_snapshots"
+    },
+    {
+      "name": "total",
+      "optional": false,
+      "stored": "snapshots.total",
+      "migration": "0005_snapshots"
+    },
+    {
+      "name": "at",
+      "optional": true,
+      "stored": "snapshots.at",
+      "migration": "0005_snapshots"
+    },
+    {
+      "name": "counters",
+      "optional": false,
+      "stored": "snapshots.counters",
+      "migration": "0005_snapshots"
+    },
+    {
+      "name": "care",
+      "optional": true,
+      "stored": "snapshots.care",
+      "migration": "0005_snapshots"
+    }
+  ]
+}

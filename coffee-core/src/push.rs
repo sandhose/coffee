@@ -25,6 +25,7 @@
 //! - [`arena`]: how one drain divides the buffer it borrows from `/metrics`.
 //! - [`ticket`]: the one-ticket rule of the TLS session store.
 //! - [`tls`]: the TLS connector's figures.
+//! - [`wire`]: every key a request can carry, and where the backend keeps it.
 //!
 //! # Ordering and dedupe
 //!
@@ -57,6 +58,7 @@ pub mod signal;
 pub mod snapshots;
 pub mod ticket;
 pub mod tls;
+pub mod wire;
 
 use crate::anchors::{BootAnchors, Precision};
 use crate::record::{BrewTiming, Flags, Prefix, RecipeDetail, RecordView, VERSION};

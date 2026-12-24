@@ -16,6 +16,9 @@ env:
   CARGO_TERM_COLOR: always
   CF_SEND_TELEMETRY: "false"
 
+# The fixtures in backend/test/fixtures tie the jobs together: rust-host fails when
+# the committed requests are not what the firmware sends, backend when the committed
+# responses are not what the Worker answers. No job regenerates them.
 jobs:
   rust-host:
     name: Rust (host crates)

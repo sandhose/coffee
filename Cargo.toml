@@ -10,6 +10,7 @@ members = [
   "epd-ui",
   "firmware",
   "jura-protocol",
+  "tools/push-fixtures",
   "tools/stats-dump",
 ]
 # Patched upstream crates (see `[patch.crates-io]`), built as dependencies only.

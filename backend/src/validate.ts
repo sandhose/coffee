@@ -103,10 +103,11 @@ function stamp(flags: number, t: number, at: string): 0 | 1 {
   return clock;
 }
 
-const EVENT_KEYS = [
+export const BATCH_KEYS = ["machine", "events", "signals"] as const;
+export const EVENT_KEYS = [
   "boot", "flags", "t", "total", "code", "n", "ml", "strength", "dur", "raw", "target", "at", "exact",
 ] as const;
-const SIGNAL_KEYS = ["run", "seq", "boot", "at", "alert", "on", "status"] as const;
+export const SIGNAL_KEYS = ["run", "seq", "boot", "at", "alert", "on", "status"] as const;
 const STATUS_RE = /^[a-z][a-z0-9_]{0,31}$/;
 
 function list(body: Obj, key: string, max: number): unknown[] {
@@ -119,7 +120,7 @@ function list(body: Obj, key: string, max: number): unknown[] {
 
 export function parseBatch(body: unknown): Batch {
   if (!isObj(body)) throw new ValidationError("bad_type", "", "body must be a JSON object");
-  onlyKeys(body, ["machine", "events", "signals"], "");
+  onlyKeys(body, BATCH_KEYS, "");
 
   const machine = body.machine === undefined ? null : int(body, "machine", 0, U16, "");
   const rawEvents = list(body, "events", MAX_EVENTS);
@@ -217,7 +218,7 @@ export interface Snapshot {
   care: number[] | null;
 }
 
-const SNAPSHOT_KEYS = ["machine", "boot", "flags", "t", "total", "at", "counters", "care"] as const;
+export const SNAPSHOT_KEYS = ["machine", "boot", "flags", "t", "total", "at", "counters", "care"] as const;
 
 export function parseSnapshot(body: unknown): Snapshot {
   if (!isObj(body)) throw new ValidationError("bad_type", "", "body must be a JSON object");
