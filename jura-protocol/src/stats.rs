@@ -358,6 +358,45 @@ pub fn maintenance_counters(
     MAINTENANCE_KINDS.iter().zip(values).map(|(&k, &v)| (k, v))
 }
 
+/// How much of each service interval is used up, in percent, as the machine
+/// reports it. 100 is due; an overdue service stays at 100 in the captures.
+///
+/// `None` is a service the machine keeps no interval for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Wear {
+    pub cleaning: Option<u8>,
+    pub filter_change: Option<u8>,
+    pub descaling: Option<u8>,
+}
+
+/// Wire value of a service without an interval.
+const NO_INTERVAL: u8 = 0xFF;
+
+/// Parse a decoded mode-8 ([`QUERY_MAINTENANCE_PERCENT`]) blob.
+///
+/// An all-zero blob is accepted although [`classify`] calls it maintenance: it
+/// is what a machine with a filter reports right after all three services.
+/// Values are passed through unclamped.
+pub fn maintenance_wear(decoded: &[u8]) -> Result<Wear, BlobError> {
+    match classify(decoded)? {
+        BlobKind::Wear => {}
+        BlobKind::Maintenance if decoded.iter().all(|&b| b == 0) => {}
+        got => {
+            return Err(BlobError::WrongMode {
+                got,
+                len: decoded.len(),
+            });
+        }
+    }
+    let percent = |index: usize| Some(decoded[index]).filter(|&b| b != NO_INTERVAL);
+    Ok(Wear {
+        cleaning: percent(0),
+        filter_change: percent(1),
+        descaling: percent(2),
+    })
+}
+
 /// Drink names for the EF562 (Jura X6 family — what the co-working X300
 /// reports as), from the JURA app's machine XML.
 pub fn product_name_ef562(code: u8) -> Option<&'static str> {
@@ -594,6 +633,65 @@ mod tests {
             assert_eq!(maintenance_values(&blob), Err(wrong));
             assert_eq!(validate_lifetime(&blob), Err(wrong));
         }
+    }
+
+    /// Every distinct mode-8 answer in the captures: 2026-08-14, either side
+    /// of the 2026-09-21 descale, and through both programmes of 2026-10-13,
+    /// where byte 4 (the coffee rinse) is briefly non-zero.
+    #[test]
+    fn parses_the_captured_wear_responses() {
+        for (head, cleaning, descaling) in [
+            ([0x0a, 0xff, 0x0a, 0, 0, 0], 10, 10),
+            ([0x00, 0xff, 0x64, 0, 0, 0], 0, 100),
+            ([0x00, 0xff, 0x00, 0, 0, 0], 0, 0),
+            ([0x64, 0xff, 0x64, 0, 0, 0], 100, 100),
+            ([0x64, 0xff, 0x64, 0, 0x0d, 0], 100, 100),
+            ([0x64, 0xff, 0x00, 0, 0, 0], 100, 0),
+            ([0x00, 0xff, 0x00, 0, 0x0f, 0], 0, 0),
+        ] {
+            assert_eq!(
+                maintenance_wear(&wear_blob(head)),
+                Ok(Wear {
+                    cleaning: Some(cleaning),
+                    filter_change: None,
+                    descaling: Some(descaling),
+                })
+            );
+        }
+        assert_eq!(
+            maintenance_wear(&wear_blob([0; 6])),
+            Ok(Wear {
+                cleaning: Some(0),
+                filter_change: Some(0),
+                descaling: Some(0),
+            })
+        );
+    }
+
+    /// The reverse of [`a_wear_response_is_not_maintenance_counters`].
+    #[test]
+    fn other_responses_are_not_wear() {
+        assert_eq!(
+            maintenance_wear(&CAPTURE_MAINTENANCE),
+            Err(BlobError::WrongMode {
+                got: BlobKind::Maintenance,
+                len: CAPTURE_LEN,
+            })
+        );
+        assert_eq!(
+            maintenance_wear(&CAPTURE_LIFETIME),
+            Err(BlobError::WrongMode {
+                got: BlobKind::Lifetime,
+                len: CAPTURE_LEN,
+            })
+        );
+        assert_eq!(
+            maintenance_wear(&[0x64, 0xff, 0x64]),
+            Err(BlobError::TooShort {
+                len: 3,
+                min: MAINTENANCE_LEN,
+            })
+        );
     }
 
     #[test]
