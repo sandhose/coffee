@@ -1,21 +1,11 @@
 import type { CompactRow } from "./aggregate";
-import { addDays, localParts, startOfWeek, weekdayOf } from "./time";
+import { isWorkday, localParts } from "./time";
 
 export const round1 = (x: number) => Math.round(x * 10) / 10;
 
 export interface DayCount {
   date: string;
   total: number;
-}
-
-export function isWorkday(date: string): boolean {
-  return weekdayOf(date) < 5;
-}
-
-/** The first Monday whose whole week is covered by data starting on `firstDate`. */
-export function firstFullMonday(firstDate: string): string {
-  const monday = startOfWeek(firstDate);
-  return monday === firstDate ? monday : addDays(monday, 7);
 }
 
 /** Mean brews per Monday-to-Friday day before `today`, or null without such a day. */

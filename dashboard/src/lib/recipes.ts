@@ -1,8 +1,7 @@
 import { emptySeries, type SeriesCounts } from "./aggregate";
-import { cupsPerBrew, isCupOfCoffee, isDouble, strengthPerShot } from "./cups";
-import { codeName, seriesOf, type SeriesKey } from "./products";
+import { codeName, cupsOf, isCupOfCoffee, seriesOf, strengthPerShot, type SeriesKey } from "./products";
 
-/** Brews sharing the same product, volume and strength. */
+/** What `summarizeRecipes` reads of a brew. */
 export interface RecipeRow {
   code: number;
   volume_ml: number | null;
@@ -56,14 +55,14 @@ export function summarizeRecipes(rows: RecipeRow[]): Recipes {
 
   for (const { code, volume_ml, strength, n } of rows) {
     const series = seriesOf(code);
-    const cups = n * cupsPerBrew(code);
+    const cups = n * cupsOf(code);
     const item = mix.get(code) ?? { code, name: codeName(code), n: 0, cups: 0 };
     item.n += n;
     item.cups += cups;
     mix.set(code, item);
 
     if (volume_ml !== null && isCupOfCoffee(code)) {
-      const ml = volume_ml / cupsPerBrew(code);
+      const ml = volume_ml / cupsOf(code);
       volumeBins[clamp(Math.floor((ml - VOLUME_FROM_ML) / VOLUME_STEP_ML), VOLUME_BINS - 1)]![series] += cups;
       volumeCups += cups;
       const bySize = sizes.get(series) ?? new Map<number, number>();
@@ -74,7 +73,7 @@ export function summarizeRecipes(rows: RecipeRow[]): Recipes {
     if (strength !== null && strength > 0) {
       strengthBins[clamp(Math.round(strengthPerShot(code, strength)) - 1, STRENGTH_BINS - 1)]![series] += n;
       strengthBrews += n;
-    } else if (isDouble(code)) {
+    } else if (cupsOf(code) > 1) {
       doublesWithout += n;
     }
   }

@@ -1,4 +1,5 @@
 import type { DailyBucket } from "../aggregate";
+import type { RecordingGap } from "../incomplete";
 
 export type DailyRange = "30" | "90" | "all";
 
@@ -16,6 +17,8 @@ export interface DailyData {
   today: string;
   buckets: DailyBar[];
   workdays: { average: number; days: number } | null;
+  /** Times in the range when brews went unrecorded. */
+  gaps: RecordingGap[];
   /** First and last Paris dates with brews of another machine than the usual one. */
   loaner: { first: string; last: string } | null;
 }

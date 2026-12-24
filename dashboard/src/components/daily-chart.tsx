@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 import { Bar, CartesianGrid, ComposedChart, Line, ReferenceArea, XAxis, YAxis } from "recharts";
-import { gapsIn } from "@/lib/known-gaps";
+import { gapText, gapsIn } from "@/lib/incomplete";
 import { SERIES, type SeriesKey } from "@/lib/products";
-import { addDays, formatDayMonth, formatShortDate, weekdayOf } from "@/lib/time";
+import { addDays, formatDayMonth, formatShortDate, isWorkday, localParts, weekdayOf } from "@/lib/time";
 import type { DailyBar, DailyData } from "@/lib/types/daily";
 import { cn } from "@/lib/utils";
 import { dailyQuery } from "@/queries/daily";
@@ -77,16 +77,15 @@ function Toggle({ pressed, onChange, children }: { pressed: boolean; onChange: (
 function weekends(buckets: DailyBar[]): { first: string; last: string }[] {
   const out: { first: string; last: string }[] = [];
   for (const { date } of buckets) {
-    const weekday = weekdayOf(date);
-    if (weekday < 5) continue;
-    if (weekday === 6 && out.length) out[out.length - 1]!.last = date;
+    if (isWorkday(date)) continue;
+    if (weekdayOf(date) === 6 && out.length) out[out.length - 1]!.last = date;
     else out.push({ first: date, last: date });
   }
   return out;
 }
 
 function DailyBars({ data }: { data: DailyData }) {
-  const { buckets, unit, today } = data;
+  const { buckets, unit, today, gaps } = data;
   const jump = useTimelineJump();
   const hatch = `hatch-${useId().replace(/[^\w-]/g, "")}`;
   const [split, setSplit] = useState(true);
@@ -97,8 +96,6 @@ function DailyBars({ data }: { data: DailyData }) {
 
   const lastDay = (b: { date: string }) => (unit === "week" ? addDays(b.date, 6) : b.date);
   const firstDate = buckets[0]?.date ?? today;
-  const end = addDays(buckets.length ? lastDay(buckets[buckets.length - 1]!) : today, 1);
-  const gaps = gapsIn(firstDate, end);
   const loaner = data.loaner && data.loaner.last >= firstDate ? data.loaner : null;
   /** Buckets holding the dates [first, last], as the category range of an area. */
   const span = (first: string, last: string) => {
@@ -142,8 +139,8 @@ function DailyBars({ data }: { data: DailyData }) {
               <ReferenceArea key={w.first} x1={w.first} x2={w.last} fill="var(--muted)" fillOpacity={0.7} stroke="none" />
             ))}
           {gaps.map((g) => {
-            const area = span(g.first, g.last);
-            return area && <ReferenceArea key={g.first} {...area} fill={`url(#${hatch})`} fillOpacity={0.45} stroke="none" />;
+            const area = span(localParts(g.from).date, localParts(g.to).date);
+            return area && <ReferenceArea key={g.from} {...area} fill={`url(#${hatch})`} fillOpacity={0.45} stroke="none" />;
           })}
           {loaner && <ReferenceArea {...span(loaner.first, loaner.last)} fill="none" stroke="var(--muted-foreground)" strokeDasharray="3 3" />}
           <CartesianGrid vertical={false} stroke="var(--grid)" />
@@ -242,7 +239,7 @@ function DailyBars({ data }: { data: DailyData }) {
 
 function BarTip({ data, bucket, lastDay }: { data: DailyData; bucket: DailyBar; lastDay: string }) {
   const { today, unit, loaner } = data;
-  const notes = gapsIn(bucket.date, addDays(lastDay, 1)).map((g) => g.note);
+  const notes = gapsIn(data.gaps, bucket.date, addDays(lastDay, 1)).map((g) => `Missing: ${gapText(g)}`);
   if (loaner && loaner.first <= lastDay && loaner.last >= bucket.date) notes.push("Loaner machine");
   const running = bucket.date <= today && today <= lastDay;
   return (

@@ -21,6 +21,7 @@ const PRODUCTS: Record<number, string> = {
 /** Products that fill two cups in one brew: 2 Ristretti, 2 Espressi, 2 Coffees and 2 Coffee specials. */
 export const TWO_CUP_CODES = [0x11, 0x12, 0x13, 0x3f];
 const DOPPIO = 0x30;
+const POT = 0x0c;
 
 export function isHotWater(code: number): boolean {
   return code === 0x0d || code === 0x2d;
@@ -34,6 +35,16 @@ export function cupsOf(code: number): number {
 /** Grinds of coffee per press, estimated: one per cup, two for a doppio, none for hot water. */
 export function shotsOf(code: number): number {
   return isHotWater(code) ? 0 : code === DOPPIO ? 2 : cupsOf(code);
+}
+
+/** Whether a brew's volume divided by its cups is the size of a cup of coffee. */
+export function isCupOfCoffee(code: number): boolean {
+  return !isHotWater(code) && code !== POT;
+}
+
+/** Half-beans of one shot; the machine reports the doppio's two shots added up. */
+export function strengthPerShot(code: number, strength: number): number {
+  return code === DOPPIO ? strength / 2 : strength;
 }
 
 /** Under this many seconds the board joined a coffee already running. */

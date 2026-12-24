@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   MINUTES_PER_DAY,
-  firstFullMonday,
   minuteOfWeek,
   overlayWeeks,
   quarterProfile,
@@ -16,14 +15,6 @@ const at = (date: string, hour: number, minute = 0) => midnightUtc(date) + hour 
 
 /** Consecutive days from Monday 2026-12-07. */
 const days = (totals: number[]) => totals.map((total, i) => ({ date: addDays("2026-12-07", i), total }));
-
-describe("firstFullMonday", () => {
-  it("skips the week the data starts in, unless it starts on its Monday", () => {
-    expect(firstFullMonday("2026-08-09")).toBe("2026-08-10");
-    expect(firstFullMonday("2026-08-10")).toBe("2026-08-10");
-    expect(firstFullMonday("2026-08-11")).toBe("2026-08-17");
-  });
-});
 
 describe("workdayAverage", () => {
   it("leaves out weekends and the running day", () => {
