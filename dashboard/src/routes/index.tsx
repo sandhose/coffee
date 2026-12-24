@@ -7,7 +7,8 @@ import { Patterns } from "@/components/patterns";
 import { Timeline } from "@/components/timeline";
 import { validateSearch } from "@/lib/search";
 import { formatClock } from "@/lib/time";
-import { CACHE_CONTROL, getDashboard } from "@/server/fns";
+import { CACHE_CONTROL } from "@/lib/freshness";
+import { getDashboard } from "@/server/fns";
 
 export const Route = createFileRoute("/")({
   validateSearch,

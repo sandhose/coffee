@@ -1,7 +1,7 @@
 import { Bar, BarChart, CartesianGrid, ComposedChart, Line, XAxis, YAxis } from "recharts";
 import { seriesColor } from "@/lib/products";
 import { addDays, formatDayMonth, formatShortDate, isoWeekLabel, startOfWeek } from "@/lib/time";
-import type { CompareMode, PatternMode, PatternsData } from "@/lib/types";
+import type { CompareMode, PatternMode, PatternsData } from "@/lib/types/patterns";
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from "./ui/chart";
 import { DateJump, Panel, PlainLink, Section, Segmented, StepLink, Swatch, TipRow, fmt, fmt1, useSearchNavigate } from "./common";
 import { Heatmap, hourLabel } from "./heatmap";

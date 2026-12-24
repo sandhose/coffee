@@ -1,7 +1,7 @@
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { SERIES } from "@/lib/products";
 import { addDays, formatDayMonth, formatShortDate } from "@/lib/time";
-import type { DailyData } from "@/lib/types";
+import type { DailyData } from "@/lib/types/daily";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "./ui/chart";
 import { Section, Segmented, Swatch, fmt } from "./common";
 

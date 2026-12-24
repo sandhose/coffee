@@ -12,7 +12,8 @@ import {
   shiftAnchor,
   type Zoom,
 } from "@/lib/time";
-import type { EventItem, TimelineData } from "@/lib/types";
+import type { EventItem } from "@/lib/types/event";
+import type { TimelineData } from "@/lib/types/timeline";
 import { cn } from "@/lib/utils";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 import {

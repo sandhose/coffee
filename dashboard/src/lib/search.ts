@@ -1,5 +1,6 @@
-import type { CompareMode, DailyRange, PatternMode } from "./types";
 import { isDate, mondayOfIsoWeek, type Zoom } from "./time";
+import type { DailyRange } from "./types/daily";
+import type { CompareMode, PatternMode } from "./types/patterns";
 
 /** Page state carried in the URL. Absent keys mean the default (today, this week). */
 export interface DashboardSearch {

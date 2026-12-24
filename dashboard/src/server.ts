@@ -1,5 +1,5 @@
 import handler from "@tanstack/react-start/server-entry";
-import { CACHE_CONTROL } from "./server/fns";
+import { CACHE_CONTROL } from "./lib/freshness";
 
 const READ_METHODS = new Set(["GET", "HEAD"]);
 

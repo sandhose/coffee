@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { STATUS_LABEL, type MachineStatus } from "@/lib/products";
 import { formatClock, formatDate, formatDayMonth, formatRelative, formatShortDate, localParts, startOfMonth, startOfWeek } from "@/lib/time";
-import type { Overview } from "@/lib/types";
+import type { Overview } from "@/lib/types/overview";
 import { fmt } from "./common";
 
 /** Seconds now, starting from the server's clock so hydration matches. */
