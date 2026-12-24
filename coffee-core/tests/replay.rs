@@ -9,11 +9,9 @@ use std::path::PathBuf;
 use coffee_core::brew::{self, Brew};
 use coffee_core::care::{self, Programme};
 use coffee_core::clock::Uptime;
+use coffee_core::session::STATUS_TRUST_AFTER_MS;
 use jura_protocol::progress::BrewProgress;
 use jura_protocol::status::alert_mask;
-
-/// `STATUS_TRUST_AFTER` in `firmware/src/ble/session/poll.rs`.
-const TRUST_AFTER_MS: u64 = 10_000;
 
 /// A silence this long between two records of a capture is a dropped link.
 const LINK_GAP_MS: u64 = 3_000;
@@ -101,7 +99,7 @@ fn replay(name: &str, cut: Option<(u64, u64)>) -> Vec<String> {
         match record.char.as_str() {
             "STATUS" => mask = Some(alert_mask(&record.decoded)),
             "PROGRESS" => {
-                let trusted = opened.is_some_and(|at| record.at - at >= TRUST_AFTER_MS);
+                let trusted = opened.is_some_and(|at| record.at - at >= STATUS_TRUST_AFTER_MS);
                 let now = Uptime::from_millis(record.at);
                 let progress = BrewProgress::parse(&record.decoded);
                 let was_brewing = brews.state().active();

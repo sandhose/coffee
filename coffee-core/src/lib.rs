@@ -37,6 +37,7 @@ pub mod record;
 pub mod render;
 pub mod request;
 pub mod retained;
+pub mod session;
 pub mod setup;
 pub mod snapshot;
 pub mod status;
