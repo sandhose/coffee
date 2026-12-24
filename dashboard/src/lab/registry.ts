@@ -37,10 +37,19 @@ import * as suppliesRegularity from "./supplies/regularity";
 import * as suppliesTimeToFix from "./supplies/time-to-fix";
 import * as suppliesTimeline from "./supplies/timeline";
 import * as suppliesWhen from "./supplies/when";
+import * as volumeByProduct from "./volume/by-product";
+import * as volumeCumulative from "./volume/cumulative";
+import * as volumeCupSizes from "./volume/cup-sizes";
+import * as volumeDaily from "./volume/daily";
+import * as volumeMeasure from "./volume/measure";
+import * as volumeRecords from "./volume/records-board";
+import * as volumeRefills from "./volume/refills";
+import * as volumeTiles from "./volume/tiles";
 import type { LabVariant } from "./variant";
 
 /** Variants by topic, in display order. */
 export const registry: Record<string, LabVariant[]> = {
+  Volume: [volumeTiles, volumeDaily, volumeMeasure, volumeByProduct, volumeCupSizes, volumeCumulative, volumeRefills, volumeRecords],
   "Today against a usual day": [paceGlance, paceCurve, paceHours, paceWeek, paceRace, paceDifference],
   "Every brew of a day or week": [beeswarm, hours, histogram, gantt, barcode, ridgeline],
   Example: [topProducts],
