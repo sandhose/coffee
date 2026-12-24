@@ -7,7 +7,7 @@ import { median } from "@/lib/stats";
 import { addDays, localParts, midnightUtc } from "@/lib/time";
 import { totalsOf } from "@/lib/totals";
 import type { MachineSummary, Overview } from "@/lib/types/overview";
-import { allEvents, allSignals, cachedUntilChange, careLog, machineStatus, missingBrews, nowS, primaryMachine, toItem, type EventRow } from "./db";
+import { allEvents, allSignals, cachedUntilChange, careLog, machineStatus, missingBrews, nowS, primaryMachine, productMedians, toItem, type EventRow } from "./db";
 
 function perMachine(brews: EventRow[], undated: Omit<EventRow, "ts">[], primary: number | null): MachineSummary[] {
   const machines = new Map<number, MachineSummary>();
@@ -22,10 +22,10 @@ function perMachine(brews: EventRow[], undated: Omit<EventRow, "ts">[], primary:
 
 export async function getOverview(db: D1Database): Promise<Overview> {
   const { brews, careTimes, maintenance, ...settled } = await cachedUntilChange(db, "overview", async (today) => {
-    const [events, signals, primary, gaps, care] = await Promise.all([allEvents(db), allSignals(db), primaryMachine(db), missingBrews(db), careLog(db)]);
+    const [events, signals, primary, gaps, care, medians] = await Promise.all([allEvents(db), allSignals(db), primaryMachine(db), missingBrews(db), careLog(db), productMedians(db)]);
     const dated = events.dated.filter((e) => !isCare(e.code));
     const undated = events.undated.filter((e) => !isCare(e.code));
-    const allTime = totalsOf([...dated, ...undated]);
+    const allTime = totalsOf([...dated, ...undated], medians);
     const undatedBrews = undated.reduce((a, e) => a + e.n, 0);
     const last = dated.at(-1);
 

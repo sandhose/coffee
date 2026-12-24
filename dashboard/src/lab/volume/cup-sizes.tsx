@@ -1,10 +1,10 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { LegendItem } from "@/components/columns";
 import { Swatch, TipRow, fmt, fmt1, useTip } from "@/components/common";
+import { Legend, percent, tipProps } from "@/components/volume";
 import { seriesColor } from "@/lib/products";
 import { volumeProductsQuery } from "@/server/lab/volume";
 import { MIN_MONTH_CUPS, type CupSizes, type MonthSizes } from "./products";
-import { Legend, percent, tipProps } from "./shared";
 
 export const meta = {
   title: "Cup sizes",

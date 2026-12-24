@@ -1,6 +1,7 @@
 import { isDate, mondayOfIsoWeek, startOfWeek, type Zoom } from "./time";
 import type { DailyRange } from "./types/daily";
 import type { CompareMode, PatternMode } from "./types/patterns";
+import type { Measure } from "./volume";
 
 /** Page state carried in the URL. Absent keys mean the default (today, this week). */
 export interface DashboardSearch {
@@ -13,6 +14,8 @@ export interface DashboardSearch {
   cmp?: CompareMode;
   /** Minutes per column of the time-of-day chart, when not an hour. */
   slot?: "15";
+  /** What the counting sections add up, when not brews. */
+  measure?: Exclude<Measure, "brews">;
 }
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
@@ -34,6 +37,8 @@ export function validateSearch(raw: Record<string, unknown>): DashboardSearch {
   const cmp = oneOf(raw.cmp, ["none", "12w", "all"] as const);
   if (cmp && cmp !== "12w") out.cmp = cmp;
   if (String(raw.slot ?? "") === "15") out.slot = "15";
+  const measure = oneOf(raw.measure, ["cups", "ml"] as const);
+  if (measure) out.measure = measure;
   return out;
 }
 

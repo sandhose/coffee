@@ -32,6 +32,7 @@ export function Columns({
   valueLabel,
   markerLabel,
   integers = true,
+  format = fmt1.format,
   gap = "18%",
   className,
 }: {
@@ -40,6 +41,8 @@ export function Columns({
   valueLabel: string;
   markerLabel?: string;
   integers?: boolean;
+  /** Writes a value on the axis and in the text table. */
+  format?: (value: number) => string;
   /** Space between columns, as a share of the column pitch. */
   gap?: string;
   className?: string;
@@ -76,10 +79,10 @@ export function Columns({
       <div className="flex flex-1 pt-2">
         <div aria-hidden className="relative mr-2 w-max text-right">
           {/* The widest label sizes the axis. */}
-          <span className="invisible">{fmt1.format(top)}</span>
+          <span className="invisible">{format(top)}</span>
           {ticks.map((t) => (
             <span key={t} className="absolute right-0 translate-y-1/2 leading-none" style={{ bottom: pct(t) }}>
-              {fmt1.format(t)}
+              {format(t)}
             </span>
           ))}
         </div>
@@ -153,7 +156,7 @@ export function Columns({
         </div>
       </div>
       <div aria-hidden className="flex pt-1.5">
-        <span className="invisible mr-2 h-0">{fmt1.format(top)}</span>
+        <span className="invisible mr-2 h-0">{format(top)}</span>
         <div className="flex h-4 min-w-0 flex-1">
           {columns.map((c) => (
             <span key={c.key} className="flex min-w-0 flex-1 justify-center whitespace-nowrap">
@@ -176,8 +179,8 @@ export function Columns({
             {columns.map((c, i) => (
               <tr key={c.key}>
                 <th>{c.name}</th>
-                <td>{c.pending ? "not yet" : fmt1.format(totals[i]!)}</td>
-                {markerLabel && <td>{c.marker === undefined ? "" : fmt1.format(c.marker)}</td>}
+                <td>{c.pending ? "not yet" : format(totals[i]!)}</td>
+                {markerLabel && <td>{c.marker === undefined ? "" : format(c.marker)}</td>}
               </tr>
             ))}
           </tbody>

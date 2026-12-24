@@ -3,16 +3,18 @@ import { useDeferredValue, useState } from "react";
 import { Columns, LegendItem } from "@/components/columns";
 import { Swatch, TipRow, useTip } from "@/components/common";
 import { hourLabel, stepOf } from "@/components/heatmap";
+import { Legend, tipProps } from "@/components/volume";
 import { SERIES } from "@/lib/products";
 import { formatDayMonth, formatShortDate, isWorkday, weekdayOf } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { formatMeasure, type Measure } from "@/lib/volume";
 import { measuredQuery, type Measured } from "@/server/lab/volume";
-import { Choice, Legend, tipProps } from "./shared";
+import { Choice } from "./shared";
 
 export const meta = {
   title: "Brews, cups or litres",
-  blurb: "The same days and the same weekday hours under three measures. A prototype of one switch for the daily chart, the calendar and the patterns.",
+  blurb: "The same days and the same weekday hours under three measures. The switch on the main page does the same to the daily chart, the calendar and the patterns.",
+  promoted: "daily" as const,
 };
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];

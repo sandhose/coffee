@@ -6,12 +6,13 @@ import { LegendItem } from "@/components/columns";
 import { Swatch, TipRow, fmt } from "@/components/common";
 import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/chart";
 import { isPointerClick } from "@/components/use-jump";
+import { ESTIMATED, EstimatedPattern, Legend } from "@/components/volume";
 import { gapDates, gapText, gapsIn, workdayMean } from "@/lib/incomplete";
 import { SERIES } from "@/lib/products";
 import { addDays, formatDayMonth, formatShortDate, isWorkday } from "@/lib/time";
 import { formatLitres, mlOf, type VolumeBucket } from "@/lib/volume";
 import { volumeDaysQuery, type VolumeDays } from "@/server/lab/volume";
-import { Choice, ESTIMATED, EstimatedPattern, Legend } from "./shared";
+import { Choice } from "./shared";
 
 export const meta = {
   title: "Litres per day",

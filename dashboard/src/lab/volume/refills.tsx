@@ -2,12 +2,12 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { LegendItem } from "@/components/columns";
 import { TipRow, fmt, fmt1, useTip } from "@/components/common";
 import { TimelineLink } from "@/components/timeline-link";
+import { Legend, tipProps } from "@/components/volume";
 import { quantile } from "@/lib/stats";
 import { formatClock, formatDate, formatShortDate, localParts } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { formatLitres, mlOf } from "@/lib/volume";
 import { volumeTankQuery } from "@/server/lab/volume";
-import { Legend, tipProps } from "./shared";
 import type { Refill } from "./tank";
 
 export const meta = {

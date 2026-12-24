@@ -4,12 +4,12 @@ import { useMemo } from "react";
 import { LegendItem } from "@/components/columns";
 import { Swatch, TipRow, fmt, fmt1, useTip } from "@/components/common";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Legend, tipProps } from "@/components/volume";
 import { seriesColor } from "@/lib/products";
 import { cn } from "@/lib/utils";
 import { formatLitres, mlOf } from "@/lib/volume";
 import { volumeProductsQuery } from "@/server/lab/volume";
 import type { ProductVolume } from "./products";
-import { Legend, tipProps } from "./shared";
 
 export const meta = {
   title: "Volume by product",

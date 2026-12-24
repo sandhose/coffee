@@ -33,6 +33,8 @@ export function Heatmap({
   totalHeader,
   isPending,
   onSelect,
+  format = String,
+  unit = "brews",
 }: {
   rows: HeatRow[];
   lo: number;
@@ -41,6 +43,10 @@ export function Heatmap({
   cellHeight?: number;
   describe: (row: HeatRow, hour: number, value: number) => ReactNode;
   totalHeader?: string;
+  /** Writes a cell's value, for the legend and for screen readers. */
+  format?: (value: number) => string;
+  /** What a cell counts, for the legend. */
+  unit?: string;
   /** Marks cells that have not happened yet. */
   isPending?: (row: HeatRow, hour: number) => boolean;
   /** Called when a cell that is not pending is clicked with a mouse or pen. */
@@ -66,7 +72,7 @@ export function Heatmap({
                   key={h}
                   data-tip-mark
                   tabIndex={-1}
-                  aria-label={`${hourLabel(h)}: ${pending ? "not yet" : v}`}
+                  aria-label={`${hourLabel(h)}: ${pending ? "not yet" : format(v)}`}
                   className={cn(
                     "rounded-[3px] outline-offset-1 transition-colors duration-300 motion-reduce:transition-none hover:outline hover:outline-2 hover:outline-foreground/60",
                     onSelect && !pending && "cursor-pointer",
@@ -111,8 +117,8 @@ export function Heatmap({
             <span key={i} className="h-2.5 w-4 rounded-[2px]" style={{ background: `var(--seq-${i})` }} />
           ))}
         </div>
-        <span className="tabular-nums">{max}</span>
-        <span>brews per cell</span>
+        <span className="tabular-nums">{format(max)}</span>
+        <span>{unit} per cell</span>
         {rows.some((row) => hours.some((h) => isPending?.(row, h))) && (
           <span className="flex items-center gap-1.5 sm:ml-3">
             <NotYetSwatch /> not yet

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { bucketBrews } from "./aggregate";
-import { asMeasure, bucketVolume, formatLitres, formatMeasure, medianVolumes, mlOf, pouredBy, volumeOf } from "./volume";
+import { asMeasure, bucketVolume, formatAmount, formatLitres, formatMeasure, formatTick, medianVolumes, mlOf, pouredBy, volumeOf } from "./volume";
 
 const COFFEE = 0x03;
 const TWO_COFFEES = 0x13;
@@ -79,5 +79,14 @@ describe("formatting", () => {
     expect(formatMeasure(1, "cups")).toBe("1 cup");
     expect(formatMeasure(47, "brews")).toBe("47 brews");
     expect(formatMeasure(5634, "ml")).toBe("5.63 L");
+  });
+
+  it("keeps three digits of litres", () => {
+    expect([942, 9420, 9996, 41_500, 99_960, 586_905].map((ml) => formatAmount(ml, "ml"))).toEqual(["0.94 L", "9.42 L", "10.0 L", "41.5 L", "100 L", "587 L"]);
+    expect(formatAmount(47.25, "brews")).toBe("47.3");
+  });
+
+  it("writes round axis values without padding", () => {
+    expect([0, 2500, 10_000, 250].map((ml) => formatTick(ml, "ml"))).toEqual(["0 L", "2.5 L", "10 L", "0.25 L"]);
   });
 });

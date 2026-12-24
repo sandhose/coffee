@@ -8,6 +8,7 @@ import { resolveWeek } from "@/lib/search";
 import { addDays, formatDayMonth, formatShortDate, isoWeekLabel, startOfWeek } from "@/lib/time";
 import type { CompareMode, PatternMode, PatternsData } from "@/lib/types/patterns";
 import { cn } from "@/lib/utils";
+import { MEASURE_LABEL, MEASURE_NOUN, formatAmount, formatMeasure, formatTick, type Measure } from "@/lib/volume";
 import { overviewQuery } from "@/queries/overview";
 import { patternsQuery } from "@/queries/patterns";
 import { Columns, LegendItem, MarkerSwatch } from "./columns";
@@ -15,18 +16,17 @@ import { DateJump, Panel, PlainLink, QueryFallback, Section, Segmented, StepLink
 import { Heatmap, hourLabel, type HeatRow } from "./heatmap";
 import { useTimelineJump } from "./use-jump";
 import { useNear } from "./use-near";
-
-const fmt2 = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 });
+import { ESTIMATE_NOTE, MeasureSwitch } from "./volume";
 
 const WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-/** How the brews of a single week compare with the reference. */
-function comparisonText({ total, elapsed, reference }: PatternsData): string {
+/** How a single week compares with the reference. */
+function comparisonText({ total, elapsed, reference, measure }: PatternsData): string {
   if (!reference) return "";
-  if (elapsed === null) return `${fmt.format(total)} brews that week, ${fmt1.format(reference.total)} on average`;
+  if (elapsed === null) return `${formatMeasure(total, measure)} that week, ${formatAmount(reference.total, measure)} on average`;
   const until = `${WEEKDAY_NAMES[Math.floor(elapsed / MINUTES_PER_DAY)]} ${clock(elapsed % MINUTES_PER_DAY)}`;
-  return `${fmt.format(total)} brews so far, ${fmt1.format(reference.total)} on average by ${until}`;
+  return `${formatMeasure(total, measure)} so far, ${formatAmount(reference.total, measure)} on average by ${until}`;
 }
 
 function periodText(d: PatternsData): string {
@@ -41,7 +41,7 @@ const pad2 = (n: number) => String(n).padStart(2, "0");
 const clock = (minute: number) => `${pad2(Math.floor(minute / 60))}:${pad2(minute % 60)}`;
 
 /** Lets a panel's chart take the height its neighbours give the row. */
-const FILL = "flex flex-col [&>div]:flex [&>div]:flex-1 [&>div]:flex-col";
+const FILL = "flex flex-col [&>div:last-child]:flex [&>div:last-child]:flex-1 [&>div:last-child]:flex-col";
 
 function Legend({ children }: { children: ReactNode }) {
   return <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">{children}</div>;
@@ -64,15 +64,19 @@ function ReferenceLegend({ data, pending }: { data: PatternsData; pending?: bool
 const oneSeries = (value: number) => [{ key: "value", color: "var(--chart-1)", value }];
 
 function WeekdayChart({ data }: { data: PatternsData }) {
-  const { elapsed, reference } = data;
+  const { elapsed, reference, measure } = data;
+  const amount = (v: number) => formatAmount(v, measure);
+  const label = MEASURE_LABEL[measure];
+  const average = `Average ${MEASURE_NOUN[measure]}`;
   const today = elapsed === null ? 7 : Math.floor(elapsed / MINUTES_PER_DAY);
   return (
     <>
       <Columns
-        label="Brews by weekday"
+        label={`${label} by weekday`}
         className="flex-1"
         integers={data.mode === "week" && !reference}
-        valueLabel={data.mode === "week" ? "Brews" : "Average brews"}
+        format={(v) => formatTick(v, measure)}
+        valueLabel={data.mode === "week" ? label : average}
         markerLabel={reference?.label}
         gap="40%"
         columns={WEEKDAYS.map((label, i) => ({
@@ -85,16 +89,16 @@ function WeekdayChart({ data }: { data: PatternsData }) {
           tip: (
             <>
               <TipRow
-                label={data.mode === "week" ? "Brews" : "Average brews"}
-                value={i > today ? "not yet" : fmt1.format(data.weekday[i]!)}
+                label={data.mode === "week" ? label : average}
+                value={i > today ? "not yet" : amount(data.weekday[i]!)}
               />
               {reference && i <= today && (
                 <TipRow
                   label={i === today ? `Average by ${clock(elapsed! % MINUTES_PER_DAY)}` : "Average"}
-                  value={fmt1.format(reference.weekday[i]!)}
+                  value={amount(reference.weekday[i]!)}
                 />
               )}
-              {reference && i >= today && today < 7 && <TipRow label="Average, whole day" value={fmt1.format(reference.weekdayFull[i]!)} />}
+              {reference && i >= today && today < 7 && <TipRow label="Average, whole day" value={amount(reference.weekdayFull[i]!)} />}
             </>
           ),
         }))}
@@ -105,15 +109,19 @@ function WeekdayChart({ data }: { data: PatternsData }) {
 }
 
 function HourChart({ data }: { data: PatternsData }) {
-  const { elapsed, reference } = data;
+  const { elapsed, reference, measure } = data;
+  const amount = (v: number) => formatAmount(v, measure);
+  const label = MEASURE_LABEL[measure];
+  const average = `Average ${MEASURE_NOUN[measure]}`;
   const isPending = (h: number) => elapsed !== null && elapsed < h * 60;
   return (
     <>
       <Columns
-        label="Brews by hour"
+        label={`${label} by hour`}
         className="flex-1"
         integers={data.mode === "week" && !reference}
-        valueLabel={data.mode === "week" ? "Brews" : "Average brews per week"}
+        format={(v) => formatTick(v, measure)}
+        valueLabel={data.mode === "week" ? label : `${average} per week`}
         markerLabel={reference?.label}
         columns={HOURS.map((h) => ({
           key: String(h),
@@ -124,8 +132,8 @@ function HourChart({ data }: { data: PatternsData }) {
           pending: isPending(h),
           tip: (
             <>
-              <TipRow label={data.mode === "week" ? "Brews" : "Average per week"} value={isPending(h) ? "not yet" : fmt1.format(data.hour[h]!)} />
-              {reference && !isPending(h) && <TipRow label="Average" value={fmt1.format(reference.hour[h]!)} />}
+              <TipRow label={data.mode === "week" ? label : "Average per week"} value={isPending(h) ? "not yet" : amount(data.hour[h]!)} />
+              {reference && !isPending(h) && <TipRow label="Average" value={amount(reference.hour[h]!)} />}
             </>
           ),
         }))}
@@ -135,21 +143,24 @@ function HourChart({ data }: { data: PatternsData }) {
   );
 }
 
-function QuarterChart({ profile }: { profile: QuarterProfile }) {
+const fmt2 = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 });
+
+function QuarterChart({ profile, measure }: { profile: QuarterProfile; measure: Measure }) {
   const at = (slot: number) => clock(PROFILE_FROM_HOUR * 60 + slot * 15);
   return (
     <Columns
-      label="Average brews per quarter hour of a workday"
+      label={`Average ${MEASURE_NOUN[measure]} per quarter hour of a workday`}
       className="flex-1"
       integers={false}
-      valueLabel="Average brews"
+      format={(v) => formatTick(v, measure)}
+      valueLabel={`Average ${MEASURE_NOUN[measure]}`}
       gap="2px"
       columns={profile.slots.map((v, i) => ({
         key: String(i),
         label: i % 8 === 0 ? pad2(PROFILE_FROM_HOUR + i / 4) : undefined,
         name: `${at(i)}–${at(i + 1)}`,
         segments: oneSeries(v),
-        tip: <TipRow label="Average per workday" value={fmt2.format(v)} />,
+        tip: <TipRow label="Average per workday" value={measure === "ml" ? formatAmount(v, measure) : fmt2.format(v)} />,
       }))}
     />
   );
@@ -166,11 +177,12 @@ function TimeOfDay({ data }: { data: PatternsData }) {
   const { slot } = useDashboardSearch();
   const profile = slot === "15" ? data.quarters : null;
   const why = `Needs a period of at least ${PROFILE_MIN_WEEKS} weeks, so that it shows the office and not single people`;
-  let note = "Average brews per week in each hour, over complete days.";
+  const noun = MEASURE_NOUN[data.measure];
+  let note = `Average ${noun} per week in each hour, over complete days.`;
   if (profile) {
-    note = `Average brews per 15 minutes, Monday to Friday, over the complete days of ${data.weeks} weeks. ${peaks(profile)} The ${percent(profile.outside)} of brews before ${clock(PROFILE_FROM_HOUR * 60)} or after ${clock(PROFILE_TO_HOUR * 60)} are left out.`;
+    note = `Average ${noun} per 15 minutes, Monday to Friday, over the complete days of ${data.weeks} weeks. ${peaks(profile)} The ${percent(profile.outside)} of ${noun} before ${clock(PROFILE_FROM_HOUR * 60)} or after ${clock(PROFILE_TO_HOUR * 60)} are left out.`;
   } else if (slot === "15") note = `Shown by hour. 15 minutes: ${why.charAt(0).toLowerCase()}${why.slice(1)}.`;
-  else if (data.mode === "week") note = data.elapsed === null ? "Brews that week in each hour." : "Brews this week so far in each hour.";
+  else if (data.mode === "week") note = data.elapsed === null ? `${MEASURE_LABEL[data.measure]} that week in each hour.` : `${MEASURE_LABEL[data.measure]} this week so far in each hour.`;
   return (
     <Panel
       title="By time of day"
@@ -195,7 +207,7 @@ function TimeOfDay({ data }: { data: PatternsData }) {
           </div>
         )}
       </div>
-      {profile ? <QuarterChart profile={profile} /> : <HourChart data={data} />}
+      {profile ? <QuarterChart profile={profile} measure={data.measure} /> : <HourChart data={data} />}
     </Panel>
   );
 }
@@ -208,7 +220,7 @@ function percent(share: number): string {
 const MIX_COLUMNS = "grid grid-cols-[7rem_minmax(0,1fr)_2.5rem_2.5rem_2.25rem] items-center gap-x-2 sm:grid-cols-[10rem_minmax(0,1fr)_2.75rem_2.75rem_2.5rem]";
 
 function ProductMix({ data }: { data: PatternsData }) {
-  if (!data.total) return <p className="text-sm text-muted-foreground">No brews.</p>;
+  if (!data.brews) return <p className="text-sm text-muted-foreground">No brews.</p>;
   const max = Math.max(...data.mix.map((m) => m.cups));
   return (
     <div role="table" aria-label="Product mix" className="text-sm">
@@ -231,7 +243,7 @@ function ProductMix({ data }: { data: PatternsData }) {
             </span>
             <span role="cell" className="text-right text-xs tabular-nums">{fmt.format(m.n)}</span>
             <span role="cell" className="text-right text-xs tabular-nums">{fmt.format(m.cups)}</span>
-            <span role="cell" className="text-right text-xs tabular-nums text-muted-foreground">{percent(m.n / data.total)}</span>
+            <span role="cell" className="text-right text-xs tabular-nums text-muted-foreground">{percent(m.n / data.brews)}</span>
           </div>
         ))}
       </div>
@@ -332,8 +344,8 @@ const COMPARISONS: { key: CompareMode; label: string }[] = [
 ];
 
 export function Patterns() {
-  const { pmode = "week", week, cmp = "12w" } = useDashboardSearch();
-  const query = useQuery({ ...patternsQuery({ pmode, week, cmp }), enabled: useNear() });
+  const { pmode = "week", week, cmp = "12w", measure } = useDashboardSearch();
+  const query = useQuery({ ...patternsQuery({ pmode, week, cmp, measure }), enabled: useNear() });
   const { data } = query;
   return (
     <Section
@@ -343,6 +355,7 @@ export function Patterns() {
       description={data ? <span className="font-medium text-foreground">{periodText(data)}</span> : null}
       controls={
         <>
+          <MeasureSwitch />
           <Segmented
             label="Period"
             items={MODES.map((m) => ({
@@ -432,6 +445,7 @@ function DayLabel({ date, pending }: { date: string; pending: boolean }) {
 function PatternPanels({ data }: { data: PatternsData }) {
   const isWeek = data.mode === "week";
   const averaged = !isWeek;
+  const { measure } = data;
   const max = Math.max(0, ...data.grid.flat());
   const activeHours = HOURS.filter((h) => data.grid.some((row) => row[h]! > 0));
   const lo = Math.min(7, ...activeHours);
@@ -445,9 +459,12 @@ function PatternPanels({ data }: { data: PatternsData }) {
       <Panel
         title="Hour by weekday"
         note={
-          averaged
-            ? `${fmt.format(data.total)} brews in ${data.weeks} weeks. Colours show the sum over the period.`
-            : "Select a day or a cell to open that day in the timeline."
+          <>
+            {averaged
+              ? `${formatMeasure(data.total, measure)} in ${data.weeks} weeks. Colours show the sum over the period.`
+              : "Select a day or a cell to open that day in the timeline."}
+            <span className="block">{ESTIMATE_NOTE}</span>
+          </>
         }
         className="lg:col-span-2"
       >
@@ -458,11 +475,13 @@ function PatternPanels({ data }: { data: PatternsData }) {
                 key: String(i),
                 label: isWeek ? <DayLabel date={addDays(data.first, i)} pending={isPending({ key: String(i), label: "", cells }, 0)} /> : WEEKDAYS[i],
                 cells,
-                total: isPending({ key: String(i), label: "", cells }, 0) ? "–" : fmt.format(cells.reduce((a, b) => a + b, 0)),
+                total: isPending({ key: String(i), label: "", cells }, 0) ? "–" : formatAmount(cells.reduce((a, b) => a + b, 0), measure),
               }))}
               lo={lo}
               hi={hi}
               max={max}
+              format={(v) => formatAmount(v, measure)}
+              unit={MEASURE_NOUN[measure]}
               totalHeader="total"
               isPending={isPending}
               onSelect={isWeek ? (row) => jump("day", dateOf(row)) : undefined}
@@ -471,7 +490,7 @@ function PatternPanels({ data }: { data: PatternsData }) {
                   <div className="font-medium">
                     {isWeek ? formatShortDate(dateOf(row)) : `${WEEKDAY_NAMES[Number(row.key)]}s`}, {hourLabel(h)}–{hourLabel(h + 1)}
                   </div>
-                  <TipRow label={averaged ? `Brews in ${data.weeks} weeks` : "Brews"} value={isPending(row, h) ? "not yet" : fmt.format(v)} />
+                  <TipRow label={averaged ? `${MEASURE_LABEL[measure]} in ${data.weeks} weeks` : MEASURE_LABEL[measure]} value={isPending(row, h) ? "not yet" : formatAmount(v, measure)} />
                 </div>
               )}
             />
@@ -481,7 +500,7 @@ function PatternPanels({ data }: { data: PatternsData }) {
       <TimeOfDay data={data} />
       <Panel
         title="By weekday"
-        note={averaged ? `Average brews per day, over the complete days of ${data.weeks} weeks.` : data.elapsed === null ? "Brews on each day of that week." : "Brews on each day of this week."}
+        note={averaged ? `Average ${MEASURE_NOUN[measure]} per day, over the complete days of ${data.weeks} weeks.` : `${MEASURE_LABEL[measure]} on each day of ${data.elapsed === null ? "that" : "this"} week.`}
         className={FILL}
       >
         <WeekdayChart data={data} />
@@ -510,7 +529,7 @@ function PatternPanels({ data }: { data: PatternsData }) {
           className={FILL}
           note={
             data.strength.brews
-              ? `${fmt.format(data.strength.brews)} brews, in beans on the machine's scale. Among the doubles only 2 Coffee specials report one, so ${percent(data.strength.doublesWithout / data.total)} of all brews are missing here.`
+              ? `${fmt.format(data.strength.brews)} brews, in beans on the machine's scale. Among the doubles only 2 Coffee specials report one, so ${percent(data.strength.doublesWithout / data.brews)} of all brews are missing here.`
               : "No strength recorded in this period."
           }
         >

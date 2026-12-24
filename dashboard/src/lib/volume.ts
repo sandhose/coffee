@@ -48,7 +48,7 @@ export const nothing = (): Poured => ({ recorded: 0, estimated: 0 });
 
 export const mlOf = (p: Poured) => p.recorded + p.estimated;
 
-function pour(into: Poured, { ml, estimated }: Volume) {
+export function pour(into: Poured, { ml, estimated }: Volume) {
   into[estimated ? "estimated" : "recorded"] += ml;
 }
 
@@ -118,9 +118,26 @@ export function formatLitres(ml: number, digits: 0 | 1 | 2 = 1): string {
 }
 
 const count = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 });
+const tick = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 });
+
+/** What each measure is called in a sentence. */
+export const MEASURE_NOUN: Record<Measure, string> = { brews: "brews", cups: "cups", ml: "litres" };
+/** The same at the start of a label. */
+export const MEASURE_LABEL: Record<Measure, string> = { brews: "Brews", cups: "Cups", ml: "Litres" };
+
+/** The number of `formatMeasure` where a label already names the measure: "47", or three digits of litres as "5.63 L". */
+export function formatAmount(value: number, measure: Measure): string {
+  if (measure !== "ml") return count.format(value);
+  return formatLitres(value, value >= 99_950 ? 0 : value >= 9_995 ? 1 : 2);
+}
 
 /** "47 brews", "1 cup" or "5.63 L". */
 export function formatMeasure(value: number, measure: Measure): string {
-  if (measure === "ml") return formatLitres(value, 2);
-  return `${count.format(value)} ${value === 1 ? measure.slice(0, -1) : measure}`;
+  const amount = formatAmount(value, measure);
+  return measure === "ml" ? amount : `${amount} ${value === 1 ? measure.slice(0, -1) : measure}`;
+}
+
+/** A number on an axis: "50" or "2.5 L". */
+export function formatTick(value: number, measure: Measure): string {
+  return measure === "ml" ? `${tick.format(value / 1000)} L` : count.format(value);
 }

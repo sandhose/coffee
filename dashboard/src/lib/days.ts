@@ -2,9 +2,10 @@
 
 import { emptySeries, type SeriesCounts } from "./aggregate";
 import { gapDates, recordingGaps, workdayMean, type WorkdayMean } from "./incomplete";
-import { SERIES, cupsOf, isCare, seriesOf, shotsOf } from "./products";
+import { SERIES, isCare, seriesOf } from "./products";
 import { addDays, isWorkday, localParts, startOfWeek } from "./time";
-import type { Totals } from "./totals";
+import { addBrew, noTotals, type Totals } from "./totals";
+import type { MedianVolumes } from "./volume";
 
 export interface DayEvent {
   ts: number;
@@ -28,7 +29,7 @@ export interface Day extends Totals {
 }
 
 /** Every day from the first brew to `today`, including days with none. */
-export function buildDays(events: DayEvent[], today: string, primary: number | null): Day[] {
+export function buildDays(events: DayEvent[], today: string, primary: number | null, medians: MedianVolumes): Day[] {
   const sorted = [...events].sort((a, b) => a.ts - b.ts);
   const brews = sorted.filter((e) => !isCare(e.code));
   if (!brews.length) return [];
@@ -40,11 +41,7 @@ export function buildDays(events: DayEvent[], today: string, primary: number | n
   for (let date = first; date <= today; date = addDays(date, 1)) {
     const day: Day = {
       date,
-      brews: 0,
-      cups: 0,
-      shots: 0,
-      ml: 0,
-      volumeKnown: 0,
+      ...noTotals(),
       series: emptySeries(),
       weekend: !isWorkday(date),
       loaner: false,
@@ -63,26 +60,21 @@ export function buildDays(events: DayEvent[], today: string, primary: number | n
       if (!day.care.includes(e.code)) day.care.push(e.code);
       continue;
     }
-    day.brews += e.n;
-    day.cups += e.n * cupsOf(e.code);
-    day.shots += e.n * shotsOf(e.code);
+    addBrew(day, e, medians);
     day.series[seriesOf(e.code)] += e.n;
-    if (e.volume_ml !== null) {
-      day.ml += e.volume_ml * e.n;
-      day.volumeKnown += e.n;
-    }
     if (primary !== null && e.machine !== primary) day.loaner = true;
   }
   return days;
 }
 
 function sumDays(days: Day[]): Totals {
-  const t: Totals = { brews: 0, cups: 0, shots: 0, ml: 0, volumeKnown: 0 };
+  const t = noTotals();
   for (const d of days) {
     t.brews += d.brews;
     t.cups += d.cups;
     t.shots += d.shots;
-    t.ml += d.ml;
+    t.poured.recorded += d.poured.recorded;
+    t.poured.estimated += d.poured.estimated;
     t.volumeKnown += d.volumeKnown;
   }
   return t;

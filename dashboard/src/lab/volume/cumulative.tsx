@@ -4,10 +4,10 @@ import { Area, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceLine,
 import { LegendItem } from "@/components/columns";
 import { Swatch, TipRow, useTip } from "@/components/common";
 import { ChartContainer, ChartTooltip } from "@/components/ui/chart";
+import { ESTIMATED, EstimatedPattern, Legend, tipProps } from "@/components/volume";
 import { formatDate } from "@/lib/time";
 import { formatLitres, mlOf } from "@/lib/volume";
 import { volumeDaysQuery, type VolumeDays } from "@/server/lab/volume";
-import { ESTIMATED, EstimatedPattern, Legend, tipProps } from "./shared";
 
 export const meta = {
   title: "Litres since August",

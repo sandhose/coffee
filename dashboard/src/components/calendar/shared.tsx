@@ -1,9 +1,10 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Swatch, fmt, fmt1 } from "../common";
+import { Swatch, fmt } from "../common";
 import { SERIES, codeName } from "@/lib/products";
 import { addDays, formatDate } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import type { Day } from "@/lib/days";
+import { MEASURE_NOUN, formatAmount, formatMeasure, formatTick, mlOf, type Measure } from "@/lib/volume";
 import { TimelineLink } from "../timeline-link";
 
 /**
@@ -48,8 +49,15 @@ export function usePicker(fallback: string, steps: { x: number; y: number }) {
 
 const STEPS = 7;
 
-export function binWidth(max: number): number {
-  return Math.max(1, Math.ceil(max / STEPS));
+const HALF_LITRE = 500;
+
+export function binWidth(max: number, measure: Measure = "brews"): number {
+  const unit = measure === "ml" ? HALF_LITRE : 1;
+  return Math.max(1, Math.ceil(max / STEPS / unit)) * unit;
+}
+
+export function amountOf(day: Day, measure: Measure): number {
+  return measure === "ml" ? mlOf(day.poured) : day[measure];
 }
 
 export function stepOf(value: number, width: number): number {
@@ -80,17 +88,19 @@ export function DayMark({
   width,
   mark,
   showCount,
+  measure = "brews",
 }: {
   day: Day;
   width: number;
   mark: ReturnType<typeof usePicker>["mark"];
   showCount?: boolean;
+  measure?: Measure;
 }) {
-  const step = stepOf(day.brews, width);
+  const step = stepOf(amountOf(day, measure), width);
   return (
     <TimelineLink
       date={day.date}
-      aria-label={`${formatDate(day.date)}: ${day.brews} brews${day.incomplete ? ", incomplete" : ""}${day.care.length ? ", care programme" : ""}`}
+      aria-label={`${formatDate(day.date)}: ${formatMeasure(amountOf(day, measure), measure)}${day.incomplete ? ", incomplete" : ""}${day.care.length ? ", care programme" : ""}`}
       {...mark(day.date)}
       className={cn(
         "relative flex aspect-square w-full items-center justify-center rounded-[3px] text-[11px] leading-none tabular-nums",
@@ -109,20 +119,21 @@ export function DayMark({
   );
 }
 
-export function Legend({ width, max }: { width: number; max: number }) {
-  const bins = Array.from({ length: STEPS }, (_, i) => ({ step: i + 1, lo: i * width + 1, hi: (i + 1) * width })).filter(
-    (b) => b.lo <= max,
-  );
+export function Legend({ width, max, measure = "brews" }: { width: number; max: number; measure?: Measure }) {
+  // Litres are continuous: a bin starts where the one before it ends.
+  const from = measure === "ml" ? 0 : 1;
+  const bins = Array.from({ length: STEPS }, (_, i) => ({ step: i + 1, lo: i * width + from, hi: (i + 1) * width })).filter((b) => b.lo <= max);
+  const number = (v: number) => formatTick(v, measure).replace(" L", "");
   return (
     <div className="space-y-2 text-xs text-muted-foreground">
       <div className="flex flex-wrap items-end gap-[2px]">
         {[{ step: 0, lo: 0, hi: 0 }, ...bins].map((b) => (
           <span key={b.step} className="flex min-w-[2.4rem] flex-col items-center gap-0.5 text-[11px] tabular-nums">
             <span className="h-2.5 w-full rounded-[2px]" style={{ background: `var(--seq-${b.step})` }} />
-            {b.step === 0 ? "0" : `${b.lo}–${b.hi}`}
+            {b.step === 0 ? "0" : `${number(b.lo)}–${number(b.hi)}`}
           </span>
         ))}
-        <span className="ml-2">brews a day</span>
+        <span className="ml-2">{MEASURE_NOUN[measure]} a day</span>
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1">
         <span className="flex items-center gap-1.5">
@@ -183,7 +194,7 @@ export function DayReadout({ day }: { day: Day }) {
       facts={[
         `${fmt.format(day.brews)} ${day.brews === 1 ? "brew" : "brews"}`,
         `${fmt.format(day.cups)} cups`,
-        `${fmt1.format(day.ml / 1000)} L`,
+        `${formatAmount(mlOf(day.poured), "ml")}${day.poured.estimated > 0 ? `, ${formatAmount(day.poured.estimated, "ml")} of it estimated` : ""}`,
         ...notes,
       ].join(" · ")}
       open={

@@ -1,12 +1,14 @@
 import { useEffect, useRef } from "react";
 import { formatDayMonth, startOfWeek, weekdayOf } from "@/lib/time";
 import { byWeek, type Day } from "@/lib/days";
-import { DayMark, DayReadout, Legend, binWidth, usePicker } from "./shared";
+import { formatMeasure, type Measure } from "@/lib/volume";
+import { ESTIMATE_NOTE } from "../volume";
+import { DayMark, DayReadout, Legend, amountOf, binWidth, usePicker } from "./shared";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const monthName = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "short" });
 
-export function CalendarHeatmap({ days }: { days: Day[] }) {
+export function CalendarHeatmap({ days, measure = "brews" }: { days: Day[]; measure?: Measure }) {
   const last = days.at(-1);
   const picker = usePicker(last?.date ?? "", { x: 7, y: 1 });
   const scroller = useRef<HTMLDivElement>(null);
@@ -19,8 +21,8 @@ export function CalendarHeatmap({ days }: { days: Day[] }) {
 
   if (!last) return <p className="text-sm text-muted-foreground">No brews recorded yet.</p>;
 
-  const max = Math.max(...days.map((d) => d.brews));
-  const width = binWidth(max);
+  const max = Math.max(...days.map((d) => amountOf(d, measure)));
+  const width = binWidth(max, measure);
   // A month is labelled on the column holding its first day; the leading month
   // only when it is far enough from the next label.
   const labels = weeks.flatMap((w, col) => {
@@ -66,7 +68,7 @@ export function CalendarHeatmap({ days }: { days: Day[] }) {
             const col = weeks.findIndex((w) => w.key === startOfWeek(day.date));
             return (
               <div key={day.date} style={{ gridColumn: col + 2, gridRow: weekdayOf(day.date) + 2 }}>
-                <DayMark day={day} width={width} mark={picker.mark} />
+                <DayMark day={day} width={width} mark={picker.mark} measure={measure} />
               </div>
             );
           })}
@@ -74,9 +76,10 @@ export function CalendarHeatmap({ days }: { days: Day[] }) {
       </div>
       <div className="space-y-3">
       <DayReadout day={selected} />
-      <Legend width={width} max={max} />
+      <Legend width={width} max={max} measure={measure} />
       <p className="text-xs text-muted-foreground">
-        Recorded since {formatDayMonth(days[0]!.date)}. The busiest day had {max} brews.
+        Recorded since {formatDayMonth(days[0]!.date)}. The biggest day had {formatMeasure(max, measure)}.
+        <span className="block">{ESTIMATE_NOTE}</span>
       </p>
       </div>
       </div>

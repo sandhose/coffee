@@ -6,7 +6,7 @@ import {
 import { addDays, isWorkday, localParts, midnightUtc, startOfWeek } from "@/lib/time";
 import { totalsOf } from "@/lib/totals";
 import type { Records, RushNow } from "@/lib/types/rush";
-import { allEvents, cachedUntilChange, missingBrews, nowS } from "./db";
+import { allEvents, cachedUntilChange, missingBrews, nowS, productMedians } from "./db";
 
 /** The dated brews, in time order. */
 export function loadBrews(db: D1Database): Promise<Brew[]> {
@@ -43,7 +43,7 @@ export async function getRushNow(db: D1Database): Promise<RushNow> {
 
 export function getRecords(db: D1Database): Promise<Records> {
   return cachedUntilChange(db, "records", async (today) => {
-    const [brews, { dated, undated }] = await Promise.all([loadBrews(db), allEvents(db)]);
+    const [brews, { dated, undated }, medians] = await Promise.all([loadBrews(db), allEvents(db), productMedians(db)]);
     const { days, hours, weeks } = countBrews(brews);
     const run = longestRun(detectRuns(brews));
     const dayStart = midnightUtc(today);
@@ -61,7 +61,7 @@ export function getRecords(db: D1Database): Promise<Records> {
         approx: run.rows.some((r) => r.approx),
       },
       streak: streaks(days, today),
-      totals: totalsOf([...dated, ...undated]),
+      totals: totalsOf([...dated, ...undated], medians),
       current: {
         day: days.get(today) ?? 0,
         hour: bestOf(countBrews(todays).hours)?.n ?? 0,

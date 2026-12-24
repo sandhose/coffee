@@ -95,7 +95,7 @@ export function RecordsBoard({ data }: { data: RecordsData }) {
         <Tile label="Cups" value={fmt.format(totals.cups)} unit="cups">
           from {fmt.format(totals.brews)} brews; a double fills two
         </Tile>
-        <Tile label="Poured" value={fmt.format(Math.round(totals.ml / 1000))} unit="litres">
+        <Tile label="Poured" value={fmt.format(Math.round(totals.poured.recorded / 1000))} unit="litres">
           recorded on {fmt.format(totals.volumeKnown)} of {fmt.format(totals.brews)} brews
         </Tile>
         <Tile label="Beans, estimated" value={`${lowKg}–${highKg}`} unit="kg">

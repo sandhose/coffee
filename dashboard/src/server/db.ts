@@ -12,6 +12,7 @@ import type { StoredSignal } from "@/lib/machine/signals";
 import { ALERT_BIT, FLAG_APPROX, codeName, isCare } from "@/lib/products";
 import { localParts, todayParis } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
+import { medianVolumes, type MedianVolumes } from "@/lib/volume";
 
 // How the read endpoints date an event: the board's `at`, else the unix
 // minute when the stamp is wall-clock, else undated (NULL). Queries repeat
@@ -166,6 +167,14 @@ export function allEvents(db: D1Database): Promise<StoredEvents> {
       dated: results.filter((r): r is EventRow => r.ts !== null).sort((a, b) => a.ts - b.ts || a.code - b.code),
       undated: results.filter((r) => r.ts === null),
     };
+  });
+}
+
+/** Median volume of each product over every brew there is, which stands in for a volume that was not recorded. */
+export function productMedians(db: D1Database): Promise<MedianVolumes> {
+  return cachedUntilChange(db, "product-medians", async () => {
+    const { dated, undated } = await allEvents(db);
+    return medianVolumes([...dated, ...undated]);
   });
 }
 

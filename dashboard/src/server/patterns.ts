@@ -5,7 +5,8 @@ import { isCare } from "@/lib/products";
 import { summarizeRecipes } from "@/lib/recipes";
 import { addDays, daysBetween, localParts, midnightUtc, startOfWeek } from "@/lib/time";
 import type { CompareMode, PatternMode, PatternsData } from "@/lib/types/patterns";
-import { allEvents, cachedUntilChange, missingBrews, nowS } from "./db";
+import { asMeasure, type Measure } from "@/lib/volume";
+import { allEvents, cachedUntilChange, missingBrews, nowS, productMedians, type EventRow } from "./db";
 
 function weeksIn(firstMonday: string, nextMonday: string): number {
   return Math.round(daysBetween(firstMonday, nextMonday) / 7);
@@ -18,8 +19,9 @@ export async function getPatterns(
   mode: PatternMode,
   week: string,
   compare: CompareMode,
+  measure: Measure,
 ): Promise<PatternsData> {
-  const { ref, ...rest } = await cachedUntilChange(db, `patterns:${mode}:${week}:${compare}`, async (today) => {
+  const { ref, ...rest } = await cachedUntilChange(db, `patterns:${mode}:${week}:${compare}:${measure}`, async (today) => {
     const thisMonday = startOfWeek(today);
 
     let first = week;
@@ -47,29 +49,32 @@ export async function getPatterns(
       }
     }
 
-    const [{ dated }, gaps] = await Promise.all([allEvents(db), missingBrews(db)]);
+    const [{ dated }, gaps, medians] = await Promise.all([allEvents(db), missingBrews(db), productMedians(db)]);
     const incomplete = gapDates(gaps);
     const brewsIn = (from: string, to: string) => {
       const [start, end] = [midnightUtc(from), midnightUtc(to)];
       return dated.filter((e) => !isCare(e.code) && e.ts >= start && e.ts < end);
     };
+    const measured = (brews: EventRow[]) => asMeasure(brews, measure, medians);
     /** Complete days only, with how many there are of each weekday. */
     const typical = (from: string, to: string) => ({
-      brews: overlayWeeks(brewsIn(from, to).filter((e) => !incomplete.has(localParts(e.ts).date))),
+      brews: overlayWeeks(measured(brewsIn(from, to).filter((e) => !incomplete.has(localParts(e.ts).date)))),
       days: daysByWeekday(from, to, today, incomplete),
     });
     const rows = brewsIn(first, next);
     const average = mode === "week" ? null : typical(first, next);
     const averaged = average && averageWeek(average.brews, average.days);
-    const grid = weekdayHourGrid(rows);
+    const grid = weekdayHourGrid(measured(rows));
     const hour = byHour(grid);
     return {
       mode,
       compare,
+      measure,
       first,
       next,
       weeks,
       total: hour.reduce((a, b) => a + b, 0),
+      brews: rows.reduce((sum, e) => sum + e.n, 0),
       grid,
       hour: averaged?.hour ?? hour,
       weekday: averaged?.weekday ?? byWeekday(grid),

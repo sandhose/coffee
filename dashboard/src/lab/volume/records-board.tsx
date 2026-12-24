@@ -3,12 +3,12 @@ import type { ReactNode } from "react";
 import { TipRow, fmt, useTip } from "@/components/common";
 import { TimelineLink } from "@/components/timeline-link";
 import { hourLabel } from "@/components/heatmap";
+import { ESTIMATED, tipProps } from "@/components/volume";
 import { codeName } from "@/lib/products";
 import { addDays, formatDate, formatDayMonth, formatShortDate } from "@/lib/time";
 import { formatLitres, mlOf } from "@/lib/volume";
 import { volumeRecordsQuery } from "@/server/lab/volume";
 import type { Pour, VolumeRecord } from "./records";
-import { ESTIMATED, tipProps } from "./shared";
 
 export const meta = {
   title: "Volume records",

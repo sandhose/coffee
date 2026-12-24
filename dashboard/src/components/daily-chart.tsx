@@ -6,26 +6,33 @@ import { SERIES, type SeriesKey } from "@/lib/products";
 import { addDays, formatDayMonth, formatShortDate, isWorkday, localParts, weekdayOf } from "@/lib/time";
 import type { DailyBar, DailyData } from "@/lib/types/daily";
 import { cn } from "@/lib/utils";
+import { MEASURE_LABEL, formatAmount, formatMeasure, formatTick } from "@/lib/volume";
 import { dailyQuery } from "@/queries/daily";
 import { CalendarPanel } from "./calendar";
 import { LegendItem } from "./columns";
-import { QueryFallback, Section, Segmented, Swatch, TipRow, fmt, fmt1, useDashboardSearch } from "./common";
+import { QueryFallback, Section, Segmented, Swatch, TipRow, fmt, useDashboardSearch } from "./common";
 import { ChartContainer, ChartTooltip, type ChartConfig } from "./ui/chart";
 import { isPointerClick, useTimelineJump } from "./use-jump";
 import { useNear } from "./use-near";
+import { ESTIMATED, EstimatedPattern, MeasureSwitch } from "./volume";
 
 const config = Object.fromEntries(SERIES.map((s) => [s.key, { label: s.label, color: s.color }])) satisfies ChartConfig;
 
-function summary({ range, buckets, workdays }: DailyData): ReactNode {
-  const total = buckets.reduce((a, b) => a + b.total, 0);
-  const cups = buckets.reduce((a, b) => a + b.cups, 0);
+function summary({ range, measure, buckets, workdays }: DailyData): ReactNode {
+  const sum = (of: (b: DailyBar) => number) => buckets.reduce((a, b) => a + of(b), 0);
+  const brews = `${fmt.format(sum((b) => b.brews))} brews`;
+  const cups = `${fmt.format(sum((b) => b.cups))} cups`;
   return (
     <>
-      {fmt.format(total)} brews, {fmt.format(cups)} cups
+      {measure === "ml"
+        ? `${formatAmount(sum((b) => b.total), "ml")}, ${formatAmount(sum((b) => b.estimated), "ml")} of it estimated`
+        : measure === "cups"
+          ? `${cups} from ${brews}`
+          : `${brews}, ${cups}`}
       {workdays && (
         <>
           {" · "}
-          <span className="font-medium text-foreground">{fmt1.format(workdays.mean)} brews per workday</span> {range === "all" ? `since ${formatDayMonth(FIRST_FULL_DATE)}` : `in the last ${range} days`}
+          <span className="font-medium text-foreground">{formatMeasure(workdays.mean, measure)} per workday</span> {range === "all" ? `since ${formatDayMonth(FIRST_FULL_DATE)}` : `in the last ${range} days`}
         </>
       )}
     </>
@@ -33,24 +40,27 @@ function summary({ range, buckets, workdays }: DailyData): ReactNode {
 }
 
 export function DailyChart() {
-  const { range = "30" } = useDashboardSearch();
-  const query = useQuery({ ...dailyQuery({ range }), enabled: useNear() });
+  const { range = "30", measure } = useDashboardSearch();
+  const query = useQuery({ ...dailyQuery({ range, measure }), enabled: useNear() });
   const { data } = query;
   return (
     <Section
       id="daily"
-      title={data?.unit === "week" ? "Brews per week" : "Brews per day"}
+      title={`${MEASURE_LABEL[data?.measure ?? measure ?? "brews"]} per ${data?.unit ?? "day"}`}
       description={data ? summary(data) : null}
       busy={query.isPlaceholderData}
       controls={
-        <Segmented
-          label="Range"
-          items={[
-            { key: "30", label: "30 days", active: range === "30", update: { range: undefined } },
-            { key: "90", label: "90 days", active: range === "90", update: { range: "90" } },
-            { key: "all", label: "All", active: range === "all", update: { range: "all" } },
-          ]}
-        />
+        <>
+          <MeasureSwitch />
+          <Segmented
+            label="Range"
+            items={[
+              { key: "30", label: "30 days", active: range === "30", update: { range: undefined } },
+              { key: "90", label: "90 days", active: range === "90", update: { range: "90" } },
+              { key: "all", label: "All", active: range === "all", update: { range: "all" } },
+            ]}
+          />
+        </>
       }
       below={<CalendarPanel />}
     >
@@ -87,9 +97,10 @@ function weekends(buckets: DailyBar[]): { first: string; last: string }[] {
 }
 
 function DailyBars({ data }: { data: DailyData }) {
-  const { buckets, unit, today, gaps } = data;
+  const { buckets, unit, measure, today, gaps } = data;
   const jump = useTimelineJump();
-  const hatch = `hatch-${useId().replace(/[^\w-]/g, "")}`;
+  const id = useId().replace(/[^\w-]/g, "");
+  const [hatch, estimated] = [`hatch-${id}`, `estimated-${id}`];
   const [split, setSplit] = useState(true);
   const [trend, setTrend] = useState(true);
   const [hovered, setHovered] = useState<SeriesKey | null>(null);
@@ -107,7 +118,6 @@ function DailyBars({ data }: { data: DailyData }) {
   // Outlines would cover bars that are only a few pixels wide.
   const dense = buckets.length > 60;
   const showTrend = trend && unit === "day";
-  const max = Math.max(0, ...buckets.map((b) => b.total));
 
   return (
     <div className="rounded-xl border bg-card p-4">
@@ -135,6 +145,7 @@ function DailyBars({ data }: { data: DailyData }) {
             <pattern id={hatch} width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
               <rect width="1.5" height="5" fill="var(--status-critical)" />
             </pattern>
+            <EstimatedPattern id={estimated} />
           </defs>
           {unit === "day" &&
             weekends(buckets).map((w) => (
@@ -158,8 +169,8 @@ function DailyBars({ data }: { data: DailyData }) {
             tickLine={false}
             axisLine={false}
             allowDecimals={false}
-            width={max >= 1000 ? 44 : 32}
-            tickFormatter={(v: number) => fmt.format(v)}
+            width={40}
+            tickFormatter={(v: number) => formatTick(v, measure)}
           />
           <ChartTooltip
             cursor={{ fill: "var(--muted-foreground)", opacity: 0.15 }}
@@ -174,7 +185,7 @@ function DailyBars({ data }: { data: DailyData }) {
               <Bar
                 key={s.key}
                 dataKey={s.key}
-                stackId="brews"
+                stackId="total"
                 fill={`var(--color-${s.key})`}
                 fillOpacity={hot && hot !== s.key ? 0.2 : 1}
                 stroke="var(--card)"
@@ -184,7 +195,10 @@ function DailyBars({ data }: { data: DailyData }) {
               />
             ))
           ) : (
-            <Bar dataKey="total" fill="var(--chart-1)" radius={[3, 3, 0, 0]} maxBarSize={24} isAnimationActive={false} />
+            <Bar dataKey={(b: DailyBar) => b.total - b.estimated} stackId="total" fill="var(--chart-1)" radius={measure === "ml" ? 0 : [3, 3, 0, 0]} maxBarSize={24} isAnimationActive={false} />
+          )}
+          {measure === "ml" && (
+            <Bar dataKey="estimated" stackId="total" fill={`url(#${estimated})`} fillOpacity={hot ? 0.2 : 1} maxBarSize={24} isAnimationActive={false} />
           )}
           {showTrend && (
             <Line
@@ -216,6 +230,7 @@ function DailyBars({ data }: { data: DailyData }) {
               <Swatch color={s.color} shape="bar" /> <span className={cn(pinned === s.key && "underline underline-offset-2")}>{s.label}</span>
             </button>
           ))}
+        {measure === "ml" && <LegendItem mark={<Swatch color={ESTIMATED} shape="bar" />}>Estimated</LegendItem>}
         {showTrend && (
           <LegendItem mark={<span aria-hidden className="inline-block w-4 border-t-2 border-foreground" />}>Average of the last 5 workdays</LegendItem>
         )}
@@ -240,7 +255,7 @@ function DailyBars({ data }: { data: DailyData }) {
 }
 
 function BarTip({ data, bucket, lastDay }: { data: DailyData; bucket: DailyBar; lastDay: string }) {
-  const { today, unit, loaner } = data;
+  const { today, unit, measure, loaner } = data;
   const notes = gapsIn(data.gaps, bucket.date, addDays(lastDay, 1)).map((g) => `Missing: ${gapText(g)}`);
   if (loaner && loaner.first <= lastDay && loaner.last >= bucket.date) notes.push("Loaner machine");
   const running = bucket.date <= today && today <= lastDay;
@@ -251,9 +266,10 @@ function BarTip({ data, bucket, lastDay }: { data: DailyData; bucket: DailyBar; 
         {unit === "week" && ` – ${formatShortDate(lastDay)}`}
         {running && ", so far"}
       </div>
-      <TipRow label="Brews" value={fmt.format(bucket.total)} />
+      {measure === "ml" && <TipRow label="Litres" value={formatAmount(bucket.total, measure)} />}
+      <TipRow label="Brews" value={fmt.format(bucket.brews)} />
       <TipRow label="Cups" value={fmt.format(bucket.cups)} />
-      {bucket.trend !== null && <TipRow label="Last 5 workdays" value={fmt1.format(bucket.trend)} />}
+      {bucket.trend !== null && <TipRow label="Last 5 workdays" value={formatAmount(bucket.trend, measure)} />}
       {bucket.total > 0 && (
         <div className="mt-1 border-t pt-1">
           {SERIES.filter((s) => bucket[s.key] > 0).map((s) => (
@@ -264,9 +280,19 @@ function BarTip({ data, bucket, lastDay }: { data: DailyData; bucket: DailyBar; 
                   <Swatch color={s.color} /> {s.label}
                 </span>
               }
-              value={fmt.format(bucket[s.key])}
+              value={formatAmount(bucket[s.key], measure)}
             />
           ))}
+          {bucket.estimated > 0 && (
+            <TipRow
+              label={
+                <span className="flex items-center gap-1.5">
+                  <Swatch color={ESTIMATED} shape="bar" /> Estimated
+                </span>
+              }
+              value={formatAmount(bucket.estimated, measure)}
+            />
+          )}
         </div>
       )}
       {notes.map((n) => (

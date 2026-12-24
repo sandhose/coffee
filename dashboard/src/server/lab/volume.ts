@@ -10,9 +10,9 @@ import { PER_WORKDAY_WEEKS, brewsByDate, periodStats, windowStart } from "@/lib/
 import { SERIES, isCare, isHotWater } from "@/lib/products";
 import { addDays, addMonths, localParts, midnightUtc, startOfWeek } from "@/lib/time";
 import type { PeriodStat } from "@/lib/types/overview";
-import { MEASURES, asMeasure, bucketVolume, medianVolumes, mlOf, pouredBy, type Measure, type MedianVolumes, type Poured, type VolumeBucket } from "@/lib/volume";
+import { MEASURES, asMeasure, bucketVolume, mlOf, pouredBy, type Measure, type MedianVolumes, type Poured, type VolumeBucket } from "@/lib/volume";
 import { live } from "@/queries/live";
-import { allEvents, cachedUntilChange, careLog, firstBrewDate, machineLog, missingBrews, nowS, primaryMachine, type EventRow } from "../db";
+import { allEvents, cachedUntilChange, careLog, firstBrewDate, machineLog, missingBrews, nowS, primaryMachine, productMedians, type EventRow } from "../db";
 
 interface Brews {
   dated: EventRow[];
@@ -26,7 +26,7 @@ function allBrews(db: D1Database): Promise<Brews> {
     const events = await allEvents(db);
     const dated = events.dated.filter((e) => !isCare(e.code));
     const undated = events.undated.filter((e) => !isCare(e.code));
-    return { dated, undated, medians: medianVolumes([...dated, ...undated]) };
+    return { dated, undated, medians: await productMedians(db) };
   });
 }
 

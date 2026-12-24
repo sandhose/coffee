@@ -4,13 +4,13 @@ import { LegendItem } from "@/components/columns";
 import { Swatch, TipRow, fmt, useTip } from "@/components/common";
 import { percentChange } from "@/components/overview/format";
 import { Scrub } from "@/components/overview/scrub";
+import { ESTIMATED, Legend, percent, tipProps } from "@/components/volume";
 import { PER_WORKDAY_WEEKS } from "@/lib/periods";
 import { formatClock, formatDayMonth, formatShortDate, weekdayOf } from "@/lib/time";
 import type { SparkPoint } from "@/lib/types/overview";
 import { cn } from "@/lib/utils";
 import { formatLitres, mlOf } from "@/lib/volume";
 import { volumeNowQuery, type PeriodVolume, type VolumeNow } from "@/server/lab/volume";
-import { ESTIMATED, Legend, percent, tipProps } from "./shared";
 
 export const meta = {
   title: "Litres poured",

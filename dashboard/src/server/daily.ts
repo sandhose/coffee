@@ -2,17 +2,18 @@ import { bucketBrews } from "@/lib/aggregate";
 import { rollingMean } from "@/lib/averages";
 import { FIRST_FULL_DATE, completeWorkdays, gapDates, gapsIn, workdayMean } from "@/lib/incomplete";
 import { brewsByDate } from "@/lib/periods";
-import { cupsOf, isCare } from "@/lib/products";
-import { addDays, daysBetween, localParts, midnightUtc, startOfWeek } from "@/lib/time";
+import { isCare } from "@/lib/products";
+import { addDays, daysBetween, localParts, midnightUtc } from "@/lib/time";
 import type { DailyData, DailyRange } from "@/lib/types/daily";
-import { allEvents, cachedUntilChange, firstBrewDate, missingBrews, primaryMachine } from "./db";
+import { asMeasure, type Measure } from "@/lib/volume";
+import { allEvents, cachedUntilChange, firstBrewDate, missingBrews, primaryMachine, productMedians, type EventRow } from "./db";
 
 /** Weekly buckets past this many days keep the daily chart readable. */
 const MAX_DAILY_BARS = 180;
 
-export function getDaily(db: D1Database, range: DailyRange): Promise<DailyData> {
-  return cachedUntilChange(db, `daily:${range}`, async (today) => {
-    const [{ dated }, primary, gaps] = await Promise.all([allEvents(db), primaryMachine(db), missingBrews(db)]);
+export function getDaily(db: D1Database, range: DailyRange, measure: Measure): Promise<DailyData> {
+  return cachedUntilChange(db, `daily:${range}:${measure}`, async (today) => {
+    const [{ dated }, primary, gaps, medians] = await Promise.all([allEvents(db), primaryMachine(db), missingBrews(db), productMedians(db)]);
     const next = addDays(today, 1);
     const firstBrew = (await firstBrewDate(db)) ?? today;
     const requested = range === "all" ? firstBrew : addDays(today, -(Number(range) - 1));
@@ -24,24 +25,31 @@ export function getDaily(db: D1Database, range: DailyRange): Promise<DailyData> 
     const [start, end] = [midnightUtc(first), midnightUtc(next)];
     const brews = every.filter((e) => e.ts >= start && e.ts < end);
 
-    const byDate = brewsByDate(every);
-    const brewsOn = (date: string) => byDate.get(date) ?? 0;
+    const byDate = brewsByDate(asMeasure(every, measure, medians));
+    const amountOn = (date: string) => byDate.get(date) ?? 0;
     const incomplete = gapDates(gaps);
-    const trend = unit === "day" ? rollingMean(completeWorkdays(FIRST_FULL_DATE, today, incomplete), brewsOn) : null;
-    const buckets = bucketBrews(brews, first, next, unit);
-    const cups = new Map<string, number>();
-    for (const b of brews) {
-      const { date } = localParts(b.ts);
-      const key = unit === "week" ? startOfWeek(date) : date;
-      cups.set(key, (cups.get(key) ?? 0) + b.n * cupsOf(b.code));
-    }
+    const trend = unit === "day" ? rollingMean(completeWorkdays(FIRST_FULL_DATE, today, incomplete), amountOn) : null;
+    const isEstimate = (e: EventRow) => measure === "ml" && e.volume_ml === null;
+    const bucket = (rows: EventRow[], as: Measure) => bucketBrews(asMeasure(rows, as, medians), first, next, unit);
+    const buckets = bucket(brews.filter((e) => !isEstimate(e)), measure);
+    const estimates = bucket(brews.filter(isEstimate), measure);
+    const counts = bucket(brews, "brews");
+    const cups = bucket(brews, "cups");
     return {
       range,
+      measure,
       unit,
       first,
       today,
-      buckets: buckets.map((b) => ({ ...b, cups: cups.get(b.date) ?? 0, trend: trend?.get(b.date) ?? null })),
-      workdays: workdayMean(first, today, incomplete, brewsOn),
+      buckets: buckets.map((b, i) => ({
+        ...b,
+        total: b.total + estimates[i]!.total,
+        estimated: estimates[i]!.total,
+        brews: counts[i]!.total,
+        cups: cups[i]!.total,
+        trend: trend?.get(b.date) ?? null,
+      })),
+      workdays: workdayMean(first, today, incomplete, amountOn),
       gaps: gapsIn(gaps, buckets[0]?.date ?? first, next),
       loaner: loaner.length ? { first: localParts(loaner[0]!.ts).date, last: localParts(loaner.at(-1)!.ts).date } : null,
     };
