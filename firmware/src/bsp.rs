@@ -97,18 +97,14 @@ pub fn init() -> Board {
     // Second heap region, for coex. Unlike the reclaimed region above it is a
     // `static` in `.bss`, and esp-hal's `stack.x` gives the CPU0 stack whatever
     // RWDATA is left after `.bss`, so every byte added here comes off the
-    // stack. The two together are a constant 147.5 KiB with the current
-    // `.bss` (measured from the release ELF's `.bss` and `_stack_start` -
-    // `_stack_end`):
+    // stack. The two together are a constant 337 KiB with the current `.data`
+    // (measured from the release ELF's `.bss` and `.stack`):
     //
     // |  this size | `.bss`    |   stack  |
     // |------------|-----------|----------|
-    // |     64 KiB | 254.8 KiB | 83.5 KiB |
-    // |     88 KiB | 278.8 KiB | 59.5 KiB |
-    // |     96 KiB | 286.8 KiB | 51.5 KiB |  <- here, 3.5 KiB above the floor
-    // |    112 KiB | 302.8 KiB | 35.5 KiB |  under `STACK_FLOOR`, fails to link
-    //
-    // The `sim` build's `.bss` is 0.9 KiB larger, leaving 2.6 KiB.
+    // |     96 KiB | 246.8 KiB | 89.9 KiB |
+    // |    132 KiB | 282.8 KiB | 53.9 KiB |  <- here, 5.9 KiB above the floor
+    // |    140 KiB | 290.8 KiB | 45.9 KiB |  under `STACK_FLOOR`, fails to link
     //
     // An 18.6 KiB stack overflows into `.bss` under `main`'s 8–12 KiB frame,
     // surfacing as a `Store/AMO access fault` inside the Wi-Fi blob's
@@ -117,8 +113,11 @@ pub fn init() -> Board {
     // link below its `STACK_FLOOR` of 48 KiB.
     //
     // Steady-state use measured on the board is 131–134 KiB, 32.8 KiB of it the
-    // display's 4-gray buffer, so 64 + 96 = 160 KiB leaves about 26–29 KiB free.
-    esp_alloc::heap_allocator!(size: 96 * 1024);
+    // display's 4-gray buffer, so 64 + 132 = 196 KiB leaves 62–65 KiB. The
+    // setup hotspot takes 39 KiB of that when it comes up
+    // (`crate::provisioning`), and a TLS handshake 13 KiB. docs/memory.md has
+    // the whole budget.
+    esp_alloc::heap_allocator!(size: 132 * 1024);
 
     Board {
         timg0: p.TIMG0,

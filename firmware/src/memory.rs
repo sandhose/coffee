@@ -6,7 +6,14 @@
 //! still there. Everything on the executor, the idle loop and most interrupt
 //! handlers run on this stack; the radio's threads have their own, on the heap.
 
+extern crate alloc;
+
+use alloc::boxed::Box;
+use core::alloc::Layout;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use defmt::warn;
+use embassy_time::{Duration, Timer};
 
 /// The pattern, unlikely as a return address, a pointer or a small integer.
 const PAINT: u32 = 0xA5C3_5A3C;
@@ -127,3 +134,34 @@ fn _esp_alloc_alloc(
 
 #[unsafe(no_mangle)]
 fn _esp_alloc_dealloc(_heap: &esp_alloc::EspHeap, _ptr: usize, _size: usize) {}
+
+/// How long [`claim`] waits before it asks again.
+const CLAIM_RETRY: Duration = Duration::from_secs(5);
+
+/// Moves `init`'s value to the heap, waiting for room rather than panicking
+/// when there is none. `what` names it in the log.
+///
+/// For what only some boots need: a `static` would take the same bytes from
+/// the stack on every boot.
+pub async fn claim<T>(what: &'static str, init: impl FnOnce() -> T) -> Box<T> {
+    const { assert!(size_of::<T>() > 0) };
+    let layout = Layout::new::<T>();
+    loop {
+        // SAFETY: the layout is not zero-sized.
+        let ptr = unsafe { alloc::alloc::alloc(layout) }.cast::<T>();
+        if !ptr.is_null() {
+            // SAFETY: a fresh allocation of `T`'s layout from the global
+            // allocator, written before the box is made.
+            return unsafe {
+                ptr.write(init());
+                Box::from_raw(ptr)
+            };
+        }
+        warn!(
+            "memory: no room for {} ({=usize} B), trying again",
+            what,
+            layout.size()
+        );
+        Timer::after(CLAIM_RETRY).await;
+    }
+}

@@ -53,8 +53,8 @@ FIRMWARE = {
     "exposition": ANY,
     "http": "config exposition net ota restart scratch wdt",
     "led": "status",
-    "mdns": "http net",
-    "provisioning": "config http net restart wdt",
+    "mdns": "http memory net",
+    "provisioning": "config http memory net restart wdt",
     # Wiring.
     "bsp": "ble display led nfc",
 }

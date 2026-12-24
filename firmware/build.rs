@@ -12,10 +12,11 @@ fn main() {
 
 /// The stack the CPU0 stack may never fall below, in bytes.
 ///
-/// `main`'s own frame measures 8–12 KiB (see the note above `main` in
-/// src/bin/main.rs), and the interrupt handlers and the executor loop run on
-/// this same stack; 48 KiB is four times that frame. It is a floor, not a
-/// target.
+/// The deepest call chain found in the image is about 25 KiB, a TLS handshake
+/// that verifies an RSA-4096 signature in software, and interrupt handlers run
+/// on this same stack on top of it. The rest covers indirect calls that a
+/// reading of the image cannot follow. docs/memory.md has the chains and the
+/// low-water mark the board reports. It is a floor, not a target.
 const STACK_FLOOR: u32 = 48 * 1024;
 
 /// Fails the link when the CPU0 stack has been squeezed below [`STACK_FLOOR`].

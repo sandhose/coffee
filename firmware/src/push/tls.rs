@@ -77,8 +77,8 @@ use crate::memory::{self, HeapWatch};
 ///
 /// A full handshake takes about 12.6 KiB on the board; the rest, over 5 KiB,
 /// is left for Wi-Fi and BLE buffers, which allocate while it runs (the spike
-/// came through a low of 4.2 KiB free). The board idles at 26 to 29 KiB free,
-/// less the 4 to 5 KiB this connector keeps once it has connected.
+/// came through a low of 4.2 KiB free). The board idles far above this; only
+/// the setup hotspot, or a leak, brings it near (see docs/memory.md).
 pub const HEAP_FLOOR: usize = 18 * 1024;
 
 /// How long [`TlsConn::close`] waits for the FIN to go out.

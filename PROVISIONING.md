@@ -274,6 +274,12 @@ heap is 96 + 64 = 160 KiB now (stack 50.6 KiB), and `build.rs` asserts the
 floor at link time — the ~89 KiB figure above is still the number to size the
 next change against.
 
+**Followed up, 2026-12-24.** The setup buffers and the two large setup futures
+come from the heap when the access point comes up, about 39 KiB held until the
+reboot, and the heap is 132 + 64 = 196 KiB. A failed allocation is retried
+every 5 s rather than panicking (`memory::claim`). Current figures are in
+[docs/memory.md](docs/memory.md).
+
 ## Seams (as built)
 
 | Seam | Where |

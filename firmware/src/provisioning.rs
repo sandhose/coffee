@@ -36,6 +36,13 @@
 //! board at their own network. On a board that is already on a network, none
 //! of this exists (see [`crate::net`]'s entry rules).
 //!
+//! # Memory
+//!
+//! Buffers and the server's future come from the heap once the access point is
+//! up ([`memory::claim`]) and are held until the reboot that ends it, so a
+//! board on its network pays only for the parked tasks. docs/memory.md has
+//! what they add up to, which the heap's size allows for.
+//!
 //! # Bare HTML
 //!
 //! No CSS, no scripts, no favicon: one `<form>` with one input per key. It has
@@ -47,6 +54,9 @@
 //! stored values only take effect at boot. That is also what takes the access
 //! point down.
 
+extern crate alloc;
+
+use alloc::boxed::Box;
 use core::fmt::{Debug, Display, Write as _};
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::time::Duration as CoreDuration;
@@ -61,17 +71,16 @@ use edge_http::io::server::{Connection, Handler, Server};
 use edge_nal::{TcpBind, TcpSplit, UdpBind, WithTimeout};
 use edge_nal_embassy::{Tcp, TcpBuffers, Udp, UdpBuffers};
 use embassy_net::Stack;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Timer};
 use embedded_io_async::{Read, Write};
 use heapless::{String, Vec};
-use static_cell::ConstStaticCell;
 
 use crate::config;
 use crate::http::toolkit::{self, Heartbeat, Response, respond};
 use crate::net::{self, AP_ADDRESS, AP_URL, Provisioning, SETUP_SOCKETS as SOCKET_QUEUE};
-use crate::{restart, wdt};
+use crate::{memory, restart, wdt};
 
 // -- shared shape ------------------------------------------------------------
 
@@ -88,7 +97,7 @@ const TX_BUF_LEN: usize = 2048;
 /// The same 2 KiB [`crate::http`] uses: the whole request head must fit or the
 /// connection is closed with nothing sent, and a captive-portal sheet sends a
 /// browser's full header block (Chrome's runs 600-750 bytes before any
-/// cookie). Costs [`WORKERS`] x this in `.bss`.
+/// cookie). Costs [`WORKERS`] x this in heap while the hotspot is up.
 const HEADER_BUF_LEN: usize = 2048;
 /// Per-worker header table. A phone's portal browser sends ~15 headers.
 const MAX_HEADERS: usize = 24;
@@ -122,7 +131,7 @@ const SAVE_PATH: &str = "/save";
 /// [`check`] must reach the parser and get a per-field answer, never a
 /// 413.
 ///
-/// Costs this much `.bss` in [`SUBMISSION`].
+/// Costs this much heap in [`Submission`] while the hotspot is up.
 const SAVE_BODY_MAX: usize = 2048;
 
 // Every `Key::name` fits `setup::FIELD_NAME_MAX` and percent-decodes to itself,
@@ -216,9 +225,9 @@ const TAG: &str = "setup";
 
 /// Where a `POST /save` body is read and decoded.
 ///
-/// A `static` behind a mutex, like `crate::http::settings`'s `CONFIG_BUF`: it
-/// keeps the worker future small, and two concurrent saves would contend for
-/// the one flash map anyway.
+/// One behind a mutex, like `crate::http::settings`'s `CONFIG_BUF`: it keeps
+/// the worker future small, and two concurrent saves would contend for the one
+/// flash map anyway.
 struct Submission {
     /// The raw body, as read off the socket.
     raw: [u8; SAVE_BODY_MAX],
@@ -227,14 +236,24 @@ struct Submission {
     fields: Vec<(Key, String<VALUE_MAX>), { Key::ALL.len() }>,
 }
 
-static SUBMISSION: Mutex<CriticalSectionRawMutex, Submission> = Mutex::new(Submission {
-    raw: [0; SAVE_BODY_MAX],
-    fields: Vec::new(),
-});
+/// What the workers share.
+struct Shared {
+    submission: Mutex<NoopRawMutex, Submission>,
+    /// Where the form page is rendered before it is written out.
+    page: Mutex<NoopRawMutex, String<PAGE_MAX>>,
+}
 
-/// Where the form page is rendered before it is written out. A `static` for
-/// the same reason [`SUBMISSION`] is.
-static PAGE: Mutex<CriticalSectionRawMutex, String<PAGE_MAX>> = Mutex::new(String::new());
+impl Shared {
+    const fn new() -> Self {
+        Self {
+            submission: Mutex::new(Submission {
+                raw: [0; SAVE_BODY_MAX],
+                fields: Vec::new(),
+            }),
+            page: Mutex::new(String::new()),
+        }
+    }
+}
 
 /// Serves the setup form on the softAP, forever.
 ///
@@ -247,14 +266,29 @@ static PAGE: Mutex<CriticalSectionRawMutex, String<PAGE_MAX>> = Mutex::new(Strin
 #[embassy_executor::task]
 pub async fn serve(stack: Stack<'static>, config: Option<config::Config>) {
     let reason = net::provisioning_active().await;
+    let running = memory::claim("the setup server", || run_server(stack, config, reason)).await;
+    Box::into_pin(running).await
+}
 
-    static SOCKET_BUFS: ConstStaticCell<TcpBuffers<SOCKET_QUEUE, TX_BUF_LEN, RX_BUF_LEN>> =
-        ConstStaticCell::new(TcpBuffers::new());
-    static SERVER: ConstStaticCell<Server<WORKERS, HEADER_BUF_LEN, MAX_HEADERS>> =
-        ConstStaticCell::new(Server::new());
+/// The server behind [`serve`], a future of several kilobytes.
+async fn run_server(
+    stack: Stack<'static>,
+    config: Option<config::Config>,
+    reason: Provisioning,
+) -> ! {
+    let socket_bufs = memory::claim(
+        "the setup server's sockets",
+        TcpBuffers::<SOCKET_QUEUE, TX_BUF_LEN, RX_BUF_LEN>::new,
+    )
+    .await;
+    let mut server = memory::claim(
+        "the setup server's headers",
+        Server::<WORKERS, HEADER_BUF_LEN, MAX_HEADERS>::new,
+    )
+    .await;
+    let shared = memory::claim("the setup form", Shared::new).await;
 
-    let tcp = Tcp::new(stack, SOCKET_BUFS.take());
-    let server = SERVER.take();
+    let tcp = Tcp::new(stack, &*socket_bufs);
     // Unspecified, like the metrics listener's: this stack has one interface
     // and one address, so there is nothing to pick between.
     let local = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), crate::http::PORT);
@@ -288,7 +322,11 @@ pub async fn serve(stack: Stack<'static>, config: Option<config::Config>) {
                     WithTimeout::new(IO_TIMEOUT_MS, acceptor),
                     wdt::stamp_provisioning,
                 ),
-                Routes { config, reason },
+                Routes {
+                    config,
+                    reason,
+                    shared: &shared,
+                },
             )
             .await;
 
@@ -301,14 +339,15 @@ pub async fn serve(stack: Stack<'static>, config: Option<config::Config>) {
 }
 
 /// The two routes, plus what the page has to say about why it is up.
-struct Routes {
+struct Routes<'a> {
     /// Write access to the configuration store, for `POST /save`.
     config: Option<config::Config>,
     /// Why the access point is up, printed on the form.
     reason: Provisioning,
+    shared: &'a Shared,
 }
 
-impl Handler for Routes {
+impl Handler for Routes<'_> {
     type Error<E>
         = HttpError<E>
     where
@@ -346,9 +385,11 @@ impl Handler for Routes {
         // portal sheet probes with one; `respond` leaves out its body.
         match (path, method) {
             (Some(FORM_PATH), Method::Get | Method::Head) => {
-                serve_form(task_id, conn, self.reason).await
+                serve_form(task_id, conn, self.shared, self.reason).await
             }
-            (Some(SAVE_PATH), Method::Post) => save(task_id, conn, self.config, length).await,
+            (Some(SAVE_PATH), Method::Post) => {
+                save(task_id, conn, self.shared, self.config, length).await
+            }
             (Some(FORM_PATH), _) => {
                 respond(
                     task_id,
@@ -393,12 +434,13 @@ impl Handler for Routes {
 async fn serve_form<T, const N: usize>(
     task_id: impl Display + Copy,
     conn: &mut Connection<'_, T, N>,
+    shared: &Shared,
     reason: Provisioning,
 ) -> Result<(), HttpError<T::Error>>
 where
     T: Read + Write + TcpSplit,
 {
-    let mut page = PAGE.lock().await;
+    let mut page = shared.page.lock().await;
     if render_form(&mut page, reason).is_err() {
         // A full `heapless::String` stops writing, which would leave an
         // unclosed `<form>`. Only reachable by adding a field without growing
@@ -511,6 +553,7 @@ fn set_or_unset(key: Key) -> &'static str {
 async fn save<T, const N: usize>(
     task_id: impl Display + Copy,
     conn: &mut Connection<'_, T, N>,
+    shared: &Shared,
     config: Option<config::Config>,
     length: Option<u32>,
 ) -> Result<(), HttpError<T::Error>>
@@ -530,7 +573,7 @@ where
         }
     };
 
-    let mut submission = SUBMISSION.lock().await;
+    let mut submission = shared.submission.lock().await;
     // Reborrowed so the raw bytes and the decoded fields can be borrowed at
     // once: they are disjoint fields of the same struct.
     let submission = &mut *submission;
@@ -722,14 +765,14 @@ const DHCP_PACKET_METADATA: usize = 2;
 pub async fn lease(stack: Stack<'static>) {
     net::provisioning_active().await;
 
-    static SOCKET_BUFS: ConstStaticCell<
-        UdpBuffers<1, DHCP_PACKET_LEN, DHCP_PACKET_LEN, DHCP_PACKET_METADATA>,
-    > = ConstStaticCell::new(UdpBuffers::new());
-    static PACKET: ConstStaticCell<[u8; DHCP_PACKET_LEN]> =
-        ConstStaticCell::new([0; DHCP_PACKET_LEN]);
+    let socket_bufs = memory::claim(
+        "the DHCP socket",
+        UdpBuffers::<1, DHCP_PACKET_LEN, DHCP_PACKET_LEN, DHCP_PACKET_METADATA>::new,
+    )
+    .await;
+    let mut packet = memory::claim("the DHCP packet", || [0; DHCP_PACKET_LEN]).await;
 
-    let udp = Udp::new(stack, SOCKET_BUFS.take());
-    let packet = PACKET.take();
+    let udp = Udp::new(stack, &*socket_bufs);
 
     // `ServerOptions::new` fills `gateways` from this buffer, which therefore
     // has to outlive the options; the resolver list is ours and does the same.
@@ -807,17 +850,15 @@ const DNS_TTL: CoreDuration = CoreDuration::from_secs(60);
 pub async fn hijack_dns(stack: Stack<'static>) {
     net::provisioning_active().await;
 
-    static SOCKET_BUFS: ConstStaticCell<
-        UdpBuffers<1, DNS_PACKET_LEN, DNS_PACKET_LEN, DNS_PACKET_METADATA>,
-    > = ConstStaticCell::new(UdpBuffers::new());
-    static TX_BUF: ConstStaticCell<[u8; DNS_PACKET_LEN]> =
-        ConstStaticCell::new([0; DNS_PACKET_LEN]);
-    static RX_BUF: ConstStaticCell<[u8; DNS_PACKET_LEN]> =
-        ConstStaticCell::new([0; DNS_PACKET_LEN]);
+    let socket_bufs = memory::claim(
+        "the captive DNS socket",
+        UdpBuffers::<1, DNS_PACKET_LEN, DNS_PACKET_LEN, DNS_PACKET_METADATA>::new,
+    )
+    .await;
+    let mut tx = memory::claim("a captive DNS packet", || [0; DNS_PACKET_LEN]).await;
+    let mut rx = memory::claim("a captive DNS packet", || [0; DNS_PACKET_LEN]).await;
 
-    let udp = Udp::new(stack, SOCKET_BUFS.take());
-    let tx = TX_BUF.take();
-    let rx = RX_BUF.take();
+    let udp = Udp::new(stack, &*socket_bufs);
     // IPv4 rather than `edge_captive::io::DEFAULT_SOCKET`, which is the
     // unspecified v6 address: this stack has no IPv6 (see
     // `net::ap_net_config`).

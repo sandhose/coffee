@@ -93,9 +93,9 @@ The probe script needs the board off, because the dongle accepts one client.
 
 | Budget | Available | Rule |
 |---|---|---|
-| Stack | About 3.5 KiB above the 48 KiB floor (`firmware/build.rs`) | Every byte of `.bss` comes out of it |
+| Stack | See [memory.md](memory.md); a 48 KiB floor (`firmware/build.rs`) | Every byte of `.bss` comes out of it |
 | Image | About 106 KB below the 2 MiB OTA slot | |
-| Heap | 96 KiB region plus 64 KiB reclaimed, about 26-29 KiB free | |
+| Heap | See [memory.md](memory.md) | |
 | `/metrics` body | `BODY_LEN` 16,896 (`coffee-core/src/render.rs:136`), about 326 B spare | New series barely fit; log instead |
 | Push body | `WORST_BODY` 4,984 (`coffee-core/src/push/delivery.rs:57`), checked at compile time in `push/arena.rs:64` | A new field on events means lowering `BATCH_EVENTS` (30) |
 | Signal queue | 12 slots, RAM only, oldest dropped (`firmware/src/push.rs:89`) | |

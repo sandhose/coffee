@@ -69,6 +69,9 @@
 //!   and is not routed. Scraping from elsewhere still needs the IP or a DHCP
 //!   reservation.
 
+extern crate alloc;
+
+use alloc::boxed::Box;
 use core::net::{Ipv4Addr, Ipv6Addr};
 
 use defmt::{info, warn};
@@ -86,6 +89,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
 use static_cell::ConstStaticCell;
 
+use crate::memory;
 use crate::net::{self, hostname};
 
 /// DNS-SD instance name, i.e. what a service browser shows in its list. Free
@@ -192,29 +196,31 @@ pub async fn respond(stack: Stack<'static>) {
 ///
 /// Parked in [`net::provisioning_active`] until the access point exists: the
 /// softAP stack is statically addressed, so [`net::wait_ipv4`] returns
-/// immediately whether or not anything is beaconing.
+/// immediately whether or not anything is beaconing. The buffers and the
+/// future come from the heap only then, like [`crate::provisioning`]'s.
 #[embassy_executor::task]
 pub async fn respond_setup(stack: Stack<'static>) {
     net::provisioning_active().await;
 
-    static SOCKET_BUFS: ConstStaticCell<UdpBuffers<1, PACKET_LEN, PACKET_LEN, PACKET_METADATA>> =
-        ConstStaticCell::new(UdpBuffers::new());
-    static RECV_BUF: VecBufAccess<CriticalSectionRawMutex, PACKET_LEN> = VecBufAccess::new();
-    static SEND_BUF: VecBufAccess<CriticalSectionRawMutex, PACKET_LEN> = VecBufAccess::new();
-
-    run(
-        stack,
-        SOCKET_BUFS.take(),
-        &RECV_BUF,
-        &SEND_BUF,
-        Announcement {
-            label: "mdns/setup",
-            instance: SETUP_INSTANCE,
-            // The setup server has no `/metrics`; the form is at `/`.
-            path: "/",
-        },
-    )
+    let socket_bufs = memory::claim("the setup mDNS socket", UdpBuffers::new).await;
+    let recv_buf = memory::claim("a setup mDNS packet", VecBufAccess::new).await;
+    let send_buf = memory::claim("a setup mDNS packet", VecBufAccess::new).await;
+    let running = memory::claim("the setup mDNS responder", || {
+        run(
+            stack,
+            &socket_bufs,
+            &recv_buf,
+            &send_buf,
+            Announcement {
+                label: "mdns/setup",
+                instance: SETUP_INSTANCE,
+                // The setup server has no `/metrics`; the form is at `/`.
+                path: "/",
+            },
+        )
+    })
     .await;
+    Box::into_pin(running).await;
 }
 
 /// One responder, forever: wait for an address, advertise it, rebuild when it
@@ -233,9 +239,9 @@ pub async fn respond_setup(stack: Stack<'static>) {
 /// wrappers above own the statics.
 async fn run(
     stack: Stack<'static>,
-    socket_bufs: &'static UdpBuffers<1, PACKET_LEN, PACKET_LEN, PACKET_METADATA>,
-    recv_buf: &'static VecBufAccess<CriticalSectionRawMutex, PACKET_LEN>,
-    send_buf: &'static VecBufAccess<CriticalSectionRawMutex, PACKET_LEN>,
+    socket_bufs: &UdpBuffers<1, PACKET_LEN, PACKET_LEN, PACKET_METADATA>,
+    recv_buf: &VecBufAccess<CriticalSectionRawMutex, PACKET_LEN>,
+    send_buf: &VecBufAccess<CriticalSectionRawMutex, PACKET_LEN>,
     announcement: Announcement,
 ) {
     let udp = Udp::new(stack, socket_bufs);
@@ -272,7 +278,7 @@ async fn run(
 /// caller's only reaction to a return is to build the whole thing again.
 async fn run_until_address_changes(
     stack: &Stack<'static>,
-    udp: &Udp<'static>,
+    udp: &Udp<'_>,
     addresses: Addresses,
     recv_buf: &VecBufAccess<CriticalSectionRawMutex, PACKET_LEN>,
     send_buf: &VecBufAccess<CriticalSectionRawMutex, PACKET_LEN>,
