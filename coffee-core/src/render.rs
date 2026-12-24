@@ -1525,6 +1525,49 @@ mod tests {
         core::str::from_utf8(&buf[..len]).unwrap().into()
     }
 
+    /// [`full`] plus the service wear, so that every snapshot series renders.
+    fn full_with_wear() -> Snapshot {
+        let mut snapshot = full();
+        snapshot.wear = Some(DUE);
+        snapshot
+    }
+
+    /// [`diagnostics`] with a care programme running, so that every optional
+    /// series renders.
+    fn full_diagnostics() -> Diagnostics {
+        Diagnostics {
+            care: Some((Kind::Descaling, Step::TrayAndWater)),
+            ..diagnostics()
+        }
+    }
+
+    /// Every optional diagnostic absent and every count zero.
+    fn empty_diagnostics() -> Diagnostics {
+        Diagnostics {
+            reset_reason: "chip_power_on",
+            boot_count: 1,
+            ota_state: 6,
+            ota_slot: None,
+            heap_used: 0,
+            heap_total: 0,
+            flash_capacity_bytes: 0,
+            history_health: 0,
+            ring_pushes: [0; Ring::ALL.len()],
+            push_errors: [0; PushFailure::ALL.len()],
+            replay: None,
+            time_synced: false,
+            clock_last_sync_age_seconds: None,
+            ipv6: Ipv6::default(),
+            net: NetInfo::default(),
+            wifi_rssi_dbm: None,
+            now: Uptime::ZERO,
+            brewing: false,
+            last_brew_seconds: None,
+            brew_aborts: 0,
+            care: None,
+        }
+    }
+
     /// The whole exposition, byte for byte.
     ///
     /// Prometheus scrapes this device and dashboards are written against these
@@ -1533,180 +1576,15 @@ mod tests {
     /// updating too.
     #[test]
     fn golden_body() {
-        let expected = "\
-# HELP jura_reset_info The reason the board most recently came up; always 1.
-# TYPE jura_reset_info gauge
-jura_reset_info{reason=\"core_usb_uart\"} 1
-# HELP jura_boot_count Times this board has come up since it was last fully power-cycled (persists across software/watchdog resets).
-# TYPE jura_boot_count counter
-jura_boot_count 7
-# HELP jura_ota_state OTA image state of the slot otadata selects (jura_ota_slot is the one actually running): 0 = new, 1 = pending_verify, 2 = valid, 3 = invalid (a trial boot in progress, one that never confirmed, or a deliberate revert), 4 = aborted, 5 = undefined, 6 = no_selection (nothing selected, e.g. after a USB flash), 7 = unreadable.
-# TYPE jura_ota_state gauge
-jura_ota_state 2
-# HELP jura_ota_slot Which OTA app partition this image is running from: 0 = ota_0, 1 = ota_1.
-# TYPE jura_ota_slot gauge
-jura_ota_slot 1
-# HELP jura_heap_bytes Heap usage across all allocator regions.
-# TYPE jura_heap_bytes gauge
-jura_heap_bytes{state=\"used\"} 32768
-jura_heap_bytes{state=\"total\"} 131072
-# HELP jura_flash_capacity_bytes SPI flash size as recorded in the flashed bootloader header; every flash access is bounds-checked against it.
-# TYPE jura_flash_capacity_bytes gauge
-jura_flash_capacity_bytes 8388608
-# HELP jura_history_health Whether the on-flash brew history is usable: 0 = disabled (no usable stats partition), 1 = ok, 2 = faulted (consecutive flash errors).
-# TYPE jura_history_health gauge
-jura_history_health 1
-# HELP jura_stats_pushes_total Records written to the on-flash history rings since boot, by ring.
-# TYPE jura_stats_pushes_total counter
-jura_stats_pushes_total{ring=\"hourly\"} 26
-jura_stats_pushes_total{ring=\"baseline\"} 2
-jura_stats_pushes_total{ring=\"events\"} 9
-# HELP jura_stats_push_errors_total Records that failed to reach a history ring, by reason; reason=\"corrupted\" is corruption that survived the storage layer's own repair pass.
-# TYPE jura_stats_push_errors_total counter
-jura_stats_push_errors_total{reason=\"encode\"} 0
-jura_stats_push_errors_total{reason=\"storage\"} 1
-jura_stats_push_errors_total{reason=\"full\"} 0
-jura_stats_push_errors_total{reason=\"corrupted\"} 0
-jura_stats_push_errors_total{reason=\"too_big\"} 0
-jura_stats_push_errors_total{reason=\"other\"} 0
-# HELP jura_stats_items_replayed Records read back out of the history rings at boot and folded into the aggregates.
-# TYPE jura_stats_items_replayed counter
-jura_stats_items_replayed 4218
-# HELP jura_stats_items_corrupt Stored items the boot replay could not decode into a record, and skipped.
-# TYPE jura_stats_items_corrupt counter
-jura_stats_items_corrupt 2
-# HELP jura_stats_replay_seconds Seconds the boot replay of the history rings took.
-# TYPE jura_stats_replay_seconds gauge
-jura_stats_replay_seconds 1.407
-# HELP jura_time_synced Whether the wall clock has been set, from SNTP or from an RTC anchor that survived a soft reset; 1 = the device knows the time.
-# TYPE jura_time_synced gauge
-jura_time_synced 1
-# HELP jura_clock_last_sync_age_seconds Seconds since the wall clock was last set from the network.
-# TYPE jura_clock_last_sync_age_seconds gauge
-jura_clock_last_sync_age_seconds 1800
-# HELP jura_ipv6_router_advertisements_total IPv6 router advertisements received on the Wi-Fi station since boot, by router lifetime; lifetime=\"zero\" withdraws the router as default gateway.
-# TYPE jura_ipv6_router_advertisements_total counter
-jura_ipv6_router_advertisements_total{lifetime=\"zero\"} 1
-jura_ipv6_router_advertisements_total{lifetime=\"nonzero\"} 14
-# HELP jura_ipv6_global_address Whether the Wi-Fi station has a global IPv6 address.
-# TYPE jura_ipv6_global_address gauge
-jura_ipv6_global_address 1
-# HELP jura_ipv6_default_route Whether the Wi-Fi station has an IPv6 default route; 0 next to a global address means hosts on other subnets cannot reach it over IPv6 (a stack bug unless a lifetime=\"zero\" advertisement withdrew it).
-# TYPE jura_ipv6_default_route gauge
-jura_ipv6_default_route 0
-# HELP jura_wifi_info The Wi-Fi station's association: SSID, access point BSSID, channel, the station's MAC and its IPv6 link-local address; always 1, absent while the link is down.
-# TYPE jura_wifi_info gauge
-jura_wifi_info{ssid=\"coffee net\",bssid=\"02:11:22:33:44:55\",channel=\"6\",mac=\"40:4c:ca:01:02:03\",ipv6_link_local=\"fe80::424c:caff:fe01:203\"} 1
-# HELP jura_wifi_rssi_dbm Signal strength of the Wi-Fi station link in dBm, sampled every 5 s; absent while the link is down.
-# TYPE jura_wifi_rssi_dbm gauge
-jura_wifi_rssi_dbm -61
-# HELP jura_ipv4_info The Wi-Fi station's DHCPv4 lease: address, prefix length, gateway and DNS servers (comma-separated); always 1, absent without a lease.
-# TYPE jura_ipv4_info gauge
-jura_ipv4_info{address=\"192.168.1.42\",prefix=\"24\",gateway=\"192.168.1.1\",dns=\"192.168.1.1,9.9.9.9\"} 1
-# HELP jura_ipv6_info The Wi-Fi station's SLAAC configuration: global address, prefix length, default router and DNS servers (comma-separated); always 1, absent without a global address.
-# TYPE jura_ipv6_info gauge
-jura_ipv6_info{address=\"2001:db8:0:1:424c:caff:fe01:203\",prefix=\"64\",gateway=\"\",dns=\"\"} 1
-# HELP jura_brewing Whether a brew is actively dispensing right now, from the machine's progress characteristic (see the brewing screen).
-# TYPE jura_brewing gauge
-jura_brewing 1
-# HELP jura_last_brew_duration_seconds How long the most recently completed brew took.
-# TYPE jura_last_brew_duration_seconds gauge
-jura_last_brew_duration_seconds 23
-# HELP jura_brew_aborted_total Brews watched starting that then ended without ever completing, since boot; a brew in flight when the link dropped is not counted, since it may have finished unobserved.
-# TYPE jura_brew_aborted_total counter
-jura_brew_aborted_total 2
-# HELP jura_brews_today Brews so far in the current local day, as counted on the device.
-# TYPE jura_brews_today gauge
-jura_brews_today 6
-# HELP jura_brews_this_week Brews so far in the current ISO week (local, Monday-based).
-# TYPE jura_brews_this_week gauge
-jura_brews_this_week 31
-# HELP jura_brew_volume_ml_today Millilitres dispensed by the brews measured so far in the current local day; a lower bound, for jura_brew_volume_ml_total's reason.
-# TYPE jura_brew_volume_ml_today gauge
-jura_brew_volume_ml_today 640
-# HELP jura_brew_streak_days Consecutive local days with at least one brew: the run ending today, and the longest ever seen.
-# TYPE jura_brew_streak_days gauge
-jura_brew_streak_days{kind=\"current\"} 4
-jura_brew_streak_days{kind=\"longest\"} 12
-# HELP jura_history_gap_hours_today Hours of the current local day that overlap an outage; the brew windows above are lower bounds while this is non-zero.
-# TYPE jura_history_gap_hours_today gauge
-jura_history_gap_hours_today 2
-# HELP jura_history_epoch_uncertain Whether the counters discontinued today (machine swapped or reset) or a bucket was refused as implausible; 1 = the recent windows are not trustworthy.
-# TYPE jura_history_epoch_uncertain gauge
-jura_history_epoch_uncertain 0
-# HELP jura_brew_events_total Brews counted since boot by how they were learned: source=\"live\" watched happening on the machine's progress characteristic, source=\"synthetic\" reconciled out of a counter delta afterwards.
-# TYPE jura_brew_events_total counter
-jura_brew_events_total{source=\"live\"} 214
-jura_brew_events_total{source=\"synthetic\"} 17
-# HELP jura_brew_volume_ml_total Millilitres dispensed by the brews that were measured; a lower bound, since the brews reconciled out of the counters (jura_brew_events_total{source=\"synthetic\"}) measured nothing.
-# TYPE jura_brew_volume_ml_total counter
-jura_brew_volume_ml_total 21450
-# HELP jura_brew_live_excess_total Brews watched happening that the machine's own counters never accounted for; non-zero means the live observation and the counters disagree.
-# TYPE jura_brew_live_excess_total counter
-jura_brew_live_excess_total 1
-# HELP jura_cups_since_care Cups brewed since each maintenance counter last moved.
-# TYPE jura_cups_since_care gauge
-jura_cups_since_care{kind=\"cleaning\"} 140
-jura_cups_since_care{kind=\"descaling\"} 1204
-# HELP jura_brews_total Lifetime brew counter per product, as reported by the machine.
-# TYPE jura_brews_total counter
-jura_brews_total{code=\"0x01\",product=\"ristretto\"} 12
-jura_brews_total{code=\"0x02\",product=\"espresso\"} 400
-jura_brews_total{code=\"0x2c\",product=\"unknown\"} 3
-# HELP jura_machine_total_counter Lifetime total counter reported by the machine (statistics block 0).
-# TYPE jura_machine_total_counter counter
-jura_machine_total_counter 1234
-# HELP jura_ble_last_success_age_seconds Seconds since the last successful BLE counter refresh.
-# TYPE jura_ble_last_success_age_seconds gauge
-jura_ble_last_success_age_seconds 42
-";
-        let body = render(&full(), &diagnostics());
-        assert!(
-            body.starts_with(expected),
-            "unexpected head of the exposition:\n{body}"
-        );
+        let body = render(&full_with_wear(), &full_diagnostics());
+        assert_eq!(body, GOLDEN_FULL);
+    }
 
-        let expected = "\
-# HELP jura_ble_rounds_total BLE statistics refreshes by outcome since boot.
-# TYPE jura_ble_rounds_total counter
-jura_ble_rounds_total{result=\"ok\"} 11
-jura_ble_rounds_total{result=\"failed\"} 2
-# HELP jura_stats_refreshes_total Statistics refreshes started, by what scheduled them.
-# TYPE jura_stats_refreshes_total counter
-jura_stats_refreshes_total{trigger=\"initial\"} 1
-jura_stats_refreshes_total{trigger=\"interval\"} 8
-jura_stats_refreshes_total{trigger=\"event\"} 5
-# HELP jura_stats_rejected_total Statistics reads discarded before publishing, by reason.
-# TYPE jura_stats_rejected_total counter
-jura_stats_rejected_total{reason=\"length\"} 3
-jura_stats_rejected_total{reason=\"timeout\"} 1
-jura_stats_rejected_total{reason=\"sanity\"} 0
-# HELP jura_ble_connected Whether the BLE session to the machine's dongle is currently established.
-# TYPE jura_ble_connected gauge
-jura_ble_connected 1
-# HELP jura_ble_disconnects_total BLE sessions that ended since boot.
-# TYPE jura_ble_disconnects_total counter
-jura_ble_disconnects_total 1
-# HELP jura_machine_info Machine identity reported by the dongle; always 1.
-# TYPE jura_machine_info gauge
-jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:22:33:44:55:66\"} 1
-";
-        assert!(
-            body.ends_with(expected),
-            "unexpected tail of the exposition:\n{body}"
-        );
-
-        // Care and alerts sit between the two halves. Every maintenance kind is
-        // rendered, in the protocol's order.
-        assert!(body.contains(
-            "# HELP jura_care_total Maintenance operations counter, as reported by the machine.\n\
-             # TYPE jura_care_total counter\n\
-             jura_care_total{kind=\"cleaning\"} 1\n"
-        ));
-        for (i, kind) in jura::stats::MAINTENANCE_KINDS.iter().enumerate() {
-            let line = std::format!("jura_care_total{{kind=\"{kind}\"}} {}\n", i + 1);
-            assert!(body.contains(&line), "missing {line}");
-        }
+    /// The whole exposition of a board that has observed nothing.
+    #[test]
+    fn golden_body_empty() {
+        let body = render_with(&Snapshot::new(), None, &empty_diagnostics());
+        assert_eq!(body, GOLDEN_EMPTY);
     }
 
     /// The alert bitfield's three cases, all visible in one body: a named
@@ -2199,4 +2077,296 @@ jura_machine_info{article=\"15154\",machine=\"3\",serial=\"4242\",address=\"11:2
         // No newline was ever written, so there is no whole line to serve.
         assert_eq!(out.finish(), 0);
     }
+
+    const GOLDEN_FULL: &str = r##"# HELP jura_reset_info The reason the board most recently came up; always 1.
+# TYPE jura_reset_info gauge
+jura_reset_info{reason="core_usb_uart"} 1
+# HELP jura_boot_count Times this board has come up since it was last fully power-cycled (persists across software/watchdog resets).
+# TYPE jura_boot_count counter
+jura_boot_count 7
+# HELP jura_ota_state OTA image state of the slot otadata selects (jura_ota_slot is the one actually running): 0 = new, 1 = pending_verify, 2 = valid, 3 = invalid (a trial boot in progress, one that never confirmed, or a deliberate revert), 4 = aborted, 5 = undefined, 6 = no_selection (nothing selected, e.g. after a USB flash), 7 = unreadable.
+# TYPE jura_ota_state gauge
+jura_ota_state 2
+# HELP jura_ota_slot Which OTA app partition this image is running from: 0 = ota_0, 1 = ota_1.
+# TYPE jura_ota_slot gauge
+jura_ota_slot 1
+# HELP jura_heap_bytes Heap usage across all allocator regions.
+# TYPE jura_heap_bytes gauge
+jura_heap_bytes{state="used"} 32768
+jura_heap_bytes{state="total"} 131072
+# HELP jura_flash_capacity_bytes SPI flash size as recorded in the flashed bootloader header; every flash access is bounds-checked against it.
+# TYPE jura_flash_capacity_bytes gauge
+jura_flash_capacity_bytes 8388608
+# HELP jura_history_health Whether the on-flash brew history is usable: 0 = disabled (no usable stats partition), 1 = ok, 2 = faulted (consecutive flash errors).
+# TYPE jura_history_health gauge
+jura_history_health 1
+# HELP jura_stats_pushes_total Records written to the on-flash history rings since boot, by ring.
+# TYPE jura_stats_pushes_total counter
+jura_stats_pushes_total{ring="hourly"} 26
+jura_stats_pushes_total{ring="baseline"} 2
+jura_stats_pushes_total{ring="events"} 9
+# HELP jura_stats_push_errors_total Records that failed to reach a history ring, by reason; reason="corrupted" is corruption that survived the storage layer's own repair pass.
+# TYPE jura_stats_push_errors_total counter
+jura_stats_push_errors_total{reason="encode"} 0
+jura_stats_push_errors_total{reason="storage"} 1
+jura_stats_push_errors_total{reason="full"} 0
+jura_stats_push_errors_total{reason="corrupted"} 0
+jura_stats_push_errors_total{reason="too_big"} 0
+jura_stats_push_errors_total{reason="other"} 0
+# HELP jura_stats_items_replayed Records read back out of the history rings at boot and folded into the aggregates.
+# TYPE jura_stats_items_replayed counter
+jura_stats_items_replayed 4218
+# HELP jura_stats_items_corrupt Stored items the boot replay could not decode into a record, and skipped.
+# TYPE jura_stats_items_corrupt counter
+jura_stats_items_corrupt 2
+# HELP jura_stats_replay_seconds Seconds the boot replay of the history rings took.
+# TYPE jura_stats_replay_seconds gauge
+jura_stats_replay_seconds 1.407
+# HELP jura_time_synced Whether the wall clock has been set, from SNTP or from an RTC anchor that survived a soft reset; 1 = the device knows the time.
+# TYPE jura_time_synced gauge
+jura_time_synced 1
+# HELP jura_clock_last_sync_age_seconds Seconds since the wall clock was last set from the network.
+# TYPE jura_clock_last_sync_age_seconds gauge
+jura_clock_last_sync_age_seconds 1800
+# HELP jura_ipv6_router_advertisements_total IPv6 router advertisements received on the Wi-Fi station since boot, by router lifetime; lifetime="zero" withdraws the router as default gateway.
+# TYPE jura_ipv6_router_advertisements_total counter
+jura_ipv6_router_advertisements_total{lifetime="zero"} 1
+jura_ipv6_router_advertisements_total{lifetime="nonzero"} 14
+# HELP jura_ipv6_global_address Whether the Wi-Fi station has a global IPv6 address.
+# TYPE jura_ipv6_global_address gauge
+jura_ipv6_global_address 1
+# HELP jura_ipv6_default_route Whether the Wi-Fi station has an IPv6 default route; 0 next to a global address means hosts on other subnets cannot reach it over IPv6 (a stack bug unless a lifetime="zero" advertisement withdrew it).
+# TYPE jura_ipv6_default_route gauge
+jura_ipv6_default_route 0
+# HELP jura_wifi_info The Wi-Fi station's association: SSID, access point BSSID, channel, the station's MAC and its IPv6 link-local address; always 1, absent while the link is down.
+# TYPE jura_wifi_info gauge
+jura_wifi_info{ssid="coffee net",bssid="02:11:22:33:44:55",channel="6",mac="40:4c:ca:01:02:03",ipv6_link_local="fe80::424c:caff:fe01:203"} 1
+# HELP jura_wifi_rssi_dbm Signal strength of the Wi-Fi station link in dBm, sampled every 5 s; absent while the link is down.
+# TYPE jura_wifi_rssi_dbm gauge
+jura_wifi_rssi_dbm -61
+# HELP jura_ipv4_info The Wi-Fi station's DHCPv4 lease: address, prefix length, gateway and DNS servers (comma-separated); always 1, absent without a lease.
+# TYPE jura_ipv4_info gauge
+jura_ipv4_info{address="192.168.1.42",prefix="24",gateway="192.168.1.1",dns="192.168.1.1,9.9.9.9"} 1
+# HELP jura_ipv6_info The Wi-Fi station's SLAAC configuration: global address, prefix length, default router and DNS servers (comma-separated); always 1, absent without a global address.
+# TYPE jura_ipv6_info gauge
+jura_ipv6_info{address="2001:db8:0:1:424c:caff:fe01:203",prefix="64",gateway="",dns=""} 1
+# HELP jura_brewing Whether a brew is actively dispensing right now, from the machine's progress characteristic (see the brewing screen).
+# TYPE jura_brewing gauge
+jura_brewing 1
+# HELP jura_last_brew_duration_seconds How long the most recently completed brew took.
+# TYPE jura_last_brew_duration_seconds gauge
+jura_last_brew_duration_seconds 23
+# HELP jura_care_programme The care programme the machine is running right now (descale or clean) and the step it is in; always 1.
+# TYPE jura_care_programme gauge
+jura_care_programme{kind="descaling",step="empty the tray, refill the tank"} 1
+# HELP jura_brew_aborted_total Brews watched starting that then ended without ever completing, since boot; a brew in flight when the link dropped is not counted, since it may have finished unobserved.
+# TYPE jura_brew_aborted_total counter
+jura_brew_aborted_total 2
+# HELP jura_brews_today Brews so far in the current local day, as counted on the device.
+# TYPE jura_brews_today gauge
+jura_brews_today 6
+# HELP jura_brews_this_week Brews so far in the current ISO week (local, Monday-based).
+# TYPE jura_brews_this_week gauge
+jura_brews_this_week 31
+# HELP jura_brew_volume_ml_today Millilitres dispensed by the brews measured so far in the current local day; a lower bound, for jura_brew_volume_ml_total's reason.
+# TYPE jura_brew_volume_ml_today gauge
+jura_brew_volume_ml_today 640
+# HELP jura_brew_streak_days Consecutive local days with at least one brew: the run ending today, and the longest ever seen.
+# TYPE jura_brew_streak_days gauge
+jura_brew_streak_days{kind="current"} 4
+jura_brew_streak_days{kind="longest"} 12
+# HELP jura_history_gap_hours_today Hours of the current local day that overlap an outage; the brew windows above are lower bounds while this is non-zero.
+# TYPE jura_history_gap_hours_today gauge
+jura_history_gap_hours_today 2
+# HELP jura_history_epoch_uncertain Whether the counters discontinued today (machine swapped or reset) or a bucket was refused as implausible; 1 = the recent windows are not trustworthy.
+# TYPE jura_history_epoch_uncertain gauge
+jura_history_epoch_uncertain 0
+# HELP jura_brew_events_total Brews counted since boot by how they were learned: source="live" watched happening on the machine's progress characteristic, source="synthetic" reconciled out of a counter delta afterwards.
+# TYPE jura_brew_events_total counter
+jura_brew_events_total{source="live"} 214
+jura_brew_events_total{source="synthetic"} 17
+# HELP jura_brew_volume_ml_total Millilitres dispensed by the brews that were measured; a lower bound, since the brews reconciled out of the counters (jura_brew_events_total{source="synthetic"}) measured nothing.
+# TYPE jura_brew_volume_ml_total counter
+jura_brew_volume_ml_total 21450
+# HELP jura_brew_live_excess_total Brews watched happening that the machine's own counters never accounted for; non-zero means the live observation and the counters disagree.
+# TYPE jura_brew_live_excess_total counter
+jura_brew_live_excess_total 1
+# HELP jura_cups_since_care Cups brewed since each maintenance counter last moved.
+# TYPE jura_cups_since_care gauge
+jura_cups_since_care{kind="cleaning"} 140
+jura_cups_since_care{kind="descaling"} 1204
+# HELP jura_brews_total Lifetime brew counter per product, as reported by the machine.
+# TYPE jura_brews_total counter
+jura_brews_total{code="0x01",product="ristretto"} 12
+jura_brews_total{code="0x02",product="espresso"} 400
+jura_brews_total{code="0x2c",product="unknown"} 3
+# HELP jura_machine_total_counter Lifetime total counter reported by the machine (statistics block 0).
+# TYPE jura_machine_total_counter counter
+jura_machine_total_counter 1234
+# HELP jura_ble_last_success_age_seconds Seconds since the last successful BLE counter refresh.
+# TYPE jura_ble_last_success_age_seconds gauge
+jura_ble_last_success_age_seconds 42
+# HELP jura_care_total Maintenance operations counter, as reported by the machine.
+# TYPE jura_care_total counter
+jura_care_total{kind="cleaning"} 1
+jura_care_total{kind="filter_change"} 2
+jura_care_total{kind="descaling"} 3
+jura_care_total{kind="cappuccino_rinse"} 4
+jura_care_total{kind="coffee_rinse"} 5
+jura_care_total{kind="cappuccino_clean"} 6
+# HELP jura_care_wear_percent Service interval used up, 100 = due.
+# TYPE jura_care_wear_percent gauge
+jura_care_wear_percent{kind="cleaning"} 100
+jura_care_wear_percent{kind="filter_change"} 100
+jura_care_wear_percent{kind="descaling"} 100
+# HELP jura_alert Machine alert reported by the machine; 1 = active.
+# TYPE jura_alert gauge
+jura_alert{alert="insert_tray"} 0
+jura_alert{alert="fill_water"} 1
+jura_alert{alert="empty_grounds"} 0
+jura_alert{alert="empty_tray"} 0
+jura_alert{alert="insert_coffee_bin"} 0
+jura_alert{alert="outlet_missing"} 0
+jura_alert{alert="rear_cover_missing"} 0
+jura_alert{alert="fill_system"} 0
+jura_alert{alert="no_beans"} 0
+jura_alert{alert="no_milk_sensor"} 0
+jura_alert{alert="error_milk_sensor"} 0
+jura_alert{alert="no_signal_milk_sensor"} 0
+jura_alert{alert="please_wait"} 0
+jura_alert{alert="close_powder_cover"} 0
+jura_alert{alert="fill_powder"} 0
+jura_alert{alert="not_enough_powder"} 0
+jura_alert{alert="periphery_alert"} 0
+jura_alert{alert="powder_product"} 0
+jura_alert{alert="program_mode"} 0
+jura_alert{alert="error_status"} 0
+jura_alert{alert="filter_alert"} 0
+jura_alert{alert="decalc_alert"} 0
+jura_alert{alert="cleaning_alert"} 0
+jura_alert{alert="cappu_rinse_alert"} 0
+jura_alert{alert="close_tap"} 0
+jura_alert{alert="cappu_clean_alert"} 0
+jura_alert{alert="switchoff_delay_active"} 0
+jura_alert{alert="bit_63"} 1
+# HELP jura_state Transient machine state reported by the machine; 1 = active.
+# TYPE jura_state gauge
+jura_state{state="milk_alert"} 0
+jura_state{state="system_filling"} 0
+jura_state{state="welcome"} 0
+jura_state{state="heating_up"} 0
+jura_state{state="coffee_ready"} 1
+jura_state{state="coffee_rinsing"} 0
+jura_state{state="ventilation_closed"} 0
+jura_state{state="system_emptying"} 0
+jura_state{state="remove_water_tank"} 0
+jura_state{state="press_rinse"} 0
+jura_state{state="goodbye"} 0
+jura_state{state="enjoy_product"} 0
+jura_state{state="energy_save"} 0
+jura_state{state="active_rf_filter"} 0
+jura_state{state="remote_screen"} 0
+jura_state{state="locked_keys"} 0
+jura_state{state="info_cappu_clean"} 0
+jura_state{state="info_coffee_clean"} 0
+jura_state{state="info_decalc"} 0
+jura_state{state="info_filter_used_up"} 0
+jura_state{state="steam_ready"} 0
+# HELP jura_ble_rounds_total BLE statistics refreshes by outcome since boot.
+# TYPE jura_ble_rounds_total counter
+jura_ble_rounds_total{result="ok"} 11
+jura_ble_rounds_total{result="failed"} 2
+# HELP jura_stats_refreshes_total Statistics refreshes started, by what scheduled them.
+# TYPE jura_stats_refreshes_total counter
+jura_stats_refreshes_total{trigger="initial"} 1
+jura_stats_refreshes_total{trigger="interval"} 8
+jura_stats_refreshes_total{trigger="event"} 5
+# HELP jura_stats_rejected_total Statistics reads discarded before publishing, by reason.
+# TYPE jura_stats_rejected_total counter
+jura_stats_rejected_total{reason="length"} 3
+jura_stats_rejected_total{reason="timeout"} 1
+jura_stats_rejected_total{reason="sanity"} 0
+# HELP jura_ble_connected Whether the BLE session to the machine's dongle is currently established.
+# TYPE jura_ble_connected gauge
+jura_ble_connected 1
+# HELP jura_ble_disconnects_total BLE sessions that ended since boot.
+# TYPE jura_ble_disconnects_total counter
+jura_ble_disconnects_total 1
+# HELP jura_machine_info Machine identity reported by the dongle; always 1.
+# TYPE jura_machine_info gauge
+jura_machine_info{article="15154",machine="3",serial="4242",address="11:22:33:44:55:66"} 1
+"##;
+
+    const GOLDEN_EMPTY: &str = r##"# HELP jura_reset_info The reason the board most recently came up; always 1.
+# TYPE jura_reset_info gauge
+jura_reset_info{reason="chip_power_on"} 1
+# HELP jura_boot_count Times this board has come up since it was last fully power-cycled (persists across software/watchdog resets).
+# TYPE jura_boot_count counter
+jura_boot_count 1
+# HELP jura_ota_state OTA image state of the slot otadata selects (jura_ota_slot is the one actually running): 0 = new, 1 = pending_verify, 2 = valid, 3 = invalid (a trial boot in progress, one that never confirmed, or a deliberate revert), 4 = aborted, 5 = undefined, 6 = no_selection (nothing selected, e.g. after a USB flash), 7 = unreadable.
+# TYPE jura_ota_state gauge
+jura_ota_state 6
+# HELP jura_heap_bytes Heap usage across all allocator regions.
+# TYPE jura_heap_bytes gauge
+jura_heap_bytes{state="used"} 0
+jura_heap_bytes{state="total"} 0
+# HELP jura_flash_capacity_bytes SPI flash size as recorded in the flashed bootloader header; every flash access is bounds-checked against it.
+# TYPE jura_flash_capacity_bytes gauge
+jura_flash_capacity_bytes 0
+# HELP jura_history_health Whether the on-flash brew history is usable: 0 = disabled (no usable stats partition), 1 = ok, 2 = faulted (consecutive flash errors).
+# TYPE jura_history_health gauge
+jura_history_health 0
+# HELP jura_stats_pushes_total Records written to the on-flash history rings since boot, by ring.
+# TYPE jura_stats_pushes_total counter
+jura_stats_pushes_total{ring="hourly"} 0
+jura_stats_pushes_total{ring="baseline"} 0
+jura_stats_pushes_total{ring="events"} 0
+# HELP jura_stats_push_errors_total Records that failed to reach a history ring, by reason; reason="corrupted" is corruption that survived the storage layer's own repair pass.
+# TYPE jura_stats_push_errors_total counter
+jura_stats_push_errors_total{reason="encode"} 0
+jura_stats_push_errors_total{reason="storage"} 0
+jura_stats_push_errors_total{reason="full"} 0
+jura_stats_push_errors_total{reason="corrupted"} 0
+jura_stats_push_errors_total{reason="too_big"} 0
+jura_stats_push_errors_total{reason="other"} 0
+# HELP jura_time_synced Whether the wall clock has been set, from SNTP or from an RTC anchor that survived a soft reset; 1 = the device knows the time.
+# TYPE jura_time_synced gauge
+jura_time_synced 0
+# HELP jura_ipv6_router_advertisements_total IPv6 router advertisements received on the Wi-Fi station since boot, by router lifetime; lifetime="zero" withdraws the router as default gateway.
+# TYPE jura_ipv6_router_advertisements_total counter
+jura_ipv6_router_advertisements_total{lifetime="zero"} 0
+jura_ipv6_router_advertisements_total{lifetime="nonzero"} 0
+# HELP jura_ipv6_global_address Whether the Wi-Fi station has a global IPv6 address.
+# TYPE jura_ipv6_global_address gauge
+jura_ipv6_global_address 0
+# HELP jura_ipv6_default_route Whether the Wi-Fi station has an IPv6 default route; 0 next to a global address means hosts on other subnets cannot reach it over IPv6 (a stack bug unless a lifetime="zero" advertisement withdrew it).
+# TYPE jura_ipv6_default_route gauge
+jura_ipv6_default_route 0
+# HELP jura_brewing Whether a brew is actively dispensing right now, from the machine's progress characteristic (see the brewing screen).
+# TYPE jura_brewing gauge
+jura_brewing 0
+# HELP jura_brew_aborted_total Brews watched starting that then ended without ever completing, since boot; a brew in flight when the link dropped is not counted, since it may have finished unobserved.
+# TYPE jura_brew_aborted_total counter
+jura_brew_aborted_total 0
+# HELP jura_ble_rounds_total BLE statistics refreshes by outcome since boot.
+# TYPE jura_ble_rounds_total counter
+jura_ble_rounds_total{result="ok"} 0
+jura_ble_rounds_total{result="failed"} 0
+# HELP jura_stats_refreshes_total Statistics refreshes started, by what scheduled them.
+# TYPE jura_stats_refreshes_total counter
+jura_stats_refreshes_total{trigger="initial"} 0
+jura_stats_refreshes_total{trigger="interval"} 0
+jura_stats_refreshes_total{trigger="event"} 0
+# HELP jura_stats_rejected_total Statistics reads discarded before publishing, by reason.
+# TYPE jura_stats_rejected_total counter
+jura_stats_rejected_total{reason="length"} 0
+jura_stats_rejected_total{reason="timeout"} 0
+jura_stats_rejected_total{reason="sanity"} 0
+# HELP jura_ble_connected Whether the BLE session to the machine's dongle is currently established.
+# TYPE jura_ble_connected gauge
+jura_ble_connected 0
+# HELP jura_ble_disconnects_total BLE sessions that ended since boot.
+# TYPE jura_ble_disconnects_total counter
+jura_ble_disconnects_total 0
+"##;
 }
