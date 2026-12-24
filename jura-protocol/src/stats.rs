@@ -34,8 +34,9 @@ pub const QUERY_MAINTENANCE_PERCENT: [u8; 5] = [0x00, 0x00, 0x08, 0x01, 0x00];
 ///
 /// The mode byte reads as a bitmask over statistics banks (0x01, 0x04, 0x08,
 /// 0x10). 0x02, 0x20 and 0x80 are ignored by the dongle (no completion at
-/// all); 0x40 answers with only two set blocks (37982 and 37472 on that
-/// machine), units unidentified.
+/// all); 0x40 answers with only two set blocks, the cups poured according to
+/// the lifetime bank and to this one: each bank's product sum with the pair
+/// products (0x11, 0x12, 0x13, 0x3F) counted twice, exact in three captures.
 ///
 /// Nothing consumes this: it is a different bank, not a different view
 /// of the same one, so a consumer has to decide what a reset means for its
