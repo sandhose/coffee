@@ -172,10 +172,28 @@ export function QueryFallback({ query }: { query: { isError: boolean; refetch: (
   );
 }
 
-export function Panel({ title, note, children, className }: { title?: string; note?: ReactNode; children: ReactNode; className?: string }) {
+export function Panel({
+  title,
+  note,
+  corner,
+  children,
+  className,
+}: {
+  title?: string;
+  note?: ReactNode;
+  /** Sits at the right of the title. */
+  corner?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
   return (
     <div className={cn("min-w-0 rounded-xl border bg-card p-4", className)}>
-      {title && <h3 className="text-sm font-medium">{title}</h3>}
+      {title && (
+        <div className="flex items-start justify-between gap-3">
+          <h3 className="text-sm font-medium">{title}</h3>
+          {corner}
+        </div>
+      )}
       {note && <p className="text-xs text-muted-foreground">{note}</p>}
       <div className={cn(title && "mt-3")}>{children}</div>
     </div>
