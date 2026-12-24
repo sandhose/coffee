@@ -15,8 +15,11 @@
     "postinstall": "CF_SEND_TELEMETRY=false cf workers types --quiet"
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.108.9",
     "@tanstack/react-router": "^1.171.0",
+    "@tanstack/react-router-ssr-query": "^1.167.3",
     "@tanstack/react-start": "^1.170.1",
+    "@tanstack/react-table": "^9.3.7",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "react": "^19.3.1",
