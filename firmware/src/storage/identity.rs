@@ -27,13 +27,14 @@
 //!
 //! [`init`]: super::init
 
+use coffee_core::layout;
 use defmt::{debug, error, info, warn};
 use embassy_embedded_hal::flash::partition::Partition;
 use embedded_storage_async::nor_flash::{NorFlash as _, ReadNorFlash as _};
 use static_cell::StaticCell;
 
 use super::rings::Ring;
-use super::{FlashError, FlashPartition, IDENTITY_MAGIC, LAYOUT_VERSION, SECTOR_SIZE, SharedFlash};
+use super::{FlashError, FlashPartition, SECTOR_SIZE, SharedFlash};
 
 /// Scratch space for the identity records read back from each ring.
 ///
@@ -46,14 +47,7 @@ use super::{FlashError, FlashPartition, IDENTITY_MAGIC, LAYOUT_VERSION, SECTOR_S
 pub(super) static SCRATCH: StaticCell<Identity> = StaticCell::new();
 
 /// A ring's identity record, as stored in the first bytes of its identity
-/// sector:
-///
-/// ```text
-/// 0..4  magic          u32 little-endian, IDENTITY_MAGIC
-/// 4     layout version u8,  LAYOUT_VERSION
-/// 5     ring id        u8,  Ring's discriminant
-/// 6..8  reserved       0xFF, i.e. left as erased flash reads
-/// ```
+/// sector ([`layout::identity`]).
 ///
 /// Eight bytes because flash writes must be a multiple of the 4-byte word
 /// size, and `align(4)` because an unaligned destination sends esp-storage's
@@ -64,11 +58,7 @@ pub(super) struct Identity(pub(super) [u8; 8]);
 impl Identity {
     /// What `ring`'s identity sector must contain for its data to be believed.
     fn expected(ring: Ring) -> Self {
-        let mut bytes = [0xFF; 8];
-        bytes[..4].copy_from_slice(&IDENTITY_MAGIC.to_le_bytes());
-        bytes[4] = LAYOUT_VERSION;
-        bytes[5] = ring as u8;
-        Self(bytes)
+        Self(layout::identity(ring.record()))
     }
 }
 

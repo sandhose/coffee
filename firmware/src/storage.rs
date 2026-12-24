@@ -113,18 +113,6 @@ pub const CONFIG_SIZE: u32 = 0x0000_4000;
 /// [`Ota::new`]: esp_bootloader_esp_idf::ota::Ota::new
 const OTA_APP_SLOTS: usize = 2;
 
-/// Magic word at the start of every ring's identity sector. Arbitrary but
-/// distinctive; the sibling of [`crate::metrics`]'s `BOOT_MAGIC`, and chosen so
-/// that a hexdump of the partition says who wrote it.
-const IDENTITY_MAGIC: u32 = 0xC0FF_EE52;
-
-/// Version of the sub-layout of the `stats` partition — the ring offsets and
-/// sizes in [`Ring`], not the record format inside a ring (records carry their
-/// own version byte, see docs/archive/STATS.md). Bumping this throws away all
-/// stored history, because every ring's identity stops matching and gets
-/// erased.
-pub const LAYOUT_VERSION: u8 = 1;
-
 /// Consecutive flash errors after which the history stops touching flash at
 /// all (see [`Health`]). More than a couple in a row is not bad luck, it is a
 /// broken assumption about the layout or the chip — and one that would

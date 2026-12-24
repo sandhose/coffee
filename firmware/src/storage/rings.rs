@@ -49,6 +49,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use coffee_core::layout;
 use coffee_core::record::{self, MAX_LEN, Record, RecordView};
 use coffee_core::render::{PushFailure, Replay};
 use defmt::{debug, error, info};
@@ -100,36 +101,30 @@ impl Ring {
     pub const ALL: [Self; 3] = [Self::Hourly, Self::Baseline, Self::Events];
 
     /// Offset of this ring's region, relative to the `stats` partition's base.
-    ///
-    /// Treat these as append-only: changing one costs every record stored in
-    /// it (the identity check will force a re-erase). The 2 MiB partition
-    /// leaves ~1.5 MiB unassigned after `Events` so that future rings can be
-    /// added without moving these.
     pub const fn offset(self) -> u32 {
-        match self {
-            Self::Hourly => 0x0_0000,
-            Self::Baseline => 0x4_0000,
-            Self::Events => 0x6_0000,
-        }
+        layout::region(self.record()).offset
     }
 
     /// Size of this ring's region, identity sector included.
     pub const fn size(self) -> u32 {
+        layout::region(self.record()).size
+    }
+
+    /// The core crate's name for this ring.
+    pub(super) const fn record(self) -> record::Ring {
         match self {
-            Self::Hourly => 0x4_0000,
-            Self::Baseline => 0x2_0000,
-            Self::Events => 0x2_0000,
+            Self::Hourly => record::Ring::Hourly,
+            Self::Baseline => record::Ring::Baseline,
+            Self::Events => record::Ring::Events,
         }
     }
 
     /// Which ring a [`coffee_core::record::Record`] belongs in.
     ///
-    /// The two enums are separate — the core crate's one is about
-    /// record kinds and knows nothing about flash, this one carries offsets and
-    /// is stamped into the identity sectors — but their orders are pinned to
-    /// each other by a `const` assertion just below, because
-    /// `jura_stats_pushes_total`'s `ring` labels are indexed by the core crate's
-    /// numbering.
+    /// The two enums are separate (this one is `repr(u8)` and formats for the
+    /// log), but their orders are pinned to each other by a `const` assertion
+    /// just below, because `jura_stats_pushes_total`'s `ring` labels are
+    /// indexed by the core crate's numbering.
     pub const fn from_record(ring: record::Ring) -> Self {
         match ring {
             record::Ring::Hourly => Self::Hourly,
@@ -177,6 +172,7 @@ const EVENTS_PAGES: usize = ring_pages(Ring::Events);
 // cache does not describe.
 const _: () = {
     let mut i = 0;
+    assert!(SECTOR_SIZE == layout::SECTOR_SIZE);
     while i < Ring::ALL.len() {
         let ring = Ring::ALL[i];
         assert!(ring.size().is_multiple_of(SECTOR_SIZE));

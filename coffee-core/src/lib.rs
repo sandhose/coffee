@@ -28,6 +28,7 @@ pub mod config;
 pub mod event;
 pub mod history;
 pub mod label;
+pub mod layout;
 pub mod netinfo;
 pub mod push;
 pub mod ra;
