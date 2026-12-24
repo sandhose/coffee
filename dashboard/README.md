@@ -43,18 +43,27 @@ load when the reader gets near, and until then a placeholder of about the same
 height (`SECTION_HEIGHT`) stands in. They only poll while near (`useNear`). Server functions must be `GET`:
 `src/server.ts` rejects every other method.
 
+Per day, the calendar and Patterns add up brews, cups or litres, as the `measure`
+URL parameter says (`MeasureSwitch`). On the server, `asMeasure` restates each
+brew's `n` in that measure, so the aggregations are the same for all three.
+What a panel says about missing brews and recipes always counts brews.
+
 To link to a day from anywhere, use `TimelineLink` or `useTimelineJump`.
 
 What the data means is defined once in `src/lib/`; derive from it instead of
 counting again:
 
 - `products.ts`: cups, shots, alert bits and status names; `totals.ts`: all-time totals.
+- `volume.ts`: recorded and estimated volumes, and the measures. The estimates come
+  from `productMedians`; `server/volume.ts` has the volumes that sections share.
 - `incomplete.ts`: missing brews, complete days, brews per workday, and the days
   that "usual" is taken from.
 - `care.ts`: care sessions and reminders, loaded with `careLog`.
 - `machine/away.ts`: whether the machine was on, off or out of reach, loaded with
   `machineStatus`; `machine/incidents.ts` and `machine/spans.ts`: incidents and
   stops, loaded with `machineLog`.
+- `early.ts`: blurs the machine's times before 08:00. Apply it to any time of an
+  incident or a stop before it leaves the server.
 
 ## Glossary
 
@@ -65,10 +74,14 @@ The page uses one word per quantity:
 | brew | One press of a product button, hot water included |
 | cup | What a brew fills: two for the double products, one for the rest, an Espresso doppio included |
 | shot | One grind of coffee, estimated: one per cup, two for a doppio, none for hot water |
+| volume, poured | What a brew poured, both cups of a double included. Summed in litres, hot water included |
+| recorded | Volume that came with the brew |
+| estimated | Volume of a brew that came without one: the median of its product over all brews. Drawn hatched, or named next to the total |
+| measure | What a chart adds up: brews, cups, or litres (recorded and estimated) |
 | missing | Brews that the machine counted and the database never got |
 | incomplete day | A day with missing brews |
 | complete day | Over, not incomplete, and from 10 August 2026 on |
-| brews per workday | Mean over the complete days from Monday to Friday, public holidays included. The label names the period |
+| brews per workday | Also cups or litres per workday. Mean over the complete days from Monday to Friday, public holidays included. The label names the period |
 | usual | What earlier complete days had, at the same time of day. For a weekday, the median of that weekday over the 12 weeks before |
 | rush | 5 or more brews in a row, finishing at most 2 minutes apart |
 | on | The monitor hears the machine and it is switched on; care programmes and stops are part of it |
