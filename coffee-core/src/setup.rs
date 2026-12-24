@@ -14,14 +14,16 @@
 //!   urlencoded` reader the setup form posts through. Both are allocation-free
 //!   and neither panics: a malformed body is a `Result`, never a slice index
 //!   out of range.
+//! - [`collect_form`] and [`check_form`] turn that body into the values to
+//!   store, or into the [`FormRefusal`] to answer with.
 //!
-//! Neither half knows what a `config::Key` is. The firmware does the matching,
-//! because the keys, their length limits and their validation rules live with
-//! the store (CONFIG.md).
+//! None of it knows what a `config::Key` is. The firmware passes the matching
+//! and the validation in, because the keys, their length limits and their
+//! rules live with the store (CONFIG.md).
 
 use core::fmt;
 
-use heapless::String;
+use heapless::{String, Vec};
 
 /// Why a percent-decode or a payload build did not produce a string.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -278,9 +280,206 @@ fn hex_digit(byte: u8) -> Result<u8, DecodeError> {
     }
 }
 
+/// Longest decoded field name [`collect_form`] looks up. A name that does not
+/// fit is treated like one `lookup` does not know, so every key's name must.
+pub const FIELD_NAME_MAX: usize = 32;
+
+/// Why a submitted form cannot be applied. Every variant is a `400`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FormRefusal {
+    /// A recognised field appeared twice.
+    Repeated,
+    /// A recognised field's value does not decode.
+    Undecodable(DecodeError),
+    /// The required field is absent or empty.
+    MissingRequired,
+    /// A value its key does not accept, with the store's reason.
+    BadValue(&'static str),
+}
+
+/// Decodes a form body into one `(key, value)` per recognised field, in
+/// arrival order. `out` is cleared first.
+///
+/// `lookup` resolves a decoded name to a key. A field it does not know, or
+/// whose name will not decode, goes to `ignored` rather than failing the
+/// submission: a portal browser may add fields of its own.
+///
+/// `N` must be at least the number of keys `lookup` can return.
+///
+/// # Errors
+///
+/// [`FormRefusal::Repeated`] or [`FormRefusal::Undecodable`], whichever comes
+/// first in the body. `out` then holds the fields before it.
+pub fn collect_form<K: Copy + PartialEq, const V: usize, const N: usize>(
+    body: &str,
+    out: &mut Vec<(K, String<V>), N>,
+    lookup: impl Fn(&str) -> Option<K>,
+    mut ignored: impl FnMut(),
+) -> Result<(), FormRefusal> {
+    out.clear();
+    for field in fields(body) {
+        let mut name: String<FIELD_NAME_MAX> = String::new();
+        let named = match percent_decode(field.name, &mut name) {
+            Ok(()) => lookup(&name),
+            Err(_) => None,
+        };
+        let Some(key) = named else {
+            ignored();
+            continue;
+        };
+        if out.iter().any(|(seen, _)| *seen == key) {
+            return Err(FormRefusal::Repeated);
+        }
+
+        let mut value = String::new();
+        percent_decode(field.value, &mut value).map_err(FormRefusal::Undecodable)?;
+        // Infallible: at most one entry per key, and `N` covers the keys.
+        let _ = out.push((key, value));
+    }
+    Ok(())
+}
+
+/// Checks what [`collect_form`] collected: `required` has a value, and `check`
+/// accepts every value. An empty value is not a value, so it is not checked.
+///
+/// # Errors
+///
+/// [`FormRefusal::MissingRequired`] before any [`FormRefusal::BadValue`].
+pub fn check_form<K: Copy + PartialEq, const V: usize>(
+    form: &[(K, String<V>)],
+    required: K,
+    check: impl Fn(K, &str) -> Result<(), &'static str>,
+) -> Result<(), FormRefusal> {
+    if !form
+        .iter()
+        .any(|(key, value)| *key == required && !value.is_empty())
+    {
+        return Err(FormRefusal::MissingRequired);
+    }
+    for (key, value) in form {
+        if !value.is_empty() {
+            check(*key, value).map_err(FormRefusal::BadValue)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Key {
+        Ssid,
+        Password,
+    }
+
+    type Form = Vec<(Key, String<8>), 2>;
+
+    fn lookup(name: &str) -> Option<Key> {
+        match name {
+            "ssid" => Some(Key::Ssid),
+            "password" => Some(Key::Password),
+            _ => None,
+        }
+    }
+
+    fn check(_: Key, value: &str) -> Result<(), &'static str> {
+        assert!(!value.is_empty(), "an empty value is not checked");
+        if value.contains('!') {
+            return Err("not allowed");
+        }
+        Ok(())
+    }
+
+    /// Runs both passes, as a submission does, counting the ignored fields.
+    fn submit(body: &str) -> Result<(Form, usize), FormRefusal> {
+        let mut form = Form::new();
+        let mut ignored = 0;
+        collect_form(body, &mut form, lookup, || ignored += 1)?;
+        check_form(&form, Key::Ssid, check)?;
+        Ok((form, ignored))
+    }
+
+    fn pairs(form: &Form) -> std::vec::Vec<(Key, &str)> {
+        form.iter().map(|(k, v)| (*k, v.as_str())).collect()
+    }
+
+    #[test]
+    fn a_form_is_decoded_in_arrival_order() {
+        let (form, ignored) = submit("password=a%26b&ssid=my+net").unwrap();
+        assert_eq!(
+            pairs(&form),
+            [(Key::Password, "a&b"), (Key::Ssid, "my net")]
+        );
+        assert_eq!(ignored, 0);
+    }
+
+    #[test]
+    fn a_field_name_is_decoded_before_it_is_looked_up() {
+        let (form, _) = submit("%73sid=x").unwrap();
+        assert_eq!(pairs(&form), [(Key::Ssid, "x")]);
+    }
+
+    #[test]
+    fn fields_nobody_asked_for_are_ignored() {
+        let long = "n".repeat(FIELD_NAME_MAX + 1);
+        // Unknown, undecodable name, oversized name; none of the values
+        // matters, not even one that would not decode, nor do repeats.
+        let body = format!("other=1&other=%zz&%zz=1&{long}=1&ssid=x");
+        let (form, ignored) = submit(&body).unwrap();
+        assert_eq!(pairs(&form), [(Key::Ssid, "x")]);
+        assert_eq!(ignored, 4);
+    }
+
+    #[test]
+    fn an_empty_form_value_is_kept_and_not_checked() {
+        let (form, _) = submit("ssid=x&password=").unwrap();
+        assert_eq!(pairs(&form), [(Key::Ssid, "x"), (Key::Password, "")]);
+    }
+
+    #[test]
+    fn a_repeated_form_field_is_refused_even_with_a_bad_value() {
+        assert_eq!(submit("ssid=a&ssid=a"), Err(FormRefusal::Repeated));
+        assert_eq!(submit("ssid=a&ssid=%zz"), Err(FormRefusal::Repeated));
+    }
+
+    #[test]
+    fn an_undecodable_form_value_is_refused() {
+        for (value, error) in [
+            ("%zz", DecodeError::BadEscape),
+            ("%ff", DecodeError::NotUtf8),
+            ("123456789", DecodeError::TooLong),
+        ] {
+            assert_eq!(
+                submit(&format!("ssid={value}")),
+                Err(FormRefusal::Undecodable(error))
+            );
+        }
+    }
+
+    #[test]
+    fn a_form_without_its_required_field_is_refused() {
+        for body in ["", "password=x", "ssid=", "ssid=&password=!"] {
+            assert_eq!(submit(body), Err(FormRefusal::MissingRequired), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_form_value_its_key_does_not_accept_is_refused() {
+        assert_eq!(
+            submit("ssid=x&password=!"),
+            Err(FormRefusal::BadValue("not allowed"))
+        );
+    }
+
+    #[test]
+    fn collecting_a_form_forgets_the_previous_one() {
+        let mut form = Form::new();
+        collect_form("ssid=a&password=b", &mut form, lookup, || {}).unwrap();
+        collect_form("ssid=c", &mut form, lookup, || {}).unwrap();
+        assert_eq!(pairs(&form), [(Key::Ssid, "c")]);
+    }
 
     fn decode<const N: usize>(raw: &str) -> Result<String<N>, DecodeError> {
         let mut out = String::new();
