@@ -1,4 +1,4 @@
-import { fmt } from "@/components/common";
+import { fmt, fmt1 } from "@/components/common";
 import { weekdayOf } from "@/lib/time";
 import { byMonth, workdayAverage } from "./days";
 import { DayMark, DayReadout, Legend, binWidth, useDays, usePicker } from "./shared";
@@ -30,7 +30,7 @@ export function Variant() {
         {byMonth(days)
           .reverse()
           .map((month) => {
-            const { average } = workdayAverage(month.days);
+            const average = workdayAverage(month.days);
             const current = month.days.some((d) => d.today);
             return (
               <div key={month.key} className="min-w-0 space-y-1.5">
@@ -42,7 +42,7 @@ export function Variant() {
                     {average !== null && (
                       <>
                         {" · "}
-                        <span className="text-foreground">{Math.round(average)}</span> per workday
+                        <span className="text-foreground">{fmt1.format(average.mean)}</span> per workday
                       </>
                     )}
                   </p>
@@ -65,7 +65,7 @@ export function Variant() {
       </div>
       <Legend width={width} max={max} />
       <p className="text-xs text-muted-foreground">
-        Workday average: Monday to Friday, holidays included, without today or incomplete days.
+        Brews per workday: Monday to Friday, public holidays included, without today or incomplete days.
       </p>
     </div>
   );

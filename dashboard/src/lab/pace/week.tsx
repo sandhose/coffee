@@ -1,7 +1,8 @@
 import { TipRow, useTip } from "@/components/common";
+import { MIN_USUAL_DAYS } from "@/lib/incomplete";
 import { formatDate, formatWeekdayDay } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { DAY_END, DAY_START, MIN_REFERENCE, minuteLabel, ticksUpTo, usualAt, verdictOf, weekPaces, type Pace, type PaceDay } from "./pace";
+import { DAY_END, DAY_START, minuteLabel, ticksUpTo, usualAt, verdictOf, weekPaces, type Pace, type PaceDay } from "./pace";
 import { areaPath, linePath, samples, scaleOf, stepPoints, type Point, type Scale } from "./time-plot";
 import { COLOR, Legend, PaceFrame, VERDICT, range, whole, type PaceProps } from "./view";
 
@@ -41,7 +42,7 @@ function Week({ days, pace }: { days: PaceDay[]; pace: Pace }) {
       <div className="grid grid-cols-7 gap-1 sm:gap-2">
         {week.map((d) => {
           const { state, pace: p } = d;
-          const known = p.reference.length >= MIN_REFERENCE;
+          const known = p.reference.length >= MIN_USUAL_DAYS;
           const content = (
             <>
               <div className="mb-1 font-medium">{formatDate(p.date)}</div>

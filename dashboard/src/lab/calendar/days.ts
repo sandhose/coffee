@@ -1,7 +1,7 @@
 // Pure bucketing behind the calendar variants: one record per Paris day.
 
 import { emptySeries, type SeriesCounts } from "@/lib/aggregate";
-import { FIRST_FULL_DATE, gapDates, recordingGaps } from "@/lib/incomplete";
+import { gapDates, recordingGaps, workdayMean, type WorkdayMean } from "@/lib/incomplete";
 import { SERIES, cupsOf, isCare, seriesOf, shotsOf } from "@/lib/products";
 import { addDays, isWorkday, localParts, startOfWeek } from "@/lib/time";
 
@@ -25,7 +25,7 @@ export interface Day {
   series: SeriesCounts;
   weekend: boolean;
   loaner: boolean;
-  /** Brews are known to be missing, or records started during the day. */
+  /** Brews are missing from the day. */
   incomplete: boolean;
   today: boolean;
   /** Care codes run that day. */
@@ -53,7 +53,7 @@ export function buildDays(events: DayEvent[], today: string, primary: number | n
       series: emptySeries(),
       weekend: !isWorkday(date),
       loaner: false,
-      incomplete: date === first || holes.has(date),
+      incomplete: holes.has(date),
       today: date === today,
       care: [],
     };
@@ -101,11 +101,13 @@ export function sumDays(days: Day[]): Totals {
   return t;
 }
 
-/** Brews per workday over the whole days among `days`, from the first full week of records. */
-export function workdayAverage(days: Day[]): { average: number | null; workdays: number } {
-  const used = days.filter((d) => d.date >= FIRST_FULL_DATE && !d.weekend && !d.today && !d.incomplete);
-  const brews = used.reduce((a, d) => a + d.brews, 0);
-  return { average: used.length ? brews / used.length : null, workdays: used.length };
+/** Brews per workday over consecutive `days`. */
+export function workdayAverage(days: Day[]): WorkdayMean | null {
+  const last = days.at(-1);
+  if (!last) return null;
+  const brews = new Map(days.map((d) => [d.date, d.brews]));
+  const incomplete = new Set(days.filter((d) => d.incomplete).map((d) => d.date));
+  return workdayMean(days[0]!.date, last.today ? last.date : addDays(last.date, 1), incomplete, (date) => brews.get(date) ?? 0);
 }
 
 export interface Group extends Totals {

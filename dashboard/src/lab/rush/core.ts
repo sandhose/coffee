@@ -1,7 +1,7 @@
-import { FIRST_FULL_DATE, completeWorkdays } from "@/lib/incomplete";
+import { FIRST_FULL_DATE, workdayMean, type WorkdayMean } from "@/lib/incomplete";
 import { fullDuration } from "@/lib/products";
 import { median } from "@/lib/stats";
-import { addDays, daysBetween, localParts, startOfWeek } from "@/lib/time";
+import { addDays, addMonths, daysBetween, localParts, startOfMonth, startOfWeek } from "@/lib/time";
 
 /** A dated brew. `ts` is when it finished, in unix seconds. */
 export interface Brew {
@@ -179,22 +179,19 @@ export function streaks(days: Map<string, number>, today: string): { current: St
   return { current, longest, zeroDays };
 }
 
-export interface MonthMean {
+export interface MonthMean extends WorkdayMean {
   /** First day of the month. */
   month: string;
-  mean: number;
-  /** Complete workdays the mean is over. */
-  days: number;
 }
 
 export function monthlyMeans(days: Map<string, number>, today: string, incomplete: ReadonlySet<string>): MonthMean[] {
-  const sums = new Map<string, { sum: number; days: number }>();
-  for (const d of completeWorkdays(FIRST_FULL_DATE, today, incomplete)) {
-    const month = `${d.slice(0, 7)}-01`;
-    const m = sums.get(month) ?? { sum: 0, days: 0 };
-    sums.set(month, { sum: m.sum + (days.get(d) ?? 0), days: m.days + 1 });
+  const out: MonthMean[] = [];
+  for (let month = startOfMonth(FIRST_FULL_DATE); month < today; month = addMonths(month, 1)) {
+    const next = addMonths(month, 1);
+    const mean = workdayMean(month, next < today ? next : today, incomplete, (d) => days.get(d) ?? 0);
+    if (mean) out.push({ month, ...mean });
   }
-  return [...sums].map(([month, m]) => ({ month, mean: m.sum / m.days, days: m.days }));
+  return out;
 }
 
 const DAY_S = 86_400;

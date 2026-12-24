@@ -1,6 +1,6 @@
 // Which days have complete records, and the averages that depend on it.
 
-import { addDays, formatClock, formatDayMonth, isWorkday, localParts, startOfWeek } from "./time";
+import { addDays, formatClock, formatDayMonth, isWorkday, localParts } from "./time";
 
 /** Monday of the first full week of data; only one brew was recorded before it. */
 export const FIRST_FULL_DATE = "2026-08-10";
@@ -56,20 +56,32 @@ export function isCompleteDay(date: string, today: string, incomplete: ReadonlyS
   return date >= FIRST_FULL_DATE && date < today && !incomplete.has(date);
 }
 
-export function completeWorkdays(first: string, today: string, incomplete: ReadonlySet<string>): string[] {
+/** Monday to Friday of [first, end) without the incomplete days; `end` is at most today. */
+export function completeWorkdays(first: string, end: string, incomplete: ReadonlySet<string>): string[] {
   const out: string[] = [];
-  for (let d = first; d < today; d = addDays(d, 1)) if (isWorkday(d) && isCompleteDay(d, today, incomplete)) out.push(d);
+  for (let d = first; d < end; d = addDays(d, 1)) if (isWorkday(d) && isCompleteDay(d, end, incomplete)) out.push(d);
   return out;
 }
 
-/**
- * Mean brews per workday over the last `weeks` full weeks, days with missing
- * records included. Null before the first full week is over.
- */
-export function recentWeeksWorkdayMean(weeks: number, today: string, brewsOn: (date: string) => number): number | null {
-  const monday = startOfWeek(today);
-  const earliest = addDays(monday, -7 * weeks);
-  const dates: string[] = [];
-  for (let d = earliest < FIRST_FULL_DATE ? FIRST_FULL_DATE : earliest; d < monday; d = addDays(d, 1)) if (isWorkday(d)) dates.push(d);
-  return dates.length ? dates.reduce((sum, d) => sum + brewsOn(d), 0) / dates.length : null;
+export interface WorkdayMean {
+  /** Brews per workday. */
+  mean: number;
+  /** Complete workdays the mean is over. */
+  days: number;
+}
+
+/** Brews per workday, everywhere on the page: the mean of `completeWorkdays`, or null without one. */
+export function workdayMean(first: string, end: string, incomplete: ReadonlySet<string>, brewsOn: (date: string) => number): WorkdayMean | null {
+  const dates = completeWorkdays(first, end, incomplete);
+  return dates.length ? { mean: dates.reduce((sum, d) => sum + brewsOn(d), 0) / dates.length, days: dates.length } : null;
+}
+
+/** What is usual on a weekday comes from this many weeks before. */
+export const USUAL_WEEKS = 12;
+/** Fewer earlier days than this say little about what is usual. */
+export const MIN_USUAL_DAYS = 4;
+
+/** The complete days that "usual" is taken from: the same weekday in the weeks before `date`, latest first. */
+export function usualDates(date: string, incomplete: ReadonlySet<string>): string[] {
+  return Array.from({ length: USUAL_WEEKS }, (_, i) => addDays(date, -7 * (i + 1))).filter((d) => isCompleteDay(d, date, incomplete));
 }

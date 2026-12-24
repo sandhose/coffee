@@ -1,41 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
   MINUTES_PER_DAY,
+  averageWeek,
+  daysByWeekday,
   minuteOfWeek,
   overlayWeeks,
   quarterProfile,
-  referenceAverage,
-  rollingWorkdayAverage,
-  workdayAverage,
+  rollingMean,
   type OverlaidBrew,
 } from "./averages";
-import { addDays, midnightUtc } from "./time";
+import { midnightUtc } from "./time";
 
 const at = (date: string, hour: number, minute = 0) => midnightUtc(date) + hour * 3600 + minute * 60;
 
-/** Consecutive days from Monday 2026-12-07. */
-const days = (totals: number[]) => totals.map((total, i) => ({ date: addDays("2026-12-07", i), total }));
-
-describe("workdayAverage", () => {
-  it("leaves out weekends and the running day", () => {
-    const d = days([50, 40, 60, 50, 30, 4, 2, 10]);
-    expect(workdayAverage(d, "2026-12-14")).toEqual({ average: 46, days: 5 });
-    expect(workdayAverage(d, "2026-12-15")).toEqual({ average: 40, days: 6 });
-  });
-
-  it("counts workdays without brews", () => {
-    expect(workdayAverage(days([30, 0]), "2026-12-09")).toEqual({ average: 15, days: 2 });
-  });
-
-  it("is null without a finished workday", () => {
-    expect(workdayAverage(days([8]), "2026-12-07")).toBeNull();
-  });
-});
-
-describe("rollingWorkdayAverage", () => {
-  it("spans the weekend and stops before the running day", () => {
-    const r = rollingWorkdayAverage(days([10, 20, 30, 40, 50, 99, 99, 60, 5]), "2026-12-15");
-    expect([...r]).toEqual([
+describe("rollingMean", () => {
+  it("averages each workday with the four before it", () => {
+    const totals = new Map([["2026-12-07", 10], ["2026-12-08", 20], ["2026-12-09", 30], ["2026-12-10", 40], ["2026-12-11", 50], ["2026-12-14", 60]]);
+    expect([...rollingMean([...totals.keys()], (d) => totals.get(d)!)]).toEqual([
       ["2026-12-11", 30],
       ["2026-12-14", 40],
     ]);
@@ -49,7 +30,8 @@ describe("overlayWeeks", () => {
   });
 });
 
-describe("referenceAverage", () => {
+describe("averageWeek", () => {
+  const TWO = new Array<number>(7).fill(2);
   // Two weeks: Mondays at 09:00 and 15:00, and a Thursday at 10:30 in one of them.
   const brews = overlayWeeks([
     { ts: at("2026-12-07", 9), code: 3, n: 4 },
@@ -58,24 +40,30 @@ describe("referenceAverage", () => {
     { ts: at("2026-12-17", 10, 30), code: 3, n: 1 },
   ]);
 
-  it("divides whole weeks by their number", () => {
-    const r = referenceAverage(brews, 2);
+  it("divides each weekday by its number of days", () => {
+    const r = averageWeek(brews, TWO);
     expect(r.weekday).toEqual([4, 0, 0, 0.5, 0, 0, 0]);
     expect(r.weekdayFull).toEqual(r.weekday);
     expect([r.hour[9], r.hour[10], r.hour[15], r.total]).toEqual([3, 0.5, 1, 4.5]);
   });
 
   it("stops at the cutoff but keeps whole days apart", () => {
-    const r = referenceAverage(brews, 2, 12 * 60);
+    const r = averageWeek(brews, TWO, 12 * 60);
     expect(r.weekday).toEqual([3, 0, 0, 0, 0, 0, 0]);
     expect(r.weekdayFull).toEqual([4, 0, 0, 0.5, 0, 0, 0]);
     expect([r.hour[9], r.hour[10], r.hour[15], r.total]).toEqual([3, 0, 0, 3]);
   });
 
+  it("averages a weekday over fewer days when some are incomplete", () => {
+    const days = daysByWeekday("2026-12-07", "2026-12-21", "2026-12-21", new Set(["2026-12-14"]));
+    expect(days).toEqual([1, 2, 2, 2, 2, 2, 2]);
+    expect(averageWeek(brews.slice(0, 2), days).weekday[0]).toBe(6);
+  });
+
   it("excludes the cutoff minute", () => {
     const thursday = 3 * MINUTES_PER_DAY + 630;
-    expect(referenceAverage(brews, 2, thursday).weekday[3]).toBe(0);
-    expect(referenceAverage(brews, 2, thursday + 1).weekday[3]).toBe(0.5);
+    expect(averageWeek(brews, TWO, thursday).weekday[3]).toBe(0);
+    expect(averageWeek(brews, TWO, thursday + 1).weekday[3]).toBe(0.5);
   });
 });
 
@@ -88,12 +76,12 @@ describe("quarterProfile", () => {
   ];
 
   it("averages over workdays and folds the quiet hours", () => {
-    const p = quarterProfile(brews, 4)!;
+    const p = quarterProfile(brews, 4, 20)!;
     expect(p.slots).toHaveLength(40);
     expect([p.slots[4], p.slots[5], p.outside]).toEqual([0.5, 1, 0.25]);
   });
 
   it("needs four weeks", () => {
-    expect(quarterProfile(brews, 3)).toBeNull();
+    expect(quarterProfile(brews, 3, 15)).toBeNull();
   });
 });

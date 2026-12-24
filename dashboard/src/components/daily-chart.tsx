@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 import { Bar, CartesianGrid, ComposedChart, Line, ReferenceArea, XAxis, YAxis } from "recharts";
-import { gapText, gapsIn } from "@/lib/incomplete";
+import { FIRST_FULL_DATE, gapText, gapsIn } from "@/lib/incomplete";
 import { SERIES, type SeriesKey } from "@/lib/products";
 import { addDays, formatDayMonth, formatShortDate, isWorkday, localParts, weekdayOf } from "@/lib/time";
 import type { DailyBar, DailyData } from "@/lib/types/daily";
@@ -14,7 +14,7 @@ import { isPointerClick, useTimelineJump } from "./use-jump";
 
 const config = Object.fromEntries(SERIES.map((s) => [s.key, { label: s.label, color: s.color }])) satisfies ChartConfig;
 
-function summary({ buckets, workdays }: DailyData): ReactNode {
+function summary({ range, buckets, workdays }: DailyData): ReactNode {
   const total = buckets.reduce((a, b) => a + b.total, 0);
   const cups = buckets.reduce((a, b) => a + b.cups, 0);
   return (
@@ -23,8 +23,7 @@ function summary({ buckets, workdays }: DailyData): ReactNode {
       {workdays && (
         <>
           {" · "}
-          <span className="font-medium text-foreground">{fmt1.format(workdays.average)} brews per workday</span> on average (Monday to Friday,
-          excluding today)
+          <span className="font-medium text-foreground">{fmt1.format(workdays.mean)} brews per workday</span> {range === "all" ? `since ${formatDayMonth(FIRST_FULL_DATE)}` : `in the last ${range} days`}
         </>
       )}
     </>

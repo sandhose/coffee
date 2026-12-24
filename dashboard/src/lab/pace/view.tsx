@@ -1,12 +1,12 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useDeferredValue, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { DateJump } from "@/components/common";
-import { FIRST_FULL_DATE } from "@/lib/incomplete";
+import { FIRST_FULL_DATE, MIN_USUAL_DAYS } from "@/lib/incomplete";
 import { formatDate, localParts, startOfWeek } from "@/lib/time";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { paceQuery } from "@/server/lab/pace";
-import { DAY_END, MIN_REFERENCE, minuteLabel, paceOf, type Pace, type PaceData, type Verdict } from "./pace";
+import { DAY_END, minuteLabel, paceOf, type Pace, type PaceData, type Verdict } from "./pace";
 
 export interface PaceProps {
   /** Shows this day instead of the one picked in the lab, and hides the picker. */
@@ -116,7 +116,7 @@ export function PaceFrame({ date: fixed, children }: PaceProps & { children: (vi
         </div>
       )}
       <div className={cn(shown !== wanted && "opacity-50 transition-opacity delay-100")}>
-        {pace.reference.length < MIN_REFERENCE ? (
+        {pace.reference.length < MIN_USUAL_DAYS ? (
           <p className="text-sm text-muted-foreground">
             {pace.count} brews. There {pace.reference.length === 1 ? "is" : "are"} only {pace.reference.length} earlier {weekday}
             {pace.reference.length === 1 ? "" : "s"} on record, too few to say what is normal.

@@ -1,12 +1,12 @@
 // Period-to-date counts and what to compare them with, in Paris time.
 
 import { addDays, addMonths, daysBetween, localParts, midnightUtc, offsetSeconds, startOfMonth, startOfWeek } from "./time";
-import { FIRST_FULL_DATE } from "./incomplete";
+import { FIRST_FULL_DATE, MIN_USUAL_DAYS, usualDates } from "./incomplete";
 import { median } from "./stats";
 import type { PeriodStat, SparkPoint } from "./types/overview";
 
-export const MEDIAN_WEEKS = 8;
-const MIN_MEDIAN_WEEKS = 3;
+/** What the overview's brews per workday look back over. */
+export const PER_WORKDAY_WEEKS = 12;
 const SPARK_DAYS = 14;
 const SPARK_WEEKS = 12;
 const SPARK_MONTHS = 6;
@@ -44,8 +44,12 @@ export function windowStart(today: string): string {
   return start < FIRST_FULL_DATE ? FIRST_FULL_DATE : start;
 }
 
-/** `brews` must cover every date from `windowStart` on. */
-export function periodStats(brews: TimedCount[], now: number): { today: PeriodStat; week: PeriodStat; month: PeriodStat } {
+/** `brews` must cover every date from `windowStart` on; `incomplete` are the days with missing brews. */
+export function periodStats(
+  brews: TimedCount[],
+  now: number,
+  incomplete: ReadonlySet<string>,
+): { today: PeriodStat; week: PeriodStat; month: PeriodStat } {
   const { date: today, secondOfDay } = localParts(now);
   const until = now + 1;
   const upTo = (date: string) => wallClock(date, secondOfDay) + 1;
@@ -65,8 +69,8 @@ export function periodStats(brews: TimedCount[], now: number): { today: PeriodSt
     });
   const back = (n: number, startOf: (i: number) => string) => Array.from({ length: n }, (_, i) => startOf(n - 1 - i));
 
-  const sameWeekday = Array.from({ length: MEDIAN_WEEKS }, (_, i) => addDays(today, -7 * (i + 1))).filter((d) => d >= FIRST_FULL_DATE);
-  const usual = sameWeekday.length >= MIN_MEDIAN_WEEKS ? median(sameWeekday.map((d) => count(d, upTo(d)))) : null;
+  const sameWeekday = usualDates(today, incomplete);
+  const usual = sameWeekday.length >= MIN_USUAL_DAYS ? median(sameWeekday.map((d) => count(d, upTo(d)))) : null;
 
   const monday = startOfWeek(today);
   const lastMonday = addDays(monday, -7);

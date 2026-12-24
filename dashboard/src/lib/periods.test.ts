@@ -7,6 +7,8 @@ const paris = (date: string, clock: string) => {
 };
 const brew = (date: string, clock: string, n = 1): TimedCount => ({ ts: paris(date, clock), n });
 
+const NONE = new Set<string>();
+
 describe("wallClock", () => {
   it("keeps the clock time across both offset changes", () => {
     expect(wallClock("2026-10-25", 9 * 3600)).toBe(Date.parse("2026-10-25T08:00:00Z") / 1000);
@@ -28,13 +30,20 @@ describe("periodStats", () => {
       brew("2026-12-10", "10:00", 8),
       brew("2026-12-16", "10:00", 99),
     ];
-    const { today } = periodStats(brews, now);
+    const { today } = periodStats(brews, now, NONE);
     expect(today.count).toBe(2);
-    // Eight Thursdays: 6, 8 and six without brews.
-    expect(today.reference).toEqual({ count: 0, until: null, periods: 8 });
+    // Twelve Thursdays: 6, 8 and ten without brews.
+    expect(today.reference).toEqual({ count: 0, until: null, periods: 12 });
     expect(today.spark).toHaveLength(14);
     expect(today.spark.at(-1)).toEqual({ first: "2026-12-24", last: "2026-12-24", count: 2 });
     expect(today.spark.at(-8)).toEqual({ first: "2026-12-17", last: "2026-12-17", count: 56 });
+  });
+
+  it("leaves incomplete days out of what is usual", () => {
+    const empty = ["10-01", "10-08", "10-15", "10-22", "10-29", "11-05", "11-12", "11-19"].map((d) => `2026-${d}`);
+    const brews = ["2026-12-17", "2026-12-10", "2026-12-03", "2026-11-26"].map((d) => brew(d, "10:00", 7));
+    expect(periodStats(brews, now, new Set(empty)).today.reference).toEqual({ count: 7, until: null, periods: 4 });
+    expect(periodStats(brews, now, new Set([...empty, "2026-12-03"])).today.reference).toBeNull();
   });
 
   it("stops last week and last month at the same point", () => {
@@ -47,7 +56,7 @@ describe("periodStats", () => {
       brew("2026-11-24", "13:00", 1),
       brew("2026-11-24", "15:00", 100),
     ];
-    const { week, month } = periodStats(brews, now);
+    const { week, month } = periodStats(brews, now, NONE);
     expect(week.count).toBe(3);
     expect(week.reference).toEqual({ count: 6, until: "2026-12-17", periods: 1 });
     expect(week.spark).toHaveLength(12);
@@ -56,7 +65,7 @@ describe("periodStats", () => {
   });
 
   it("starts the months at the first full week", () => {
-    const { month } = periodStats([brew("2026-08-09", "12:00", 5), brew("2026-08-10", "12:00", 2)], now);
+    const { month } = periodStats([brew("2026-08-09", "12:00", 5), brew("2026-08-10", "12:00", 2)], now, NONE);
     expect(month.spark.map((p) => [p.first, p.last, p.count])).toEqual([
       ["2026-08-10", "2026-08-31", 2],
       ["2026-09-01", "2026-09-30", 0],
@@ -67,12 +76,12 @@ describe("periodStats", () => {
   });
 
   it("compares a day the previous month does not have with all of that month", () => {
-    const { month } = periodStats([brew("2026-11-30", "20:00", 4)], paris("2026-12-31", "10:00"));
+    const { month } = periodStats([brew("2026-11-30", "20:00", 4)], paris("2026-12-31", "10:00"), NONE);
     expect(month.reference).toEqual({ count: 4, until: "2026-11-30", periods: 1 });
   });
 
   it("has no reference before there is a comparable period", () => {
-    const stats = periodStats([], paris("2026-08-13", "10:00"));
+    const stats = periodStats([], paris("2026-08-13", "10:00"), NONE);
     expect([stats.today.reference, stats.week.reference, stats.month.reference]).toEqual([null, null, null]);
     expect(stats.month.spark).toHaveLength(1);
   });

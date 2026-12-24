@@ -8,7 +8,7 @@ function ev(date: string, code = 0x03, extra: Partial<DayEvent> = {}): DayEvent 
 }
 
 describe("buildDays", () => {
-  it("keeps empty days and flags today and the first day", () => {
+  it("keeps empty days and flags today", () => {
     const days = buildDays([ev("2026-08-09"), ev("2026-08-11")], "2026-08-12", 1);
     expect(days.map((d) => [d.date, d.brews])).toEqual([
       ["2026-08-09", 1],
@@ -16,7 +16,7 @@ describe("buildDays", () => {
       ["2026-08-11", 1],
       ["2026-08-12", 0],
     ]);
-    expect(days.map((d) => d.incomplete)).toEqual([true, false, false, false]);
+    expect(days.map((d) => d.incomplete)).toEqual([false, false, false, false]);
     expect(days[3]!.today).toBe(true);
     expect(days[0]!.weekend).toBe(true);
   });
@@ -46,7 +46,6 @@ describe("buildDays", () => {
     ];
     const days = buildDays(events, "2026-09-08", 1);
     expect(days.filter((d) => d.incomplete).map((d) => d.date)).toEqual([
-      "2026-09-01",
       "2026-09-02",
       "2026-09-03",
       "2026-09-04",
@@ -56,7 +55,7 @@ describe("buildDays", () => {
   it("ignores a jump that later records fill", () => {
     const events = [ev("2026-09-01", 3, { total: 10 }), ev("2026-09-02", 3, { total: 30 })];
     for (let t = 11; t < 30; t++) events.push(ev("2026-09-03", 3, { total: t }));
-    expect(buildDays(events, "2026-09-03", 1).filter((d) => d.incomplete)).toHaveLength(1);
+    expect(buildDays(events, "2026-09-03", 1).filter((d) => d.incomplete)).toEqual([]);
   });
 });
 
@@ -65,9 +64,7 @@ describe("periods", () => {
   const days = buildDays(events, "2026-09-02", 1);
 
   it("averages workdays from the first Monday, without today", () => {
-    const { average, workdays } = workdayAverage(days);
-    expect(workdays).toBe(17);
-    expect(average).toBeCloseTo(5 / 17);
+    expect(workdayAverage(days)).toEqual({ mean: 5 / 17, days: 17 });
   });
 
   it("splits weeks and months and picks among complete weeks", () => {

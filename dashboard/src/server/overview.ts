@@ -1,17 +1,14 @@
 import { brewsBetween } from "@/lib/aggregate";
 import { careSessions, dueEpisodes, dueSince, type ReminderEdge } from "@/lib/care";
-import { recentWeeksWorkdayMean } from "@/lib/incomplete";
+import { gapDates, workdayMean } from "@/lib/incomplete";
 import { statusPoints } from "@/lib/machine/away";
 import { activeAlerts, type StoredSignal } from "@/lib/machine/signals";
-import { brewsByDate, periodStats, windowStart } from "@/lib/periods";
+import { PER_WORKDAY_WEEKS, brewsByDate, periodStats, windowStart } from "@/lib/periods";
 import { ALERT_BIT, CARE_CLEANING, CARE_DESCALING, CARE_FILTER, cupsOf, isCare } from "@/lib/products";
 import { median } from "@/lib/stats";
-import { localParts, midnightUtc } from "@/lib/time";
+import { addDays, localParts, midnightUtc } from "@/lib/time";
 import type { MachineSummary, Overview } from "@/lib/types/overview";
 import { allEvents, allSignals, cachedUntilChange, missingBrews, nowS, primaryMachine, toItem, type EventRow } from "./db";
-
-/** Full weeks behind the overview's mean per workday. */
-const WORKDAY_WEEKS = 12;
 
 /** Last signal of each run, in the order the runs were heard from. */
 function runEnds(signals: StoredSignal[]): Map<number, number> {
@@ -68,7 +65,7 @@ export async function getOverview(db: D1Database): Promise<Overview> {
       allTime: {
         brews: every.reduce((a, e) => a + e.n, 0),
         cups: every.reduce((a, e) => a + e.n * cupsOf(e.code), 0),
-        perWorkday: recentWeeksWorkdayMean(WORKDAY_WEEKS, today, (d) => perDay.get(d) ?? 0),
+        perWorkday: workdayMean(addDays(today, -7 * PER_WORKDAY_WEEKS), today, gapDates(gaps), (d) => perDay.get(d) ?? 0),
       },
       undated: undatedBrews,
       gaps,
@@ -90,7 +87,7 @@ export async function getOverview(db: D1Database): Promise<Overview> {
   return {
     now,
     today: localParts(now).date,
-    periods: periodStats(brews, now),
+    periods: periodStats(brews, now, gapDates(settled.gaps)),
     ...settled,
     maintenance: { ...maintenance, dueSince: dueSince(maintenance.due, careTimes, now) },
   };

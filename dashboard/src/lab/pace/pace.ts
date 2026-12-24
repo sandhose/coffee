@@ -1,9 +1,9 @@
 // How a day compares with earlier days on the same weekday. Times are minutes
 // since Paris midnight, clamped to [DAY_START, DAY_END].
 
-import { FIRST_FULL_DATE } from "@/lib/incomplete";
+import { FIRST_FULL_DATE, USUAL_WEEKS, usualDates } from "@/lib/incomplete";
 import { quantile } from "@/lib/stats";
-import { addDays, startOfWeek, weekdayOf } from "@/lib/time";
+import { addDays, startOfWeek } from "@/lib/time";
 
 /**
  * Earlier and later brews are few enough to be one person's habit, so they are
@@ -11,11 +11,6 @@ import { addDays, startOfWeek, weekdayOf } from "@/lib/time";
  */
 export const DAY_START = 8 * 60;
 export const DAY_END = 20 * 60;
-
-export const REFERENCE_WEEKS = 12;
-
-/** Fewer earlier days than this say little about what is normal. */
-export const MIN_REFERENCE = 4;
 
 export interface PaceDay {
   date: string;
@@ -28,7 +23,7 @@ export interface PaceDay {
 export interface PaceData {
   now: number;
   today: string;
-  /** Every day from REFERENCE_WEEKS before the week to its Sunday or today, empty days included. */
+  /** Every day from USUAL_WEEKS before the week to its Sunday or today, empty days included. */
   days: PaceDay[];
 }
 
@@ -88,20 +83,11 @@ export function countBy(minutes: number[], minute: number): number {
   return minutes.filter((m) => m <= minute).length;
 }
 
-/** Complete days on the weekday of `date` in the weeks before it, latest first. */
+/** The days that say what is usual on `date`, latest first. */
 export function referenceDays(days: PaceDay[], date: string): PaceDay[] {
-  const oldest = addDays(date, -7 * REFERENCE_WEEKS);
-  const weekday = weekdayOf(date);
-  return days
-    .filter(
-      (d) =>
-        d.date < date &&
-        d.date >= oldest &&
-        d.date >= FIRST_FULL_DATE &&
-        weekdayOf(d.date) === weekday &&
-        !d.incomplete,
-    )
-    .sort((a, b) => (a.date < b.date ? 1 : -1));
+  const incomplete = new Set(days.filter((d) => d.incomplete).map((d) => d.date));
+  const byDate = new Map(days.map((d) => [d.date, d]));
+  return usualDates(date, incomplete).flatMap((d) => byDate.get(d) ?? []);
 }
 
 /** Quartiles of the reference days' running totals at `minute`. */

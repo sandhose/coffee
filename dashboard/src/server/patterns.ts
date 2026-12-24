@@ -1,11 +1,11 @@
 import { byHour, byWeekday, weekdayHourGrid } from "@/lib/aggregate";
-import { minuteOfWeek, overlayWeeks, quarterProfile, referenceAverage, round1 } from "@/lib/averages";
-import { FIRST_FULL_DATE } from "@/lib/incomplete";
+import { averageWeek, daysByWeekday, minuteOfWeek, overlayWeeks, quarterProfile } from "@/lib/averages";
+import { FIRST_FULL_DATE, gapDates } from "@/lib/incomplete";
 import { isCare } from "@/lib/products";
 import { summarizeRecipes } from "@/lib/recipes";
-import { addDays, daysBetween, midnightUtc, startOfWeek } from "@/lib/time";
+import { addDays, daysBetween, localParts, midnightUtc, startOfWeek } from "@/lib/time";
 import type { CompareMode, PatternMode, PatternsData } from "@/lib/types/patterns";
-import { allEvents, cachedUntilChange, nowS } from "./db";
+import { allEvents, cachedUntilChange, missingBrews, nowS } from "./db";
 
 function weeksIn(firstMonday: string, nextMonday: string): number {
   return Math.round(daysBetween(firstMonday, nextMonday) / 7);
@@ -47,15 +47,22 @@ export async function getPatterns(
       }
     }
 
-    const { dated } = await allEvents(db);
+    const [{ dated }, gaps] = await Promise.all([allEvents(db), missingBrews(db)]);
+    const incomplete = gapDates(gaps);
     const brewsIn = (from: string, to: string) => {
       const [start, end] = [midnightUtc(from), midnightUtc(to)];
       return dated.filter((e) => !isCare(e.code) && e.ts >= start && e.ts < end);
     };
+    /** Complete days only, with how many there are of each weekday. */
+    const typical = (from: string, to: string) => ({
+      brews: overlayWeeks(brewsIn(from, to).filter((e) => !incomplete.has(localParts(e.ts).date))),
+      days: daysByWeekday(from, to, today, incomplete),
+    });
     const rows = brewsIn(first, next);
+    const average = mode === "week" ? null : typical(first, next);
+    const averaged = average && averageWeek(average.brews, average.days);
     const grid = weekdayHourGrid(rows);
     const hour = byHour(grid);
-    const perWeek = (xs: number[]) => (mode === "week" ? xs : xs.map((x) => round1(x / weeks)));
     return {
       mode,
       compare,
@@ -64,14 +71,14 @@ export async function getPatterns(
       weeks,
       total: hour.reduce((a, b) => a + b, 0),
       grid,
-      hour: perWeek(hour),
-      weekday: perWeek(byWeekday(grid)),
-      quarters: quarterProfile(overlayWeeks(rows), weeks),
+      hour: averaged?.hour ?? hour,
+      weekday: averaged?.weekday ?? byWeekday(grid),
+      quarters: average && quarterProfile(average.brews, weeks, average.days.slice(0, 5).reduce((a, b) => a + b, 0)),
       ...summarizeRecipes(rows),
       ref: refPeriod && {
         label: refPeriod.label,
         weeks: refPeriod.weeks,
-        brews: overlayWeeks(brewsIn(refPeriod.first, refPeriod.next)),
+        ...typical(refPeriod.first, refPeriod.next),
       },
     };
   });
@@ -84,7 +91,7 @@ export async function getPatterns(
     reference: ref && {
       label: ref.label,
       weeks: ref.weeks,
-      ...referenceAverage(ref.brews, ref.weeks, elapsed ?? undefined),
+      ...averageWeek(ref.brews, ref.days, elapsed ?? undefined),
     },
   };
 }

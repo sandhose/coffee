@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { completeWorkdays, gapDates, gapText, gapsIn, recentWeeksWorkdayMean, recordingGaps } from "./incomplete";
+import { completeWorkdays, gapDates, gapText, gapsIn, recordingGaps, usualDates, workdayMean } from "./incomplete";
 import { midnightUtc } from "./time";
 
 const at = (date: string, h: number, m: number) => midnightUtc(date) + h * 3600 + m * 60;
@@ -34,9 +34,15 @@ it("skips weekends, incomplete days and today", () => {
   expect(completeWorkdays("2026-09-09", "2026-09-15", incomplete)).toEqual(["2026-09-09", "2026-09-14"]);
 });
 
-it("averages Monday to Friday of full weeks only", () => {
-  const brews = new Map([["2026-08-10", 30], ["2026-08-14", 20], ["2026-08-15", 99], ["2026-08-17", 99]]);
+it("averages complete workdays only, those without brews included", () => {
+  const brews = new Map([["2026-08-07", 99], ["2026-08-10", 30], ["2026-08-11", 5], ["2026-08-14", 20], ["2026-08-15", 99], ["2026-08-17", 99]]);
   const on = (date: string) => brews.get(date) ?? 0;
-  expect(recentWeeksWorkdayMean(12, "2026-08-19", on)).toBe(10);
-  expect(recentWeeksWorkdayMean(12, "2026-08-14", on)).toBeNull();
+  expect(workdayMean("2026-08-01", "2026-08-17", new Set(["2026-08-11"]), on)).toEqual({ mean: 12.5, days: 4 });
+  expect(workdayMean("2026-08-01", "2026-08-10", new Set(), on)).toBeNull();
+});
+
+it("takes what is usual from complete days on the same weekday", () => {
+  const dates = usualDates("2026-12-04", new Set(["2026-11-13"]));
+  expect([dates.length, dates[0], dates.at(-1)]).toEqual([11, "2026-11-27", "2026-09-11"]);
+  expect(usualDates("2026-08-24", new Set())).toEqual(["2026-08-17", "2026-08-10"]);
 });

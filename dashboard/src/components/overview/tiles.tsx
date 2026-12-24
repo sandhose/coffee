@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
+import { PER_WORKDAY_WEEKS } from "@/lib/periods";
 import { seriesColor } from "@/lib/products";
 import { formatClock, formatDayMonth, formatRelative, formatShortDate, weekdayOf } from "@/lib/time";
 import type { Overview, PeriodStat, SparkPoint } from "@/lib/types/overview";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
-import { Swatch, TipRow, fmt, useTip } from "../common";
+import { Swatch, TipRow, fmt, fmt1, useTip } from "../common";
 import { formatWhen, percentChange, signed } from "./format";
 import { alertActions, machineState } from "./machine-state";
 import { Scrub } from "./scrub";
@@ -25,7 +26,7 @@ export function TileGrid({ overview }: { overview: Overview }) {
           stat={overview.periods.today}
           tip={tip}
           against={`on a usual ${weekday} by ${clock}`}
-          method={(periods) => `Median of the last ${periods} ${weekday}s, each up to ${clock}.`}
+          method={(periods) => `Median of the last ${periods} ${weekday}s without missing brews, each up to ${clock}.`}
           sparkLabel="Brews per day over the last 14 days"
           describe={(p) => formatShortDate(p.first)}
         />
@@ -177,8 +178,8 @@ function AllTimeTile({ overview }: { overview: Overview }) {
           {firstDate && ` since ${formatDayMonth(firstDate)} ${firstDate.slice(0, 4)}`}
         </div>
         {perWorkday !== null && (
-          <div title="Mean brews per day, Monday to Friday, over the last 12 full weeks">
-            <span className="font-medium tabular-nums text-foreground">{fmt.format(Math.round(perWorkday))}</span> per workday lately
+          <div title={`Average brews per day over ${perWorkday.days} complete days, Monday to Friday`}>
+            <span className="font-medium tabular-nums text-foreground">{fmt1.format(perWorkday.mean)}</span> per workday, last {PER_WORKDAY_WEEKS} weeks
           </div>
         )}
       </div>

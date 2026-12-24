@@ -165,9 +165,9 @@ function TimeOfDay({ data }: { data: PatternsData }) {
   const { slot } = useDashboardSearch();
   const profile = slot === "15" ? data.quarters : null;
   const why = `Needs a period of at least ${PROFILE_MIN_WEEKS} weeks, so that it shows the office and not single people`;
-  let note = "Average brews per week in each hour.";
+  let note = "Average brews per week in each hour, over complete days.";
   if (profile) {
-    note = `Average brews per 15 minutes, Monday to Friday, over ${data.weeks} weeks. ${peaks(profile)} The ${percent(profile.outside)} of brews before ${clock(PROFILE_FROM_HOUR * 60)} or after ${clock(PROFILE_TO_HOUR * 60)} are left out.`;
+    note = `Average brews per 15 minutes, Monday to Friday, over the complete days of ${data.weeks} weeks. ${peaks(profile)} The ${percent(profile.outside)} of brews before ${clock(PROFILE_FROM_HOUR * 60)} or after ${clock(PROFILE_TO_HOUR * 60)} are left out.`;
   } else if (slot === "15") note = `Shown by hour. 15 minutes: ${why.charAt(0).toLowerCase()}${why.slice(1)}.`;
   else if (data.mode === "week") note = data.elapsed === null ? "Brews that week in each hour." : "Brews this week so far in each hour.";
   return (
@@ -445,7 +445,7 @@ function PatternPanels({ data }: { data: PatternsData }) {
         title="Hour by weekday"
         note={
           averaged
-            ? `${fmt.format(data.total)} brews in ${data.weeks} weeks, ${fmt1.format(data.total / data.weeks)} a week. Colours show the sum over the period.`
+            ? `${fmt.format(data.total)} brews in ${data.weeks} weeks. Colours show the sum over the period.`
             : "Select a day or a cell to open that day in the timeline."
         }
         className="lg:col-span-2"
@@ -471,7 +471,6 @@ function PatternPanels({ data }: { data: PatternsData }) {
                     {isWeek ? formatShortDate(dateOf(row)) : `${WEEKDAY_NAMES[Number(row.key)]}s`}, {hourLabel(h)}–{hourLabel(h + 1)}
                   </div>
                   <TipRow label={averaged ? `Brews in ${data.weeks} weeks` : "Brews"} value={isPending(row, h) ? "not yet" : fmt.format(v)} />
-                  {averaged && <TipRow label="Average per week" value={fmt2.format(v / data.weeks)} />}
                 </div>
               )}
             />
@@ -481,7 +480,7 @@ function PatternPanels({ data }: { data: PatternsData }) {
       <TimeOfDay data={data} />
       <Panel
         title="By weekday"
-        note={averaged ? `Average brews per day over ${data.weeks} weeks.` : data.elapsed === null ? "Brews on each day of that week." : "Brews on each day of this week."}
+        note={averaged ? `Average brews per day, over the complete days of ${data.weeks} weeks.` : data.elapsed === null ? "Brews on each day of that week." : "Brews on each day of this week."}
         className={FILL}
       >
         <WeekdayChart data={data} />

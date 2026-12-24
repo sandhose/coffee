@@ -1,4 +1,4 @@
-import type { RecordingGap } from "../incomplete";
+import type { RecordingGap, WorkdayMean } from "../incomplete";
 import type { MachineStatus } from "../products";
 import type { EventItem } from "./event";
 
@@ -74,7 +74,8 @@ export interface Overview {
   /** Paris date of the first dated brew. */
   firstDate: string | null;
   periods: { today: PeriodStat; week: PeriodStat; month: PeriodStat };
-  allTime: { brews: number; cups: number; perWorkday: number | null };
+  /** Totals over everything; `perWorkday` covers the last PER_WORKDAY_WEEKS weeks. */
+  allTime: { brews: number; cups: number; perWorkday: WorkdayMean | null };
   undated: number;
   /** Times when brews went unrecorded. */
   gaps: RecordingGap[];

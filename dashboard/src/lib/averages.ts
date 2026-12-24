@@ -1,32 +1,20 @@
 import type { CompactRow } from "./aggregate";
-import { isWorkday, localParts } from "./time";
+import { isCompleteDay } from "./incomplete";
+import { addDays, localParts, weekdayOf } from "./time";
 
 export const round1 = (x: number) => Math.round(x * 10) / 10;
 
-export interface DayCount {
-  date: string;
-  total: number;
-}
-
-/** Mean brews per Monday-to-Friday day before `today`, or null without such a day. */
-export function workdayAverage(days: DayCount[], today: string): { average: number; days: number } | null {
-  const counted = days.filter((d) => d.date < today && isWorkday(d.date));
-  if (!counted.length) return null;
-  return { average: round1(counted.reduce((a, d) => a + d.total, 0) / counted.length), days: counted.length };
-}
-
 /**
- * For each finished workday, the mean of it and the `window - 1` workdays
- * before; dates without a full window are absent. `days` must be consecutive.
+ * For each of `workdays`, the mean of it and the `window - 1` before it; those
+ * without a full window are absent.
  */
-export function rollingWorkdayAverage(days: DayCount[], today: string, window = 5): Map<string, number> {
+export function rollingMean(workdays: string[], brewsOn: (date: string) => number, window = 5): Map<string, number> {
   const out = new Map<string, number>();
-  const counted = days.filter((d) => d.date < today && isWorkday(d.date));
   let sum = 0;
-  counted.forEach((d, i) => {
-    sum += d.total;
-    if (i >= window) sum -= counted[i - window]!.total;
-    if (i >= window - 1) out.set(d.date, round1(sum / window));
+  workdays.forEach((date, i) => {
+    sum += brewsOn(date);
+    if (i >= window) sum -= brewsOn(workdays[i - window]!);
+    if (i >= window - 1) out.set(date, round1(sum / window));
   });
   return out;
 }
@@ -47,7 +35,14 @@ export function overlayWeeks(rows: CompactRow[]): OverlaidBrew[] {
   return rows.map((r) => [minuteOfWeek(r.ts), r.n]);
 }
 
-export interface ReferenceAverage {
+/** How many complete days of each weekday [first, next) has, Monday first. */
+export function daysByWeekday(first: string, next: string, today: string, incomplete: ReadonlySet<string>): number[] {
+  const days = new Array<number>(7).fill(0);
+  for (let d = first; d < next; d = addDays(d, 1)) if (isCompleteDay(d, today, incomplete)) days[weekdayOf(d)]!++;
+  return days;
+}
+
+export interface AverageWeek {
   /** Per hour and per weekday, counting only the part of the week before the cutoff. */
   hour: number[];
   weekday: number[];
@@ -56,22 +51,25 @@ export interface ReferenceAverage {
   total: number;
 }
 
-/** The average week of `weeks` overlaid weeks, up to `cutoff` minutes into it. */
-export function referenceAverage(brews: OverlaidBrew[], weeks: number, cutoff = MINUTES_PER_WEEK): ReferenceAverage {
+/**
+ * The average week, up to `cutoff` minutes into it: each weekday is the mean of
+ * the `days` of that weekday that `brews` come from.
+ */
+export function averageWeek(brews: OverlaidBrew[], days: number[], cutoff = MINUTES_PER_WEEK): AverageWeek {
   const hour = new Array<number>(24).fill(0);
   const weekday = new Array<number>(7).fill(0);
   const weekdayFull = new Array<number>(7).fill(0);
   let total = 0;
   for (const [minute, n] of brews) {
     const day = Math.floor(minute / MINUTES_PER_DAY);
-    weekdayFull[day]! += n;
+    const share = n / days[day]!;
+    weekdayFull[day]! += share;
     if (minute >= cutoff) continue;
-    weekday[day]! += n;
-    hour[Math.floor((minute % MINUTES_PER_DAY) / 60)]! += n;
-    total += n;
+    weekday[day]! += share;
+    hour[Math.floor((minute % MINUTES_PER_DAY) / 60)]! += share;
+    total += share;
   }
-  const mean = (x: number) => round1(x / weeks);
-  return { hour: hour.map(mean), weekday: weekday.map(mean), weekdayFull: weekdayFull.map(mean), total: mean(total) };
+  return { hour: hour.map(round1), weekday: weekday.map(round1), weekdayFull: weekdayFull.map(round1), total: round1(total) };
 }
 
 /** Fewer weeks would show the habits of single people rather than of the office. */
@@ -86,9 +84,9 @@ export interface QuarterProfile {
   outside: number;
 }
 
-/** Null when there are too few weeks to hide individual habits. */
-export function quarterProfile(brews: OverlaidBrew[], weeks: number): QuarterProfile | null {
-  if (weeks < PROFILE_MIN_WEEKS) return null;
+/** `brews` come from `workdays` complete workdays. Null when there are too few weeks to hide individual habits. */
+export function quarterProfile(brews: OverlaidBrew[], weeks: number, workdays: number): QuarterProfile | null {
+  if (!workdays || weeks < PROFILE_MIN_WEEKS) return null;
   const slots = new Array<number>((PROFILE_TO_HOUR - PROFILE_FROM_HOUR) * 4).fill(0);
   let total = 0;
   let outside = 0;
@@ -99,6 +97,5 @@ export function quarterProfile(brews: OverlaidBrew[], weeks: number): QuarterPro
     if (slot >= 0 && slot < slots.length) slots[slot]! += n;
     else outside += n;
   }
-  const days = weeks * 5;
-  return { slots: slots.map((x) => Math.round((x / days) * 100) / 100), outside: total ? outside / total : 0 };
+  return { slots: slots.map((x) => Math.round((x / workdays) * 100) / 100), outside: total ? outside / total : 0 };
 }

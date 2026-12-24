@@ -1,8 +1,8 @@
 import { queryOptions } from "@tanstack/react-query";
 import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
-import { REFERENCE_WEEKS, toDays, type PaceData } from "@/lab/pace/pace";
-import { gapDates } from "@/lib/incomplete";
+import { toDays, type PaceData } from "@/lab/pace/pace";
+import { USUAL_WEEKS, gapDates } from "@/lib/incomplete";
 import { isCare } from "@/lib/products";
 import { addDays, isDate, localParts, midnightUtc, startOfWeek } from "@/lib/time";
 import { live } from "@/queries/live";
@@ -17,7 +17,7 @@ async function getPace(db: D1Database, week: string | undefined): Promise<PaceDa
   const settled = await cachedUntilChange(db, `lab:pace:${week ?? "current"}`, async (today): Promise<Omit<PaceData, "now">> => {
     const thisWeek = startOfWeek(today);
     const monday = week && week < thisWeek ? week : thisWeek;
-    const first = addDays(monday, -7 * REFERENCE_WEEKS);
+    const first = addDays(monday, -7 * USUAL_WEEKS);
     const next = monday === thisWeek ? addDays(today, 1) : addDays(monday, 7);
     const [start, end] = [midnightUtc(first), midnightUtc(next)];
     const brews = (await allEvents(db)).dated.filter((e) => !isCare(e.code) && e.ts >= start && e.ts < end);

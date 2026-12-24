@@ -1,14 +1,14 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useState, type PointerEvent } from "react";
-import { TipRow, useTip } from "@/components/common";
+import { TipRow, fmt1, useTip } from "@/components/common";
 import { addDays, addMonths, daysBetween, formatDate } from "@/lib/time";
 import { trendQuery, type WorkdayTrend } from "@/server/lab/rush";
 import { datePosition } from "./core";
 
 export const meta = {
   title: "Brews per workday, month by month",
-  blurb: "Each dot is one Monday to Friday; the line across a month is its average. Public holidays are included.",
+  blurb: "Each dot is one Monday to Friday; the line across a month is its average since the 1st, over complete days only. Public holidays are included.",
 };
 
 const HEIGHT = 200;
@@ -118,10 +118,10 @@ export function Variant() {
                   key={m.month}
                   className="absolute text-center"
                   style={{ left: `${left}%`, width: `${width}%` }}
-                  title={`${monthLong.format(date)}: ${m.mean.toFixed(1)} brews a workday, over ${m.days} workdays`}
+                  title={`${monthLong.format(date)}: ${fmt1.format(m.mean)} brews a workday, over ${m.days} workdays`}
                 >
                   <div className="text-muted-foreground">{monthName.format(date)}</div>
-                  <div className="text-sm font-semibold">{m.mean.toFixed(1)}</div>
+                  <div className="text-sm font-semibold">{fmt1.format(m.mean)}</div>
                 </div>
               );
             })}

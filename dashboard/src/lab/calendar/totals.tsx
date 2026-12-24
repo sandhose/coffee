@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { fmt, fmt1 } from "@/components/common";
+import { FIRST_FULL_DATE } from "@/lib/incomplete";
 import { daysBetween, formatDayMonth } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { byMonth, sumDays, workdayAverage, type Group } from "./days";
@@ -73,7 +74,7 @@ export function Variant() {
   const all = sumDays(days);
   const covered = daysBetween(first, last) + 1;
   const incomplete = days.filter((d) => d.incomplete).length;
-  const { average, workdays } = workdayAverage(days);
+  const average = workdayAverage(days);
   const count = (v: number) => fmt.format(Math.round(v));
   const litres = (v: number) => `${fmt1.format(v / 1000)} L`;
 
@@ -86,12 +87,12 @@ export function Variant() {
         <Tile label="Shots (estimate)" value={`≈ ${fmt.format(all.shots)}`} note="Assumes 1 per cup of coffee, 2 per doppio, none for hot water" months={months} valueOf={(m) => m.shots} format={count} trend="shots" />
         <Tile label="Days covered" value={fmt.format(covered)} note={`${formatDayMonth(first)} to ${formatDayMonth(last)}; ${incomplete} with incomplete records`} months={months} valueOf={(m) => m.days.length} format={count} trend="days" />
         <Tile
-          label="Average per workday"
-          value={average === null ? "–" : fmt.format(Math.round(average))}
-          note={`Brews, over ${workdays} complete Mon–Fri days`}
+          label="Brews per workday"
+          value={average === null ? "–" : fmt1.format(average.mean)}
+          note={`Average since ${formatDayMonth(FIRST_FULL_DATE)}, over ${average?.days ?? 0} complete days, Monday to Friday`}
           months={months}
-          valueOf={(m) => workdayAverage(m.days).average ?? 0}
-          format={count}
+          valueOf={(m) => workdayAverage(m.days)?.mean ?? 0}
+          format={fmt1.format}
           trend="a workday"
         />
       </div>
