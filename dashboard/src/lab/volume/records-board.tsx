@@ -1,13 +1,14 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { TipRow, fmt, useTip } from "@/components/common";
+import { TimelineLink } from "@/components/timeline-link";
 import { hourLabel } from "@/components/heatmap";
 import { codeName } from "@/lib/products";
 import { addDays, formatDate, formatDayMonth, formatShortDate } from "@/lib/time";
 import { formatLitres, mlOf } from "@/lib/volume";
 import { volumeRecordsQuery } from "@/server/lab/volume";
 import type { Pour, VolumeRecord } from "./records";
-import { ESTIMATED, TimelineLink, tipProps } from "./shared";
+import { ESTIMATED, tipProps } from "./shared";
 
 export const meta = {
   title: "Volume records",
@@ -20,13 +21,13 @@ export function Variant() {
   if (!data.days.length) return <p className="text-sm text-muted-foreground">No complete day yet.</p>;
   return (
     <div ref={tip.ref} className="relative grid gap-x-6 gap-y-5 sm:grid-cols-2">
-      <Ranking title="Biggest days" records={data.days} tip={tip} name={(r) => <TimelineLink date={r.date}>{formatShortDate(r.date)}</TimelineLink>} />
+      <Ranking title="Biggest days" records={data.days} tip={tip} name={(r) => <TimelineLink className="underline-offset-2 hover:underline" date={r.date}>{formatShortDate(r.date)}</TimelineLink>} />
       <Ranking
         title="Biggest weeks"
         records={data.weeks}
         tip={tip}
         name={(r) => (
-          <TimelineLink date={r.date} week>
+          <TimelineLink className="underline-offset-2 hover:underline" date={r.date} week>
             {formatDayMonth(r.date)} – {formatDayMonth(addDays(r.date, 6))}
           </TimelineLink>
         )}
@@ -36,7 +37,7 @@ export function Variant() {
         records={data.hours}
         tip={tip}
         name={(r) => (
-          <TimelineLink date={r.date}>
+          <TimelineLink className="underline-offset-2 hover:underline" date={r.date}>
             {formatDayMonth(r.date)}, {hourLabel(r.hour!)}–{hourLabel(r.hour! + 1)}
           </TimelineLink>
         )}
@@ -59,7 +60,7 @@ function SinglePour({ label, pour }: { label: string; pour: Pour }) {
       <div className="text-xs text-muted-foreground">{label}</div>
       <div className="text-xl font-semibold tabular-nums">{fmt.format(pour.ml)} ml</div>
       <div className="text-xs text-muted-foreground">
-        {codeName(pour.code)}, <TimelineLink date={pour.date}>{formatDate(pour.date)}</TimelineLink>
+        {codeName(pour.code)}, <TimelineLink className="underline-offset-2 hover:underline" date={pour.date}>{formatDate(pour.date)}</TimelineLink>
       </div>
     </div>
   );

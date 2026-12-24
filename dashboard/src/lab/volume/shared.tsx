@@ -1,4 +1,3 @@
-import { Link } from "@tanstack/react-router";
 import type { PointerEvent, ReactNode } from "react";
 import type { useTip } from "@/components/common";
 import { cn } from "@/lib/utils";
@@ -59,15 +58,6 @@ export function Choice<K extends string>({
         </button>
       ))}
     </div>
-  );
-}
-
-/** Links to the dashboard's timeline on a day, or on the week that holds it. */
-export function TimelineLink({ date, week, children }: { date: string; week?: boolean; children: ReactNode }) {
-  return (
-    <Link to="/" hash="timeline" search={{ zoom: week ? "week" : "day", date }} className="underline-offset-2 hover:underline">
-      {children}
-    </Link>
   );
 }
 

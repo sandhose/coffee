@@ -1,12 +1,13 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { LegendItem } from "@/components/columns";
 import { TipRow, fmt, fmt1, useTip } from "@/components/common";
+import { TimelineLink } from "@/components/timeline-link";
 import { quantile } from "@/lib/stats";
 import { formatClock, formatDate, formatShortDate, localParts } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { formatLitres, mlOf } from "@/lib/volume";
 import { volumeTankQuery } from "@/server/lab/volume";
-import { Legend, TimelineLink, tipProps } from "./shared";
+import { Legend, tipProps } from "./shared";
 import type { Refill } from "./tank";
 
 export const meta = {
@@ -84,7 +85,7 @@ export function Variant() {
       </Legend>
       {running && (
         <p className="text-xs tabular-nums text-muted-foreground">
-          Since the last water alert, on <TimelineLink date={localParts(running.from).date}>{moment(running.from)}</TimelineLink>:{" "}
+          Since the last water alert, on <TimelineLink className="underline-offset-2 hover:underline" date={localParts(running.from).date}>{moment(running.from)}</TimelineLink>:{" "}
           <span className="font-medium text-foreground">{formatLitres(mlOf(running), 2)}</span> in {fmt1.format(running.brews)} brews. The spread is too wide to say when the next one comes.
         </p>
       )}
