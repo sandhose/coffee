@@ -3,12 +3,8 @@
 //!
 //! # Position
 //!
-//! A position is a set of record identities: resume after the last ring record
-//! matching any of them, or from the oldest record when none matches (the ring
-//! wrapped past it, or the backend is empty). At start the set is the
-//! backend's cursors, one per machine on record (`GET /v1/cursor`); after every
-//! settled batch it is the identity of that batch's last event. Nothing is
-//! compared by order, so a `boot_id` that went backwards cannot hide a record.
+//! A [`Position`] in the Events ring: the backend's cursors at start
+//! (`GET /v1/cursor`), and the last event of each settled batch since.
 //!
 //! # One pass, two phases
 //!
@@ -34,6 +30,7 @@
 use heapless::Vec;
 
 use super::json::Ack;
+use super::position::{Marks, Position};
 use super::signal::SignalItem;
 use super::tls::TlsStats;
 use super::{EventItem, Identity};
@@ -48,9 +45,6 @@ pub const BATCH_EVENTS: usize = 25;
 
 /// Signals per request.
 pub const BATCH_SIGNALS: usize = 4;
-
-/// Machines whose cursor is read at start.
-pub const CURSOR_MACHINES: usize = 4;
 
 /// The longest body [`super::json::render_batch`] can produce for one batch;
 /// [`super::arena`] sizes the request region from it.
@@ -255,14 +249,6 @@ impl Backoff {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Position {
-    /// The backend's cursors are still being read.
-    Unknown,
-    /// Resume after the last record matching one of these.
-    After(Vec<Identity, CURSOR_MACHINES>),
-}
-
 /// One request's content.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Batch {
@@ -307,7 +293,7 @@ pub struct ScanOutcome {
 /// caller-owned [`ScanOutcome`].
 #[derive(Debug)]
 pub struct Scan<'a> {
-    marks: Vec<Identity, CURSOR_MACHINES>,
+    marks: Marks<Identity>,
     outcome: &'a mut ScanOutcome,
 }
 
@@ -337,8 +323,7 @@ impl Scan<'_> {
 /// The delivery state machine. See the module docs.
 #[derive(Debug)]
 pub struct Delivery {
-    position: Position,
-    cursors: Vec<(u16, Option<Identity>), CURSOR_MACHINES>,
+    position: Position<Identity>,
     backoff: Backoff,
     stats: Stats,
 }
@@ -353,8 +338,7 @@ impl Delivery {
     /// A board that has not asked the backend anything yet.
     pub const fn new() -> Self {
         Self {
-            position: Position::Unknown,
-            cursors: Vec::new(),
+            position: Position::new(),
             backoff: Backoff { failures: 0 },
             stats: Stats::new(State::Idle),
         }
@@ -377,22 +361,7 @@ impl Delivery {
     /// With no machine on record there is nothing to read and no position:
     /// events wait (see [`Delivery::scan`]) and signals still go.
     pub fn cursor_needed(&mut self, machines: impl Iterator<Item = u16>) -> Option<u16> {
-        if self.position != Position::Unknown {
-            return None;
-        }
-        let mut any = false;
-        for machine in machines.take(CURSOR_MACHINES) {
-            any = true;
-            if !self.cursors.iter().any(|(m, _)| *m == machine) {
-                return Some(machine);
-            }
-        }
-        if any {
-            let marks = self.cursors.iter().filter_map(|(_, c)| *c).collect();
-            self.position = Position::After(marks);
-            self.cursors.clear();
-        }
-        None
+        self.position.cursor_needed(machines)
     }
 
     /// Records the answer to `GET /v1/cursor?machine=<machine>`: `Ok` with the
@@ -408,9 +377,7 @@ impl Delivery {
         match answer {
             Ok(cursor) => {
                 self.count(Result::Ok, now);
-                if !self.cursors.iter().any(|(m, _)| *m == machine) {
-                    let _ = self.cursors.push((machine, cursor));
-                }
+                self.position.cursor_read(machine, cursor);
                 0
             }
             Err(result) => self.fail(result, random),
@@ -437,13 +404,8 @@ impl Delivery {
         outcome.candidates.clear();
         outcome.pending = 0;
         outcome.matched = false;
-        match &self.position {
-            Position::Unknown => None,
-            Position::After(marks) => Some(Scan {
-                marks: marks.clone(),
-                outcome,
-            }),
-        }
+        let marks = self.position.marks()?.clone();
+        Some(Scan { marks, outcome })
     }
 
     /// Builds the next request from a scan's candidates (already dated) and
@@ -516,9 +478,7 @@ impl Delivery {
     ) -> Settled {
         let past = |delivery: &mut Self| {
             if let Some(last) = batch.events.last() {
-                let mut marks = Vec::new();
-                let _ = marks.push(last.identity());
-                delivery.position = Position::After(marks);
+                delivery.position.step_past(last.identity());
             }
             Settled {
                 signals_through: batch.signals.last().map(|s| s.seq),
