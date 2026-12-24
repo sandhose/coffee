@@ -530,19 +530,19 @@ impl Tracker {
 
     /// Fold one active sample into the running whole-product volume.
     ///
-    /// The step boundary is `step_dispensed` dropping: the machine zeroes it
-    /// at the second shot of a double (docs/archive/RESEARCH.md), so the step
-    /// that just ended is banked on that edge — at [`Tracker::step_poured`],
-    /// which is what a *finished* step poured rather than what the last sample
-    /// of it had seen — and the total is the bank plus the same reading of the
-    /// step in progress.
+    /// The step boundary is `step_dispensed` falling back to the start
+    /// ([`Tracker::step_ended`]): the machine zeroes it at the second shot of a
+    /// double (docs/archive/RESEARCH.md), so the step that just ended is banked
+    /// on that edge — at [`Tracker::step_poured`], which is what a *finished*
+    /// step poured rather than what the last sample of it had seen — and the
+    /// total is the bank plus the same reading of the step in progress.
     ///
     /// Both latches are updated *after* the bank: the payload that carries the
     /// reset is already the new step's, so the target banked with it has to be
     /// the old step's last-seen one.
     fn accumulate(&mut self, payload: &BrewProgress) {
         let step = payload.step_dispensed_ml();
-        if step < self.step_ml {
+        if self.step_ended(step) {
             self.banked_ml = self.banked_ml.saturating_add(self.step_poured());
         }
         self.step_ml = step;
@@ -559,6 +559,16 @@ impl Tracker {
         if payload.strength2.is_some() {
             self.strength2 = payload.strength2;
         }
+    }
+
+    /// Whether a dispensed reading of `step` means the step before it is over.
+    ///
+    /// A smaller reading alone does not: turning the volume knob down makes the
+    /// machine report one quantum less for a sample (20 ml, then 15 ml, in both
+    /// captured turns: 2026-08-09 hot water, 2026-08-14 2 Coffee). A step that
+    /// ended had poured most of its target, and the next one starts near zero.
+    const fn step_ended(&self, step: u16) -> bool {
+        step < self.step_ml / 2 && self.step_ml > self.step_target_ml / 2
     }
 
     /// What a step that has just *ended* poured: the greater of the last
@@ -1327,6 +1337,54 @@ mod tests {
         sim.tick(&brewing(0x3c, 0x09, 0x18, 40)).expect("the knob");
         sim.tick(&brewing(0x3c, 0x0f, 0x18, 80))
             .expect("pouring on");
+
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert!(matches!(
+            done,
+            Brew::Done {
+                volume_ml: Some(120),
+                ..
+            }
+        ));
+    }
+
+    /// The dispensed reading slips back one quantum as the knob turns: the
+    /// 2026-08-14 2 Coffee's samples, 100 ml a cup turned down to 60 ml.
+    #[test]
+    fn a_reading_that_slips_back_with_the_knob_is_not_a_new_step() {
+        let mut sim = Sim::new();
+        let cup = |dispensed: u8, target: u8, percent: u8| {
+            let mut bytes = COFFEE_POURING;
+            bytes[2] = 0x13;
+            bytes[5] = dispensed;
+            bytes[6] = target;
+            bytes[15] = 0x00;
+            bytes[16] = percent;
+            parse(&bytes)
+        };
+        sim.tick(&cup(2, 20, 10)).expect("a start");
+        sim.tick(&cup(4, 20, 20)).expect("pouring");
+        sim.tick(&cup(3, 19, 20)).expect("the knob");
+        sim.tick(&cup(4, 12, 40)).expect("still turning");
+        sim.tick(&cup(12, 12, 100)).expect("the last sample");
+
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert!(matches!(
+            done,
+            Brew::Done {
+                volume_ml: Some(120),
+                ..
+            }
+        ));
+    }
+
+    /// The same slip on the first quantum of a pour, where it reaches zero.
+    #[test]
+    fn a_first_quantum_that_slips_back_to_zero_is_not_a_new_step() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing(0x3c, 1, 48, 0)).expect("a start");
+        sim.tick(&brewing(0x3c, 0, 40, 0)).expect("the knob");
+        sim.tick(&brewing(0x3c, 24, 24, 100)).expect("poured");
 
         let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
         assert!(matches!(
