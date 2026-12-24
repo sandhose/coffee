@@ -57,9 +57,10 @@ export function strengthPerShot(code: number, strength: number): number {
 /** Under this many seconds the board joined a coffee already running; records from before the partial flag say so no other way. */
 const MIN_COFFEE_S = 15;
 
-/** The duration, or null when it is unknown or only covers the end of the brew. */
-export function fullDuration(code: number, durationS: number | null, partial = false): number | null {
-  if (partial) return null;
+/** The measured duration, or null when it is unknown, estimated (`approx`) or only covers the end of the brew. */
+export function fullDuration(brew: { code: number; durationS: number | null; partial?: boolean; approx?: boolean }): number | null {
+  const { code, durationS } = brew;
+  if (brew.partial || brew.approx) return null;
   return durationS !== null && durationS < MIN_COFFEE_S && !isHotWater(code) ? null : durationS;
 }
 

@@ -13,7 +13,7 @@ export interface Brew {
   partial?: boolean;
   /** `ts` is to the second; otherwise it is to the minute. */
   exact: boolean;
-  /** The board caught up on this brew later and only knows an interval. */
+  /** The board did not see this brew finish: `ts` and any `durationS` are estimates. */
   approx: boolean;
 }
 
@@ -93,13 +93,13 @@ export function gapsBetween(brews: Brew[], include: (date: string) => boolean): 
 
 /**
  * Seconds the machine stood idle between consecutive brews of the same day,
- * where both times are to the second and the later brew's duration is known.
+ * where both times are measured to the second and so is the later brew's duration.
  */
 export function idleBetween(brews: Brew[], include: (date: string) => boolean): number[] {
   const out: number[] = [];
   for (const [a, b] of sameDayPairs(brews, include)) {
-    const duration = fullDuration(b.code, b.durationS, b.partial);
-    if (!a.exact || !b.exact || duration === null) continue;
+    const duration = fullDuration(b);
+    if (!a.exact || a.approx || !b.exact || duration === null) continue;
     out.push(Math.max(0, b.ts - duration - a.ts));
   }
   return out;
@@ -234,7 +234,7 @@ export function expectedInWindow(profile: number[], slotS: number, secondOfDay: 
 export function busyShare(brews: Brew[], dates: string[], slotS: number): number[] {
   const known = new Map<number, number[]>();
   for (const b of brews) {
-    const d = fullDuration(b.code, b.durationS, b.partial);
+    const d = fullDuration(b);
     if (d !== null) known.set(b.code, [...(known.get(b.code) ?? []), d]);
   }
   const overall = median([...known.values()].flat()) ?? 0;
@@ -244,7 +244,7 @@ export function busyShare(brews: Brew[], dates: string[], slotS: number): number
   for (const b of brews) {
     const l = localParts(b.ts);
     if (!wanted.has(l.date)) continue;
-    seconds[Math.floor(l.secondOfDay / slotS)]! += (fullDuration(b.code, b.durationS, b.partial) ?? typical.get(b.code) ?? overall) * b.n;
+    seconds[Math.floor(l.secondOfDay / slotS)]! += (fullDuration(b) ?? typical.get(b.code) ?? overall) * b.n;
   }
   return seconds.map((s) => s / (slotS * Math.max(1, dates.length)));
 }

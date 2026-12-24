@@ -34,7 +34,12 @@ function EventDetails({ e, withDate }: { e: Entry; withDate: boolean }) {
       {e.recipeMl !== null && <TipRow label="Recipe" value={`${e.recipeMl} ml`} />}
       {e.strengthBeans !== null && <TipRow label="Strength" value={`${fmt1.format(e.strengthBeans)} beans`} />}
       {e.fullDurationS !== null && <TipRow label="Duration" value={`${e.fullDurationS} s`} />}
-      {e.approx && <div className="text-muted-foreground">Approximate time (caught up, not seen live)</div>}
+      {e.approx && e.durationS !== null && !e.partial && <TipRow label="Duration" value={`about ${e.durationS} s`} />}
+      {e.approx && (
+        <div className="text-muted-foreground">
+          {e.volumeMl === null ? "Approximate time (caught up, not seen live)" : "Approximate time (seen to start, not to finish)"}
+        </div>
+      )}
       {e.loaner && <div className="text-muted-foreground">Loaner machine</div>}
     </div>
   );

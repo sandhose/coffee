@@ -27,7 +27,7 @@ export interface Entry extends EventItem {
   second: number;
   /** Cups served; 0 for care. */
   cups: number;
-  /** The duration, unless it only covers the end of the brew. */
+  /** The measured duration, unless it only covers the end of the brew. */
   fullDurationS: number | null;
 }
 
@@ -47,7 +47,7 @@ export function toEntries(events: EventItem[]): Entry[] {
       hour: l.hour,
       second: l.secondOfDay,
       cups: e.care ? 0 : e.n * cupsOf(e.code),
-      fullDurationS: e.care ? e.durationS : fullDuration(e.code, e.durationS, e.partial),
+      fullDurationS: e.care ? e.durationS : fullDuration(e),
     };
   });
 }

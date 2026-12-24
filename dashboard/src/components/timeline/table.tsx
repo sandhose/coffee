@@ -86,6 +86,7 @@ function VolumeCell({ e }: { e: Entry }) {
 function DurationCell({ e }: { e: Entry }) {
   if (e.fullDurationS !== null) return `${e.fullDurationS} s`;
   if (e.durationS === null) return "–";
+  if (e.approx && !e.partial) return `~${e.durationS} s`;
   return (
     <span title={truncatedNote(e)} aria-label={truncatedNote(e)} className="cursor-help underline decoration-dotted underline-offset-4">
       –

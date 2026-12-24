@@ -51,6 +51,8 @@ describe("gaps", () => {
     expect(idleBetween([brew(NINE), brew(NINE + 100, { durationS: null })], all)).toEqual([]);
     expect(idleBetween([brew(NINE), brew(NINE + 100, { durationS: 2 })], all)).toEqual([]);
     expect(idleBetween([brew(NINE), brew(NINE + 100, { durationS: 11, code: 0x0d })], all)).toEqual([89]);
+    expect(idleBetween([brew(NINE, { approx: true }), brew(NINE + 100)], all)).toEqual([]);
+    expect(idleBetween([brew(NINE), brew(NINE + 100, { approx: true })], all)).toEqual([]);
   });
   it("bins with inclusive upper edges and an open last bin", () => {
     expect(binGaps([0, 60, 61, 120, 121, 9999], [60, 120]).map((b) => b.n)).toEqual([2, 2, 2]);
@@ -98,6 +100,10 @@ describe("profiles", () => {
   it("fills unknown durations with the product's median", () => {
     const share = busyShare([brew(NINE), brew(NINE + 60, { durationS: null })], ["2026-12-17"], 1800);
     expect(share[18]).toBeCloseTo(80 / 1800);
+  });
+  it("does not learn a product's duration from estimated or partial ones", () => {
+    const rows = [brew(NINE), brew(NINE + 60, { durationS: 90, approx: true }), brew(NINE + 120, { durationS: 20, partial: true })];
+    expect(busyShare(rows, ["2026-12-17"], 1800)[18]).toBeCloseTo(120 / 1800);
   });
 });
 
