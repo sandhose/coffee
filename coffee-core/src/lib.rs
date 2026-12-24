@@ -8,7 +8,7 @@
 //! conversion between monotonic uptime and unix time, the brew-tracking state
 //! machine that turns the session's polled samples into something to
 //! render — and into the [`event::BrewEvent`] values the statistics are built
-//! from — the Wi-Fi provisioning form's string handling, and the router
+//! from — the parsing of what the two HTTP servers are sent, and the router
 //! advertisement check the station's receive path runs on every frame.
 //!
 //! The firmware keeps what cannot move: the statics, the critical sections and
@@ -34,6 +34,7 @@ pub mod ra;
 pub mod reader;
 pub mod record;
 pub mod render;
+pub mod request;
 pub mod retained;
 pub mod setup;
 pub mod snapshot;
