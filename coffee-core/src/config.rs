@@ -153,7 +153,7 @@ pub enum Source {
     /// [`DEFAULT_HOSTNAME`].
     Baked,
     /// Neither: flash had nothing and the key has no compile-time fallback
-    /// either. True for the token whenever `OTA_TOKEN` was not set, and true
+    /// either. True for the token whenever `OTA_TOKEN` was unset or empty, and true
     /// for the Wi-Fi credentials on any board nothing has provisioned yet:
     /// they have no compile-time fallback at all.
     Unset,

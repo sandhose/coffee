@@ -175,7 +175,8 @@ impl Values {
             sources: [Source::Unset; Key::ALL.len()],
         };
         for key in Key::ALL {
-            if let Some(fallback) = fallback(key) {
+            // `OTA_TOKEN=` at build time is no token.
+            if let Some(fallback) = fallback(key).filter(|value| !value.is_empty()) {
                 // A fallback longer than the key's own limit is a build
                 // mistake; refuse it rather than truncate it.
                 if fallback.len() <= key.max_len() {

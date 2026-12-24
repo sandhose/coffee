@@ -34,13 +34,12 @@ pub fn strip_query(target: &str) -> &str {
 /// token's length is not hidden — that is the standard trade, and the tokens
 /// this is used with are fixed-length random hex anyway.
 ///
-/// An empty `expected` matches a header with nothing after the scheme, so a
-/// caller must not register a guarded route for one.
+/// An empty `expected` matches nothing.
 pub fn bearer_matches(header: Option<&str>, expected: &str) -> bool {
     let Some(offered) = header.and_then(|value| value.strip_prefix("Bearer ")) else {
         return false;
     };
-    if offered.len() != expected.len() {
+    if expected.is_empty() || offered.len() != expected.len() {
         return false;
     }
     let mut diff = 0u8;
@@ -212,6 +211,19 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_expected_token_matches_nothing() {
+        for header in [
+            None,
+            Some(""),
+            Some("Bearer"),
+            Some("Bearer "),
+            Some("Bearer x"),
+        ] {
+            assert!(!bearer_matches(header, ""));
+        }
+    }
+
+    #[test]
     fn a_missing_or_foreign_authorization_header_is_refused() {
         assert!(!bearer_matches(None, TOKEN));
         for header in [
@@ -271,13 +283,6 @@ mod tests {
         // Both bytes differ from the token's by the same bits.
         assert!(!bearer_matches(Some("Bearer ba"), "ab"));
         assert!(!bearer_matches(Some("Bearer bb"), "aa"));
-    }
-
-    #[test]
-    fn an_empty_expected_token_matches_an_empty_offer_only() {
-        assert!(bearer_matches(Some("Bearer "), ""));
-        assert!(!bearer_matches(None, ""));
-        assert!(!bearer_matches(Some("Bearer x"), ""));
     }
 
     #[test]
