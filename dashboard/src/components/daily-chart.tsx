@@ -1,18 +1,34 @@
 import { useQuery } from "@tanstack/react-query";
-import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
-import { SERIES } from "@/lib/products";
-import { addDays, formatDayMonth, formatShortDate } from "@/lib/time";
-import type { DailyData } from "@/lib/types/daily";
+import { useId, useState, type ReactNode } from "react";
+import { Bar, CartesianGrid, ComposedChart, Line, ReferenceArea, XAxis, YAxis } from "recharts";
+import { gapsIn } from "@/lib/known-gaps";
+import { SERIES, type SeriesKey } from "@/lib/products";
+import { addDays, formatDayMonth, formatShortDate, weekdayOf } from "@/lib/time";
+import type { DailyBar, DailyData } from "@/lib/types/daily";
+import { cn } from "@/lib/utils";
 import { dailyQuery } from "@/queries/daily";
-import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "./ui/chart";
-import { QueryFallback, Section, Segmented, Swatch, fmt, useDashboardSearch } from "./common";
+import { LegendItem } from "./columns";
+import { QueryFallback, Section, Segmented, Swatch, TipRow, fmt, fmt1, useDashboardSearch } from "./common";
+import { ChartContainer, ChartTooltip, type ChartConfig } from "./ui/chart";
+import { isPointerClick, useTimelineJump } from "./use-jump";
 
 const config = Object.fromEntries(SERIES.map((s) => [s.key, { label: s.label, color: s.color }])) satisfies ChartConfig;
 
-function averageText(data: DailyData): string {
-  const total = data.buckets.reduce((a, b) => a + b.total, 0);
-  const days = data.buckets.length * (data.unit === "week" ? 7 : 1);
-  return `${fmt.format(total)} brews, ${fmt.format(Math.round((total / Math.max(1, days)) * 10) / 10)} a day on average`;
+function summary({ buckets, workdays }: DailyData): ReactNode {
+  const total = buckets.reduce((a, b) => a + b.total, 0);
+  const cups = buckets.reduce((a, b) => a + b.cups, 0);
+  return (
+    <>
+      {fmt.format(total)} brews, {fmt.format(cups)} cups
+      {workdays && (
+        <>
+          {" · "}
+          <span className="font-medium text-foreground">{fmt1.format(workdays.average)} brews per workday</span> on average (Monday to Friday,
+          excluding today)
+        </>
+      )}
+    </>
+  );
 }
 
 export function DailyChart() {
@@ -21,8 +37,9 @@ export function DailyChart() {
   const { data } = query;
   return (
     <Section
+      id="daily"
       title={data?.unit === "week" ? "Brews per week" : "Brews per day"}
-      description={data && averageText(data)}
+      description={data && summary(data)}
       busy={query.isPlaceholderData}
       controls={
         <Segmented
@@ -40,13 +57,95 @@ export function DailyChart() {
   );
 }
 
+function Toggle({ pressed, onChange, children }: { pressed: boolean; onChange: (pressed: boolean) => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      onClick={() => onChange(!pressed)}
+      className={cn(
+        "rounded-md border px-2.5 py-1 text-xs transition-colors hover:text-foreground",
+        pressed ? "bg-secondary font-medium text-foreground" : "text-muted-foreground",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Runs of consecutive weekend days, clipped to the chart. */
+function weekends(buckets: DailyBar[]): { first: string; last: string }[] {
+  const out: { first: string; last: string }[] = [];
+  for (const { date } of buckets) {
+    const weekday = weekdayOf(date);
+    if (weekday < 5) continue;
+    if (weekday === 6 && out.length) out[out.length - 1]!.last = date;
+    else out.push({ first: date, last: date });
+  }
+  return out;
+}
+
 function DailyBars({ data }: { data: DailyData }) {
-  const label = (date: string) =>
-    data.unit === "week" ? `Week of ${formatShortDate(date)}` : formatShortDate(date);
+  const { buckets, unit, today } = data;
+  const jump = useTimelineJump();
+  const hatch = `hatch-${useId().replace(/[^\w-]/g, "")}`;
+  const [split, setSplit] = useState(true);
+  const [trend, setTrend] = useState(true);
+  const [hovered, setHovered] = useState<SeriesKey | null>(null);
+  const [pinned, setPinned] = useState<SeriesKey | null>(null);
+  const hot = split ? (hovered ?? pinned) : null;
+
+  const lastDay = (b: { date: string }) => (unit === "week" ? addDays(b.date, 6) : b.date);
+  const firstDate = buckets[0]?.date ?? today;
+  const end = addDays(buckets.length ? lastDay(buckets[buckets.length - 1]!) : today, 1);
+  const gaps = gapsIn(firstDate, end);
+  const loaner = data.loaner && data.loaner.last >= firstDate ? data.loaner : null;
+  /** Buckets holding the dates [first, last], as the category range of an area. */
+  const span = (first: string, last: string) => {
+    const hit = buckets.filter((b) => b.date <= last && lastDay(b) >= first);
+    return hit.length ? { x1: hit[0]!.date, x2: hit[hit.length - 1]!.date } : null;
+  };
+  // Outlines would cover bars that are only a few pixels wide.
+  const dense = buckets.length > 60;
+  const showTrend = trend && unit === "day";
+  const max = Math.max(0, ...buckets.map((b) => b.total));
+
   return (
     <div className="rounded-xl border bg-card p-4">
-      <ChartContainer config={config} className="aspect-auto h-[260px] w-full">
-        <BarChart data={data.buckets} margin={{ top: 4, right: 4, left: 0, bottom: 0 }} barCategoryGap="20%">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Toggle pressed={split} onChange={setSplit}>
+          By product
+        </Toggle>
+        {unit === "day" && (
+          <Toggle pressed={trend} onChange={setTrend}>
+            5-workday average
+          </Toggle>
+        )}
+      </div>
+      <ChartContainer config={config} className="aspect-auto h-[260px] w-full cursor-pointer">
+        <ComposedChart
+          data={buckets}
+          margin={{ top: 8, right: 4, left: 0, bottom: 0 }}
+          barCategoryGap={dense ? "10%" : "20%"}
+          onClick={(state, event) => {
+            const date = state.activeLabel;
+            if (typeof date === "string" && isPointerClick(event.nativeEvent as MouseEvent)) jump(unit, date);
+          }}
+        >
+          <defs>
+            <pattern id={hatch} width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <rect width="1.5" height="5" fill="var(--status-critical)" />
+            </pattern>
+          </defs>
+          {unit === "day" &&
+            weekends(buckets).map((w) => (
+              <ReferenceArea key={w.first} x1={w.first} x2={w.last} fill="var(--muted)" fillOpacity={0.7} stroke="none" />
+            ))}
+          {gaps.map((g) => {
+            const area = span(g.first, g.last);
+            return area && <ReferenceArea key={g.first} {...area} fill={`url(#${hatch})`} fillOpacity={0.45} stroke="none" />;
+          })}
+          {loaner && <ReferenceArea {...span(loaner.first, loaner.last)} fill="none" stroke="var(--muted-foreground)" strokeDasharray="3 3" />}
           <CartesianGrid vertical={false} stroke="var(--grid)" />
           <XAxis
             dataKey="date"
@@ -56,41 +155,126 @@ function DailyBars({ data }: { data: DailyData }) {
             minTickGap={24}
             tickFormatter={(d: string) => formatDayMonth(d)}
           />
-          <YAxis tickLine={false} axisLine={false} allowDecimals={false} width={32} />
-          <ChartTooltip
-            cursor={{ fill: "var(--muted)", opacity: 0.6 }}
-            content={
-              <ChartTooltipContent
-                labelFormatter={(_, payload) => {
-                  const d = payload?.[0]?.payload?.date as string | undefined;
-                  if (!d) return "";
-                  const b = data.buckets.find((x) => x.date === d);
-                  return `${label(d)}${data.unit === "week" ? ` – ${formatShortDate(addDays(d, 6))}` : ""} · ${b?.total ?? 0} brews`;
-                }}
-              />
-            }
+          <YAxis
+            tickLine={false}
+            axisLine={false}
+            allowDecimals={false}
+            width={max >= 1000 ? 44 : 32}
+            tickFormatter={(v: number) => fmt.format(v)}
           />
-          {SERIES.map((s) => (
-            <Bar
-              key={s.key}
-              dataKey={s.key}
-              stackId="brews"
-              fill={`var(--color-${s.key})`}
-              stroke="var(--card)"
-              strokeWidth={1}
-              maxBarSize={24}
+          <ChartTooltip
+            cursor={{ fill: "var(--muted-foreground)", opacity: 0.15 }}
+            isAnimationActive={false}
+            content={({ active, label }) => {
+              const bucket = active ? buckets.find((b) => b.date === label) : undefined;
+              return bucket ? <BarTip data={data} bucket={bucket} lastDay={lastDay(bucket)} /> : null;
+            }}
+          />
+          {split ? (
+            SERIES.map((s) => (
+              <Bar
+                key={s.key}
+                dataKey={s.key}
+                stackId="brews"
+                fill={`var(--color-${s.key})`}
+                fillOpacity={hot && hot !== s.key ? 0.2 : 1}
+                stroke="var(--card)"
+                strokeWidth={dense ? 0 : 1}
+                maxBarSize={24}
+                isAnimationActive={false}
+              />
+            ))
+          ) : (
+            <Bar dataKey="total" fill="var(--chart-1)" radius={[3, 3, 0, 0]} maxBarSize={24} isAnimationActive={false} />
+          )}
+          {showTrend && (
+            <Line
+              dataKey="trend"
+              type="linear"
+              connectNulls
+              stroke="var(--foreground)"
+              strokeWidth={2}
+              dot={false}
+              activeDot={{ r: 4, strokeWidth: 2, stroke: "var(--card)" }}
               isAnimationActive={false}
             />
-          ))}
-        </BarChart>
+          )}
+        </ComposedChart>
       </ChartContainer>
       <div className="mt-2 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        {SERIES.map((s) => (
-          <span key={s.key} className="flex items-center gap-1.5">
-            <Swatch color={s.color} shape="bar" /> {s.label}
-          </span>
-        ))}
+        {split &&
+          SERIES.map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              aria-pressed={pinned === s.key}
+              title={`Highlight ${s.label}`}
+              onPointerEnter={(e) => e.pointerType === "mouse" && setHovered(s.key)}
+              onPointerLeave={() => setHovered(null)}
+              onClick={() => setPinned((p) => (p === s.key ? null : s.key))}
+              className={cn("flex cursor-pointer items-center gap-1.5 hover:text-foreground", hot === s.key && "text-foreground", hot && hot !== s.key && "opacity-50")}
+            >
+              <Swatch color={s.color} shape="bar" /> <span className={cn(pinned === s.key && "underline underline-offset-2")}>{s.label}</span>
+            </button>
+          ))}
+        {showTrend && (
+          <LegendItem mark={<span aria-hidden className="inline-block w-4 border-t-2 border-foreground" />}>Average of the last 5 workdays</LegendItem>
+        )}
+        {unit === "day" && <LegendItem mark={<span aria-hidden className="inline-block h-2.5 w-3 rounded-[2px] border bg-muted" />}>Weekend</LegendItem>}
+        {gaps.length > 0 && (
+          <LegendItem
+            mark={
+              <svg aria-hidden width="12" height="10">
+                <rect width="12" height="10" fill={`url(#${hatch})`} fillOpacity={0.7} />
+              </svg>
+            }
+          >
+            Some brews missing
+          </LegendItem>
+        )}
+        {loaner && (
+          <LegendItem mark={<span aria-hidden className="inline-block h-2.5 w-3 border border-dashed border-muted-foreground" />}>Loaner machine</LegendItem>
+        )}
       </div>
+    </div>
+  );
+}
+
+function BarTip({ data, bucket, lastDay }: { data: DailyData; bucket: DailyBar; lastDay: string }) {
+  const { today, unit, loaner } = data;
+  const notes = gapsIn(bucket.date, addDays(lastDay, 1)).map((g) => g.note);
+  if (loaner && loaner.first <= lastDay && loaner.last >= bucket.date) notes.push("Loaner machine");
+  const running = bucket.date <= today && today <= lastDay;
+  return (
+    <div className="w-48 rounded-lg border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg">
+      <div className="font-medium">
+        {formatShortDate(bucket.date)}
+        {unit === "week" && ` – ${formatShortDate(lastDay)}`}
+        {running && ", so far"}
+      </div>
+      <TipRow label="Brews" value={fmt.format(bucket.total)} />
+      <TipRow label="Cups" value={fmt.format(bucket.cups)} />
+      {bucket.trend !== null && <TipRow label="Last 5 workdays" value={fmt1.format(bucket.trend)} />}
+      {bucket.total > 0 && (
+        <div className="mt-1 border-t pt-1">
+          {SERIES.filter((s) => bucket[s.key] > 0).map((s) => (
+            <TipRow
+              key={s.key}
+              label={
+                <span className="flex items-center gap-1.5">
+                  <Swatch color={s.color} /> {s.label}
+                </span>
+              }
+              value={fmt.format(bucket[s.key])}
+            />
+          ))}
+        </div>
+      )}
+      {notes.map((n) => (
+        <p key={n} className="mt-1 text-muted-foreground">
+          {n}
+        </p>
+      ))}
     </div>
   );
 }

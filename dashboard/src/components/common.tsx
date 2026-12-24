@@ -234,7 +234,7 @@ function Tip({ tip, width }: { tip: TipState; width: number }) {
   );
 }
 
-export function TipRow({ label, value }: { label: string; value: ReactNode }) {
+export function TipRow({ label, value }: { label: ReactNode; value: ReactNode }) {
   return (
     <div className="flex justify-between gap-3">
       <span className="text-muted-foreground">{label}</span>
