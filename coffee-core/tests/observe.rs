@@ -5,6 +5,9 @@
 
 use std::cell::RefCell;
 
+use coffee_core::record::{
+    Event, HourlyDelta, MAX_LEN, ProductDelta, Record, RecordView, Ring, Stamp,
+};
 use coffee_core::status::SystemStatus;
 use jura_protocol::progress::{BrewProgress, Payload, encode};
 
@@ -51,6 +54,16 @@ mod push {
 
     pub fn observe_alerts(mask: u64) {
         super::record(format!("push alerts {mask:#x}"));
+    }
+
+    pub fn observe_replayed(ring: super::Ring, view: super::RecordView<'_>) {
+        let total = view.prefix().total;
+        super::record(format!("push replayed {ring:?} {total}"));
+    }
+
+    pub fn observe_written(record: &super::Record<'_>) {
+        let (ring, total) = (record.ring(), record.prefix().total);
+        super::record(format!("push written {ring:?} {total}"));
     }
 }
 
@@ -139,4 +152,26 @@ fn a_settling_payload_reaches_the_brew_tracker_alone() {
 fn a_synthetic_poll_reaches_neither_the_push_nor_the_care_tracker() {
     observe::synthetic(0x2000, &finished(3));
     assert_eq!(calls(), ["machine alerts 0x2000", "brew 0x2000 Some(3)"]);
+}
+
+#[test]
+fn a_replayed_record_reaches_the_push_with_its_ring() {
+    let mut buf = [0; MAX_LEN];
+    let len = HourlyDelta::new(Stamp::Unix(29_000_000), 1, 7, &[])
+        .encode(&mut buf)
+        .unwrap();
+    let view = RecordView::decode(&buf[..len]).unwrap();
+    observe::record_replayed(Ring::Hourly, view);
+    observe::record_replayed(Ring::Events, view);
+    assert_eq!(
+        calls(),
+        ["push replayed Hourly 7", "push replayed Events 7"]
+    );
+}
+
+#[test]
+fn a_written_record_reaches_the_push() {
+    let event = Event::new(Stamp::Unix(29_000_000), 1, 8, ProductDelta::new(2, 1));
+    observe::record_written(&Record::Event(event));
+    assert_eq!(calls(), ["push written Events 8"]);
 }

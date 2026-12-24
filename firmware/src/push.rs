@@ -8,7 +8,7 @@
 //! # Who reads the Events ring, and when
 //!
 //! Only the history task writes the rings. After it writes a record it calls
-//! [`note_written`], which nudges this task for an event record and teaches
+//! [`observe_written`], which nudges this task for an event record and teaches
 //! the [`Ledger`] a baseline's machine serial. This task then reads the Events
 //! ring from its oldest record through [`Rings::read_events`], which holds the
 //! same mutex the writer's `push_record` takes: a read and an append never
@@ -33,7 +33,7 @@
 //! # Machine serial
 //!
 //! Event records carry no serial. The ledger is filled from the Baseline ring
-//! at boot ([`note_replayed`], called from the history replay) and from every
+//! at boot ([`observe_replayed`], called from the history replay) and from every
 //! baseline written since. With one serial on record every event gets it; the
 //! machine in range ([`crate::metrics::snapshot`]) stands in while the ledger
 //! is empty.
@@ -150,14 +150,14 @@ static TLS: AtomicBool = AtomicBool::new(false);
 /// What `/metrics` shows.
 static STATS: CsMutex<RefCell<Stats>> = CsMutex::new(RefCell::new(Stats::new(State::Disabled)));
 
-/// Feeds one record of the boot replay to the ledger. Call from the replay
-/// closure, in ring order.
-pub fn note_replayed(ring: Ring, view: RecordView<'_>) {
+/// Feeds one record of the boot replay to the ledger. Call in the replay's
+/// order.
+pub fn observe_replayed(ring: Ring, view: RecordView<'_>) {
     critical_section::with(|cs| LEDGER.borrow_ref_mut(cs).observe(ring, view));
 }
 
 /// Tells the pusher the history task wrote `record`.
-pub fn note_written(record: &Record<'_>) {
+pub fn observe_written(record: &Record<'_>) {
     match record {
         Record::Baseline(baseline) => {
             critical_section::with(|cs| {

@@ -1,9 +1,10 @@
 //! What the board's sources report, and who hears about it.
 //!
-//! The BLE session, the network tasks and the synthetic machine call in here
-//! and never a consumer directly. One plain function per kind of fact, holding
-//! no state and never blocking; its body is the list of consumers, in delivery
-//! order. `coffee-core/tests/observe.rs` compiles this file against recording
+//! The BLE session, the network tasks, the synthetic machine and the history
+//! rings' reader and writer call in here and never a consumer directly. One
+//! plain function per kind of fact, holding no state and never blocking; its
+//! body is the list of consumers, in delivery order.
+//! `coffee-core/tests/observe.rs` compiles this file against recording
 //! consumers and pins that order, so it may use nothing but `crate::` functions
 //! that test stands in for, `coffee_core` and `jura_protocol`.
 //!
@@ -11,6 +12,7 @@
 //! through here: they have one consumer, which announces them itself. Nor does
 //! [`crate::demo`], whose brew must reach nothing but the brew tracker.
 
+use coffee_core::record::{Record, RecordView, Ring};
 use coffee_core::status::SystemStatus;
 use jura_protocol::progress::BrewProgress;
 
@@ -62,6 +64,18 @@ pub fn sample(mask: u64, progress: Option<&BrewProgress>) {
 /// no mask can be trusted.
 pub fn settling(progress: &BrewProgress) {
     brew::observe_settling(progress);
+}
+
+/// A stored record the boot replay read back from `ring`. Call for every one,
+/// in the replay's order.
+pub fn record_replayed(ring: Ring, view: RecordView<'_>) {
+    push::observe_replayed(ring, view);
+}
+
+/// A record the history task handed to its ring, whether or not the flash took
+/// it.
+pub fn record_written(record: &Record<'_>) {
+    push::observe_written(record);
 }
 
 /// One status poll of the synthetic machine (the `sim` feature).
