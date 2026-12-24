@@ -1,4 +1,4 @@
-//! Just enough HTTP/1.1 for two requests: the request head, and a response
+//! Just enough HTTP/1.1 for the pusher's requests: the request head, and a response
 //! parser fed whatever slices the connection hands back.
 //!
 //! The parser keeps the status, the framing (`Content-Length`, chunked, or
@@ -13,6 +13,7 @@ use core::fmt::{self, Write as _};
 use heapless::Vec;
 
 use super::endpoint::Endpoint;
+use super::heartbeat::Facts;
 use super::json::Overflow;
 
 /// Response body bytes kept. The success bodies are under 128 bytes.
@@ -21,9 +22,9 @@ pub const BODY_CAP: usize = 256;
 /// Longest header line inspected.
 pub const LINE_CAP: usize = 80;
 
-/// Which of the two API calls.
+/// Which API call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Request {
+pub enum Request<'a> {
     /// `POST /v1/events` with a JSON body of this many bytes.
     Events {
         /// Body length.
@@ -33,6 +34,13 @@ pub enum Request {
     Cursor {
         /// Machine serial.
         machine: u16,
+    },
+    /// The same `GET /v1/cursor`, with what the board says about itself.
+    Heartbeat {
+        /// Machine serial.
+        machine: u16,
+        /// The other query parameters.
+        facts: Facts<'a>,
     },
 }
 
@@ -56,7 +64,7 @@ impl fmt::Write for Out<'_> {
 pub fn write_head(
     buf: &mut [u8],
     endpoint: &Endpoint<'_>,
-    request: Request,
+    request: Request<'_>,
     token: &str,
 ) -> Result<usize, Overflow> {
     let mut out = Out { buf, len: 0 };
@@ -65,6 +73,10 @@ pub fn write_head(
             Request::Events { .. } => write!(out, "POST {}/v1/events", endpoint.prefix)?,
             Request::Cursor { machine } => {
                 write!(out, "GET {}/v1/cursor?machine={machine}", endpoint.prefix)?
+            }
+            Request::Heartbeat { machine, facts } => {
+                write!(out, "GET {}/v1/cursor?machine={machine}", endpoint.prefix)?;
+                facts.write_query(&mut out)?;
             }
         }
         write!(out, " HTTP/1.1\r\nHost: {}", endpoint.authority_host)?;
@@ -359,8 +371,9 @@ fn parse_hex(s: &[u8]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::push::arena::HEAD_LEN;
 
-    fn head(request: Request, url: &str) -> std::string::String {
+    fn head(request: Request<'_>, url: &str) -> std::string::String {
         let endpoint = Endpoint::parse(url).unwrap();
         let mut buf = [0u8; 512];
         let len = write_head(&mut buf, &endpoint, request, "tok").unwrap();
@@ -393,6 +406,33 @@ mod tests {
             ),
             Err(Overflow)
         );
+    }
+
+    #[test]
+    fn the_longest_heartbeat_fits_the_head() {
+        let facts = Facts {
+            run: u32::MAX,
+            boot: u16::MAX,
+            up: u32::MAX,
+            heap: u32::MAX,
+            rssi: Some(-128),
+            fw: &"f".repeat(100),
+        };
+        // The configuration store holds 64 bytes per value.
+        let url = std::format!("https://{}", "h".repeat(56));
+        let endpoint = Endpoint::parse(&url).unwrap();
+        let mut buf = [0u8; HEAD_LEN];
+        let request = Request::Heartbeat {
+            machine: u16::MAX,
+            facts,
+        };
+        let len = write_head(&mut buf, &endpoint, request, &"t".repeat(64)).unwrap();
+        let head = core::str::from_utf8(&buf[..len]).unwrap();
+        assert!(head.starts_with(
+            "GET /v1/cursor?machine=65535&run=4294967295&boot=65535&up=4294967295\
+             &heap=4294967295&rssi=-128&fw=ffff"
+        ));
+        assert!(head.ends_with("\r\n\r\n"));
     }
 
     /// Feeds `bytes` `step` at a time, as a socket might.

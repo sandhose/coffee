@@ -1,0 +1,159 @@
+//! When an otherwise silent pusher tells the backend that the board is alive.
+//!
+//! The backend dates its last contact with the board from accepted batches
+//! that name a machine and from heartbeats, and records an outage after 25
+//! silent minutes. A heartbeat also names the run and its firmware, so the
+//! first one of a boot does not wait for silence.
+
+use core::fmt::{self, Write};
+
+use crate::clock::Uptime;
+
+/// Longest silence before a heartbeat.
+pub const PERIOD_SECS: u32 = 600;
+
+/// Build id characters sent; the request head has a fixed size
+/// ([`super::arena::HEAD_LEN`]).
+pub const FW_MAX: usize = 40;
+
+/// Decides when a heartbeat is due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Heartbeat {
+    /// The machine of the last answered heartbeat and when the backend last
+    /// heard of it.
+    heard: Option<(u16, Uptime)>,
+}
+
+impl Heartbeat {
+    /// A board that has not sent one.
+    pub const fn new() -> Self {
+        Self { heard: None }
+    }
+
+    /// Seconds until a heartbeat naming `machine` is due, 0 when it is.
+    pub fn due_in(&self, machine: u16, now: Uptime) -> u32 {
+        match self.heard {
+            Some((heard, at)) if heard == machine => {
+                let silent = u32::try_from(now.saturating_secs_since(at)).unwrap_or(u32::MAX);
+                PERIOD_SECS.saturating_sub(silent)
+            }
+            _ => 0,
+        }
+    }
+
+    /// The backend accepted a batch naming `machine`.
+    pub fn batch_accepted(&mut self, machine: Option<u16>, now: Uptime) {
+        if let Some((heard, at)) = &mut self.heard
+            && machine == Some(*heard)
+        {
+            *at = now;
+        }
+    }
+
+    /// The backend answered a heartbeat naming `machine`.
+    pub fn answered(&mut self, machine: u16, now: Uptime) {
+        self.heard = Some((machine, now));
+    }
+}
+
+/// What a heartbeat says about the board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Facts<'a> {
+    /// The run id signals carry.
+    pub run: u32,
+    /// Boot id.
+    pub boot: u16,
+    /// Seconds since boot.
+    pub up: u32,
+    /// Free heap, in bytes.
+    pub heap: u32,
+    /// Wi-Fi signal strength in dBm.
+    pub rssi: Option<i32>,
+    /// Build id.
+    pub fw: &'a str,
+}
+
+impl Facts<'_> {
+    /// Appends the facts to a query string that already has a parameter.
+    pub(super) fn write_query(&self, out: &mut impl Write) -> fmt::Result {
+        let Self {
+            run,
+            boot,
+            up,
+            heap,
+            rssi,
+            fw,
+        } = self;
+        write!(out, "&run={run}&boot={boot}&up={up}&heap={heap}")?;
+        if let Some(rssi) = rssi {
+            write!(out, "&rssi={rssi}")?;
+        }
+        out.write_str("&fw=")?;
+        // Any other byte could end the request line or split the query.
+        fw.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            .take(FW_MAX)
+            .try_for_each(|c| out.write_char(c))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(secs: u64) -> Uptime {
+        Uptime::from_secs(secs)
+    }
+
+    #[test]
+    fn the_first_of_a_boot_is_due_at_once_even_after_batches() {
+        let mut beat = Heartbeat::new();
+        assert_eq!(beat.due_in(100, at(5)), 0);
+        beat.batch_accepted(Some(100), at(6));
+        assert_eq!(beat.due_in(100, at(6)), 0);
+        beat.answered(100, at(7));
+        assert_eq!(beat.due_in(100, at(7)), PERIOD_SECS);
+    }
+
+    #[test]
+    fn silence_makes_one_due_and_an_accepted_batch_puts_it_off() {
+        let mut beat = Heartbeat::new();
+        beat.answered(100, at(0));
+        assert_eq!(beat.due_in(100, at(599)), 1);
+        assert_eq!(beat.due_in(100, at(600)), 0);
+        assert_eq!(beat.due_in(100, at(90_000)), 0);
+        beat.batch_accepted(Some(100), at(500));
+        assert_eq!(beat.due_in(100, at(600)), 500);
+    }
+
+    #[test]
+    fn a_batch_that_does_not_name_the_machine_is_no_contact() {
+        let mut beat = Heartbeat::new();
+        beat.answered(100, at(0));
+        beat.batch_accepted(None, at(500));
+        beat.batch_accepted(Some(5), at(500));
+        assert_eq!(beat.due_in(100, at(600)), 0);
+    }
+
+    #[test]
+    fn a_swapped_machine_is_announced_at_once() {
+        let mut beat = Heartbeat::new();
+        beat.answered(100, at(0));
+        assert_eq!(beat.due_in(5, at(1)), 0);
+    }
+
+    #[test]
+    fn the_query_leaves_out_what_is_unknown_or_unsafe() {
+        let mut out = std::string::String::new();
+        let facts = Facts {
+            run: 7,
+            boot: 17,
+            up: 60,
+            heap: 27_648,
+            rssi: None,
+            fw: "v1 &x\r\n-dirty",
+        };
+        facts.write_query(&mut out).unwrap();
+        assert_eq!(out, "&run=7&boot=17&up=60&heap=27648&fw=v1x-dirty");
+    }
+}

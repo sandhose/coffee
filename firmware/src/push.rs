@@ -29,6 +29,12 @@
 //! machine in range ([`crate::metrics::snapshot`]) stands in while the ledger
 //! is empty.
 //!
+//! # Heartbeat
+//!
+//! With nothing to send, the task still talks to the backend when a
+//! [`Heartbeat`] is due, so that a silent board can be told from a quiet
+//! machine. It names the machine in range, or else the last one on record.
+//!
 //! # Memory
 //!
 //! A drain session borrows [`crate::scratch`]'s buffer, the one `/metrics`
@@ -63,6 +69,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use coffee_core::push::arena::{self, HEAD_LEN, Work};
 use coffee_core::push::delivery::{Delivery, Result as Outcome, ScanOutcome, State, Stats};
 use coffee_core::push::endpoint::{Endpoint, Scheme};
+use coffee_core::push::heartbeat::{Facts, Heartbeat};
 use coffee_core::push::http::{self, Request, ResponseParser};
 use coffee_core::push::json::{self, Ack};
 use coffee_core::push::ledger::Ledger;
@@ -240,6 +247,7 @@ pub async fn run(stack: Stack<'static>, rings: Option<Rings>) {
         delivery: Delivery::new(),
         endpoint,
         token,
+        heartbeat: Heartbeat::new(),
         rings,
         rng: Rng::new(),
     };
@@ -264,10 +272,18 @@ enum Job {
     Cursor(u16),
     /// `POST /v1/events` with the batch in [`Work::batch`].
     Batch,
+    /// Tell the backend the board is alive.
+    Heartbeat {
+        machine: u16,
+        /// Free heap when the job was made: a TLS session takes its share of
+        /// the heap before the request is rendered.
+        heap: u32,
+    },
 }
 
 struct Pusher {
     delivery: Delivery,
+    heartbeat: Heartbeat,
     endpoint: Endpoint<'static>,
     token: &'static str,
     rings: Option<Rings>,
@@ -293,7 +309,7 @@ impl Pusher {
                         self.delivery.set_state(State::Idle);
                     }
                     publish(&self.delivery);
-                    let _ = select(NUDGE.wait(), Timer::after(RESCAN_INTERVAL)).await;
+                    let _ = select(NUDGE.wait(), Timer::after(self.idle_wait())).await;
                 }
                 End::Again => publish(&self.delivery),
                 End::Wait(secs) => {
@@ -302,6 +318,26 @@ impl Pusher {
                 }
             }
         }
+    }
+
+    /// How long an idle pusher sleeps unless nudged.
+    fn idle_wait(&self) -> Duration {
+        match heartbeat_machine() {
+            Some(machine) => {
+                let due = self.heartbeat.due_in(machine, clock::now_uptime());
+                RESCAN_INTERVAL.min(Duration::from_secs(u64::from(due.max(1))))
+            }
+            None => RESCAN_INTERVAL,
+        }
+    }
+
+    /// The heartbeat to send, if one is due.
+    fn heartbeat_job(&self) -> Option<Job> {
+        let machine = heartbeat_machine()?;
+        (self.heartbeat.due_in(machine, clock::now_uptime()) == 0).then(|| Job::Heartbeat {
+            machine,
+            heap: u32::try_from(esp_alloc::HEAP.free()).unwrap_or(u32::MAX),
+        })
     }
 
     /// Sends request after request over one connection until there is
@@ -382,7 +418,8 @@ impl Pusher {
     }
 
     /// The next request: a cursor read while the position is unknown, else
-    /// the next batch, or `None` when there is nothing to send.
+    /// the next batch, else a heartbeat if one is due, or `None` when there is
+    /// nothing to send.
     async fn next_job(&mut self, work: &mut Work) -> Option<Job> {
         let live = metrics::snapshot().machine.map(|m| m.serial);
         let mut machines: heapless::Vec<u16, 9> =
@@ -436,7 +473,11 @@ impl Pusher {
             });
         })
         .await;
-        (!work.batch.is_empty()).then_some(Job::Batch)
+        if work.batch.is_empty() {
+            self.heartbeat_job()
+        } else {
+            Some(Job::Batch)
+        }
     }
 
     /// Reads the Events ring from the position into `outcome`, when there is
@@ -462,6 +503,17 @@ impl Pusher {
         let (head, body) = buf.split_at_mut(HEAD_LEN);
         let (request, body_len) = match job {
             Job::Cursor(machine) => (Request::Cursor { machine }, 0),
+            Job::Heartbeat { machine, heap } => {
+                let facts = Facts {
+                    run: RUN.load(Ordering::Relaxed),
+                    boot: metrics::boot_count() as u16,
+                    up: clock::now_uptime().as_secs() as u32,
+                    heap,
+                    rssi: crate::net::rssi_dbm(),
+                    fw: crate::BUILD_ID,
+                };
+                (Request::Heartbeat { machine, facts }, 0)
+            }
             Job::Batch => {
                 let batch = &work.batch;
                 let len =
@@ -491,6 +543,7 @@ impl Pusher {
                     .settle(&work.batch, Err(outcome), now, random)
                     .wait_secs
             }
+            Job::Heartbeat { .. } => self.delivery.heartbeat_settled(outcome, now, random),
         };
         publish(&self.delivery);
         wait
@@ -525,6 +578,13 @@ impl Pusher {
                 }
                 self.delivery.cursor_read(machine, answer, now, random)
             }
+            Job::Heartbeat { machine, .. } => {
+                if outcome == Outcome::Ok {
+                    self.heartbeat.answered(machine, now);
+                    info!("push: heartbeat for machine {=u16}", machine);
+                }
+                self.delivery.heartbeat_settled(outcome, now, random)
+            }
             Job::Batch => {
                 let answer: core::result::Result<Ack, Outcome> = match outcome {
                     // A 2xx means stored whatever its body says.
@@ -534,6 +594,9 @@ impl Pusher {
                     })),
                     other => Err(other),
                 };
+                if answer.is_ok() {
+                    self.heartbeat.batch_accepted(work.batch.machine, now);
+                }
                 let settled = self.delivery.settle(&work.batch, answer, now, random);
                 if let Some(seq) = settled.signals_through {
                     critical_section::with(|cs| SIGNALS.borrow_ref_mut(cs).settle_through(seq));
@@ -542,6 +605,14 @@ impl Pusher {
             }
         }
     }
+}
+
+/// The machine a heartbeat names: the one in range, else the last on record.
+fn heartbeat_machine() -> Option<u16> {
+    metrics::snapshot()
+        .machine
+        .map(|m| m.serial)
+        .or_else(|| critical_section::with(|cs| LEDGER.borrow_ref(cs).newest()))
 }
 
 /// Lengths of a rendered request.

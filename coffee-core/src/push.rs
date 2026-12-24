@@ -9,6 +9,8 @@
 //!   prefix.
 //! - [`json`]: the request body, rendered into a fixed buffer, and the two tiny
 //!   response bodies, parsed.
+//! - [`heartbeat`]: when a quiet board reports that it is alive, and what it
+//!   says about itself.
 //! - [`http`]: the HTTP/1.1 request head and an incremental response parser.
 //! - [`ledger`]: which machine an event record belongs to, learned from the
 //!   serials the Baseline ring carries.
@@ -39,6 +41,7 @@
 pub mod arena;
 pub mod delivery;
 pub mod endpoint;
+pub mod heartbeat;
 pub mod http;
 pub mod json;
 pub mod ledger;

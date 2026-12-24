@@ -72,6 +72,11 @@ impl Ledger {
             .map(|(_, c)| c.serial)
     }
 
+    /// The serial of the last change on record.
+    pub fn newest(&self) -> Option<u16> {
+        self.changes.last().map(|c| c.serial)
+    }
+
     /// The serial of the machine an event completed at `event_unix` (unix
     /// seconds, `None` when undatable) belongs to. `date` dates a baseline
     /// prefix in unix seconds, through the history's anchors.

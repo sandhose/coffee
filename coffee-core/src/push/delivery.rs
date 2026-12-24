@@ -417,6 +417,20 @@ impl Delivery {
         }
     }
 
+    /// Records how a heartbeat ended. Returns the seconds to wait before the
+    /// next request.
+    ///
+    /// The cursor in its answer is not used: the position already is at or
+    /// past it.
+    pub fn heartbeat_settled(&mut self, result: Result, now: Uptime, random: u32) -> u32 {
+        if result == Result::Ok {
+            self.count(result, now);
+            0
+        } else {
+            self.fail(result, random)
+        }
+    }
+
     /// Starts a pass over the Events ring that fills `outcome`, or `None`
     /// while the position is unknown. Clears `outcome` either way.
     pub fn scan<'a>(&self, outcome: &'a mut ScanOutcome) -> Option<Scan<'a>> {
@@ -720,6 +734,28 @@ mod tests {
         assert_eq!(delivery.stats().duplicates, 0);
         assert_eq!(delivery.stats().backlog, 0);
         assert_eq!(delivery.stats().requests[Result::Ok.index()], 4);
+    }
+
+    #[test]
+    fn a_heartbeat_leaves_the_position_alone() {
+        let mut ring = ring_of(5);
+        let mut backend = Backend::default();
+        let mut delivery = Delivery::new();
+        start(&mut delivery, &backend, &[MACHINE]);
+        drain(&mut delivery, &ring, &mut backend, &one_machine);
+        ring.push(brew(5, 1005));
+
+        let position = delivery.position.clone();
+        assert_eq!(
+            delivery.heartbeat_settled(Result::Ok, Uptime::from_secs(600), 0),
+            0
+        );
+        assert_eq!(delivery.stats().last_success, Some(Uptime::from_secs(600)));
+        assert!(delivery.heartbeat_settled(Result::ServerError, Uptime::from_secs(1200), 0) > 0);
+        assert_eq!(delivery.stats().state, State::Backoff);
+        assert_eq!(delivery.position, position);
+        assert_eq!(delivery.cursor_needed([MACHINE].into_iter()), None);
+        assert_eq!(ring.scan(&delivery).unwrap().pending, 1);
     }
 
     #[test]
