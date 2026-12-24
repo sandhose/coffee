@@ -139,6 +139,25 @@ pub const CARE_EVENT_BITS: u64 =
 /// past 63 are dropped here so that a mask always fits a `u64`.
 const MAX_ALERT_BYTES: usize = 8;
 
+/// Index of the bit the dongle sets once it has the machine's own state.
+///
+/// Outside the 48 the machine XML names and past what [`alert_mask`] holds. In
+/// all eleven connects of the captures it is clear at first and rises after
+/// 2.9 to 7.5 s, then stays for the rest of the session. Every alert that was
+/// already standing had appeared by then, except on 2026-10-13 at 11:02, where
+/// the two service bits came 11 s after it with the end of a running brew.
+///
+/// Its neighbour, bit 149, is set in every read of every capture.
+pub const SYNCED_BIT: u8 = 150;
+
+/// Whether a *decoded* status payload has [`SYNCED_BIT`] set. `false` for one too
+/// short to hold it.
+pub fn synced(decoded: &[u8]) -> bool {
+    decoded
+        .get(usize::from(SYNCED_BIT >> 3) + 1)
+        .is_some_and(|byte| byte & (0x80 >> (SYNCED_BIT & 7)) != 0)
+}
+
 /// Iterate the indices of the alerts set in a *decoded* status payload.
 ///
 /// Byte 0 is the key echo and is skipped; bytes 1.. carry the bitfield
@@ -234,6 +253,28 @@ mod tests {
         assert_eq!(alert_bits(&decoded).count(), 64);
         assert_eq!(alert_bits(&decoded).last(), Some(63));
         assert_eq!(alert_mask(&decoded), u64::MAX);
+    }
+
+    /// The first STATUS reads of the 2026-10-13 11:04:16 connect: nothing, then
+    /// the standing alerts, then the dongle's own mark.
+    #[test]
+    fn synced_follows_the_connect() {
+        let read = |alerts: [u8; 5], last: u8| {
+            let mut decoded = [0u8; 20];
+            decoded[0] = 0x2a;
+            decoded[1..6].copy_from_slice(&alerts);
+            decoded[19] = last;
+            decoded
+        };
+        let connected = read([0; 5], 0x04);
+        let alerts = read([0x40, 0, 0, 0, 0x60], 0x04);
+        let settled = read([0x40, 0, 0, 0, 0x60], 0x06);
+        assert_eq!(
+            [connected, alerts, settled].map(|r| synced(&r)),
+            [false, false, true]
+        );
+        assert_eq!(alert_bits(&settled).collect::<Vec<_>>(), [1, 33, 34]);
+        assert!(!synced(&settled[..19]));
     }
 
     /// Only `Type=block` entries escalate: `Info`/`State` bits and bits the

@@ -197,7 +197,7 @@ class Probe:
             if phase not in self.phases_seen:
                 self.phases_seen[phase] = self.stage
                 known = {0x39: "grinding", 0x3C: "pouring", 0x3E: "finished",
-                         0x40: "heating", 0x41: "pouring (water)", 0x70: "rinse prompt"}
+                         0x40: "heating", 0x41: "pouring (water)", 0x70: "cleaning start"}
                 label = known.get(phase, f"{BOLD}UNMAPPED{RESET}")
                 print(f"{ts()} {CYAN}{'PHASE':<13}{RESET} 0x{phase:02x} {label} "
                       f"(product 0x{decoded[2]:02x}, steps {decoded[7:15].hex()})"

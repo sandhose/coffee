@@ -9,11 +9,11 @@
 //!
 //! Byte layout of the decoded payload (byte 0 is the key echo):
 //!
-//! - byte 1: phase, the machine XML's `PROGRESS_STATE_INTAKE`. The full
-//!   ~70-state enum is not mapped; see [`Phase`] for the conservative subset
-//!   this crate does classify.
+//! - byte 1: phase, the machine XML's `PROGRESS_STATE_INTAKE`. [`state_ef562`]
+//!   names it; [`Phase`] classifies the subset a brew goes through.
 //! - byte 2: product code, the same code space as the statistics counters
-//!   ([`crate::stats::product_name_ef562`]).
+//!   ([`crate::stats::product_name_ef562`]), or the code of a care process
+//!   ([`DESCALE_PROCESS`] and its neighbours).
 //! - bytes 3, 4: strength for shot 1 / shot 2, in half-bean units (value =
 //!   beans x 2, so 0x08 = 4 beans, 0x02 = 1 bean); 0xff means not applicable
 //!   (hot water), and so does anything else too large to be a strength — see
@@ -34,11 +34,11 @@
 //!   low nibble increments 1 -> 2 at a doppio's (0x30) second shot, while a
 //!   2 Coffee (0x13), a two-cup product, holds 0x11 for the whole brew: byte
 //!   14 counts grind cycles, not cups — a doppio grinds twice, a pair product
-//!   grinds once for both cups. Byte 11 is not a step kind either: it read
-//!   0x11 for coffee and 0x22 for hot water, but also 0x22 for a 2 Espressi.
+//!   grinds once for both cups. Byte 11 is probably the brewing temperature
+//!   (1 normal, 2 high, in both digits); see `docs/protocol-map.md`.
 //!   Exposed raw only via [`BrewProgress::steps`].
-//! - byte 15: idle flag, 0x01 idle / 0x00 active. Caveat: during a
-//!   rinse-prompt (phase 0x70) this flag blinks at ~2 s period in sync with
+//! - byte 15: idle flag, 0x01 idle / 0x00 active. Caveat: on the cleaning
+//!   request (phase 0x70) this flag blinks at ~2 s period in sync with
 //!   the `coffee_ready` alert, with byte 6 (target) staying 0 throughout — so
 //!   [`BrewProgress::active`] is `idle == 0 && target != 0`, never the idle
 //!   flag alone.
@@ -75,133 +75,103 @@ pub const MAX_PLAUSIBLE_STRENGTH_HALF_BEANS: u8 = 0x18;
 /// The strength byte read as "the rotary knob is at its maximum", worth
 /// [`KNOB_MAX_HALF_BEANS`].
 ///
-/// This is a hypothesis, not a decoded fact, and the one place in this
-/// byte-faithful module where a byte is given a meaning no capture proves.
+/// A hypothesis. Both sightings of 0xfe were pair products brewed at maximum
+/// strength on 2026-08-13, the 2 Espressi with the knob at its top notch. No
+/// single product has been seen with it, and their scale ends at a plain
+/// `0x0a`. None of the 1,150 pairs brewed since has decoded to
+/// [`KNOB_MAX_HALF_BEANS`], so if it is the top notch nobody uses it.
 ///
-/// What supports it: both live sightings of 0xfe on the co-working X300
-/// (EF562M) were maximum-strength brews — a 2 Coffee (0x13) on 2026-08-13 whose
-/// byte 3 held 0xfe for the whole brew, and a 2 Espressi (0x12) the same day,
-/// brewed with the knob at its top notch. And 0xfe sits exactly one below the
-/// documented 0xff "not applicable" sentinel, which is where a second marker
-/// would live.
-///
-/// It survived a falsification test on 2026-08-14: pair products (0x11, 0x12,
-/// 0x13, 0x3F — their byte 4 is discarded by `stats::strength2_is_genuine_ef562`,
-/// so byte 3 is the only strength that reaches a reader) brewed with the knob
-/// at its minimum read [`KNOB_MIN_MARKER_PAIR`] (0x80), not 0xfe, so the two
-/// ends of the knob produce different bytes.
-///
-/// What is not established: nothing has been watched walking the byte through
-/// the intermediate notches, so 0xfe means "top of the scale" only by
-/// inference and [`KNOB_MAX_HALF_BEANS`] is arithmetic rather than observation.
-/// The five-notch sweep described on [`KNOB_MIN_MARKER_PAIR`] would settle it.
+/// The raw byte kept with each brew (`coffee_core::record::RecipeDetail`) shows
+/// every value the everyday brews send.
 pub const KNOB_MAX_MARKER: u8 = 0xfe;
 
 /// What [`KNOB_MAX_MARKER`] is read as, in half-bean units: 10, i.e. 5 beans.
 ///
-/// Single products brewed on the X300 between August and December 2026 report
-/// plain counts in half-bean steps from 1 to 10, so the knob is finer than whole
-/// beans and 10 is where its scale ends in practice: 11 was seen once in about
-/// 1,900 coffees. Stored strengths from that period cannot tell a plain `0x0a`
-/// from this marker, since both were recorded as 10.
+/// The top of the machine XML's `COFFEE_STRENGTH` scale, `0x01` to `0x0A`. Single
+/// products brewed between August and December 2026 report every value of it;
+/// 11 was seen once in about 1,900 coffees. Stored strengths from that period
+/// cannot tell a plain `0x0a` from this marker, since both were recorded as 10.
 pub const KNOB_MAX_HALF_BEANS: u8 = 0x0a;
 
-/// Why [`BrewProgress::parse`] refuses a payload with non-zero bytes past 16.
+/// Phase byte of the machine's programming mode, `P_Mode` in the machine XML.
 ///
-/// `5a401527` serves at least one payload that is not a dispensing state, and
-/// it decodes with a valid key echo, so [`crate::decode_read`] cannot catch
-/// it. Read as a brew it is a convincing one — idle flag clear, non-zero
-/// target — which is the whole of [`BrewProgress::active`]'s gate, so a single
-/// one injects a phantom brew of a product that does not exist:
+/// The payload under it is not a dispensing state although it decodes with a
+/// valid key echo, and read as one it is a running brew: idle flag clear,
+/// non-zero target. [`BrewProgress::parse`] refuses it by this byte, and refuses
+/// any payload with non-zero bytes past 16, which only this layout has:
 ///
 /// ```text
 /// 2026-08-09  2a ff 50 01 04 6b 71 00 ff 66 72 00 02 66 bf 00 00 ff 67 73
 /// 2026-08-14  2a ff 50 01 04 66 71 00 02 66 72 00 01 66 bf 00 00 ff 67 73
 /// ```
 ///
-/// Two machines with different article numbers, five days apart, differing in
-/// three bytes out of twenty. That is not corruption — it is a second layout
-/// the dongle emits, both times at a transition (a session teardown and the
-/// start of a rinse). Nothing here decodes it; it only has to be refused.
-///
-/// The discriminator is structural rather than a magic-value match, since which
-/// of those bytes form a signature is unknown: in 630 dispensing-state reads
-/// across both machines, bytes 17-19 are zero every time, and in both
-/// alternate payloads they are not.
-pub const TRAILING_BYTES_MUST_BE_ZERO: () = ();
+/// Both were read as somebody at the machine left the cleaning request or
+/// started a rinse. What the other bytes say is not known.
+pub const PROGRAMMING_MODE: u8 = 0xff;
 
-/// The strength byte read as "the rotary knob is at its minimum" on a pair
-/// product, and the counterpart to [`KNOB_MAX_MARKER`].
+/// The strength byte of a pair product (0x11, 0x12, 0x13) nobody turned the
+/// knob on during the grind.
 ///
-/// Pair products do not put a half-bean count in bytes 3 and 4 at all. The
-/// 2026-08-14 probe brewed a 2 Espressi (0x12) and a 2 Coffee (0x13) with the
-/// knob at its bottom notch and both read `0x80` for the whole brew, where a
-/// single Coffee (0x03) in the same session read a plain `0x05` and the
-/// 2026-08-09 doppio (0x30) read plain counts too. So the high-bit values are
-/// a pair-product encoding: `0x80` at the bottom of the scale, 0xfe at the
-/// top, and nothing known in between.
+/// Pair products do not put a half-bean count in bytes 3 and 4. On 2026-08-14 a
+/// 2 Espressi (0x12) and a 2 Coffee (0x13) read `0x80` from their first sample to
+/// their last, where a single Coffee (0x03) in the same session read a plain
+/// `0x05`. The knob had been turned to its bottom notch before those brews,
+/// which this machine ignores: it takes a strength only while it grinds. So
+/// `0x80` is either the bottom notch or "not set", and the machine XML, which
+/// lists a strength setting for every coffee product except these three, makes
+/// "not set" the likelier.
 ///
-/// This is not decoded into a strength. Two knob positions is
-/// not a scale, and the obvious readings disagree with each other — `0x80` is
-/// one bit set and `0xfe` is seven, which is not a five-notch knob; as a plain
-/// range `0x80..=0xfe` does not divide into five either. Reporting "0 beans"
-/// for a real coffee is worse than reporting nothing, so this value stays
-/// `None` like every other implausible one, and is named only so the next
-/// capture recognises it.
-///
-/// No capture shows a pair at any other notch. Two things would decode it: a
-/// pair brewed at each notch in turn, or the spread of
-/// [`BrewProgress::raw_strength1`] over everyday pairs, which event records keep
+/// It is not decoded into a strength: reporting "0 beans" for a real coffee is
+/// worse than reporting nothing. Event records keep the byte
 /// (`coffee_core::record::RecipeDetail`).
 ///
-/// `0x3f` (2 Coffee specials) is a pair by its cups but reports plain counts, so
-/// this encoding belongs to `0x11`, `0x12` and `0x13` only.
+/// `0x3f` (2 Coffee specials) is a pair by its cups but reports plain counts, and
+/// has a strength setting in the XML.
 pub const KNOB_MIN_MARKER_PAIR: u8 = 0x80;
 
-/// Product byte of a care programme in progress.
+/// Product byte of the descale, from its first phase to its last.
 ///
-/// Outside the brewing code space — no capture of any product has ever shown
-/// it — so byte 2 alone says a programme is running. It reads `0x25` from the
-/// first phase to the last of the 2026-10-13 descale
-/// (`docs/captures/bluefrog-care-20261013-110201.jsonl`), and through the
-/// 2026-09-21 descale and the 2026-08-21 programme.
-pub const PROGRAMME_PRODUCT: u8 = 0x25;
+/// The care processes put their own code in byte 2: the machine XML starts
+/// them with `@TG:24` (cleaning), `@TG:25` (descaling), `@TG:26` (filter change)
+/// and `@TG:22` (coffee rinse). Read through the descales of 2026-08-21,
+/// 2026-09-21 and 2026-10-13, after which the descaling counter had moved.
+pub const DESCALE_PROCESS: u8 = 0x25;
 
-/// Product byte of the payload that ends a care programme: byte 2 ticks
-/// [`PROGRAMME_PRODUCT`] -> `0x26` in the same read that puts phase `0x65` in
-/// byte 1 and the idle flag back in byte 15. Every capture ends this way.
-pub const PROGRAMME_OVER_PRODUCT: u8 = 0x26;
+/// Product byte of the filter change.
+///
+/// Every captured descale ends on one payload of it: byte 2 ticks
+/// [`DESCALE_PROCESS`] -> `0x26` in the read that puts phase
+/// [`care::OVER_PHASE`], "filter rinse finished", in byte 1 and the idle flag
+/// back in byte 15. No filter is fitted. A real filter change is not captured.
+pub const FILTER_PROCESS: u8 = 0x26;
 
-/// Product byte of the clean the machine runs straight after a programme when
-/// one is due, and of the everyday rinse prompt.
+/// Product byte of the clean, and of the standing request for one.
 ///
 /// On 2026-10-13 the descale's end raised `cleaning_alert`, and 22 s later this
-/// byte arrived with the rinse prompt (`0x70`) and then ten minutes of working
-/// phases ([`care::FOLLOW_ON_CLEAN_PHASES`]). The cleaning counter ticked and
-/// the cleaning wear byte reset inside them, and the idle flag ended them. The
-/// 2026-08-21 programme is followed by the same opening; the 2026-09-21
-/// descale, with no clean due, by nothing.
+/// byte arrived with the request (`0x70`) and then ten minutes of
+/// [`care::CLEAN_PHASES`]. The cleaning counter ticked and the cleaning wear
+/// byte reset inside them, and the idle flag ended them. The 2026-08-21 descale
+/// is followed by the same opening; the 2026-09-21 one, with no clean due, by
+/// nothing.
 ///
-/// Phase `0x70` under this byte is also the standing "please rinse" blink on a
-/// machine that has run no programme (see
-/// `rinse_prompt_blink_is_never_active`), so only the phases past it say a
-/// clean is running.
-pub const FOLLOW_ON_PRODUCT: u8 = 0x24;
+/// Phase `0x70` under this byte also blinks on a machine that nobody has
+/// started a clean on so only the
+/// phases past [`care::CLEAN_REQUEST_PHASES`] say a clean is running.
+pub const CLEAN_PROCESS: u8 = 0x24;
 
 /// The care programmes' phase frames, as the captures recorded them.
 ///
 /// Reference data rather than a parser: nothing here is matched against a live
 /// payload, because a programme is recognised by its product byte
-/// ([`PROGRAMME_PRODUCT`], [`FOLLOW_ON_PRODUCT`]) and its steps by the shape of
-/// the sequence, not by a table lookup. The tables are what that shape was read
-/// off, and what a future capture is checked against.
+/// ([`DESCALE_PROCESS`], [`CLEAN_PROCESS`]). The tables are what a future
+/// capture is checked against. [`state_ef562`] names every phase in them.
 pub mod care {
     /// The descale's phases in order, from
     /// `docs/captures/bluefrog-care-20261013-110201.jsonl` (CEST): `0x51`
     /// 11:05:30, `0x04` 11:05:35, `0x01` 11:05:36, `0x53` 11:06:41 (the
     /// display asks for the descaling agent), `0x22` 11:06:50, `0x54` 11:07:01
-    /// (the soak, after the operator pressed "next"), `0x04` 11:40:12, `0x01`
-    /// 11:40:28, `0x02` 11:40:58, `0x22` 11:41:27, `0x54` 11:41:29, `0x23`
+    /// (after the operator pressed "next"), `0x04` 11:40:12, `0x01` 11:40:28,
+    /// `0x02` 11:40:58, `0x22` 11:41:27, `0x54` 11:41:29, `0x23`
     /// 11:43:47, `0x04` 11:44:08, `0x01` 11:44:30, `0x56` 11:44:34, `0x65`
     /// 11:44:36.
     ///
@@ -218,14 +188,13 @@ pub mod care {
     /// 11:46:48, `0x54` 11:46:51, `0x23` 11:49:05, `0x04` 11:49:26, `0x01`
     /// 11:49:39, `0x56` 11:49:42, `0x65` 11:49:44.
     ///
-    /// [`DESCALE_PHASES`] from the soak on, with a 4-minute soak. Which
-    /// programme it was is open: no counter was read that day, and a clean
-    /// followed it ([`super::FOLLOW_ON_PRODUCT`]).
-    pub const SHORT_PROGRAMME_PHASES: [u8; 11] = [
+    /// [`DESCALE_PHASES`] from the soak on, joined less than five minutes before
+    /// the soak ended. A clean followed it ([`super::CLEAN_PROCESS`]).
+    pub const JOINED_DESCALE_PHASES: [u8; 11] = [
         0x54, 0x04, 0x01, 0x02, 0x22, 0x54, 0x23, 0x04, 0x01, 0x56, 0x65,
     ];
 
-    /// The follow-on clean's phases, all under [`super::FOLLOW_ON_PRODUCT`],
+    /// The clean's phases, all under [`super::CLEAN_PROCESS`],
     /// from the 2026-10-13 capture: `0x70` 11:44:58, `0x03` 11:45:00, `0x01`
     /// 11:45:02, `0x74` 11:45:05, `0x75` 11:45:45, `0x74` 11:46:02, `0x03`
     /// 11:54:27, `0x01` 11:54:42, `0x76` 11:55:21, then `0x76` with the idle
@@ -233,42 +202,134 @@ pub mod care {
     ///
     /// The 2026-08-21 capture stops 54 s into the same opening: `0x70`, `0x71`,
     /// `0x03`/`0x01` twice, `0x22`, `0x74`, `0x75`.
-    pub const FOLLOW_ON_CLEAN_PHASES: [u8; 9] =
-        [0x70, 0x03, 0x01, 0x74, 0x75, 0x74, 0x03, 0x01, 0x76];
+    pub const CLEAN_PHASES: [u8; 9] = [0x70, 0x03, 0x01, 0x74, 0x75, 0x74, 0x03, 0x01, 0x76];
 
-    /// The phases under [`super::FOLLOW_ON_PRODUCT`] that are only the machine
-    /// asking for a rinse: `0x70` is also the everyday prompt, and `0x71`
-    /// followed it on 2026-08-21.
-    pub const FOLLOW_ON_PROMPT_PHASES: [u8; 2] = [0x70, 0x71];
+    /// The phases under [`super::CLEAN_PROCESS`] in which nothing runs yet:
+    /// "cleaning start", which blinks while a clean is due, and "cleaning
+    /// materials", the list of what to fetch.
+    pub const CLEAN_REQUEST_PHASES: [u8; 2] = [0x70, 0x71];
 
-    /// The one phase a programme uses for every wait, so BLE cannot say how
-    /// long a soak was — only that the machine is between steps. It holds the
-    /// soak and returns once the working phases have run, where the machine
-    /// waits for a human to empty the tray and refill the tank.
-    pub const WAIT_PHASE: u8 = 0x54;
+    /// The descale running on its own. It holds the soak, 33 minutes on
+    /// 2026-10-13, and returns once the operator has emptied the tray and
+    /// refilled the tank: 138 s, 136 s and 134 s in the three captures, so that
+    /// block is the machine's time and not a person's.
+    pub const DESCALE_PHASE: u8 = 0x54;
 
-    /// The rinse that closes a programme. The same phase the rinse button
-    /// produces, but carrying [`super::PROGRAMME_PRODUCT`] rather than `0x22`:
-    /// the phase names the action, byte 2 names what asked for it.
+    /// The rinse, here the last thing a descale does before its tray is emptied
+    /// again. The same phase the rinse button produces, but carrying
+    /// [`super::DESCALE_PROCESS`] rather than `0x22`: the phase names the action,
+    /// byte 2 names what asked for it.
     pub const RINSE_PHASE: u8 = 0x23;
 
-    /// The one phase only the working block between the soak and the operator
-    /// wait has: every capture shows it there and nowhere else, so the
-    /// [`WAIT_PHASE`] after it is the operator wait rather than the soak. `0x04`
-    /// and `0x01` do not do this job, being in the descale's loading block too.
-    pub const WORKING_PHASE: u8 = 0x02;
+    /// The phases in which the machine waits for somebody to empty the drip
+    /// tray, put it back, fill the tank and confirm, in the order a descale
+    /// asks for them after the soak.
+    pub const TRAY_AND_WATER_PHASES: [u8; 4] = [0x04, 0x01, 0x02, 0x22];
 
-    /// The phase of the payload that ends a programme, arriving with
-    /// [`super::PROGRAMME_OVER_PRODUCT`] and the idle flag.
+    /// The phase of the payload that ends a descale, arriving with
+    /// [`super::FILTER_PROCESS`] and the idle flag.
     pub const OVER_PHASE: u8 = 0x65;
+}
+
+/// Name of a phase byte, from the `PROGRESS_STATE_INTAKE` block of the JURA
+/// app's `documents/xml/EF562/1.0.xml`, in the style of
+/// [`crate::status::alert_ef562`].
+///
+/// All 88 machine files of the app agree on these values. The captures confirm
+/// `0x01`, `0x53`, `0x22` and `0x54` against what the display said and the
+/// operator did (2026-10-13 notes), and `0x74` to `0x76` against the cleaning
+/// counter. The XML has no names for the dispensing phases `0x39`, `0x40`, and
+/// for `0x3c` and `0x41` only says that the water amount can be adjusted in
+/// them; those four are named from the captured brews.
+pub fn state_ef562(raw: u8) -> Option<&'static str> {
+    Some(match raw {
+        0x01 => "insert_tray",
+        0x02 => "fill_water",
+        0x03 => "empty_grounds",
+        0x04 => "empty_tray",
+        0x08 => "insert_coffee_bin",
+        0x09 => "close_nozzle_cover",
+        0x0A => "close_bean_cover",
+        0x0B => "cappu_rinse_finished",
+        0x0C => "close_tap",
+        0x0D => "open_tap",
+        0x0E => "alert",
+        0x0F => "close_powder_cover",
+        0x10 => "add_powder",
+        0x11 => "system_filling",
+        0x12 => "system_emptying",
+        0x13 => "add_beans",
+        0x14 => "not_enough_powder",
+        0x15 => "waiting",
+        0x16 => "remove_water_tank",
+        0x20 => "startup",
+        0x21 => "heating_up",
+        0x22 => "press_button",
+        0x23 => "rinsing",
+        0x24 => "coffee_ready",
+        0x25 => "shut_down",
+        0x26 => "press_rinse",
+        0x2D => "no_milk",
+        0x2E => "error_milk",
+        0x2F => "no_signal_milk",
+        0x39 => "grinding",
+        0x3C => "pouring_coffee",
+        0x3E => "enjoy",
+        0x40 => "heating_water",
+        0x41 => "pouring_water",
+        0x4A => "cappu_clean_request",
+        0x50 => "descale_start",
+        0x51 => "descale_materials",
+        0x52 => "descale_empty_tray",
+        0x53 => "descale_add_fluid",
+        0x54 => "descale_process",
+        0x55 => "descale_rinse_tank",
+        0x56 => "descale_finished",
+        0x5A => "connect_milk_tube",
+        0x5C => "filter_used_up",
+        0x5D => "filter_locked",
+        0x60 => "filter_start",
+        0x61 => "filter_materials",
+        0x62 => "filter_change",
+        0x63 => "filter_rinse",
+        0x65 => "filter_finished",
+        0x66 => "remove_filter",
+        0x67 => "insert_filter",
+        0x70 => "clean_start",
+        0x71 => "clean_materials",
+        0x72 => "clean_empty_tray",
+        0x73 => "clean_press_button",
+        0x74 => "clean_process",
+        0x75 => "clean_add_tablet",
+        0x76 => "clean_finished",
+        0x90 => "cappu_clean_start",
+        0x91 => "cappu_clean_materials",
+        0x92 => "cappu_clean_add_cleaner",
+        0x93 => "cappu_clean_process",
+        0x94 => "cappu_clean_add_water",
+        0x95 => "cappu_clean_finished",
+        0x9A => "cappu_rinse_process",
+        0xA1 => "set_hot_water_nozzle",
+        0xA2 => "set_milk_nozzle",
+        0xA3 => "set_nozzle_to_milk",
+        0xA4 => "set_nozzle_to_foam",
+        0xC7 => "long_press_saved",
+        0xC9 => "enough_dispensed",
+        0xE1 => "warning",
+        0xE2 => "action",
+        0xE3 => "info",
+        0xE4 => "filter_error",
+        0xE5 => "filter_thanks",
+        0xE6 => "too_hot",
+        PROGRAMMING_MODE => "programming_mode",
+        _ => return None,
+    })
 }
 
 /// A conservative classification of the phase byte (decoded byte 1).
 ///
-/// The machine XML's `PROGRESS_STATE_INTAKE` enum has on the order of 70
-/// states; only a handful were seen and are named here. Anything else is
-/// [`Phase::Other`] rather than a guess — an unknown value must never cause a
-/// panic, it just does not get a friendly name.
+/// Only the phases that matter to a brew. Anything else is [`Phase::Other`],
+/// which [`state_ef562`] can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Phase {
@@ -281,13 +342,11 @@ pub enum Phase {
     /// 0x3e: terminal "finished" state for all products — recipe/progress
     /// bytes go back to zero at the same time.
     Finished,
-    /// 0x23: the rinse cycle itself running (product byte reads 0x22), as
-    /// opposed to 0x70's prompt asking for one. Seen 2026-08-14 when the
-    /// machine's rinse button was pressed; the step and volume bytes stay zero
-    /// throughout, so it never reads as a brew.
+    /// 0x23: the rinse cycle running (product byte reads 0x22). Seen 2026-08-14
+    /// when the machine's rinse button was pressed; the step and volume bytes
+    /// stay zero throughout, so it never reads as a brew.
     Rinsing,
-    /// Anything else, raw. Includes 0x70, the rinse-prompt "please press
-    /// rinse" blink, which is not a brew at all.
+    /// Anything else, raw. Includes 0x70, the blinking request for a clean.
     Other(u8),
 }
 
@@ -363,15 +422,13 @@ impl BrewProgress {
     /// Needs at least 17 bytes (byte 0's key echo plus bytes 1..=16); shorter
     /// input is `None` rather than a panic. Hardware sends 20 bytes.
     ///
-    /// Bytes past 16 must be zero when they are present — see
-    /// [`TRAILING_BYTES_MUST_BE_ZERO`] for the payload that rule exists to
-    /// refuse. They carry nothing this parser reads, but they are what tells
-    /// a dispensing state from the other thing this characteristic serves.
+    /// `None` too for the machine's menu, which this characteristic also serves;
+    /// see [`PROGRAMMING_MODE`] for the two marks that tell it apart.
     pub fn parse(decoded: &[u8]) -> Option<Self> {
         if decoded.len() < 17 {
             return None;
         }
-        if decoded[17..].iter().any(|&b| b != 0) {
+        if decoded[1] == PROGRAMMING_MODE || decoded[17..].iter().any(|&b| b != 0) {
             return None;
         }
         // Out-of-range values are not strengths (see
@@ -426,7 +483,7 @@ impl BrewProgress {
 
     /// Whether a brew is actually running.
     ///
-    /// Not just `!idle`: during a rinse-prompt (phase 0x70) the idle flag
+    /// Not just `!idle`: on the cleaning request (phase 0x70) the idle flag
     /// blinks at ~2 s period while `step_target` stays 0 throughout, so a
     /// target of zero is required too — see the module docs.
     pub fn active(&self) -> bool {
@@ -444,31 +501,28 @@ impl BrewProgress {
     /// Whether this payload belongs to a care programme's frame — the machine
     /// descaling or cleaning itself rather than dispensing.
     ///
-    /// Byte 2 carries the whole answer: [`PROGRAMME_PRODUCT`] while a programme
-    /// runs, [`PROGRAMME_OVER_PRODUCT`] on the payload that ends it, and
-    /// [`FOLLOW_ON_PRODUCT`] on the clean that may follow it. The
-    /// zero target is required too, for the same reason [`Self::active`] needs
-    /// it: a programme's volume and step bytes stay zero throughout, so a
-    /// non-zero one would be some other use of these codes.
+    /// Byte 2 carries the whole answer: [`DESCALE_PROCESS`], [`CLEAN_PROCESS`],
+    /// or [`FILTER_PROCESS`] on the payload that ends a descale. The zero target
+    /// is required too, for the same reason [`Self::active`] needs it: a
+    /// programme's volume and step bytes stay zero throughout, so a non-zero one
+    /// would be some other use of these codes.
     ///
-    /// [`FOLLOW_ON_PRODUCT`] is also the everyday rinse prompt's product, so
-    /// this alone does not say a programme started — see
-    /// `coffee_core::care::Tracker`, which requires [`PROGRAMME_PRODUCT`] to
-    /// enter one.
+    /// [`CLEAN_PROCESS`] is also the standing request for a clean, so this alone
+    /// does not say a programme started — see `coffee_core::care::Tracker`.
     pub fn programme(&self) -> bool {
         matches!(
             self.product,
-            FOLLOW_ON_PRODUCT | PROGRAMME_PRODUCT | PROGRAMME_OVER_PRODUCT
+            CLEAN_PROCESS | DESCALE_PROCESS | FILTER_PROCESS
         ) && self.step_target == 0
     }
 
     /// Whether this payload is a care programme's last one.
     ///
     /// Either witness suffices: the terminal phase [`care::OVER_PHASE`], or
-    /// byte 2 having ticked to [`PROGRAMME_OVER_PRODUCT`]. Every capture shows
+    /// byte 2 having ticked to [`FILTER_PROCESS`]. Every capture shows
     /// them arriving together.
     pub fn programme_over(&self) -> bool {
-        self.raw_phase == care::OVER_PHASE || self.product == PROGRAMME_OVER_PRODUCT
+        self.raw_phase == care::OVER_PHASE || self.product == FILTER_PROCESS
     }
 }
 
@@ -666,11 +720,11 @@ mod tests {
         assert!(!p.idle);
     }
 
-    /// Rinse-prompt blink: the idle flag can read 0 here (its "active-looking
+    /// Cleaning-request blink: the idle flag can read 0 here (its "active-looking
     /// half" of the ~2 s blink), but `step_target` stays 0 throughout, so
     /// `active()` must still be false.
     #[test]
-    fn rinse_prompt_blink_is_never_active() {
+    fn cleaning_request_blink_is_never_active() {
         let decoded = [
             0x2a, 0x70, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -748,8 +802,8 @@ mod tests {
         assert_eq!(BrewProgress::parse(&[0x2a; 16]), None);
     }
 
-    /// The other payload `5a401527` serves is refused, on both machines that
-    /// produced it. Read as a brew, each is `active()` — idle clear, target
+    /// The machine's menu, the other payload `5a401527` serves, is refused in
+    /// both captures of it. Read as a brew, each is `active()` — idle clear, target
     /// non-zero — so accepting one is a phantom brew of product 0x50.
     #[test]
     fn the_alternate_payload_is_not_a_brew() {
@@ -764,11 +818,13 @@ mod tests {
         assert_eq!(BrewProgress::parse(&capture_0809), None);
         assert_eq!(BrewProgress::parse(&capture_0814), None);
 
-        // Without the rule these parse as a running brew, so the rule lives in
-        // `parse` rather than with the caller.
-        let brew = BrewProgress::parse(&capture_0814[..17]).unwrap();
-        assert!(brew.active());
-        assert_eq!(brew.product, 0x50);
+        // Either mark is enough: the phase byte without the trailing bytes, and
+        // the trailing bytes without the phase byte.
+        assert_eq!(BrewProgress::parse(&capture_0814[..17]), None);
+        let mut brewing = capture_0814;
+        brewing[1] = 0x3c;
+        assert_eq!(BrewProgress::parse(&brewing), None);
+        assert!(BrewProgress::parse(&brewing[..17]).unwrap().active());
     }
 
     /// A real 20-byte payload still parses: the rule is "trailing bytes are
@@ -783,10 +839,10 @@ mod tests {
         assert!(BrewProgress::parse(&decoded[..17]).is_some());
     }
 
-    /// The 2026-08-14 pair brews at the knob's minimum: 0x80 in both strength
-    /// bytes, which is not a half-bean count and is not reported as one.
+    /// The 2026-08-14 pair brews: 0x80 in both strength bytes, which is not a
+    /// half-bean count and is not reported as one.
     #[test]
-    fn a_pair_at_the_knobs_minimum_reports_no_strength() {
+    fn a_pair_with_the_marker_reports_no_strength() {
         let decoded = [
             0x2a, 0x3c, 0x13, 0x80, 0x80, 0x02, 0x0c, 0xff, 0xff, 0xff, 0xff, 0x11, 0xff, 0xff,
             0x11, 0x00, 0x46, 0x00, 0x00, 0x00,
@@ -796,8 +852,6 @@ mod tests {
         assert_eq!(p.strength1, None, "0x80 is a marker, not zero beans");
         assert_eq!(p.raw_strength1, KNOB_MIN_MARKER_PAIR);
         assert_eq!(p.strength2, None);
-        // The two ends of the knob produce different bytes (see
-        // KNOB_MAX_MARKER).
         assert_ne!(KNOB_MIN_MARKER_PAIR, KNOB_MAX_MARKER);
     }
 
@@ -820,6 +874,29 @@ mod tests {
         .unwrap();
         assert_eq!((october.strength1, october.strength2), (Some(3), Some(5)));
         assert_eq!(october.raw_strength1, 3);
+    }
+
+    /// Every phase the captures hold has a name, and the names the operator's
+    /// notes of 2026-10-13 confirm are the ones given.
+    #[test]
+    fn captured_phases_are_named() {
+        for raw in care::DESCALE_PHASES
+            .into_iter()
+            .chain(care::JOINED_DESCALE_PHASES)
+            .chain(care::CLEAN_PHASES)
+            .chain(care::CLEAN_REQUEST_PHASES)
+            .chain([0x39, 0x3c, 0x3e, 0x40, 0x41, 0x23, 0xff])
+        {
+            assert!(state_ef562(raw).is_some(), "{raw:#04x}");
+        }
+        // 11:06:18 "did: empty tray", 11:06:45 "display: add product",
+        // 11:07:00 "display: next", 11:07:12 "display: détartrage machine".
+        assert_eq!(state_ef562(0x01), Some("insert_tray"));
+        assert_eq!(state_ef562(0x53), Some("descale_add_fluid"));
+        assert_eq!(state_ef562(0x22), Some("press_button"));
+        assert_eq!(state_ef562(0x54), Some("descale_process"));
+        // The idle payload's zero is no state.
+        assert_eq!(state_ef562(0x00), None);
     }
 
     /// The rinse cycle is a phase of its own, and never reads as a brew.
@@ -851,7 +928,7 @@ mod tests {
         assert!(!soak.active());
         assert!(!soak.finished());
         assert!(!soak.idle, "byte 15 is clear for the whole programme");
-        assert_eq!(soak.phase, Phase::Other(care::WAIT_PHASE));
+        assert_eq!(soak.phase, Phase::Other(care::DESCALE_PHASE));
 
         let over = BrewProgress::parse(&[
             0x2a, 0x65, 0x26, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -865,16 +942,10 @@ mod tests {
         assert!(!over.finished());
     }
 
-    /// The working block's `0x02`, which the loading block lacks, and the
-    /// follow-on clean's payloads from the 2026-10-13 capture: programme
-    /// payloads, never brews, and the last one carries the idle flag.
+    /// The clean's payloads from the 2026-10-13 capture: programme payloads,
+    /// never brews, and the last one carries the idle flag.
     #[test]
-    fn the_working_phase_and_the_follow_on_clean_are_programme_payloads() {
-        let loading = &care::DESCALE_PHASES[..6];
-        assert!(!loading.contains(&care::WORKING_PHASE));
-        assert!(care::DESCALE_PHASES.contains(&care::WORKING_PHASE));
-        assert!(care::SHORT_PROGRAMME_PHASES.contains(&care::WORKING_PHASE));
-
+    fn the_clean_is_programme_payloads() {
         let working = BrewProgress::parse(&[
             0x2a, 0x74, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00,

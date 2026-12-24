@@ -33,16 +33,21 @@ pub const QUERY_MAINTENANCE_PERCENT: [u8; 5] = [0x00, 0x00, 0x08, 0x01, 0x00];
 /// [`total_agrees`] holds on it too.
 ///
 /// The mode byte reads as a bitmask over statistics banks (0x01, 0x04, 0x08,
-/// 0x10). 0x02, 0x20 and 0x80 are ignored by the dongle (no completion at
-/// all); 0x40 answers with only two set blocks, the cups poured according to
-/// the lifetime bank and to this one: each bank's product sum with the pair
-/// products (0x11, 0x12, 0x13, 0x3F) counted twice, exact in three captures.
+/// 0x10, 0x40). 0x02, 0x20 and 0x80 are refused with the busy marker on a
+/// machine that is not busy; 0x40 is [`QUERY_CUPS_POURED`].
 ///
 /// Nothing consumes this: it is a different bank, not a different view
 /// of the same one, so a consumer has to decide what a reset means for its
 /// history before diffing it. The counters this project publishes come from
 /// [`QUERY_LIFETIME_ALL`].
 pub const QUERY_DAILY_COUNTERS: [u8; 5] = [0x00, 0x00, 0x10, 0xFF, 0xFF];
+
+/// Query: the cups poured, one total per counter bank. [`cups_poured`] reads the
+/// answer.
+///
+/// [`cups`] computes the same figures from the banks themselves, so nothing
+/// needs to send this.
+pub const QUERY_CUPS_POURED: [u8; 5] = [0x00, 0x00, 0x40, 0xFF, 0xFF];
 
 /// Counter value of an unset product slot: a 3-byte block reading `00 ff ff`.
 ///
@@ -282,6 +287,41 @@ pub fn product_sum(decoded: &[u8]) -> u32 {
         .filter(|&(code, _)| code != 0)
         .map(|(_, count)| count)
         .sum()
+}
+
+/// Cups poured according to a counter bank: its [`product_sum`] with the pair
+/// products counted twice. Does no shape checking, like [`product_sum`].
+pub fn cups(decoded: &[u8]) -> u32 {
+    counters(decoded)
+        .filter(|&(code, _)| code != 0)
+        .map(|(code, count)| count * u32::from(cup_count_ef562(code)))
+        .sum()
+}
+
+/// The answer to [`QUERY_CUPS_POURED`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct CupsPoured {
+    /// [`cups`] of the [`QUERY_LIFETIME_ALL`] bank.
+    pub lifetime: u32,
+    /// [`cups`] of the [`QUERY_DAILY_COUNTERS`] bank.
+    pub resettable: u32,
+}
+
+/// Parse a decoded mode-0x40 blob: counter blocks of which only the first two
+/// are set. `None` for any other shape, a counter bank included.
+pub fn cups_poured(decoded: &[u8]) -> Option<CupsPoured> {
+    if decoded.len() < LIFETIME_LEN {
+        return None;
+    }
+    let mut set = counters(decoded);
+    match (set.next(), set.next(), set.next()) {
+        (Some((0, lifetime)), Some((1, resettable)), None) => Some(CupsPoured {
+            lifetime,
+            resettable,
+        }),
+        _ => None,
+    }
 }
 
 /// Whether block 0 agrees with the per-product counters, i.e. whether
@@ -974,6 +1014,51 @@ mod tests {
                 assert!(!is_double_shot_ef562(code), "{code:#04x} is not a product");
             }
         }
+    }
+
+    /// The three banks of the 2026-09-21 `after` snapshot
+    /// (`docs/captures/bluefrog-clean-20260921-113145.jsonl`): the mode-0x40
+    /// answer is the other two with the pairs counted twice.
+    #[test]
+    fn cups_poured_agrees_with_the_counter_banks() {
+        let bank = |set: &[(usize, u32)]| {
+            let mut blocks = [UNSET; LIFETIME_BLOCKS];
+            for &(code, count) in set {
+                blocks[code] = count;
+            }
+            lifetime_blob(&blocks)
+        };
+        #[rustfmt::skip]
+        let lifetime = bank(&[
+            (0x00, 30908), (0x01, 103), (0x02, 2240), (0x03, 17129), (0x0C, 8), (0x0D, 313),
+            (0x11, 159), (0x12, 3140), (0x13, 5161), (0x2D, 11), (0x2F, 2395), (0x30, 89),
+            (0x3F, 160),
+        ]);
+        #[rustfmt::skip]
+        let resettable = bank(&[
+            (0x00, 30519), (0x01, 100), (0x02, 2201), (0x03, 16931), (0x0C, 7), (0x0D, 312),
+            (0x11, 158), (0x12, 3097), (0x13, 5085), (0x2D, 11), (0x2F, 2383), (0x30, 75),
+            (0x3F, 159),
+        ]);
+        let poured = bank(&[(0, 39528), (1, 39018)]);
+
+        assert_eq!(total_agrees(&lifetime), Some(true));
+        assert_eq!(total_agrees(&resettable), Some(true));
+        assert_eq!(
+            cups_poured(&poured),
+            Some(CupsPoured {
+                lifetime: cups(&lifetime),
+                resettable: cups(&resettable),
+            })
+        );
+
+        assert!(matches!(
+            validate_lifetime(&poured),
+            Err(BlobError::TotalMismatch { .. })
+        ));
+        assert_eq!(cups_poured(&lifetime), None);
+        assert_eq!(cups_poured(&CAPTURE_MAINTENANCE), None);
+        assert_eq!(cups_poured(&poured[..LIFETIME_LEN - 1]), None);
     }
 
     /// The pairs fill two cups; the doppio's two shots fill one. This is the

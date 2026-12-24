@@ -23,19 +23,19 @@
 //!   `0x54` (11:07:01 to 11:40:12), `0x04` `0x01` `0x02` `0x22`, the operator
 //!   wait at `0x54`, the rinse from `0x23`, and `0x65` at 11:44:36. The
 //!   descaling counter ticks during the rinse. The machine then raises
-//!   `cleaning_alert` and runs a clean under [`FOLLOW_ON_PRODUCT`] until
+//!   `cleaning_alert` and runs a clean under [`CLEAN_PROCESS`] until
 //!   11:55:26, during which the cleaning counter ticks.
 //! * `bluefrog-clean-20260921-113145.jsonl`, a descale joined mid-soak: the
 //!   same frame from the soak on, and no clean after it (the cleaning wear
 //!   byte read 0).
 //! * `bluefrog-clean-20260821-114047.jsonl`, a 9-minute programme with the
 //!   same skeleton, followed by `cleaning_alert` and the opening of a
-//!   [`FOLLOW_ON_PRODUCT`] clean. No counter was read that day, so what the
+//!   [`CLEAN_PROCESS`] clean. No counter was read that day, so what the
 //!   first programme was is not known.
 //!
-//! Throughout a programme, byte 2 reads [`PROGRAMME_PRODUCT`], the volume and
+//! Throughout a programme, byte 2 reads [`DESCALE_PROCESS`], the volume and
 //! step bytes stay zero and the idle flag stays clear; the follow-on clean
-//! reads [`FOLLOW_ON_PRODUCT`] and ends by raising the idle flag. See
+//! reads [`CLEAN_PROCESS`] and ends by raising the idle flag. See
 //! [`jura_protocol::progress::care`] for the frames and the timestamps.
 //!
 //! # Why the alert bits cannot name the programme
@@ -54,7 +54,7 @@
 //! a statement about what it is doing, and [`Kind`] is decided by structure
 //! wherever structure can decide it — see [`Tracker::observe`].
 
-use jura_protocol::progress::{BrewProgress, FOLLOW_ON_PRODUCT, PROGRAMME_PRODUCT, care};
+use jura_protocol::progress::{BrewProgress, CLEAN_PROCESS, DESCALE_PROCESS, care};
 
 use crate::brew::START_CONFIRM_POLLS;
 use crate::clock::Uptime;
@@ -103,7 +103,7 @@ pub const IDLE_CONFIRM_POLLS: u8 = 3;
 pub const DESCALE_TOTAL_SECS: u32 = 40 * 60;
 
 /// How long a clean takes end to end: the 2026-10-13 one ran under
-/// [`FOLLOW_ON_PRODUCT`] from 11:45:00 to the idle flag at 11:55:26, rounded up
+/// [`CLEAN_PROCESS`] from 11:45:00 to the idle flag at 11:55:26, rounded up
 /// to the minute.
 pub const CLEAN_TOTAL_SECS: u32 = 11 * 60;
 
@@ -115,7 +115,7 @@ pub const RINSE_SECS: u32 = 60;
 
 /// How long [`Step::Solution`] has to last before it can only be a descale.
 ///
-/// The 2026-08-21 programme reached its second [`care::WAIT_PHASE`] 5 min 50 s
+/// The 2026-08-21 programme reached its second [`care::DESCALE_PHASE`] 5 min 50 s
 /// in, and the 2026-10-13 descale soaked for 33 minutes. Twelve minutes is twice
 /// the short programme's figure with room to spare.
 pub const DESCALE_SOLUTION_SECS: u64 = 12 * 60;
@@ -126,10 +126,10 @@ pub const DESCALE_SOLUTION_SECS: u64 = 12 * 60;
 pub enum Kind {
     /// Descaling: the ~40 minute one, with the acid tablet and the long soak.
     Descaling,
-    /// Cleaning: the ~11 minute one under [`FOLLOW_ON_PRODUCT`], which the
+    /// Cleaning: the ~11 minute one under [`CLEAN_PROCESS`], which the
     /// machine asks for at the end of another programme when a clean is due.
     Cleaning,
-    /// A [`PROGRAMME_PRODUCT`] programme is running and nothing has yet said
+    /// A [`DESCALE_PROCESS`] programme is running and nothing has yet said
     /// which. Every one opens with the same phases, so this is the honest
     /// reading of its first minutes.
     Unknown,
@@ -159,10 +159,10 @@ impl Kind {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Step {
     /// The first block: loading, the soak and the working phases that follow
-    /// it, up to [`care::WORKING_PHASE`]. The whole of a follow-on clean is
+    /// it, up to `0x02`. The whole of a follow-on clean is
     /// this step too.
     Solution,
-    /// The [`care::WAIT_PHASE`] after [`care::WORKING_PHASE`]: the machine has
+    /// The [`care::DESCALE_PHASE`] after `0x02`: the machine has
     /// stopped and is waiting for the operator to empty the tray and refill the
     /// tank. It stays here indefinitely — 2 min 16 s on 2026-09-21, 2 min 14 s
     /// on 2026-08-21, but only because somebody was in the room.
@@ -310,11 +310,11 @@ pub struct Tracker {
     /// instant is the first of them.
     pending_since: Option<Uptime>,
     pending_polls: u8,
-    /// Byte 2 of the running programme's frame: [`PROGRAMME_PRODUCT`] or
-    /// [`FOLLOW_ON_PRODUCT`].
+    /// Byte 2 of the running programme's frame: [`DESCALE_PROCESS`] or
+    /// [`CLEAN_PROCESS`].
     product: u8,
-    /// Whether [`care::WORKING_PHASE`] has been seen in [`Step::Solution`].
-    /// Without it the soak's [`care::WAIT_PHASE`] would read as the operator
+    /// Whether `0x02` has been seen in [`Step::Solution`].
+    /// Without it the soak's [`care::DESCALE_PHASE`] would read as the operator
     /// wait that the later one is.
     worked: bool,
     /// Consecutive non-programme payloads seen while running; see
@@ -381,14 +381,14 @@ impl Tracker {
     /// minute programme.
     ///
     /// Entry needs [`START_CONFIRM_POLLS`] consecutive payloads of one
-    /// programme frame (see `opens`): [`PROGRAMME_PRODUCT`], or
-    /// [`FOLLOW_ON_PRODUCT`] past its rinse prompt. `0x26` never opens one: it
+    /// programme frame (see `opens`): [`DESCALE_PROCESS`], or
+    /// [`CLEAN_PROCESS`] past its rinse prompt. `0x26` never opens one: it
     /// is a programme *ending*.
     ///
     /// [`Kind`] is decided by whatever can decide it, and never walks back to
     /// [`Kind::Unknown`]:
     ///
-    /// * A [`FOLLOW_ON_PRODUCT`] frame is [`Kind::Cleaning`]: the cleaning
+    /// * A [`CLEAN_PROCESS`] frame is [`Kind::Cleaning`]: the cleaning
     ///   counter is the one that ticks inside it.
     /// * At entry, from the alert bits — but only when exactly one of the two
     ///   was seen set within [`ALERT_HINT_SECS`]. Both, or neither, is no hint.
@@ -465,7 +465,7 @@ impl Tracker {
         self.idle_polls = 0;
         self.product = payload.product;
         self.worked = false;
-        let kind = if payload.product == FOLLOW_ON_PRODUCT {
+        let kind = if payload.product == CLEAN_PROCESS {
             Kind::Cleaning
         } else {
             self.hint(now)
@@ -528,9 +528,9 @@ impl Tracker {
         let mut step = step;
         match step {
             Step::Solution => {
-                if payload.raw_phase == care::WORKING_PHASE {
+                if payload.raw_phase == 0x02 {
                     self.worked = true;
-                } else if payload.raw_phase == care::WAIT_PHASE && self.worked {
+                } else if payload.raw_phase == care::DESCALE_PHASE && self.worked {
                     step = Step::TrayAndWater;
                 }
                 if kind == Kind::Unknown
@@ -544,7 +544,7 @@ impl Tracker {
             // phase here means the machine has moved on without our having a
             // name for what it moved to.
             Step::TrayAndWater => {
-                if payload.raw_phase != care::WAIT_PHASE {
+                if payload.raw_phase != care::DESCALE_PHASE {
                     step = Step::Rinse;
                 }
             }
@@ -558,7 +558,7 @@ impl Tracker {
 
 /// Whether `payload` can open a programme.
 ///
-/// [`FOLLOW_ON_PRODUCT`] only once it is past [`care::FOLLOW_ON_PROMPT_PHASES`]:
+/// [`CLEAN_PROCESS`] only once it is past [`care::CLEAN_REQUEST_PHASES`]:
 /// the same byte carries the everyday rinse prompt, which a machine can sit on
 /// for hours without anybody having started anything.
 fn opens(payload: &BrewProgress) -> bool {
@@ -566,8 +566,8 @@ fn opens(payload: &BrewProgress) -> bool {
         return false;
     }
     match payload.product {
-        PROGRAMME_PRODUCT => true,
-        FOLLOW_ON_PRODUCT => !care::FOLLOW_ON_PROMPT_PHASES.contains(&payload.raw_phase),
+        DESCALE_PROCESS => true,
+        CLEAN_PROCESS => !care::CLEAN_REQUEST_PHASES.contains(&payload.raw_phase),
         _ => false,
     }
 }
@@ -1101,12 +1101,12 @@ mod tests {
         let mut bytes = [0u8; 20];
         bytes[0] = 0x2a;
         bytes[1] = raw;
-        bytes[2] = PROGRAMME_PRODUCT;
+        bytes[2] = DESCALE_PROCESS;
         parse(&bytes)
     }
 
     fn soak() -> BrewProgress {
-        phase(care::WAIT_PHASE)
+        phase(care::DESCALE_PHASE)
     }
 
     /// A follow-on clean payload with the given phase byte and idle flag.
@@ -1114,7 +1114,7 @@ mod tests {
         let mut bytes = [0u8; 20];
         bytes[0] = 0x2a;
         bytes[1] = raw;
-        bytes[2] = FOLLOW_ON_PRODUCT;
+        bytes[2] = CLEAN_PROCESS;
         bytes[15] = u8::from(idle);
         parse(&bytes)
     }
