@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import type { StatusSegment } from "@/lib/aggregate";
 import { SERIES, STATUS_LABEL, seriesColor, seriesOf, type MachineStatus } from "@/lib/products";
 import {
@@ -9,16 +10,21 @@ import {
   formatWeekdayDay,
   localParts,
   midnightUtc,
+  periodOf,
   shiftAnchor,
   type Zoom,
 } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
 import type { TimelineData } from "@/lib/types/timeline";
+import { resolveAnchor } from "@/lib/search";
 import { cn } from "@/lib/utils";
+import { overviewQuery } from "@/queries/overview";
+import { timelineQuery } from "@/queries/timeline";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 import {
   DateJump,
   PlainLink,
+  QueryFallback,
   Section,
   Segmented,
   StepLink,
@@ -26,6 +32,7 @@ import {
   TipRow,
   fmt,
   fmt1,
+  useDashboardSearch,
   useSearchNavigate,
   useTip,
 } from "./common";
@@ -474,71 +481,89 @@ function EventTable({ data }: { data: TimelineData }) {
   );
 }
 
-export function Timeline({ data, firstDate, today }: { data: TimelineData; firstDate: string | null; today: string }) {
-  const navigate = useSearchNavigate();
-  const zoomUpdate = (zoom: Zoom) => ({ zoom: zoom === "day" ? undefined : zoom, page: undefined });
-  const isCurrent = data.first <= today && today < data.next;
-  const period = { zoom: data.zoom, first: data.first, next: data.next, start: data.start, end: data.end };
-  const unit = data.zoom === "day" ? "day" : data.zoom === "week" ? "week" : "month";
+export function Timeline() {
+  const { zoom = "day", date, page } = useDashboardSearch();
+  const query = useQuery(timelineQuery({ zoom, date, page }));
+  const { data } = query;
   return (
     <Section
       id="timeline"
       title="Timeline"
+      busy={query.isPlaceholderData}
       description={
-        <>
-          <span className="font-medium text-foreground">{formatPeriod(period)}</span> · {fmt.format(data.brews)}{" "}
-          {data.brews === 1 ? "brew" : "brews"}
-        </>
+        data && (
+          <>
+            <span className="font-medium text-foreground">{formatPeriod(data)}</span> · {fmt.format(data.brews)}{" "}
+            {data.brews === 1 ? "brew" : "brews"}
+          </>
+        )
       }
-      controls={
-        <>
-          <Segmented
-            label="Zoom"
-            items={(["day", "week", "month"] as const).map((z) => ({
-              key: z,
-              label: z[0]!.toUpperCase() + z.slice(1),
-              active: data.zoom === z,
-              update: zoomUpdate(z),
-            }))}
-          />
-          <StepLink
-            direction="prev"
-            label={`Previous ${unit}`}
-            disabled={firstDate !== null && data.first <= firstDate}
-            update={{ date: shiftAnchor(data.zoom, data.anchor, -1), page: undefined }}
-          />
-          <PlainLink
-            update={{ date: undefined, page: undefined }}
-            className={cn(
-              "inline-flex h-8 items-center rounded-md border bg-card px-2.5 text-sm hover:bg-secondary",
-              isCurrent && "pointer-events-none opacity-40",
-            )}
-          >
-            Today
-          </PlainLink>
-          <StepLink
-            direction="next"
-            label={`Next ${unit}`}
-            disabled={data.next > today}
-            update={{ date: shiftAnchor(data.zoom, data.anchor, 1), page: undefined }}
-          />
-          <DateJump
-            label="Jump to date"
-            value={data.anchor}
-            min={firstDate ?? undefined}
-            max={today}
-            onPick={(d) => navigate({ date: d === today ? undefined : d, page: undefined })}
-          />
-        </>
-      }
+      controls={<TimelineControls zoom={zoom} date={date} />}
     >
-      <div className="space-y-4 rounded-xl border bg-card p-4">
-        {data.zoom === "day" && <DayView data={data} />}
-        {data.zoom === "week" && <WeekView data={data} />}
-        {data.zoom === "month" && <MonthView data={data} />}
-        <Legend zoom={data.zoom} />
-      </div>
-      <EventTable data={data} />
+      {data ? (
+        <>
+          <div className="space-y-4 rounded-xl border bg-card p-4">
+            {data.zoom === "day" && <DayView data={data} />}
+            {data.zoom === "week" && <WeekView data={data} />}
+            {data.zoom === "month" && <MonthView data={data} />}
+            <Legend zoom={data.zoom} />
+          </div>
+          <EventTable data={data} />
+        </>
+      ) : (
+        <QueryFallback query={query} />
+      )}
     </Section>
+  );
+}
+
+function TimelineControls({ zoom, date }: { zoom: Zoom; date: string | undefined }) {
+  const navigate = useSearchNavigate();
+  const { data: overview } = useQuery(overviewQuery());
+  if (!overview) return null;
+  const { today, firstDate } = overview;
+  const anchor = resolveAnchor(date, today);
+  const period = periodOf(zoom, anchor);
+  const isCurrent = period.first <= today && today < period.next;
+  return (
+    <>
+      <Segmented
+        label="Zoom"
+        items={(["day", "week", "month"] as const).map((z) => ({
+          key: z,
+          label: z[0]!.toUpperCase() + z.slice(1),
+          active: zoom === z,
+          update: { zoom: z === "day" ? undefined : z, page: undefined },
+        }))}
+      />
+      <StepLink
+        direction="prev"
+        label={`Previous ${zoom}`}
+        disabled={firstDate !== null && period.first <= firstDate}
+        update={{ date: shiftAnchor(zoom, anchor, -1), page: undefined }}
+      />
+      <PlainLink
+        update={{ date: undefined, page: undefined }}
+        className={cn(
+          "inline-flex h-8 items-center rounded-md border bg-card px-2.5 text-sm hover:bg-secondary",
+          isCurrent && "pointer-events-none opacity-40",
+        )}
+      >
+        Today
+      </PlainLink>
+      <StepLink
+        direction="next"
+        label={`Next ${zoom}`}
+        disabled={period.next > today}
+        update={{ date: shiftAnchor(zoom, anchor, 1), page: undefined }}
+      />
+      <DateJump
+        label="Jump to date"
+        value={anchor}
+        min={firstDate ?? undefined}
+        max={today}
+        onPick={(d) => navigate({ date: d === today ? undefined : d, page: undefined })}
+      />
+    </>
   );
 }

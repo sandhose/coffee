@@ -115,8 +115,9 @@ export function midnightUtc(date: string): number {
   return ts;
 }
 
-export function todayParis(nowS: number): string {
-  return localParts(nowS).date;
+/** The current Paris date. */
+export function todayParis(): string {
+  return localParts(Math.floor(Date.now() / 1000)).date;
 }
 
 /** ISO 8601 week label (e.g. 2026-W49) of the week starting on Monday `monday`. */

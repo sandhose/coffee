@@ -1,4 +1,4 @@
-import { isDate, mondayOfIsoWeek, type Zoom } from "./time";
+import { isDate, mondayOfIsoWeek, startOfWeek, type Zoom } from "./time";
 import type { DailyRange } from "./types/daily";
 import type { CompareMode, PatternMode } from "./types/patterns";
 
@@ -32,4 +32,16 @@ export function validateSearch(raw: Record<string, unknown>): DashboardSearch {
   const cmp = oneOf(raw.cmp, ["none", "12w", "all"] as const);
   if (cmp && cmp !== "12w") out.cmp = cmp;
   return out;
+}
+
+/** The date the timeline is anchored on, never past `today`. */
+export function resolveAnchor(date: string | null | undefined, today: string): string {
+  return date && date < today ? date : today;
+}
+
+/** Monday of the week the patterns show, never past the current week. */
+export function resolveWeek(week: string | null | undefined, today: string): string {
+  const thisMonday = startOfWeek(today);
+  const monday = week ? mondayOfIsoWeek(week) : null;
+  return monday && monday < thisMonday ? monday : thisMonday;
 }

@@ -3,7 +3,7 @@
 
 import { REVISION_TTL_MS } from "@/lib/freshness";
 import { FLAG_APPROX, MACHINE_STATUSES, codeName, isCare } from "@/lib/products";
-import { localParts } from "@/lib/time";
+import { localParts, todayParis } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
 
 // How the read endpoints date an event: the board's `at`, else the unix
@@ -105,7 +105,7 @@ const TEN_MINUTES = 600_000;
  * anything relative to the current second outside of it.
  */
 export async function cachedUntilChange<T>(db: D1Database, key: string, load: (today: string) => Promise<T>): Promise<T> {
-  const today = localParts(nowS()).date;
+  const today = todayParis();
   return memoize(key, TEN_MINUTES, `${today} ${await databaseRevision(db)}`, () => load(today));
 }
 

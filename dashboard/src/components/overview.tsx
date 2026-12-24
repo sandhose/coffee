@@ -1,19 +1,10 @@
-import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { STATUS_LABEL, type MachineStatus } from "@/lib/products";
 import { formatClock, formatDate, formatDayMonth, formatRelative, formatShortDate, localParts, startOfMonth, startOfWeek } from "@/lib/time";
 import type { Overview } from "@/lib/types/overview";
-import { fmt } from "./common";
-
-/** Seconds now, starting from the server's clock so hydration matches. */
-export function useNow(serverNow: number): number {
-  const [now, setNow] = useState(serverNow);
-  useEffect(() => {
-    setNow(Math.floor(Date.now() / 1000));
-    const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 30_000);
-    return () => clearInterval(id);
-  }, []);
-  return now;
-}
+import { useNow } from "@/lib/use-now";
+import { overviewQuery } from "@/queries/overview";
+import { QueryFallback, Section, fmt } from "./common";
 
 function Tile({ label, value, detail }: { label: string; value: React.ReactNode; detail?: React.ReactNode }) {
   return (
@@ -46,7 +37,35 @@ export function formatWhen(ts: number, now: number): string {
   return `${formatDate(d)}, ${clock}`;
 }
 
-export function Tiles({ overview }: { overview: Overview }) {
+/** When the data was last checked, and whether the page is still following it. */
+export function Freshness() {
+  const { data, isError, isPaused } = useQuery(overviewQuery());
+  if (!data) return null;
+  const following = !isError && !isPaused;
+  return (
+    <span className="whitespace-nowrap">
+      Updated {formatClock(data.now)} Paris time.{" "}
+      <span
+        className="ml-1 inline-flex items-center gap-1.5"
+        title={following ? "New brews appear on their own" : "The last update failed; retrying"}
+      >
+        <span
+          aria-hidden
+          className="size-1.5 rounded-full"
+          style={{ background: following ? "var(--status-good)" : "var(--chart-other)" }}
+        />
+        {following ? "Live" : "Not updating"}
+      </span>
+    </span>
+  );
+}
+
+export function Tiles() {
+  const query = useQuery(overviewQuery());
+  return query.data ? <TileGrid overview={query.data} /> : <QueryFallback query={query} />;
+}
+
+function TileGrid({ overview }: { overview: Overview }) {
   const now = useNow(overview.now);
   const { tiles, lastBrew, machine } = overview;
   return (
@@ -87,7 +106,16 @@ export function Tiles({ overview }: { overview: Overview }) {
   );
 }
 
-export function Maintenance({ overview }: { overview: Overview }) {
+export function Maintenance() {
+  const query = useQuery(overviewQuery());
+  return (
+    <Section title="Maintenance">
+      {query.data ? <MaintenanceCards overview={query.data} /> : <QueryFallback query={query} />}
+    </Section>
+  );
+}
+
+function MaintenanceCards({ overview }: { overview: Overview }) {
   const now = useNow(overview.now);
   return (
     <div className="grid gap-3 sm:grid-cols-3">
@@ -110,10 +138,12 @@ export function Maintenance({ overview }: { overview: Overview }) {
   );
 }
 
-export function Footnotes({ overview }: { overview: Overview }) {
+export function Footnotes() {
+  const { data: overview } = useQuery(overviewQuery());
+  if (!overview) return null;
   const loaners = overview.machines.filter((m) => m.loaner && m.first !== null);
   return (
-    <ul className="space-y-1 text-xs text-muted-foreground">
+    <ul className="space-y-1">
       <li>Times are shown in Paris time (Europe/Paris); weeks start on Monday.</li>
       {loaners.map((m, i) => (
         <li key={i}>

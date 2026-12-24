@@ -1,4 +1,4 @@
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight } from "./icons";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { DashboardSearch } from "@/lib/search";
@@ -13,6 +13,11 @@ export function withSearch(update: SearchUpdate) {
     for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
     return next as DashboardSearch;
   };
+}
+
+/** The dashboard's URL state; it changes before the data it asks for arrives. */
+export function useDashboardSearch(): DashboardSearch {
+  return useSearch({ from: "/" });
 }
 
 export function useSearchNavigate() {
@@ -113,30 +118,57 @@ export function DateJump({
   );
 }
 
+const DIMMED = "opacity-50 transition-opacity delay-100";
+
+/** `busy` dims the description and content, for data that no longer matches the controls. */
 export function Section({
   title,
   description,
   controls,
+  toolbar,
+  busy = false,
   children,
   id,
 }: {
   title: string;
   description?: ReactNode;
   controls?: ReactNode;
+  /** A second row of controls, under the heading. */
+  toolbar?: ReactNode;
+  busy?: boolean;
   children: ReactNode;
   id?: string;
 }) {
   return (
-    <section id={id} className="space-y-3">
+    <section id={id} aria-busy={busy} className="space-y-3">
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div>
           <h2 className="text-base font-semibold">{title}</h2>
-          {description && <p className="text-sm text-muted-foreground">{description}</p>}
+          {description && <p className={cn("text-sm text-muted-foreground", busy && DIMMED)}>{description}</p>}
         </div>
         {controls && <div className="flex flex-wrap items-center gap-2">{controls}</div>}
       </div>
-      {children}
+      {toolbar}
+      <div className={cn("space-y-3", busy && DIMMED)}>{children}</div>
     </section>
+  );
+}
+
+/** Stands in for a section's content while its query has no data at all. */
+export function QueryFallback({ query }: { query: { isError: boolean; refetch: () => unknown } }) {
+  return (
+    <div className="rounded-xl border bg-card p-4 text-sm text-muted-foreground" role="status">
+      {query.isError ? (
+        <>
+          This section could not load its data.{" "}
+          <button type="button" onClick={() => query.refetch()} className="underline underline-offset-2 hover:text-foreground">
+            Try again
+          </button>
+        </>
+      ) : (
+        "Loading…"
+      )}
+    </div>
   );
 }
 
