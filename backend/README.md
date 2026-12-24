@@ -1,7 +1,8 @@
 # coffee-log
 
 A Cloudflare Worker with a D1 database that stores every brew, care event and
-alert/status transition the board reports. Deployed at
+alert/status transition the board reports, and the machine's own counters once
+a day. Deployed at
 `https://coffee-log.sandhose.workers.dev`.
 
 The board pushes batches to `POST /v1/events`. The backend keeps the delivery
@@ -15,7 +16,7 @@ both Worker secrets:
 
 | Secret         | Used by        | Endpoints                                        |
 |----------------|----------------|--------------------------------------------------|
-| `DEVICE_TOKEN` | the board      | `POST /v1/events`, `GET /v1/cursor`              |
+| `DEVICE_TOKEN` | the board      | `POST /v1/events`, `GET /v1/cursor`, `POST /v1/snapshots`, `GET /v1/snapshots/cursor` |
 | `READ_TOKEN`   | humans/scripts | `GET /v1/events`, `GET /v1/daily`, `GET /v1/signals` |
 
 Neither token works on the other's endpoints. A token is 1 to 512 printable
@@ -185,6 +186,7 @@ ignores.
 heartbeat or accepted batch that named it, and the `run`, `heap` and `rssi` of
 the last heartbeat. A cursor read without `run` is not a contact: after a
 reboot the board reads the cursor of every machine it has ever seen.
+A snapshot is not one either: it may come from a machine that left long ago.
 
 When the board is heard again after more than 25 minutes, `outages` gets a row
 from its previous contact to this one. There is one board per `DEVICE_TOKEN`,
@@ -200,6 +202,48 @@ firmware produced a row.
 
 A request that names a machine writes one `contacts` row. The other two
 statements normally write nothing.
+
+## `POST /v1/snapshots`
+
+One record of the board's Baseline ring: the machine's lifetime counters at
+one moment. The board writes one at every local midnight, and others after a
+boot or when the counters discontinue. What the counters moved by between two
+snapshots, minus the brews stored in between, is what the events miss.
+
+```http
+POST /v1/snapshots HTTP/1.1
+Host: coffee-log.sandhose.workers.dev
+Authorization: Bearer <DEVICE_TOKEN>
+Content-Type: application/json
+
+{"machine":4660,"boot":17,"flags":1,"t":29942520,"total":10234,"at":1796551200,
+ "counters":{"2":512,"3":4010},"care":[12,0,7,0,3931,0]}
+```
+
+There is one snapshot per request, and the delivery contract is that of a batch.
+Ring records without counters (anchor and shutdown records) are not sent.
+
+| Field      | Type             | Required | Source |
+|------------|------------------|----------|--------|
+| `machine`  | integer 0..65535 | yes | the record's machine serial |
+| `boot`, `flags`, `t`, `total` | as for an event | yes | the record's prefix, verbatim |
+| `at`       | integer ≥ 1704067200 | no | the board's dating of the record, unix seconds, to the minute; omitted for an uptime stamp without an anchor |
+| `counters` | object, not empty | yes | lifetime count (0..2³²−1) by product code, a decimal string 1..127 |
+| `care`     | array of 6 integers 0..65535 | no | maintenance counters, in care code order: cleaning, filter change, descaling, cappuccino rinse, coffee rinse, cappuccino clean |
+
+The id is `(machine, boot, clock, t, total)`, with `clock` as for events. A
+duplicate is ignored whole. The response names the snapshot just accepted, which
+is now the machine's snapshot cursor:
+
+```json
+{"inserted":1,"duplicates":0,"boot":17,"clock":1,"t":29942520,"total":10234}
+```
+
+## `GET /v1/snapshots/cursor?machine=<serial>`
+
+The last snapshot accepted for the machine, as `{"boot":17,"clock":1,"t":29942520,"total":10234}`,
+or `{}`. The board uses it as it uses `GET /v1/cursor`, on the Baseline ring.
+The two cursors are independent.
 
 ## Cursor semantics
 

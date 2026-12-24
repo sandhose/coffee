@@ -1,4 +1,4 @@
-// Request-body validation for POST /v1/events. Everything the firmware sends
+// Request-body validation for the POST endpoints. Everything the firmware sends
 // is checked here; the SQL layer only ever sees values that passed.
 
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -98,7 +98,7 @@ function optInt(o: Obj, key: string, min: number, max: number, at: string): numb
 function stamp(flags: number, t: number, at: string): 0 | 1 {
   const clock = flags & FLAG_TIME_VALID ? 1 : 0;
   if (clock === 1 && t < MIN_UNIX_MINUTE) {
-    throw new ValidationError("out_of_range", `${at}.t`, "TIME_VALID stamp before 2024-01-01");
+    throw new ValidationError("out_of_range", at ? `${at}.t` : "t", "TIME_VALID stamp before 2024-01-01");
   }
   return clock;
 }
@@ -198,4 +198,62 @@ export function parseBatch(body: unknown): Batch {
   }
 
   return { machine, events, signals };
+}
+
+/** Maintenance counters in a snapshot, one per care code from 0x80. */
+const CARE_KINDS = 6;
+const MAX_PRODUCT_CODE = 0x7f;
+
+export interface Snapshot {
+  machine: number;
+  boot: number;
+  clock: 0 | 1;
+  t: number;
+  total: number;
+  flags: number;
+  at: number | null;
+  /** Lifetime count by product code. */
+  counters: Record<string, number>;
+  care: number[] | null;
+}
+
+const SNAPSHOT_KEYS = ["machine", "boot", "flags", "t", "total", "at", "counters", "care"] as const;
+
+export function parseSnapshot(body: unknown): Snapshot {
+  if (!isObj(body)) throw new ValidationError("bad_type", "", "body must be a JSON object");
+  onlyKeys(body, SNAPSHOT_KEYS, "");
+  const flags = int(body, "flags", 0, 0xff, "");
+  const t = int(body, "t", 0, U32, "");
+  return {
+    machine: int(body, "machine", 0, U16, ""),
+    boot: int(body, "boot", 0, U16, ""),
+    clock: stamp(flags, t, ""),
+    t,
+    total: int(body, "total", 0, U32, ""),
+    flags,
+    at: optInt(body, "at", MIN_UNIX_SECOND, U32, ""),
+    counters: counters(body.counters),
+    care: body.care === undefined ? null : care(body.care),
+  };
+}
+
+function counters(v: unknown): Record<string, number> {
+  if (v === undefined) throw new ValidationError("missing_field", "counters", "counters is required");
+  if (!isObj(v)) throw new ValidationError("bad_type", "counters", "counters must be an object");
+  const codes = Object.keys(v);
+  if (codes.length === 0) throw new ValidationError("out_of_range", "counters", "counters must not be empty");
+  const out: Record<string, number> = {};
+  for (const code of codes) {
+    if (!/^[1-9][0-9]{0,2}$/.test(code) || Number(code) > MAX_PRODUCT_CODE) {
+      throw new ValidationError("out_of_range", `counters.${code}`, `product codes are 1..${MAX_PRODUCT_CODE}`);
+    }
+    out[code] = int(v, code, 0, U32, "counters");
+  }
+  return out;
+}
+
+function care(v: unknown): number[] {
+  if (!Array.isArray(v)) throw new ValidationError("bad_type", "care", "care must be an array");
+  if (v.length !== CARE_KINDS) throw new ValidationError("out_of_range", "care", `care must have ${CARE_KINDS} counters`);
+  return v.map((_, i) => int(v as unknown as Obj, String(i), 0, U16, "care"));
 }

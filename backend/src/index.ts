@@ -4,8 +4,10 @@ import {
   FLAG_APPROX,
   FLAG_PARTIAL,
   MAX_BODY_BYTES,
+  type Snapshot,
   ValidationError,
   parseBatch,
+  parseSnapshot,
 } from "./validate";
 import { type Heartbeat, contactStatements, parseHeartbeat } from "./contacts";
 
@@ -212,6 +214,28 @@ async function readCursor(env: Env, machine: number, beat: Heartbeat | null): Pr
   return json(cursorFields(read.results[0]));
 }
 
+const INSERT_SNAPSHOT = `INSERT OR IGNORE INTO snapshots
+  (machine, boot, clock, t, total, flags, at, counters, care, received_ms)
+  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`;
+
+const SET_SNAPSHOT_CURSOR = `INSERT INTO snapshot_cursors (machine, boot, clock, t, total, updated_ms)
+  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+  ON CONFLICT (machine) DO UPDATE SET boot = excluded.boot, clock = excluded.clock, t = excluded.t,
+    total = excluded.total, updated_ms = excluded.updated_ms`;
+
+async function ingestSnapshot(env: Env, s: Snapshot): Promise<Response> {
+  const now = Date.now();
+  const [stored] = await env.DB.batch([
+    env.DB.prepare(INSERT_SNAPSHOT).bind(
+      s.machine, s.boot, s.clock, s.t, s.total, s.flags, s.at,
+      JSON.stringify(s.counters), s.care && JSON.stringify(s.care), now,
+    ),
+    env.DB.prepare(SET_SNAPSHOT_CURSOR).bind(s.machine, s.boot, s.clock, s.t, s.total, now),
+  ]);
+  const inserted = stored.meta.changes ?? 0;
+  return json({ inserted, duplicates: 1 - inserted, boot: s.boot, clock: s.clock, t: s.t, total: s.total });
+}
+
 function intParam(url: URL, name: string, min: number, max: number, fallback?: number): number {
   const raw = url.searchParams.get(name);
   if (raw === null) {
@@ -379,6 +403,22 @@ const ROUTES: Record<string, Partial<Record<string, Handler>>> = {
     GET: async (req, env, url) => {
       await requireToken(req, env.DEVICE_TOKEN);
       return readCursor(env, intParam(url, "machine", 0, 0xffff), parseHeartbeat(url.searchParams));
+    },
+  },
+  "/v1/snapshots": {
+    POST: async (req, env) => {
+      await requireToken(req, env.DEVICE_TOKEN);
+      return ingestSnapshot(env, parseSnapshot(await readBody(req)));
+    },
+  },
+  "/v1/snapshots/cursor": {
+    GET: async (req, env, url) => {
+      await requireToken(req, env.DEVICE_TOKEN);
+      const machine = intParam(url, "machine", 0, 0xffff);
+      const row = await env.DB.prepare(`SELECT boot, clock, t, total FROM snapshot_cursors WHERE machine = ?1`)
+        .bind(machine)
+        .first();
+      return json(row ?? {});
     },
   },
   "/v1/daily": {

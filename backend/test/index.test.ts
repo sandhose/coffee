@@ -11,12 +11,12 @@ const TIME_VALID = 1;
 const APPROX = 8;
 const PARTIAL = 32;
 
-function post(body: unknown, init: { auth?: string | null; type?: string; raw?: string } = {}) {
+function post(body: unknown, init: { auth?: string | null; type?: string; raw?: string; path?: string } = {}) {
   const headers: Record<string, string> = { "content-type": init.type ?? "application/json" };
   const auth = init.auth === undefined ? DEVICE : init.auth;
   if (auth !== null) headers.authorization = auth;
   return exports.default.fetch(
-    new Request(`${BASE}/v1/events`, {
+    new Request(`${BASE}${init.path ?? "/v1/events"}`, {
       method: "POST",
       headers,
       body: init.raw ?? JSON.stringify(body),
@@ -48,6 +48,8 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM contacts"),
     env.DB.prepare("DELETE FROM outages"),
     env.DB.prepare("DELETE FROM board_runs"),
+    env.DB.prepare("DELETE FROM snapshots"),
+    env.DB.prepare("DELETE FROM snapshot_cursors"),
   ]);
 });
 
@@ -461,4 +463,82 @@ describe("contacts", () => {
     await post({ machine: 1, events: [brew({ t: T0 + 600 })] });
     expect(await all("outages")).toEqual([]);
   });
+});
+
+describe("snapshots", () => {
+  const snapshot = (over: Record<string, unknown> = {}) => ({
+    machine: 4660,
+    boot: 17,
+    flags: TIME_VALID,
+    t: T0,
+    total: 10_234,
+    at: T0 * 60,
+    counters: { 2: 512, 3: 4010 },
+    care: [12, 0, 7, 0, 3931, 0],
+    ...over,
+  });
+  const push = (body: unknown, auth?: string | null) => post(body, { path: "/v1/snapshots", auth });
+  const count = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM snapshots").first<{ n: number }>())?.n;
+
+  it("needs the device token", async () => {
+    expect((await push(snapshot(), null)).status).toBe(401);
+    expect((await push(snapshot(), READ)).status).toBe(401);
+    expect((await get("/v1/snapshots/cursor?machine=1", READ)).status).toBe(401);
+  });
+
+  it("stores a baseline and answers with its identity", async () => {
+    const res = await push(snapshot());
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(`{"inserted":1,"duplicates":0,"boot":17,"clock":1,"t":${T0},"total":10234}`);
+    expect(await env.DB.prepare("SELECT * FROM snapshots").first()).toMatchObject({
+      machine: 4660, boot: 17, clock: 1, t: T0, total: 10_234, flags: 1, at: T0 * 60,
+      counters: '{"2":512,"3":4010}', care: "[12,0,7,0,3931,0]",
+    });
+  });
+
+  it("ignores a replay of the ring", async () => {
+    const ring = [snapshot(), snapshot({ t: T0 + 1440, total: 10_270, at: undefined, care: undefined }), snapshot({ boot: 1, flags: 2, t: 3 })];
+    for (const s of ring) expect(await (await push(s)).json()).toMatchObject({ inserted: 1, duplicates: 0 });
+    for (const s of ring) expect(await (await push(s)).json()).toMatchObject({ inserted: 0, duplicates: 1 });
+    expect(await count()).toBe(3);
+  });
+
+  it("keeps a cursor per machine, apart from the one of events", async () => {
+    const cursor = async (path: string) => (await get(path, DEVICE)).json();
+    expect(await cursor("/v1/snapshots/cursor?machine=4660")).toEqual({});
+    await push(snapshot());
+    await push(snapshot({ machine: 5, t: T0 + 7 }));
+    expect(await cursor("/v1/snapshots/cursor?machine=4660")).toEqual({ boot: 17, clock: 1, t: T0, total: 10_234 });
+    expect(await cursor("/v1/cursor?machine=4660")).toEqual({});
+    await post({ machine: 4660, events: [brew({ t: T0 + 9 })] });
+    expect(await cursor("/v1/snapshots/cursor?machine=4660")).toMatchObject({ t: T0 });
+    expect((await get("/v1/snapshots/cursor", DEVICE)).status).toBe(400);
+  });
+
+  const invalid: [string, unknown, string, string?][] = [
+    ["an array", [snapshot()], "bad_type"],
+    ["an unknown field", snapshot({ reset: 1 }), "unknown_field", "reset"],
+    ["no machine", snapshot({ machine: undefined }), "missing_field", "machine"],
+    ["a unix stamp before 2024", snapshot({ t: 1000 }), "out_of_range", "t"],
+    ["at before 2024", snapshot({ at: 1000 }), "out_of_range", "at"],
+    ["no counters", snapshot({ counters: undefined }), "missing_field", "counters"],
+    ["empty counters", snapshot({ counters: {} }), "out_of_range", "counters"],
+    ["counters as a list", snapshot({ counters: [1] }), "bad_type", "counters"],
+    ["the machine total as a product", snapshot({ counters: { 0: 1 } }), "out_of_range", "counters.0"],
+    ["a care code as a product", snapshot({ counters: { 128: 1 } }), "out_of_range", "counters.128"],
+    ["a product code spelled otherwise", snapshot({ counters: { "03": 1 } }), "out_of_range", "counters.03"],
+    ["a count past 32 bits", snapshot({ counters: { 3: 2 ** 32 } }), "out_of_range", "counters.3"],
+    ["a fractional count", snapshot({ counters: { 3: 1.5 } }), "bad_type", "counters.3"],
+    ["five care counters", snapshot({ care: [1, 2, 3, 4, 5] }), "out_of_range", "care"],
+    ["a care counter past 16 bits", snapshot({ care: [0, 0, 0, 0, 65_536, 0] }), "out_of_range", "care.4"],
+    ["care as null", snapshot({ care: null }), "bad_type", "care"],
+  ];
+  for (const [name, body, error, at] of invalid) {
+    it(`rejects ${name}`, async () => {
+      const res = await push(body);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject(at === undefined ? { error } : { error, at });
+      expect(await count()).toBe(0);
+    });
+  }
 });
