@@ -16,7 +16,7 @@
 //!   per record. [`CalculatedPageStates`] + [`ArrayPagePointers`] cost ~1.1 KiB
 //!   of `.bss` in total and turn that into a handful of reads.
 //!   `CalculatedPageStates::new(n)` panics if `n` is smaller than the real
-//!   page count, so the page counts here are derived from [`Ring::size`] by
+//!   page count, so the page counts here are derived from [`layout::region`] by
 //!   [`ring_pages`] and cross-checked against the queue's own range at compile
 //!   time — never written down twice.
 //! - A cache belongs to its flash range forever. Both the queue and its
@@ -50,7 +50,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use coffee_core::layout;
-use coffee_core::record::{self, MAX_LEN, Record, RecordView};
+use coffee_core::record::{MAX_LEN, Record, RecordView, Ring};
 use coffee_core::render::{PushFailure, Replay};
 use defmt::{debug, error, info};
 use embassy_futures::yield_now;
@@ -82,82 +82,13 @@ static REPLAY_ITEMS: AtomicU32 = AtomicU32::new(0);
 static REPLAY_CORRUPT: AtomicU32 = AtomicU32::new(0);
 static REPLAY_MILLIS: AtomicU32 = AtomicU32::new(0);
 
-/// One of the three history rings. The discriminant goes into the ring's
-/// identity record, so a future layout that renumbers or reorders the rings
-/// invalidates their contents rather than silently reinterpreting them.
-#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
-#[repr(u8)]
-pub enum Ring {
-    /// Hourly delta records, 256 KiB (~15 months).
-    Hourly = 0,
-    /// Full absolute baseline records, 128 KiB (~1–2.5 years).
-    Baseline = 1,
-    /// Per-brew ticker records, 128 KiB.
-    Events = 2,
-}
-
-impl Ring {
-    /// Every ring, in discriminant order.
-    pub const ALL: [Self; 3] = [Self::Hourly, Self::Baseline, Self::Events];
-
-    /// Offset of this ring's region, relative to the `stats` partition's base.
-    pub const fn offset(self) -> u32 {
-        layout::region(self.record()).offset
-    }
-
-    /// Size of this ring's region, identity sector included.
-    pub const fn size(self) -> u32 {
-        layout::region(self.record()).size
-    }
-
-    /// The core crate's name for this ring.
-    pub(super) const fn record(self) -> record::Ring {
-        match self {
-            Self::Hourly => record::Ring::Hourly,
-            Self::Baseline => record::Ring::Baseline,
-            Self::Events => record::Ring::Events,
-        }
-    }
-
-    /// Which ring a [`coffee_core::record::Record`] belongs in.
-    ///
-    /// The two enums are separate (this one is `repr(u8)` and formats for the
-    /// log), but their orders are pinned to each other by a `const` assertion
-    /// just below, because `jura_stats_pushes_total`'s `ring` labels are
-    /// indexed by the core crate's numbering.
-    pub const fn from_record(ring: record::Ring) -> Self {
-        match ring {
-            record::Ring::Hourly => Self::Hourly,
-            record::Ring::Baseline => Self::Baseline,
-            record::Ring::Events => Self::Events,
-        }
-    }
-
-    /// Index into the per-ring counters, i.e. the discriminant.
-    const fn index(self) -> usize {
-        self as usize
-    }
-}
-
-// The two orderings that must never drift: this module's `Ring` and
-// `coffee_core::record::Ring` number the same three rings, and the second one's
-// numbering is what indexes `jura_stats_pushes_total`'s labels.
-const _: () = {
-    let mut i = 0;
-    while i < Ring::ALL.len() {
-        assert!(Ring::ALL[i].index() == record::Ring::ALL[i].index());
-        assert!(Ring::from_record(record::Ring::ALL[i]).index() == i);
-        i += 1;
-    }
-};
-
 /// Pages `sequential-storage` gets in a ring: its whole region minus the
 /// identity sector, in erase units.
 ///
 /// Derived rather than written down, because [`CalculatedPageStates::new`]
 /// panics when it is told fewer pages than the queue's range actually has.
 const fn ring_pages(ring: Ring) -> usize {
-    ((ring.size() - SECTOR_SIZE) / SECTOR_SIZE) as usize
+    ((layout::region(ring).size - SECTOR_SIZE) / SECTOR_SIZE) as usize
 }
 
 /// Hourly ring: 256 KiB − 4 KiB identity = 63 pages.
@@ -175,9 +106,10 @@ const _: () = {
     assert!(SECTOR_SIZE == layout::SECTOR_SIZE);
     while i < Ring::ALL.len() {
         let ring = Ring::ALL[i];
-        assert!(ring.size().is_multiple_of(SECTOR_SIZE));
-        assert!(ring.size() > SECTOR_SIZE);
-        assert!(ring_pages(ring) as u32 * SECTOR_SIZE == ring.size() - SECTOR_SIZE);
+        let size = layout::region(ring).size;
+        assert!(size.is_multiple_of(SECTOR_SIZE));
+        assert!(size > SECTOR_SIZE);
+        assert!(ring_pages(ring) as u32 * SECTOR_SIZE == size - SECTOR_SIZE);
         i += 1;
     }
 };
@@ -185,26 +117,26 @@ const _: () = {
 // What the board in service was formatted with. A build that disagrees with any
 // of these erases the stored history at boot, or reads it from the wrong place.
 const _: () = {
-    const fn pinned(ring: record::Ring, start: u32, size: u32, identity: [u8; 8]) -> bool {
+    const fn pinned(ring: Ring, start: u32, size: u32, identity: [u8; 8]) -> bool {
         let region = layout::region(ring);
         STATS_OFFSET + region.offset == start
             && region.size == size
             && u64::from_le_bytes(layout::identity(ring)) == u64::from_le_bytes(identity)
     }
     assert!(pinned(
-        record::Ring::Hourly,
+        Ring::Hourly,
         0x41_0000,
         0x4_0000,
         [0x52, 0xEE, 0xFF, 0xC0, 1, 0, 0xFF, 0xFF]
     ));
     assert!(pinned(
-        record::Ring::Baseline,
+        Ring::Baseline,
         0x45_0000,
         0x2_0000,
         [0x52, 0xEE, 0xFF, 0xC0, 1, 1, 0xFF, 0xFF]
     ));
     assert!(pinned(
-        record::Ring::Events,
+        Ring::Events,
         0x47_0000,
         0x2_0000,
         [0x52, 0xEE, 0xFF, 0xC0, 1, 2, 0xFF, 0xFF]
@@ -407,7 +339,7 @@ impl Rings {
     /// [`Flash`]: super::Flash
     /// [`health`]: super::health::health
     pub async fn push_record(self, record: &Record<'_>) -> Result<(), PushFailure> {
-        let ring = Ring::from_record(record.ring());
+        let ring = record.ring();
         let mut queues = self.0.lock().await;
         // Reborrowed so the buffer and the queue can be borrowed at once: they
         // are disjoint fields of the same struct.
@@ -462,7 +394,7 @@ impl Rings {
     /// [`Flash`]: super::Flash
     pub async fn replay<F>(self, mut apply: F) -> Replay
     where
-        F: FnMut(record::Ring, RecordView<'_>),
+        F: FnMut(Ring, RecordView<'_>),
     {
         let started = Instant::now();
         let mut replay = Replay::default();
@@ -475,7 +407,7 @@ impl Rings {
         replay_ring(
             &mut queues.baseline,
             &mut queues.buf,
-            record::Ring::Baseline,
+            Ring::Baseline,
             &mut apply,
             &mut replay,
         )
@@ -483,7 +415,7 @@ impl Rings {
         replay_ring(
             &mut queues.hourly,
             &mut queues.buf,
-            record::Ring::Hourly,
+            Ring::Hourly,
             &mut apply,
             &mut replay,
         )
@@ -491,7 +423,7 @@ impl Rings {
         replay_ring(
             &mut queues.events,
             &mut queues.buf,
-            record::Ring::Events,
+            Ring::Events,
             &mut apply,
             &mut replay,
         )
@@ -584,11 +516,11 @@ where
 async fn replay_ring<const PAGES: usize, F>(
     queue: &mut RingQueue<PAGES>,
     buf: &mut RecordBuf,
-    ring: record::Ring,
+    ring: Ring,
     apply: &mut F,
     replay: &mut Replay,
 ) where
-    F: FnMut(record::Ring, RecordView<'_>),
+    F: FnMut(Ring, RecordView<'_>),
 {
     let mut iterator: QueueIterator<'_, _, _> = match queue.iter().await {
         Ok(iterator) => iterator,

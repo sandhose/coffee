@@ -27,13 +27,13 @@
 //!
 //! [`init`]: super::init
 
-use coffee_core::layout;
+use coffee_core::layout::{self, Region};
+use coffee_core::record::Ring;
 use defmt::{debug, error, info, warn};
 use embassy_embedded_hal::flash::partition::Partition;
 use embedded_storage_async::nor_flash::{NorFlash as _, ReadNorFlash as _};
 use static_cell::StaticCell;
 
-use super::rings::Ring;
 use super::{FlashError, FlashPartition, SECTOR_SIZE, SharedFlash};
 
 /// Scratch space for the identity records read back from each ring.
@@ -58,7 +58,7 @@ pub(super) struct Identity(pub(super) [u8; 8]);
 impl Identity {
     /// What `ring`'s identity sector must contain for its data to be believed.
     fn expected(ring: Ring) -> Self {
-        Self(layout::identity(ring.record()))
+        Self(layout::identity(ring))
     }
 }
 
@@ -73,9 +73,10 @@ pub(super) async fn open_ring(
     stats_offset: u32,
     scratch: &mut Identity,
 ) -> Result<FlashPartition, FlashError> {
-    let region_offset = stats_offset + ring.offset();
+    let Region { offset, size } = layout::region(ring);
+    let region_offset = stats_offset + offset;
     // Covers the identity sector too — this view exists only to manage it.
-    let mut region: FlashPartition = Partition::new(shared, region_offset, ring.size());
+    let mut region: FlashPartition = Partition::new(shared, region_offset, size);
 
     // The error log lives here, at the one call site, so that a failure names
     // the ring it happened on. Which of the individual flash operations failed
@@ -92,7 +93,7 @@ pub(super) async fn open_ring(
     Ok(Partition::new(
         shared,
         region_offset + SECTOR_SIZE,
-        ring.size() - SECTOR_SIZE,
+        size - SECTOR_SIZE,
     ))
 }
 
@@ -116,12 +117,11 @@ async fn stamp_identity(
         // the same thing: nothing in here can be trusted, so erase it
         // explicitly rather than letting a ring library "repair" its way
         // through garbage.
+        let size = layout::region(ring).size;
         warn!(
             "storage: {} ring identity mismatch, erasing 0x{=u32:08x} bytes at 0x{=u32:08x} \
              (any stored history in it is lost)",
-            ring,
-            ring.size(),
-            region_offset
+            ring, size, region_offset
         );
         // One sector per call, so the shared flash mutex is taken and released
         // per sector instead of being held for the whole multi-second erase.
@@ -132,7 +132,7 @@ async fn stamp_identity(
         // 64 KiB block issues one ROM block erase (150 ms–2 s of masked
         // interrupts) instead of sixteen sector erases.
         let mut at = 0;
-        while at < ring.size() {
+        while at < size {
             region.erase(at, at + SECTOR_SIZE).await?;
             at += SECTOR_SIZE;
         }

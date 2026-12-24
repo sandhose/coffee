@@ -390,9 +390,9 @@ impl ProductCount {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Ring {
-    /// Hourly delta records.
+    /// Hourly delta records; [`crate::layout::region`] holds ~15 months.
     Hourly,
-    /// Full absolute baselines: daily, boot, epoch break, anchor.
+    /// Full absolute baselines: daily, boot, epoch break, anchor. ~1–2.5 years.
     Baseline,
     /// Per-brew ticker entries.
     Events,
@@ -402,8 +402,8 @@ impl Ring {
     /// Every ring, in the order [`Ring::index`] numbers them.
     ///
     /// The order is a wire contract in two places: it is the `ring` label order
-    /// of `jura_stats_pushes_total`, and the firmware's own ring ids (which go
-    /// into the on-flash identity sector) are the same numbers. Append only.
+    /// of `jura_stats_pushes_total`, and the ring id in each on-flash identity
+    /// sector ([`crate::layout::identity`]). Append only.
     pub const ALL: [Self; 3] = [Self::Hourly, Self::Baseline, Self::Events];
 
     /// Prometheus `ring` label value.

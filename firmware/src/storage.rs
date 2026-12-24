@@ -71,7 +71,7 @@ mod slots;
 
 pub use health::{Health, health, note_flash_error, note_flash_success};
 pub use partitions::{Handles, capacity, init};
-pub use rings::{Ring, Rings, push_errors, pushes, replay};
+pub use rings::{Rings, push_errors, pushes, replay};
 pub use slots::{Slot, Slots, booted_slot};
 
 /// Flash sector size, i.e. the erase granularity — and therefore the alignment
