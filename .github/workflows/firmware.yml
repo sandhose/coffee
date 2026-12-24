@@ -1,0 +1,122 @@
+# Checks that the deploy workflow does not wait for. The default-feature clippy
+# and the host tests are in ci.yml.
+name: Firmware
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Every commit on main keeps its own run, so each one gets artifacts.
+concurrency:
+  group: firmware-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  features:
+    name: Features (${{ matrix.feature }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: [sim, crypto-selftest]
+    defaults:
+      run:
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.feature }}
+
+      - name: clippy
+        run: cargo clippy --all-targets --locked --features ${{ matrix.feature }} -- -D warnings
+
+      - name: build
+        run: cargo build --release --locked --features ${{ matrix.feature }}
+
+  budgets:
+    name: Budgets and artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustup component add llvm-tools
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install espflash
+        env:
+          VERSION: 4.5.0
+          SHA256: dcd7fd822f247df18966935bbb10c7cb4b700c87172349633e9e323ee2542717
+        run: |
+          zip="$RUNNER_TEMP/espflash.zip"
+          curl -fsSL -o "$zip" \
+            "https://github.com/esp-rs/espflash/releases/download/v$VERSION/espflash-x86_64-unknown-linux-gnu.zip"
+          echo "$SHA256  $zip" | sha256sum --check
+          unzip "$zip" espflash -d "$RUNNER_TEMP/bin"
+          chmod +x "$RUNNER_TEMP/bin/espflash"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: build
+        working-directory: firmware
+        run: cargo build --release --locked
+
+      - name: budgets
+        env:
+          OTA_IMAGE: ${{ runner.temp }}/artifacts/firmware.bin
+        run: |
+          mkdir -p "$(dirname "$OTA_IMAGE")"
+          scripts/budgets.sh --no-build
+
+      # Uploaded even when a budget fails: the image is what shows why.
+      - name: collect the ELF
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/artifacts"
+          cp target/riscv32imac-unknown-none-elf/release/firmware "$RUNNER_TEMP/artifacts/firmware.elf"
+          echo "Build id: \`$(git describe --always --dirty)\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: firmware-${{ github.sha }}
+          path: ${{ runner.temp }}/artifacts/
+          if-no-files-found: error
+          retention-days: 90
+
+  docs:
+    name: Rustdoc (host crates)
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: -Dwarnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: cargo doc
+        run: cargo doc --no-deps --locked -p coffee-core -p jura-protocol -p coffee-screens

@@ -142,6 +142,26 @@ OTA_TOKEN=... ./config.sh reboot     # stored values are read at boot, not live
 
 Over-the-air updates are [OTA.md](OTA.md) and `./ota.sh`.
 
+### Budgets and CI
+
+`scripts/budgets.sh` builds the default-feature release firmware and prints a
+table of the stack margin, `.bss`, the OTA image size, the RTC persistent
+section and the `/metrics` body headroom, exiting non-zero when a limit (set at
+the top of the script) is exceeded. It needs `espflash` 4.5.0 and
+`rustup component add llvm-tools`; `--no-build` measures the existing ELF.
+
+The `Firmware` workflow runs it on every pull request and push to `main`, puts
+the table in the job summary, builds and clippies the `sim` and
+`crypto-selftest` features, and runs rustdoc on the host crates. Deploys do not
+wait for it.
+
+Each run uploads `firmware.elf` and the OTA image `firmware.bin` as the artifact
+`firmware-<commit sha>`. defmt logs and backtraces only decode against the exact
+ELF an image was made from, so this ELF covers a board flashed from the same
+artifact, not one flashed from a local build of the same commit. The CI image
+has no `OTA_TOKEN` baked in: flash it only onto a board that has a token stored
+(see [CONFIG.md](CONFIG.md)).
+
 ### Development notes
 
 - Build and clippy the firmware from `firmware/` (the riscv target is in
