@@ -116,8 +116,8 @@ pub fn selftest() {
     use alloc::vec::Vec;
     use esp_hal::time::Instant;
 
-    use super::super::soft;
     use super::report::{self, Backend, Primitive};
+    use crate::push::tls::soft;
 
     type U12 = aes_gcm::aead::consts::U12;
 

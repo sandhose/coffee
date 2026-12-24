@@ -4,7 +4,7 @@
 //! [`provider`], `rsa`, `soft` and [`stream`] are portable and shared with the
 //! host proof in `tools/tls-proof`; this module is the board's side: the RNG,
 //! the clock, the watchdog, the heap check and the `/metrics` figures. The
-//! provider's primitives come from `backend`, which here is [`hw`].
+//! provider's primitives come from `backend`, which here is [`crate::crypto`].
 //!
 //! # What runs where
 //!
@@ -13,7 +13,7 @@
 //! full handshake runs three signature verifications within one
 //! `process_tls_records` call, the longest the executor is held: two over
 //! P-256, whose scalar multiplications run on the ECC accelerator
-//! ([`hw::ecc`]) and the rest in software, and one over P-384, entirely in
+//! ([`crate::crypto::ecc`]) and the rest in software, and one over P-384, entirely in
 //! software. The BLE controller runs in the radio's own higher-priority
 //! thread, so its 5 s supervision timeout is not at stake; the HTTP server,
 //! the display and the BLE host just run late. The watchdog is fed before each
@@ -43,11 +43,12 @@
 //! allocation panics, and the panic handler's spin lets the watchdog reboot
 //! the board.
 
-pub mod hw;
 pub mod provider;
-mod rsa;
-mod soft;
+pub(crate) mod rsa;
+pub(crate) mod soft;
 pub mod stream;
+
+pub use crate::crypto as hw;
 
 use hw as backend;
 

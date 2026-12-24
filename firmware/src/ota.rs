@@ -115,7 +115,7 @@ use esp_hal::system::software_reset;
 use sha2::Digest as _;
 use static_cell::StaticCell;
 
-use crate::push::tls::hw::sha::Sha256;
+use crate::crypto::sha::Sha256;
 use crate::storage::{FlashError, FlashPartition, SECTOR_SIZE, Slot, Slots};
 use crate::{history, http, wdt};
 

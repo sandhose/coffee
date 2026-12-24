@@ -1,6 +1,6 @@
-//! The board's backend of [`super::provider`]. Each item is either the chip's
-//! accelerator or re-exported from `soft`, with the contract
-//! documented there.
+//! The chip's cryptographic accelerators, and the board's backend of
+//! [`crate::push::tls::provider`]. Each item is either an accelerator or falls
+//! back to the TLS module's `soft`, with the contract documented there.
 
 pub mod aes;
 pub mod ecc;

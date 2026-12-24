@@ -113,7 +113,7 @@ impl Rsa {
     /// [`SignatureVerificationAlgorithm::verify_signature`] without the
     /// provider's [`before_op`] hook, so it runs before the provider is
     /// installed.
-    pub(super) fn verify(
+    pub(crate) fn verify(
         &self,
         public_key: &[u8],
         message: &[u8],

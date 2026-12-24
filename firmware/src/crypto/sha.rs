@@ -82,8 +82,8 @@ pub fn selftest() {
     use esp_hal::time::Instant;
     use sha2::Digest;
 
-    use super::super::soft;
     use super::report::{self, Backend, Primitive};
+    use crate::push::tls::soft;
 
     let pattern: Vec<u8> = (0..1024u32).map(|i| (i * 31 + 7) as u8).collect();
     let mut pass = true;

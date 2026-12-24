@@ -17,6 +17,7 @@ pub mod button;
 pub mod care;
 pub mod clock;
 pub mod config;
+pub mod crypto;
 pub mod demo;
 pub mod display;
 pub mod history;
