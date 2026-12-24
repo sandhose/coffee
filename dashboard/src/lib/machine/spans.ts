@@ -1,6 +1,6 @@
 // The machine's day as spans: its state, and the stops when it could not brew.
 
-import { statusSegments, type StatusPoint } from "../aggregate";
+import { statusSegments, type StatusPoint, type StatusSegment } from "../aggregate";
 import type { MachineStatus } from "../products";
 import type { Incident } from "./incidents";
 import { CARE_STATUSES, type SupplyKind } from "./signals";
@@ -38,8 +38,13 @@ export function stateOf(status: MachineStatus): MachineState {
 
 /** The machine's states within [start, min(end, now)), from the points of `statusPoints`. */
 export function machineSpans(points: StatusPoint[], start: number, end: number, now: number): MachineSpan[] {
+  return spansOf(statusSegments(points, start, end, now));
+}
+
+/** The machine's states during `segments`, which are in time order. */
+export function spansOf(segments: StatusSegment[]): MachineSpan[] {
   const out: MachineSpan[] = [];
-  for (const { from, to, status } of statusSegments(points, start, end, now)) {
+  for (const { from, to, status } of segments) {
     const state = stateOf(status);
     const last = out.at(-1);
     if (last?.state === state && last.to === from) last.to = to;

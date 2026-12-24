@@ -1,13 +1,14 @@
 import { seriesColor } from "@/lib/products";
-import { addDays, formatShortDate, localParts } from "@/lib/time";
-import type { TimelineData } from "@/lib/types/timeline";
+import { formatShortDate } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { PlainLink, useTip } from "../common";
-import { HourAxis, LABEL_COL, StatusStrip, type Hours } from "./axis";
-import { FreshPulse } from "./details";
-import type { ChartLink } from "./link";
-import { binByTime, pct, type Entry } from "./model";
-import { Track, type Mark } from "./track";
+import { useTip } from "../../common";
+import { HourAxis, LABEL_COL, StatusStrip } from "../axis";
+import { FreshPulse } from "../details";
+import type { ChartLink } from "../link";
+import { binByTime, pct, type Entry } from "../model";
+import { Track, type Mark } from "../track";
+import type { ViewProps } from "./contract";
+import { DayLabel, weekDays } from "./week-days";
 
 export const WEEK_BIN_MIN = 15;
 const BIN_S = WEEK_BIN_MIN * 60;
@@ -33,36 +34,19 @@ function Block({ e, link }: { e: Entry; link: ChartLink }) {
   );
 }
 
-export function WeekView({
-  data,
-  entries,
-  hours: { lo, hi },
-  now,
-  link,
-}: {
-  data: TimelineData;
-  entries: Entry[];
-  hours: Hours;
-  now: number | null;
-  link: ChartLink;
-}) {
+export function StackedView({ data, entries, hours: { lo, hi }, now, link }: ViewProps) {
   const tip = useTip();
-  const today = localParts(data.now).date;
-  const days = Array.from({ length: 7 }, (_, i) => {
-    const date = addDays(data.first, i);
-    const items = entries.filter((e) => e.date === date);
-    return { date, brews: items.reduce((a, e) => a + (e.care ? 0 : e.n), 0), bins: binByTime(items, BIN_S) };
-  });
   const binPct = (BIN_S / ((hi - lo) * 3600)) * 100;
   return (
     <div ref={tip.ref} className="relative">
-      {days.map(({ date, brews, bins }) => {
+      {weekDays(data, entries).map((day) => {
+        const { date } = day;
+        const bins = binByTime(day.entries, BIN_S);
         const marks = bins.map((b): Mark => {
           const left = pct(b.from, lo, hi);
           const active = b.entries.some((e) => link.active.has(e.id));
           return {
             key: String(b.from),
-            at: left + binPct / 2,
             entries: b.entries,
             className: cn("bottom-0 flex -translate-x-1/2 flex-col-reverse items-center rounded-[2px]", active && "z-10"),
             style: { left: `${left + binPct / 2}%`, width: `min(12px, calc(${binPct}% - 1px))` },
@@ -71,17 +55,8 @@ export function WeekView({
         });
         return (
           <div key={date} className="flex items-stretch">
-            <div className={cn(LABEL_COL, "flex items-end justify-between gap-1 pb-2")}>
-              <PlainLink
-                update={{ zoom: undefined, date: date === today ? undefined : date, page: undefined }}
-                className={cn(
-                  "truncate text-muted-foreground underline-offset-2 hover:text-foreground hover:underline",
-                  date === today && "font-medium text-foreground",
-                )}
-              >
-                {formatShortDate(date)}
-              </PlainLink>
-              <span className="tabular-nums text-muted-foreground">{date > today ? "" : brews}</span>
+            <div className={cn(LABEL_COL, "flex flex-col justify-end pb-2")}>
+              <DayLabel day={day} />
             </div>
             <div className="flex flex-1 flex-col">
               <div style={{ height: Math.max(MIN_LEVELS, ...bins.map((b) => b.entries.length)) * BLOCK_PX + 6 }}>
@@ -89,9 +64,10 @@ export function WeekView({
                   marks={marks}
                   lo={lo}
                   hi={hi}
-                  now={date === today ? now : null}
+                  now={day.isToday ? now : null}
                   tip={tip}
                   link={link}
+                  pick="column"
                   withDate
                   label={formatShortDate(date)}
                   className="h-full border-b border-[var(--baseline)]"

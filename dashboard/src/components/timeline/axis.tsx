@@ -4,6 +4,7 @@ import { addDays, formatClock, localParts, midnightUtc } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { TipRow, type useTip } from "../common";
 import { STATUS_COLOR } from "../overview";
+import { formatSpan } from "./format-span";
 import { pct } from "./model";
 
 export type Tip = ReturnType<typeof useTip>;
@@ -59,12 +60,6 @@ export function HourAxis({ lo, hi, now }: Hours & { now?: number | null }) {
       </div>
     </div>
   );
-}
-
-function formatSpan(seconds: number): string {
-  if (seconds < 60) return `${seconds} s`;
-  const m = Math.round(seconds / 60);
-  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
 function SegmentDetails({ s, open }: { s: StatusSegment; open: boolean }) {

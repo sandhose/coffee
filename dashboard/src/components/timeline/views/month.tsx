@@ -1,12 +1,10 @@
 import { gapText, gapsIn } from "@/lib/incomplete";
 import { addDays, daysBetween, formatDate, formatWeekdayDay, localParts } from "@/lib/time";
-import type { TimelineData } from "@/lib/types/timeline";
 import { cn } from "@/lib/utils";
-import { PlainLink, TipRow, useSearchNavigate, useTip } from "../common";
-import { hourLabel, stepOf } from "../heatmap";
-import type { Hours } from "./axis";
-import type { ChartLink } from "./link";
-import type { Entry } from "./model";
+import { PlainLink, TipRow, useSearchNavigate, useTip } from "../../common";
+import { hourLabel, stepOf } from "../../heatmap";
+import type { Entry } from "../model";
+import type { ViewProps } from "./contract";
 
 const STEPS = [0, 1, 2, 3, 4, 5, 6, 7];
 
@@ -37,17 +35,7 @@ export function CareMark({ title }: { title?: string }) {
 
 const brewsOf = (entries: Entry[]) => entries.reduce((a, e) => a + e.n, 0);
 
-export function MonthView({
-  data,
-  entries,
-  hours: { lo, hi },
-  link,
-}: {
-  data: TimelineData;
-  entries: Entry[];
-  hours: Hours;
-  link: ChartLink;
-}) {
+export function MonthView({ data, entries, hours: { lo, hi }, link }: ViewProps) {
   const tip = useTip();
   const navigate = useSearchNavigate();
   const today = localParts(data.now).date;

@@ -19,7 +19,7 @@ export type SectionId = (typeof SECTIONS)[number]["id"];
 export const SECTION_HEIGHT: Record<SectionId, string> = {
   now: "h-[699px] sm:h-[455px] lg:h-[290px]",
   today: "h-[898px] sm:h-[790px] lg:h-[432px]",
-  timeline: "h-[1033px] sm:h-[819px] lg:h-[785px]",
+  timeline: "h-[915px] sm:h-[767px] lg:h-[733px]",
   daily: "h-[1057px] sm:h-[953px] lg:h-[683px]",
   patterns: "h-[2817px] sm:h-[2192px] lg:h-[1513px]",
   machine: "h-[2386px] sm:h-[1828px] lg:h-[1094px]",

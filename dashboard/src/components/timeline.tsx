@@ -1,10 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState, type KeyboardEvent } from "react";
 import { gapText } from "@/lib/incomplete";
-import { STATUS_LABEL } from "@/lib/products";
 import { resolveAnchor } from "@/lib/search";
-import { formatPeriod, localParts, periodOf, shiftAnchor, type Zoom } from "@/lib/time";
-import type { TimelineData } from "@/lib/types/timeline";
+import { formatPeriod, periodOf, shiftAnchor, type Zoom } from "@/lib/time";
+import type { TimelineData, ViewKey } from "@/lib/types/timeline";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { overviewQuery } from "@/queries/overview";
@@ -16,30 +15,29 @@ import {
   Section,
   Segmented,
   StepLink,
-  Swatch,
   fmt,
   useDashboardSearch,
   useSearchNavigate,
 } from "./common";
-import { STATUS_COLOR } from "./overview";
 import { TIMELINE_CHART_ID } from "./use-jump";
-import { statusesIn } from "./timeline/axis";
-import { DayView } from "./timeline/day";
 import { eventTime } from "./timeline/details";
 import { Filters } from "./timeline/filters";
 import { useChartLink, useFreshIds } from "./timeline/link";
-import { NO_FILTER, applyFilter, hourRange, summarize, toEntries, type Entry } from "./timeline/model";
-import { CareMark, IncompleteMark, MonthView } from "./timeline/month";
+import { NO_FILTER, applyFilter, clockOf, summarize, toEntries, type Entry } from "./timeline/model";
 import { EventTable } from "./timeline/table";
-import { WEEK_BIN_MIN, WeekView } from "./timeline/week";
+import { DEFAULT_VIEW, VIEWS, viewOf } from "./timeline/views";
+import type { TimelineView } from "./timeline/views/contract";
+import { CareMark, IncompleteMark, MonthView } from "./timeline/views/month";
 
 /** What the marks mean beyond the product colours, which the filter chips show. */
-function Legend({ data }: { data: TimelineData }) {
+function Legend({ data, view }: { data: TimelineData; view: TimelineView | null }) {
   const item = "flex items-center gap-1.5";
   return (
     <div className="space-y-1 text-xs text-muted-foreground">
       <div className="flex flex-wrap gap-x-4 gap-y-1">
-        {data.zoom === "month" && (
+        {view ? (
+          <view.Legend data={data} />
+        ) : (
           <>
             <span className={item}>
               <CareMark /> care programme that day
@@ -52,18 +50,25 @@ function Legend({ data }: { data: TimelineData }) {
             <span>Select a day to see its brews.</span>
           </>
         )}
-        {data.zoom === "week" && <span>One block per brew, stacked by {WEEK_BIN_MIN} minutes. Hollow: approximate time.</span>}
-        {data.zoom === "day" && <span>One dot per brew. Hollow: approximate time.</span>}
-        {statusesIn(data.status).map((s) => (
-          <span key={s} className={item}>
-            <Swatch color={STATUS_COLOR[s]} shape="bar" /> {STATUS_LABEL[s]}
-          </span>
-        ))}
       </div>
       {data.gaps.map((gap) => (
         <p key={gap.from}>Missing: {gapText(gap)}.</p>
       ))}
     </div>
+  );
+}
+
+function ViewSwitch({ zoom, active }: { zoom: Exclude<Zoom, "month">; active: ViewKey }) {
+  return (
+    <Segmented
+      label="View"
+      items={VIEWS[zoom].map(({ key, label }) => ({
+        key,
+        label,
+        active: key === active,
+        update: { view: key === DEFAULT_VIEW[zoom] ? undefined : key },
+      }))}
+    />
   );
 }
 
@@ -73,13 +78,11 @@ function TimelineBody({ data, entries, page }: { data: TimelineData; entries: En
   const fresh = useFreshIds(`${data.zoom} ${data.first}`, entries);
   const { link, revealed } = useChartLink(fresh);
   const nowTs = useNow(data.now);
-  const now = nowTs >= data.start && nowTs < data.end ? localParts(nowTs).secondOfDay : null;
+  const { view: viewKey } = useDashboardSearch();
+  const view = data.zoom === "month" ? null : viewOf(data.zoom, viewKey);
+  const Drawing = view?.View ?? MonthView;
 
   const shown = useMemo(() => applyFilter(entries, filter), [entries, filter]);
-  const seconds = entries.filter((e) => data.zoom !== "month" || !e.care).map((e) => e.second);
-  if (data.zoom === "day" && now !== null) seconds.push(now);
-  const [lo, hi] = hourRange(seconds);
-  const view = { data, entries: shown, hours: { lo, hi }, now, link };
   const arrived = entries.filter((e) => fresh.has(e.id));
 
   return (
@@ -91,6 +94,7 @@ function TimelineBody({ data, entries, page }: { data: TimelineData; entries: En
         aria-label={`Chart of ${formatPeriod(data)}. The left and right arrow keys move by a ${data.zoom}.`}
         className="space-y-4 rounded-xl border bg-card p-4 focus-visible:outline-2 focus-visible:outline-ring"
       >
+        {data.zoom !== "month" && <ViewSwitch zoom={data.zoom} active={view!.key} />}
         <Filters
           entries={entries}
           filter={filter}
@@ -99,10 +103,8 @@ function TimelineBody({ data, entries, page }: { data: TimelineData; entries: En
             if (page > 1) navigate({ page: undefined });
           }}
         />
-        {data.zoom === "day" && <DayView {...view} />}
-        {data.zoom === "week" && <WeekView {...view} />}
-        {data.zoom === "month" && <MonthView {...view} />}
-        <Legend data={data} />
+        <Drawing data={data} entries={shown} {...clockOf(data, entries, nowTs)} link={link} />
+        <Legend data={data} view={view} />
       </div>
       <EventTable entries={shown} total={entries.length} withDate={data.zoom !== "day"} page={page} link={link} revealed={revealed} />
       <div role="status" className="sr-only">

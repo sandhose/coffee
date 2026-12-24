@@ -2,6 +2,7 @@ import { SERIES, cupsOf, fullDuration, isCare, seriesOf, type SeriesKey } from "
 import { median } from "@/lib/stats";
 import { localParts } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
+import type { TimelineData } from "@/lib/types/timeline";
 
 /** What the filter chips and the day lanes tell apart: a product series, or care. */
 export type Kind = SeriesKey | "care";
@@ -110,6 +111,16 @@ export function hourRange(seconds: number[]): [number, number] {
     hi = Math.max(hi, h + 1);
   }
   return [lo, hi];
+}
+
+/** The time axis and the current time that every view of a period draws, whatever the filter. */
+export function clockOf(data: TimelineData, entries: Entry[], nowTs: number): { hours: { lo: number; hi: number }; now: number | null } {
+  const now = nowTs >= data.start && nowTs < data.end ? localParts(nowTs).secondOfDay : null;
+  // The month's axis is of brews only: care shows next to its day.
+  const seconds = entries.filter((e) => data.zoom !== "month" || !e.care).map((e) => e.second);
+  if (data.zoom === "day" && now !== null) seconds.push(now);
+  const [lo, hi] = hourRange(seconds);
+  return { hours: { lo, hi }, now };
 }
 
 /** Position of a second of the day on the axis, in percent. */

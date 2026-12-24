@@ -1,12 +1,15 @@
 import { isDate, mondayOfIsoWeek, startOfWeek, type Zoom } from "./time";
 import type { DailyRange } from "./types/daily";
 import type { CompareMode, PatternMode } from "./types/patterns";
+import { VIEW_KEYS, type ViewKey } from "./types/timeline";
 import type { Measure } from "./volume";
 
 /** Page state carried in the URL. Absent keys mean the default (today, this week). */
 export interface DashboardSearch {
   zoom?: Zoom;
   date?: string;
+  /** The timeline's drawing; a zoom that does not have it shows its default. */
+  view?: ViewKey;
   page?: number;
   range?: DailyRange;
   week?: string;
@@ -27,6 +30,8 @@ export function validateSearch(raw: Record<string, unknown>): DashboardSearch {
   const zoom = oneOf(raw.zoom, ["day", "week", "month"] as const);
   if (zoom && zoom !== "day") out.zoom = zoom;
   if (typeof raw.date === "string" && isDate(raw.date)) out.date = raw.date;
+  const view = oneOf(raw.view, VIEW_KEYS);
+  if (view) out.view = view;
   const page = Number(raw.page);
   if (Number.isInteger(page) && page > 1 && page < 100_000) out.page = page;
   const range = oneOf(String(raw.range ?? ""), ["30", "90", "all"] as const);
