@@ -34,9 +34,7 @@ use portable_atomic::{AtomicBool, Ordering};
 /// loudly, so raise it together with adding a consumer.
 static CARE: Watch<CriticalSectionRawMutex, Programme, 2> = Watch::new();
 
-/// The tracker itself. One per boot, not one per session: a programme running
-/// across a reconnect is still the same programme, and the alert history
-/// [`coffee_core::care::Tracker`] keeps is worth more the longer it lives.
+/// The tracker itself.
 static TRACKER: Mutex<RefCell<Tracker>> = Mutex::new(RefCell::new(Tracker::new()));
 
 /// Set on the edge into [`Programme::Done`], cleared by [`take_finished`].
@@ -49,16 +47,14 @@ static ENDS: Mutex<Cell<[Option<Uptime>; 2]>> = Mutex::new(Cell::new([None; 2]))
 /// Feeds one sample to the tracker and publishes the result. Never blocks,
 /// never fails.
 ///
-/// `mask` and `progress` are the same pair [`crate::brew::observe`] is given,
-/// from the same status poll: a programme is read off the PROGRESS payload's
-/// product byte, and the mask only for the two service alerts that hint at
-/// which programme it is.
-pub(crate) fn observe(mask: u64, progress: Option<&BrewProgress>) -> Programme {
+/// `progress` is the payload [`crate::brew::observe`] is given, from the same
+/// status poll.
+pub(crate) fn observe(progress: Option<&BrewProgress>) -> Programme {
     let now = crate::clock::uptime(Instant::now());
     let before = critical_section::with(|cs| TRACKER.borrow_ref(cs).programme());
     let (after, timed_out) = critical_section::with(|cs| {
         let mut tracker = TRACKER.borrow_ref_mut(cs);
-        let after = tracker.observe(mask, progress, now);
+        let after = tracker.observe(progress, now);
         (after, tracker.timed_out())
     });
 
@@ -73,10 +69,8 @@ pub(crate) fn observe(mask: u64, progress: Option<&BrewProgress>) -> Programme {
 
 /// Drops whatever programme was being tracked, for a lost link.
 ///
-/// The tracker keeps its alert history across this (that is a fact about the
-/// machine, not about the link), and a programme still running when the link
-/// comes back is picked up again from its payloads with a fresh start instant,
-/// so its elapsed time restarts.
+/// A programme still running when the link comes back is picked up again from its
+/// payloads with a fresh start instant, so its elapsed time restarts.
 pub(crate) fn reset() {
     let before = critical_section::with(|cs| TRACKER.borrow_ref(cs).programme());
     critical_section::with(|cs| TRACKER.borrow_ref_mut(cs).reset());

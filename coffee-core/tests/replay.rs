@@ -128,8 +128,10 @@ fn replay(name: &str, cut: Option<(u64, u64)>) -> Vec<String> {
                     }
                     _ => {}
                 }
-                let Some(mask) = settled else { continue };
-                let programme = programmes.observe(mask, progress.as_ref(), now);
+                if settled.is_none() {
+                    continue;
+                }
+                let programme = programmes.observe(progress.as_ref(), now);
                 if let Programme::Done { since, at, kind } = programme
                     && was_running
                 {
@@ -177,7 +179,7 @@ fn captures_replay_to_the_brews_and_programmes_that_were_made() {
         ("bluefrog-clean-20260821-111629.jsonl", &[]),
         (
             "bluefrog-clean-20260821-114047.jsonl",
-            &["11:49:44 care programme done after 516 s"],
+            &["11:49:44 descaling done after 516 s"],
         ),
         (
             "bluefrog-clean-20260921-113145.jsonl",

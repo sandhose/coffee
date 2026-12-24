@@ -98,9 +98,9 @@ mod brew {
 mod care {
     use super::BrewProgress;
 
-    pub fn observe(mask: u64, progress: Option<&BrewProgress>) {
+    pub fn observe(progress: Option<&BrewProgress>) {
         let product = progress.map(|p| p.product);
-        super::record(format!("care {mask:#x} {product:?}"));
+        super::record(format!("care {product:?}"));
     }
 
     pub fn reset() {
@@ -147,10 +147,10 @@ fn alerts_reach_the_snapshot_then_the_push_and_no_tracker() {
 #[test]
 fn a_sample_reaches_the_brew_tracker_then_the_care_tracker() {
     observe::sample(0x2000, Some(&finished(3)));
-    assert_eq!(calls(), ["brew 0x2000 Some(3)", "care 0x2000 Some(3)"]);
+    assert_eq!(calls(), ["brew 0x2000 Some(3)", "care Some(3)"]);
 
     observe::sample(0x2000, None);
-    assert_eq!(calls(), ["brew 0x2000 None", "care 0x2000 None"]);
+    assert_eq!(calls(), ["brew 0x2000 None", "care None"]);
 }
 
 #[test]

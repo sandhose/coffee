@@ -58,7 +58,7 @@ pub(crate) fn alerts(mask: u64) {
 /// after it, or `None` when there is none to go by.
 pub(crate) fn sample(mask: u64, progress: Option<&BrewProgress>) {
     brew::observe(mask, progress);
-    care::observe(mask, progress);
+    care::observe(progress);
 }
 
 /// A PROGRESS payload read while the session's answers are still settling, when

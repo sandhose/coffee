@@ -23,8 +23,8 @@
 //!
 //! - The programme, as a headline across the top of the window
 //!   ([`title`]). It is a headline rather than a column heading
-//!   because `CARE PROGRAMME` — what the screen calls a programme the machine
-//!   has not yet named — is 278 px in the face this sets, and no column that
+//!   because `CARE PROGRAMME` — what the screen calls a programme nobody
+//!   can name — is 278 px in the face this sets, and no column that
 //!   also holds a picture is that wide.
 //! - The picture, on the left: `scene`'s crew at work, the one part that
 //!   moves.
@@ -250,9 +250,7 @@ pub(crate) const fn index(step: Step) -> usize {
 
 /// What the screen calls a programme, in its own headline.
 ///
-/// [`Kind::Unknown`] is not a defensive default: the machine announces that
-/// *a* programme is running before it announces which, and a screen that
-/// guessed would name the wrong one for the first minutes of every clean.
+/// [`Kind::Unknown`] is a programme the tracker cannot name; see its own docs.
 pub const fn title(kind: Kind) -> &'static str {
     match kind {
         Kind::Descaling => "DESCALING",

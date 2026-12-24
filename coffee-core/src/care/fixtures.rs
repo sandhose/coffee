@@ -30,17 +30,6 @@ pub(super) const DESCALE_PROGRESS: &[Sample] = &[
     (1417, "2a65260000000000000000000000000100000000"), // 11:55:54
 ];
 
-/// The same capture's STATUS change points. Byte 19 carries alerts 149 and
-/// 150, past the 64 bits `alert_mask` reads, so the first two rows are an
-/// empty mask; `fill_water` (1) rises at 11:55:56 and `coffee_ready` (13) at
-/// 11:56:43, both after the programme.
-pub(super) const DESCALE_STATUS: &[Sample] = &[
-    (0, "2a00000000000000000000000000000000000004"), // 11:32:17
-    (5, "2a00000000000000000000000000000000000006"), // 11:32:22
-    (1419, "2a40000000000000000000000000000000000006"), // 11:55:56
-    (1466, "2a00040000000000000000000000000000000006"), // 11:56:43
-];
-
 /// The last record of the capture, in the same units.
 pub(super) const DESCALE_END_SECS: u32 = 1579;
 
@@ -68,14 +57,6 @@ pub(super) const CLEAN_PROGRESS: &[Sample] = &[
     (543, "2a22240000000000000000000000000000000000"), // 11:49:59
     (547, "2a74240000000000000000000000000000000000"), // 11:50:04
     (585, "2a75240000000000000000000000000000000000"), // 11:50:41
-];
-
-/// The same capture's STATUS change points: `cleaning_alert` (34) rises at
-/// 11:49:47, three seconds *after* the programme's end phase.
-pub(super) const CLEAN_STATUS: &[Sample] = &[
-    (0, "2a00000000000000000000000000000000000004"), // 11:40:56
-    (6, "2a00000000000000000000000000000000000006"), // 11:41:03
-    (531, "2a00000000200000000000000000000000000006"), // 11:49:47
 ];
 
 /// The last record of the capture, in the same units.
@@ -120,24 +101,6 @@ pub(super) const DESCALE_AND_CLEAN_PROGRESS: &[Sample] = &[
     (2967, "2a01240000000000000000000000000000000000"), // 11:54:42
     (3006, "2a76240000000000000000000000000000000000"), // 11:55:21
     (3011, "2a76240000000000000000000000000100000000"), // 11:55:26
-];
-
-/// The same capture's STATUS change points. `decalc_alert` (33) and
-/// `cleaning_alert` (34) both read set from 11:05:21 and clear on the first
-/// read after the 11:15 reconnect, kept here without the reconnect's own
-/// transient row; `cleaning_alert` rises again a second after the descale's
-/// end phase and clears when the clean ends.
-pub(super) const DESCALE_AND_CLEAN_STATUS: &[Sample] = &[
-    (0, "2a00000000000000000000000000000000000004"), // 11:05:15
-    (6, "2a40000000600000000000000000000000000004"), // 11:05:21
-    (8, "2a40000000600000000000000000000000000006"), // 11:05:23
-    (601, "2a00000000000000000000000000000000000006"), // 11:15:16
-    (2362, "2a00040000200000000000000000000000000006"), // 11:44:37
-    (2383, "2a00000000200000000000000000000000000006"), // 11:44:58
-    (3011, "2a00080000000000000000000000000000000006"), // 11:55:26
-    (3020, "2a00040000000000000000000000000000000006"), // 11:55:35
-    (3043, "2a40000000000000000000000000000000000006"), // 11:55:58
-    (3106, "2a00040000000000000000000000000000000006"), // 11:57:01
 ];
 
 /// Where the replay stops: 11:57:30.
