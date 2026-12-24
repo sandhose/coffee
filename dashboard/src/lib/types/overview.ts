@@ -1,3 +1,4 @@
+import type { CareSession, DueEpisode } from "../care";
 import type { RecordingGap, WorkdayMean } from "../incomplete";
 import type { MachineStatus } from "../products";
 import type { EventItem } from "./event";
@@ -25,27 +26,10 @@ export interface PeriodStat {
   spark: SparkPoint[];
 }
 
-export interface CareSession {
-  /** Unix seconds of its last programme. */
-  ts: number;
-  descaling: boolean;
-  cleaning: boolean;
-  /** Since the session before it; null on the first. */
-  days: number | null;
-  brews: number | null;
-}
-
-/** A stretch during which the machine asked for descaling or cleaning. */
-export interface DueEpisode {
-  from: number;
-  /** null while the machine is still asking. */
-  to: number | null;
-}
-
 export interface Maintenance {
-  /** Oldest first. */
   sessions: CareSession[];
   due: DueEpisode[];
+  /** When the machine started asking for care; null when it is not. */
   dueSince: number | null;
   brewsSince: number;
   medianDays: number | null;

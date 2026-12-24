@@ -5,10 +5,11 @@ import { getRequest } from "@tanstack/react-start/server";
 import { REVISION_TTL_MS } from "@/lib/freshness";
 import { recordingGaps, type RecordingGap } from "@/lib/incomplete";
 import type { StatusPoint } from "@/lib/aggregate";
+import { careHistory, type CareHistory, type ReminderEdge } from "@/lib/care";
 import { statusPoints } from "@/lib/machine/away";
 import { buildLog, type MachineLog } from "@/lib/machine/incidents";
 import type { StoredSignal } from "@/lib/machine/signals";
-import { FLAG_APPROX, codeName, isCare } from "@/lib/products";
+import { ALERT_BIT, FLAG_APPROX, codeName, isCare } from "@/lib/products";
 import { localParts, todayParis } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
 
@@ -194,6 +195,32 @@ export function machineLog(db: D1Database): Promise<MachineLog> {
   return cachedUntilChange(db, "machine-log", async () => {
     const [signals, points, { dated }] = await Promise.all([allSignals(db), machineStatus(db), allEvents(db)]);
     return buildLog(signals, points, dated.filter((e) => !isCare(e.code)));
+  });
+}
+
+/** Last signal of each run, in the order the runs were heard from. */
+function runEnds(signals: StoredSignal[]): Map<number, number> {
+  const runs = new Map<number, { end: number; receivedMs: number }>();
+  for (const s of signals) {
+    const run = runs.get(s.run);
+    runs.set(s.run, { end: Math.max(s.ts, run?.end ?? 0), receivedMs: Math.max(s.receivedMs, run?.receivedMs ?? 0) });
+  }
+  return new Map([...runs].sort(([, a], [, b]) => a.receivedMs - b.receivedMs).map(([run, { end }]) => [run, end]));
+}
+
+/** Care sessions and reminders; the maintenance panel and the care log both come from it. */
+export function careLog(db: D1Database): Promise<CareHistory> {
+  return cachedUntilChange(db, "care", async () => {
+    const [{ dated }, signals] = await Promise.all([allEvents(db), allSignals(db)]);
+    // Only runs that heard the machine's alerts can tell whether it asks for care.
+    const hearing = new Set(signals.filter((s) => s.bit !== null).map((s) => s.run));
+    return careHistory({
+      care: dated.filter((e) => isCare(e.code)),
+      brews: dated.filter((e) => !isCare(e.code)),
+      edges: signals.filter((s): s is StoredSignal & ReminderEdge => s.bit === ALERT_BIT.decalc || s.bit === ALERT_BIT.cleaning),
+      runEnds: runEnds(signals.filter((s) => hearing.has(s.run))),
+      remindersSince: signals[0]?.ts ?? null,
+    });
   });
 }
 

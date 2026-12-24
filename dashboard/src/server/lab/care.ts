@@ -1,30 +1,36 @@
 import { queryOptions } from "@tanstack/react-query";
 import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
-import { careHistory, type CareHistory } from "@/lab/care/sessions";
-import type { ReminderEdge } from "@/lib/care";
-import { newestRun, type StoredSignal } from "@/lib/machine/signals";
-import { ALERT_BIT, isCare } from "@/lib/products";
+import { dueSince, type CareKind, type CareSession } from "@/lib/care";
 import { todayParis } from "@/lib/time";
 import { live } from "@/queries/live";
-import { allEvents, allSignals, cachedUntilChange, nowS } from "../db";
+import { careLog, nowS } from "../db";
 
-export type CareData = CareHistory & { now: number; today: string };
-
-async function load(db: D1Database): Promise<CareHistory> {
-  const [{ dated }, signals] = await Promise.all([allEvents(db), allSignals(db)]);
-  const run = newestRun(signals);
-  return careHistory({
-    care: dated.filter((e) => isCare(e.code)),
-    brews: dated.filter((e) => !isCare(e.code)),
-    due: signals.filter((s): s is StoredSignal & ReminderEdge => s.bit === ALERT_BIT.decalc || s.bit === ALERT_BIT.cleaning),
-    signals: signals[0] && run !== null ? { since: signals[0].ts, newestRun: run } : null,
-  });
+export interface CareData {
+  now: number;
+  today: string;
+  sessions: CareSession[];
+  /** Since the last session; null before the first. */
+  current: {
+    brews: number;
+    /** Set while the machine is asking for care; `brews` are those since it started. */
+    due: { since: number; brews: number; kinds: CareKind[] } | null;
+  } | null;
+  /** When reminders started being recorded. */
+  remindersSince: number | null;
 }
 
 const fetchCare = createServerFn({ method: "GET" }).handler(async (): Promise<CareData> => {
-  const history = await cachedUntilChange(env.DB, "lab:care", () => load(env.DB));
-  return { ...history, now: nowS(), today: todayParis() };
+  const { sessions, due, brewsSince, brewsSinceDue, careTimes, remindersSince } = await careLog(env.DB);
+  const now = nowS();
+  const since = dueSince(due, careTimes, now);
+  return {
+    now,
+    today: todayParis(),
+    sessions,
+    current: sessions.length ? { brews: brewsSince, due: since === null ? null : { since, brews: brewsSinceDue, kinds: due.at(-1)!.kinds } } : null,
+    remindersSince,
+  };
 });
 
 export function careQuery() {

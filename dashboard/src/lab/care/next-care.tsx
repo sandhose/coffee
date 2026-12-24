@@ -1,10 +1,10 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { fmt, useTip } from "@/components/common";
+import { kindsLabel, type CareSession } from "@/lib/care";
 import { median } from "@/lib/stats";
 import { daysBetween, formatClock, formatDate, formatShortDate, localParts, weekdayOf } from "@/lib/time";
 import { careQuery } from "@/server/lab/care";
-import type { CareSession } from "./sessions";
-import { SessionTip, days, kindsLabel } from "./shared";
+import { SessionTip, days } from "./shared";
 
 export const meta = {
   title: "Next care",

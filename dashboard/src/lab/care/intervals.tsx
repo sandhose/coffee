@@ -53,7 +53,7 @@ export function Variant() {
     key: String(s.ts),
     date: s.date,
     value: metric === "brews" ? s.brewsSincePrevious! : s.daysSincePrevious!,
-    due: (metric === "brews" ? s.brewsWhileDue : s.overdueDays) ?? 0,
+    due: (metric === "brews" ? s.brewsWhileDue : s.daysWhileDue) ?? 0,
     running: false,
     tip: <SessionTip session={s} />,
     label: `Interval ending ${formatDate(s.date)} ${formatClock(s.ts)}: ${s.brewsSincePrevious} brews, ${s.daysSincePrevious} days`,

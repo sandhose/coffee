@@ -1,23 +1,12 @@
-import { brewsBetween } from "@/lib/aggregate";
-import { careSessions, dueEpisodes, dueSince, type ReminderEdge } from "@/lib/care";
+import { dueSince } from "@/lib/care";
 import { gapDates, workdayMean } from "@/lib/incomplete";
-import { activeAlerts, type StoredSignal } from "@/lib/machine/signals";
+import { activeAlerts } from "@/lib/machine/signals";
 import { PER_WORKDAY_WEEKS, brewsByDate, periodStats, windowStart } from "@/lib/periods";
-import { ALERT_BIT, CARE_CLEANING, CARE_DESCALING, CARE_FILTER, cupsOf, isCare } from "@/lib/products";
+import { CARE_FILTER, cupsOf, isCare } from "@/lib/products";
 import { median } from "@/lib/stats";
 import { addDays, localParts, midnightUtc } from "@/lib/time";
 import type { MachineSummary, Overview } from "@/lib/types/overview";
-import { allEvents, allSignals, cachedUntilChange, machineStatus, missingBrews, nowS, primaryMachine, toItem, type EventRow } from "./db";
-
-/** Last signal of each run, in the order the runs were heard from. */
-function runEnds(signals: StoredSignal[]): Map<number, number> {
-  const runs = new Map<number, { end: number; receivedMs: number }>();
-  for (const s of signals) {
-    const run = runs.get(s.run);
-    runs.set(s.run, { end: Math.max(s.ts, run?.end ?? 0), receivedMs: Math.max(s.receivedMs, run?.receivedMs ?? 0) });
-  }
-  return new Map([...runs].sort(([, a], [, b]) => a.receivedMs - b.receivedMs).map(([run, { end }]) => [run, end]));
-}
+import { allEvents, allSignals, cachedUntilChange, careLog, machineStatus, missingBrews, nowS, primaryMachine, toItem, type EventRow } from "./db";
 
 function perMachine(brews: EventRow[], undated: Omit<EventRow, "ts">[], primary: number | null): MachineSummary[] {
   const machines = new Map<number, MachineSummary>();
@@ -32,7 +21,7 @@ function perMachine(brews: EventRow[], undated: Omit<EventRow, "ts">[], primary:
 
 export async function getOverview(db: D1Database): Promise<Overview> {
   const { brews, careTimes, maintenance, ...settled } = await cachedUntilChange(db, "overview", async (today) => {
-    const [events, signals, primary, gaps] = await Promise.all([allEvents(db), allSignals(db), primaryMachine(db), missingBrews(db)]);
+    const [events, signals, primary, gaps, care] = await Promise.all([allEvents(db), allSignals(db), primaryMachine(db), missingBrews(db), careLog(db)]);
     const dated = events.dated.filter((e) => !isCare(e.code));
     const undated = events.undated.filter((e) => !isCare(e.code));
     const every = [...dated, ...undated];
@@ -43,18 +32,7 @@ export async function getOverview(db: D1Database): Promise<Overview> {
     const brews = dated.filter((e) => e.ts >= since).map((e) => ({ ts: e.ts, n: e.n }));
     const perDay = brewsByDate(brews);
 
-    const programmes = events.dated
-      .filter((e) => e.code === CARE_CLEANING || e.code === CARE_DESCALING)
-      .map((e) => ({ ts: e.ts, code: e.code, brewsBefore: brewsBetween(dated, -Infinity, e.ts) }));
-    const careTimes = programmes.map((r) => r.ts);
-    const sessions = careSessions(programmes);
-
-    // Only runs that heard the machine's alerts can tell whether it asks for care.
-    const hearing = new Set(signals.filter((s) => s.bit !== null).map((s) => s.run));
-    const ends = runEnds(signals.filter((s) => hearing.has(s.run)));
-    const reminders = signals.filter(
-      (s): s is StoredSignal & ReminderEdge => s.bit === ALERT_BIT.decalc || s.bit === ALERT_BIT.cleaning,
-    );
+    const { sessions, due, brewsSince, careTimes } = care;
     const status = (await machineStatus(db)).at(-1);
 
     return {
@@ -72,10 +50,10 @@ export async function getOverview(db: D1Database): Promise<Overview> {
       machine: status ? { status: status.status, since: status.ts, alerts: activeAlerts(signals) } : null,
       maintenance: {
         sessions,
-        due: dueEpisodes(reminders, ends, [...ends.keys()].at(-1) ?? null, careTimes),
-        brewsSince: brewsBetween(dated, -Infinity, Infinity) - (programmes.at(-1)?.brewsBefore ?? 0),
-        medianDays: median(sessions.flatMap((s) => (s.days === null ? [] : [s.days]))),
-        medianBrews: median(sessions.flatMap((s) => (s.brews === null ? [] : [s.brews]))),
+        due,
+        brewsSince,
+        medianDays: median(sessions.flatMap((s) => s.daysSincePrevious ?? [])),
+        medianBrews: median(sessions.flatMap((s) => s.brewsSincePrevious ?? [])),
         lastFilterChange: events.dated.findLast((e) => e.code === CARE_FILTER)?.ts ?? null,
       },
       machines: perMachine(dated, undated, primary),

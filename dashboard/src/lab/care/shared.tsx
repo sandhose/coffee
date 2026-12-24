@@ -1,14 +1,9 @@
 import { TipRow, fmt } from "@/components/common";
+import { kindsLabel, type CareSession } from "@/lib/care";
 import { formatClock, formatDate } from "@/lib/time";
-import type { CareKind, CareSession } from "./sessions";
 
 export function days(n: number): string {
   return `${fmt.format(n)} ${n === 1 ? "day" : "days"}`;
-}
-
-export function kindsLabel(kinds: CareKind[]): string {
-  const s = kinds.join(" and ");
-  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 export function SessionTip({ session: s }: { session: CareSession }) {
@@ -26,9 +21,9 @@ export function SessionTip({ session: s }: { session: CareSession }) {
           <TipRow label="Brews since previous" value={fmt.format(s.brewsSincePrevious!)} />
         </>
       )}
-      {s.overdueDays !== undefined && (
+      {s.daysWhileDue !== undefined && (
         <>
-          <TipRow label="Machine asked for" value={days(s.overdueDays)} />
+          <TipRow label="Machine asked for" value={days(s.daysWhileDue)} />
           <TipRow label="Brews while asking" value={fmt.format(s.brewsWhileDue!)} />
         </>
       )}

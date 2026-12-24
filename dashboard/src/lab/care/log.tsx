@@ -10,10 +10,10 @@ import {
 import { useMemo } from "react";
 import { fmt } from "@/components/common";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { kindsLabel, type CareSession } from "@/lib/care";
 import { formatClock, formatDate, formatShortDate } from "@/lib/time";
 import { careQuery } from "@/server/lab/care";
-import type { CareSession } from "./sessions";
-import { days, kindsLabel } from "./shared";
+import { days } from "./shared";
 
 export const meta = {
   title: "Care log",
@@ -71,16 +71,16 @@ function columns(maxBrews: number): ColumnDef<typeof features, CareSession>[] {
     {
       id: "asked",
       header: "Asked for",
-      accessorFn: (s) => s.overdueDays ?? -1,
+      accessorFn: (s) => s.daysWhileDue ?? -1,
       sortFn: "basic",
       cell: ({ row: { original: s } }) =>
-        s.overdueDays === undefined ? (
+        s.daysWhileDue === undefined ? (
           <span className="text-muted-foreground" title="Reminders were not recorded for this interval">
             –
           </span>
         ) : (
           <div>
-            <div>{days(s.overdueDays)}</div>
+            <div>{days(s.daysWhileDue)}</div>
             <div className="text-xs text-muted-foreground">{fmt.format(s.brewsWhileDue!)} brews</div>
           </div>
         ),

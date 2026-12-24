@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
-import { addMonths, daysBetween, formatClock, formatDate, formatDayMonth, formatShortDate, localParts, midnightUtc, startOfMonth } from "@/lib/time";
-import type { CareSession, DueEpisode, Overview } from "@/lib/types/overview";
+import { kindsLabel, type CareSession, type DueEpisode } from "@/lib/care";
+import { addMonths, formatClock, formatDate, formatDayMonth, formatShortDate, localParts, midnightUtc, startOfMonth } from "@/lib/time";
+import type { Overview } from "@/lib/types/overview";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { Panel, Swatch, TipRow, fmt, useTip } from "../common";
@@ -23,8 +24,8 @@ export function MaintenancePanel({ overview }: { overview: Overview }) {
     <Panel>
       <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-3">
         <Stat label="Last done" value={formatDaysAgo(last.ts, now)}>
-          {formatDate(localParts(last.ts).date)}, {formatClock(last.ts)} · {fmt.format(brewsSince)} brews since
-          {!(last.descaling && last.cleaning) && ` · ${kindsOf(last).toLowerCase()} only`}
+          {formatDate(last.date)}, {formatClock(last.ts)} · {fmt.format(brewsSince)} brews since
+          {last.kinds.length < 2 && ` · ${kindsLabel(last.kinds).toLowerCase()} only`}
         </Stat>
         {medianDays !== null && medianBrews !== null && (
           <Stat label="Usual rhythm" value={`Every ${plural(Math.round(medianDays), "day")}`}>
@@ -60,10 +61,6 @@ function dayOf(ts: number): string {
   return formatShortDate(localParts(ts).date);
 }
 
-function kindsOf(s: CareSession): string {
-  return [s.descaling && "Descaling", s.cleaning && "Cleaning"].filter(Boolean).join(" and ").replace("and C", "and c");
-}
-
 function Stat({ label, value, children }: { label: string; value: ReactNode; children: ReactNode }) {
   return (
     <div>
@@ -82,7 +79,7 @@ function CareStrip({ sessions, due, now, longDays }: { sessions: CareSession[]; 
   if (shown.length === 0) return null;
   // The day scale keeps the marks still while the clock ticks.
   const { date: today } = localParts(now);
-  const firstDate = localParts(shown[0]!.ts).date;
+  const firstDate = shown[0]!.date;
   const start = midnightUtc(firstDate) - 2 * DAY_S;
   const end = midnightUtc(today) + 2 * DAY_S;
   const at = (ts: number) => (ts - start) / (end - start);
@@ -90,7 +87,7 @@ function CareStrip({ sessions, due, now, longDays }: { sessions: CareSession[]; 
 
   const months: string[] = [];
   for (let m = addMonths(startOfMonth(localParts(start).date), 1); m <= today; m = addMonths(m, 1)) months.push(m);
-  const gaps = shown.slice(1).map((s, i) => ({ from: shown[i]!.ts, to: s.ts, days: s.days! }));
+  const gaps = shown.slice(1).map((s, i) => ({ from: shown[i]!.ts, to: s.ts, days: s.daysSincePrevious! }));
   const episodes = due.filter((e) => (e.to ?? now) > start);
   const longest = Math.max(...gaps.map((g) => g.days), 0);
 
@@ -101,7 +98,7 @@ function CareStrip({ sessions, due, now, longDays }: { sessions: CareSession[]; 
         label={`${plural(shown.length, "session")} of descaling and cleaning since ${formatDate(firstDate)}, at most ${longest} days apart`}
         tip={tip}
         className="h-12"
-        describe={(i) => <SessionTip session={shown[i]!} due={episodeEndingAt(due, shown[i]!)} />}
+        describe={(i) => <SessionTip session={shown[i]!} />}
       >
         {(active) => (
           <>
@@ -162,22 +159,15 @@ function CareStrip({ sessions, due, now, longDays }: { sessions: CareSession[]; 
   );
 }
 
-/** The reminder a session answered: the one that cleared on its day. */
-function episodeEndingAt(due: DueEpisode[], session: CareSession): DueEpisode | undefined {
-  const { date } = localParts(session.ts);
-  return due.find((e) => e.to !== null && localParts(e.to).date === date);
-}
-
-function SessionTip({ session, due }: { session: CareSession; due: DueEpisode | undefined }) {
-  const { date } = localParts(session.ts);
-  const waited = due && daysBetween(localParts(due.from).date, date);
+function SessionTip({ session }: { session: CareSession }) {
+  const { daysSincePrevious, brewsSincePrevious, daysWhileDue } = session;
   return (
     <>
-      <div className="mb-1 font-medium">{formatDate(date)}</div>
-      <p className="text-muted-foreground">{kindsOf(session)}</p>
-      {session.days !== null && <TipRow label="Since the one before" value={plural(session.days, "day")} />}
-      {session.brews !== null && <TipRow label="Brews in between" value={fmt.format(session.brews)} />}
-      {due && <TipRow label="Machine asked" value={waited ? `${plural(waited, "day")} earlier` : "the same day"} />}
+      <div className="mb-1 font-medium">{formatDate(session.date)}</div>
+      <p className="text-muted-foreground">{kindsLabel(session.kinds)}</p>
+      {daysSincePrevious !== null && <TipRow label="Since the one before" value={plural(daysSincePrevious, "day")} />}
+      {brewsSincePrevious !== null && <TipRow label="Brews in between" value={fmt.format(brewsSincePrevious)} />}
+      {daysWhileDue !== undefined && <TipRow label="Machine asked" value={daysWhileDue ? `${plural(daysWhileDue, "day")} earlier` : "the same day"} />}
     </>
   );
 }
