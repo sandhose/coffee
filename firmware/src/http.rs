@@ -208,6 +208,7 @@
 use embassy_time::Duration;
 
 use crate::config;
+use crate::net::HTTP_SOCKETS as SOCKET_QUEUE;
 
 mod routes;
 mod scrape;
@@ -230,19 +231,8 @@ pub const PORT: u16 = 80;
 /// the cheap one is [`SOCKET_QUEUE`].
 pub const WORKERS: usize = 3;
 
-/// Acceptor tasks, queue depth, and the peak number of live TCP sockets —
-/// `edge-http` uses one number for all three.
-///
-/// Eight (the crate's own default) buys the accept backlog smoltcp does not
-/// have: five connections can sit queued while [`WORKERS`] are being served,
-/// so a browser burst is delayed rather than refused. The cost is
-/// [`RX_BUF_LEN`] + [`TX_BUF_LEN`] of `.bss` per slot and one `embassy-net`
-/// socket slot per slot.
-///
-/// Must be `>= WORKERS` (otherwise the queue cannot decouple anything) and
-/// `<=` the stack's socket pool (`SOCKET_COUNT` in [`crate::net`] provisions
-/// for it); `run_with_socket_queue` panics when the second does not hold.
-pub const SOCKET_QUEUE: usize = 8;
+// Fewer sockets than workers would leave a worker nothing to pull from.
+const _: () = assert!(SOCKET_QUEUE >= WORKERS);
 
 /// TCP receive buffer, per queued socket. A scrape request is a few hundred
 /// bytes at most.

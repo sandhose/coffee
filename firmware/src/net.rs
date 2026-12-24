@@ -162,14 +162,31 @@ pub use ra::router_advertisements;
 use stack::net_config;
 pub use stack::{Stacks, start};
 
+/// Acceptor tasks, queue depth, and the peak number of live TCP sockets of the metrics server
+/// ([`crate::http`]) — `edge-http` uses one number for all three.
+///
+/// Eight (the crate's own default) buys the accept backlog smoltcp does not have: five
+/// connections can sit queued while [`crate::http::WORKERS`] are being served, so a browser
+/// burst is delayed rather than refused. The cost is a receive and a transmit buffer of `.bss`
+/// and one `embassy-net` socket slot, per slot.
+///
+/// Must be at least [`crate::http::WORKERS`], otherwise the queue cannot decouple anything.
+pub const HTTP_SOCKETS: usize = 8;
+
+/// As [`HTTP_SOCKETS`], for the setup portal ([`crate::provisioning`]) on the softAP stack.
+///
+/// The audience is one phone loading one page, and the burst to absorb is the two or three
+/// parallel connections a captive-portal sheet opens for a page it expects to have assets.
+pub const SETUP_SOCKETS: usize = 4;
+
 /// Number of `embassy-net` socket slots to provision.
 ///
 /// `TcpSocket::new` panics ("adding a socket to a full SocketSet") if the pool is exhausted,
 /// so this must cover the *peak* number of simultaneously live sockets, not the average:
 ///
 /// - 1 for the DHCPv4 lease, used internally by the stack.
-/// - [`crate::http::SOCKET_QUEUE`] for the metrics server. That is the whole HTTP budget, not
-///   `SOCKET_QUEUE + WORKERS`: `edge-http`'s socket queue runs one acceptor per queue slot and
+/// - [`HTTP_SOCKETS`] for the metrics server. That is the whole HTTP budget, not
+///   `HTTP_SOCKETS + WORKERS`: `edge-http`'s socket queue runs one acceptor per queue slot and
 ///   re-arms an acceptor only after the worker that took *its* socket has finished with it, so
 ///   each slot owns at most one socket at a time (accepting, queued, or being served).
 ///   `edge-nal-embassy` creates the `embassy_net::tcp::TcpSocket` inside `accept()` and drops it
@@ -189,7 +206,7 @@ pub use stack::{Stacks, start};
 /// solicitations and advertisements are ICMPv6, dispatched by the interface itself), not a
 /// socket like the DHCPv4 client is, and the metrics listener serves both families from the
 /// same wildcard-bound sockets (see [`crate::http`]).
-const SOCKET_COUNT: usize = 1 + crate::http::SOCKET_QUEUE + 1 + 1 + 1 + 1;
+const SOCKET_COUNT: usize = 1 + HTTP_SOCKETS + 1 + 1 + 1 + 1;
 
 /// The name this board goes by on the network.
 ///

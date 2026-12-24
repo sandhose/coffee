@@ -69,19 +69,10 @@ use static_cell::ConstStaticCell;
 
 use crate::config::{self, Key};
 use crate::http::toolkit::{self, Heartbeat, Response, respond};
-use crate::net::{self, AP_ADDRESS, AP_URL, Provisioning};
+use crate::net::{self, AP_ADDRESS, AP_URL, Provisioning, SETUP_SOCKETS as SOCKET_QUEUE};
 use crate::{ota, wdt};
 
 // -- shared shape ------------------------------------------------------------
-
-/// Acceptor tasks, queue depth, and the peak number of live TCP sockets on the
-/// softAP stack; `edge-http` uses one number for all three, as for
-/// [`crate::http::SOCKET_QUEUE`].
-///
-/// The audience is one phone loading one page, and the burst to absorb is the
-/// two or three parallel connections a captive-portal sheet opens for a page it
-/// expects to have assets. Counted into `net::AP_SOCKET_COUNT`.
-pub const SOCKET_QUEUE: usize = 4;
 
 /// Workers running the request/response cycle. Two: one for the form, one for
 /// whatever the portal sheet asks for alongside it.
