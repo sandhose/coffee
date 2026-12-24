@@ -1,7 +1,8 @@
 # Repartitioning the board's flash
 
-The OTA image is 2,032,160 B, 97% of a 2 MiB slot. Changing the table takes a
-USB flash, so this makes the slots as large as the rest of the flash allows.
+The OTA image is 1,908,864 B, 91% of a 2 MiB slot (`docs/image-size.md` says
+what is in it). Changing the table takes a USB flash, so this makes the slots as
+large as the rest of the flash allows.
 
 ## Proposed table
 
@@ -16,7 +17,7 @@ USB flash, so this makes the slots as large as the rest of the flash allows.
 | `log` | none | `0x7c0000` + 256 KiB |
 | unassigned | `0x610000` + 1,984 KiB | `0x00f000` + 4 KiB |
 
-- **Slots:** the image goes from 97% to 55% of a slot, with 1.6 MiB free.
+- **Slots:** the image goes from 91% to 52% of a slot, with 1.7 MiB free.
   esp-hal's linker script caps an ESP32-C6 image at 4 MiB, so little is left to
   gain beyond this.
 - **`nvs` and `otadata`** stay put, so the Wi-Fi credentials and tokens survive.
@@ -37,7 +38,7 @@ USB flash, so this makes the slots as large as the rest of the flash allows.
 
 | Slots | Left for data | Why not |
 |---|---|---|
-| 3 MiB | 1,984 KiB | Nothing needs 2 MiB of data, and the image doubled since the table was made (0.93 to 1.94 MiB) |
+| 3 MiB | 1,984 KiB | Nothing needs 2 MiB of data, and the image nearly doubled since the table was made (0.93 to 1.82 MiB) |
 | 3.875 MiB | 192 KiB | Needs smaller rings, so a new layout and no plain copy, for 384 KiB more per slot |
 
 ## What the rings need

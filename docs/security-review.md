@@ -62,7 +62,7 @@ reads it once and has it for good.
 makes the board refuse such connections, so that this cannot happen by
 accident; commit F (ready) makes the token insufficient to install firmware. On
 the LAN the token stays readable. TLS on the board's server would fix that, but
-the image has about 54 KB left in its slot until the board is repartitioned
+the image has about 188 KB left in its slot until the board is repartitioned
 (`docs/repartition.md`), and the board would need a certificate to manage.
 
 ### 2. Critical: the token is all it takes to run arbitrary firmware
@@ -257,7 +257,7 @@ replies to come back, which makes a forged source useless for a request.
 
 - **P-256 rather than Ed25519.** The verifier and the ECC accelerator are
   already used by TLS. The check costs about 700 B of flash without a key and
-  3 KB with one. Ed25519 would add a second curve to an image with 54 KB left.
+  3 KB with one. Ed25519 would add a second curve to an image with 188 KB left.
 - **In a header rather than in the image.** The board can refuse before it
   erases anything, the flash layout stays the same, and firmware without the
   check ignores the header, so the first signed upload works.

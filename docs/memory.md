@@ -8,11 +8,11 @@ The linker gets 452,112 B of the 512 KiB, from `0x40800000` to `0x4086E610`. The
 
 | Part | Bytes | Notes |
 |---|---|---|
-| Code in RAM | 83,036 | 76,344 of it the Wi-Fi driver's |
-| `.data` | 24,308 | also stored in the image |
+| Code in RAM | 82,844 | 76,344 of it the Wi-Fi driver's |
+| `.data` | 24,348 | also stored in the image |
 | `.bss`, heap region | 135,168 | 132 KiB, `bsp::init` |
-| `.bss`, the rest | 154,440 | about 135,000 the firmware's, 15,000 to 24,000 the radio blobs' |
-| Main stack | 55,152 | what is left; 6,000 over the floor (`sim` build: 5,032) |
+| `.bss`, the rest | 154,816 | about 135,000 the firmware's, 15,000 to 24,000 the radio blobs' |
+| Main stack | 54,928 | what is left; 5,776 over the floor (`sim` build: 4,808) |
 | Reclaimed heap region | 65,536 | outside the linker's RAM |
 
 The stack is the remainder, so every static byte comes out of it, and so does the heap's second region. The heap is 196 KiB in all, and esp-alloc fills the reclaimed region first.

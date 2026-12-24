@@ -55,7 +55,7 @@ Use `PartitionTable::booted_partition()` (MMU-register based) for identity.
   `PartitionEntry::sha256`; the read-back SHA-256 that yields between chunks is
   rolled by hand via the C6's `esp_hal::sha` peripheral (~1 s).
 
-## Partition table (8 MB flash, release image is 0.93 MiB)
+## Partition table (8 MB flash; for the image size see docs/image-size.md)
 
 ```csv
 # Name,   Type, SubType,   Offset,   Size,     Flags
