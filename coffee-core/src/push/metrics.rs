@@ -1,4 +1,5 @@
-//! The `jura_push_*` series on `/metrics`.
+//! The `jura_push_*` series on `/metrics`, and the reasons behind
+//! `jura_stats_push_errors_total`.
 //!
 //! `dropped` items are events and signals in batches a `4xx` refused plus
 //! signals the full queue let go.
@@ -12,7 +13,81 @@ use core::fmt::Write as _;
 use super::delivery::{Result, State, Stats};
 use super::tls::TlsStats;
 use crate::clock::Uptime;
-use crate::render::BufWriter;
+use crate::text::BufWriter;
+
+/// Why a record never reached its ring, as the `reason` label of
+/// `jura_stats_push_errors_total`.
+///
+/// The firmware maps `sequential_storage`'s error enum (and its own encoder's)
+/// onto these; this crate owns the label vocabulary because the exposition
+/// format is its contract, and it does no flash I/O to produce it.
+///
+/// There is no repair counter because sequential-storage 8.0.2 does not make
+/// one possible: its `run_with_auto_repair!` catches the internal `Corrupted`
+/// error, re-erases the half-erased page and retries, so a *successful* repair
+/// is indistinguishable from a plain success at the API boundary. What is
+/// observable is the failure past that point —
+/// [`PushFailure::Corrupted`] means the library repaired and still could not
+/// proceed, which is the strictly worse event and the one worth alerting on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum PushFailure {
+    /// The record could not be encoded at all (a bug in the caller, not in the
+    /// flash): too many entries, a reserved product code, a buffer too small.
+    Encode,
+    /// The flash itself refused the operation — an `OutOfBounds` range check or
+    /// a failed ROM call. This is the one that trips
+    /// `jura_history_health` to 2 once it repeats.
+    Storage,
+    /// The ring had no room even after making room. Not expected: the rings are
+    /// pushed with overwrite-oldest semantics.
+    Full,
+    /// Corruption that survived the library's own repair pass (see the type
+    /// docs).
+    Corrupted,
+    /// The record does not fit one flash page and never will. A layout bug.
+    TooBig,
+    /// Anything else the storage layer can name but this endpoint does not
+    /// break out.
+    Other,
+}
+
+impl PushFailure {
+    /// Every reason, in the order [`PushFailure::index`] numbers them — which
+    /// is the index into [`Diagnostics::push_errors`]. Append only.
+    pub const ALL: [Self; 6] = [
+        Self::Encode,
+        Self::Storage,
+        Self::Full,
+        Self::Corrupted,
+        Self::TooBig,
+        Self::Other,
+    ];
+
+    /// Prometheus `reason` label value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Encode => "encode",
+            Self::Storage => "storage",
+            Self::Full => "full",
+            Self::Corrupted => "corrupted",
+            Self::TooBig => "too_big",
+            Self::Other => "other",
+        }
+    }
+
+    /// Position in [`PushFailure::ALL`].
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Encode => 0,
+            Self::Storage => 1,
+            Self::Full => 2,
+            Self::Corrupted => 3,
+            Self::TooBig => 4,
+            Self::Other => 5,
+        }
+    }
+}
 
 /// Appends the series for `stats` to `out`; `now` dates the last success.
 pub fn render(out: &mut BufWriter<'_>, stats: &Stats, now: Uptime) {

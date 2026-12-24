@@ -109,7 +109,6 @@
 //! the whole body rather than a checksum of it.
 
 use core::fmt::Write as _;
-use core::net::{Ipv4Addr, Ipv6Addr};
 
 use heapless::String;
 use jura_protocol as jura;
@@ -117,8 +116,11 @@ use jura_protocol as jura;
 use crate::care::{Kind, Step};
 use crate::clock::Uptime;
 use crate::history::Summary;
+pub use crate::netinfo::{IpInfo, Ipv4Info, Ipv6, Ipv6Info, MAX_DNS, MAX_SSID, NetInfo, WifiInfo};
+pub use crate::push::metrics::PushFailure;
 use crate::record::Ring;
 use crate::snapshot::{Rejected, Snapshot, Trigger};
+pub use crate::text::BufWriter;
 
 /// Bytes the firmware gives [`render`] to write a whole exposition into.
 ///
@@ -150,80 +152,6 @@ pub const MAX_PRODUCT_LABEL: usize = 40;
 /// when a name is added later.
 pub const UNKNOWN_PRODUCT: &str = "unknown";
 
-/// Why a record never reached its ring, as the `reason` label of
-/// `jura_stats_push_errors_total`.
-///
-/// The firmware maps `sequential_storage`'s error enum (and its own encoder's)
-/// onto these; this crate owns the label vocabulary because the exposition
-/// format is its contract, and it does no flash I/O to produce it.
-///
-/// There is no repair counter because sequential-storage 8.0.2 does not make
-/// one possible: its `run_with_auto_repair!` catches the internal `Corrupted`
-/// error, re-erases the half-erased page and retries, so a *successful* repair
-/// is indistinguishable from a plain success at the API boundary. What is
-/// observable is the failure past that point —
-/// [`PushFailure::Corrupted`] means the library repaired and still could not
-/// proceed, which is the strictly worse event and the one worth alerting on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum PushFailure {
-    /// The record could not be encoded at all (a bug in the caller, not in the
-    /// flash): too many entries, a reserved product code, a buffer too small.
-    Encode,
-    /// The flash itself refused the operation — an `OutOfBounds` range check or
-    /// a failed ROM call. This is the one that trips
-    /// `jura_history_health` to 2 once it repeats.
-    Storage,
-    /// The ring had no room even after making room. Not expected: the rings are
-    /// pushed with overwrite-oldest semantics.
-    Full,
-    /// Corruption that survived the library's own repair pass (see the type
-    /// docs).
-    Corrupted,
-    /// The record does not fit one flash page and never will. A layout bug.
-    TooBig,
-    /// Anything else the storage layer can name but this endpoint does not
-    /// break out.
-    Other,
-}
-
-impl PushFailure {
-    /// Every reason, in the order [`PushFailure::index`] numbers them — which
-    /// is the index into [`Diagnostics::push_errors`]. Append only.
-    pub const ALL: [Self; 6] = [
-        Self::Encode,
-        Self::Storage,
-        Self::Full,
-        Self::Corrupted,
-        Self::TooBig,
-        Self::Other,
-    ];
-
-    /// Prometheus `reason` label value.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Encode => "encode",
-            Self::Storage => "storage",
-            Self::Full => "full",
-            Self::Corrupted => "corrupted",
-            Self::TooBig => "too_big",
-            Self::Other => "other",
-        }
-    }
-
-    /// Position in [`PushFailure::ALL`].
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Encode => 0,
-            Self::Storage => 1,
-            Self::Full => 2,
-            Self::Corrupted => 3,
-            Self::TooBig => 4,
-            Self::Other => 5,
-        }
-    }
-}
-
 /// What the boot replay of the history rings cost and found.
 ///
 /// Its own type because the three series stand or fall together: a build with
@@ -245,114 +173,6 @@ pub struct Replay {
     /// it is measured against is seconds — a whole-second gauge would read 0
     /// for everything that is fine and 1 for everything that is not.
     pub millis: u32,
-}
-
-/// The station interface's IPv6 state, for the `jura_ipv6_*` series.
-///
-/// All four are always rendered: zero advertisements and no address are real
-/// observations on a network without IPv6 routers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Ipv6 {
-    /// `jura_ipv6_router_advertisements_total{lifetime="zero"}`: router
-    /// advertisements with router lifetime 0 received since boot (see
-    /// [`crate::ra`]).
-    pub ra_lifetime_zero: u32,
-    /// `jura_ipv6_router_advertisements_total{lifetime="nonzero"}`.
-    pub ra_lifetime_nonzero: u32,
-    /// `jura_ipv6_global_address`: whether the stack has a global (SLAAC)
-    /// IPv6 address.
-    pub global_address: bool,
-    /// `jura_ipv6_default_route`: whether the stack has an IPv6 default route.
-    /// Without one, hosts on other subnets cannot reach the board over IPv6
-    /// even when it has a global address.
-    pub default_route: bool,
-}
-
-/// DNS servers an [`IpInfo`] carries: embassy-net keeps at most three per
-/// family.
-pub const MAX_DNS: usize = 3;
-
-/// One address family's negotiated configuration, for `jura_ipv4_info` and
-/// `jura_ipv6_info`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IpInfo<A> {
-    /// `address`: the station's own address.
-    pub address: A,
-    /// `prefix`: the on-link prefix length.
-    pub prefix_len: u8,
-    /// `gateway`: the default router, rendered as an empty label value when
-    /// there is none.
-    pub gateway: Option<A>,
-    /// `dns`: the resolvers, comma-separated in the order given; `None`
-    /// entries are skipped.
-    pub dns: [Option<A>; MAX_DNS],
-}
-
-/// The DHCPv4 lease's configuration.
-pub type Ipv4Info = IpInfo<Ipv4Addr>;
-/// The SLAAC configuration: the global address and the advertised router.
-pub type Ipv6Info = IpInfo<Ipv6Addr>;
-
-/// Longest SSID 802.11 allows, in bytes.
-pub const MAX_SSID: usize = 32;
-
-/// The Wi-Fi association, for `jura_wifi_info`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WifiInfo {
-    ssid: [u8; MAX_SSID],
-    ssid_len: u8,
-    /// `bssid`: the access point's MAC.
-    pub bssid: [u8; 6],
-    /// `channel`: the primary channel of the association.
-    pub channel: u8,
-    /// `mac`: the station's own MAC.
-    pub mac: [u8; 6],
-    /// `ipv6_link_local`: the station's link-local address, rendered as an
-    /// empty label value when there is none.
-    pub link_local: Option<Ipv6Addr>,
-}
-
-impl WifiInfo {
-    /// An association record. `ssid` is raw bytes, not necessarily UTF-8, and
-    /// is cut at [`MAX_SSID`].
-    pub fn new(
-        ssid: &[u8],
-        bssid: [u8; 6],
-        channel: u8,
-        mac: [u8; 6],
-        link_local: Option<Ipv6Addr>,
-    ) -> Self {
-        let len = ssid.len().min(MAX_SSID);
-        let mut bytes = [0; MAX_SSID];
-        bytes[..len].copy_from_slice(&ssid[..len]);
-        Self {
-            ssid: bytes,
-            ssid_len: len as u8,
-            bssid,
-            channel,
-            mac,
-            link_local,
-        }
-    }
-
-    /// The SSID's bytes.
-    pub fn ssid(&self) -> &[u8] {
-        &self.ssid[..usize::from(self.ssid_len)]
-    }
-}
-
-/// The station interface's negotiated configuration: the `jura_*_info`
-/// series. Each part is `None`, and its series absent, while there is nothing
-/// to report: no association, no lease, no global IPv6 address.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct NetInfo {
-    /// `jura_wifi_info`.
-    pub wifi: Option<WifiInfo>,
-    /// `jura_ipv4_info`.
-    pub ipv4: Option<Ipv4Info>,
-    /// `jura_ipv6_info`.
-    pub ipv6: Option<Ipv6Info>,
 }
 
 /// A label value escaped for the exposition format: `\`, `"` and newline
@@ -1286,76 +1106,10 @@ pub fn product_label(code: u8) -> String<MAX_PRODUCT_LABEL> {
     label
 }
 
-/// A [`core::fmt::Write`] sink over a byte buffer that stops at capacity
-/// instead of panicking, latching the fact that it did.
-pub struct BufWriter<'a> {
-    buf: &'a mut [u8],
-    /// Bytes written so far.
-    len: usize,
-    /// Set once a write did not fit.
-    overflowed: bool,
-}
-
-impl<'a> BufWriter<'a> {
-    /// Wraps a buffer, to be written from its start.
-    pub fn new(buf: &'a mut [u8]) -> Self {
-        Self {
-            buf,
-            len: 0,
-            overflowed: false,
-        }
-    }
-
-    /// Bytes written so far, truncated tail included.
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Whether nothing has been written yet.
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// Whether a write did not fit, i.e. whether [`BufWriter::finish`] will
-    /// drop a tail. The caller is expected to log this: a truncated exposition
-    /// is a buffer that needs growing, not a transient error.
-    pub fn overflowed(&self) -> bool {
-        self.overflowed
-    }
-
-    /// Number of bytes to serve.
-    ///
-    /// A truncated body is cut back to the last complete line: `write!` emits a
-    /// line in several fragments, so stopping wherever capacity ran out would
-    /// leave a partial sample that no Prometheus parser accepts. Dropping the
-    /// tail keeps the body a valid (if incomplete) exposition.
-    pub fn finish(self) -> usize {
-        if !self.overflowed {
-            return self.len;
-        }
-        self.buf[..self.len]
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(0, |i| i + 1)
-    }
-}
-
-impl core::fmt::Write for BufWriter<'_> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let bytes = s.as_bytes();
-        // All-or-nothing, so the buffer never ends mid-UTF-8-sequence.
-        if bytes.len() > self.buf.len() - self.len {
-            self.overflowed = true;
-            return Err(core::fmt::Error);
-        }
-        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use core::net::{Ipv4Addr, Ipv6Addr};
+
     use super::*;
     use crate::snapshot::{Candidate, MachineId};
 
@@ -1992,13 +1746,6 @@ mod tests {
         );
     }
 
-    /// The SSID is cut at 32 bytes, the most 802.11 allows.
-    #[test]
-    fn the_ssid_is_bounded() {
-        let wifi = WifiInfo::new(&[b'x'; 40], [0; 6], 1, [0; 6], None);
-        assert_eq!(wifi.ssid(), &[b'x'; MAX_SSID]);
-    }
-
     /// No association, no lease and no global address leave their info series
     /// out entirely, while the IPv6 gauges stay.
     #[test]
@@ -2059,23 +1806,6 @@ mod tests {
         assert!(body.contains("jura_history_gap_hours_today 7\n"));
         assert!(body.contains("jura_history_epoch_uncertain 1\n"));
         assert!(body.contains("jura_brew_streak_days{kind=\"current\"} 4\n"));
-    }
-
-    #[test]
-    fn buf_writer_reports_its_length() {
-        let mut buf = [0u8; 8];
-        let mut out = BufWriter::new(&mut buf);
-        assert!(out.is_empty());
-        assert_eq!(out.write_str("abc"), Ok(()));
-        assert_eq!(out.len(), 3);
-        assert!(!out.is_empty());
-        // All-or-nothing: the 6-byte write does not fit in the 5 left, and
-        // nothing of it lands.
-        assert!(out.write_str("abcdef").is_err());
-        assert_eq!(out.len(), 3);
-        assert!(out.overflowed());
-        // No newline was ever written, so there is no whole line to serve.
-        assert_eq!(out.finish(), 0);
     }
 
     const GOLDEN_FULL: &str = r##"# HELP jura_reset_info The reason the board most recently came up; always 1.
