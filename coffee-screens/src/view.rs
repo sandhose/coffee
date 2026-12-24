@@ -26,7 +26,7 @@ use crate::brewing::Scene;
 /// The one part of the glass that is the same on all of them: it is what says
 /// how much the rest of the screen can be trusted (is there a machine, is there
 /// a clock, is there a network), and that question does not change because the
-/// reader pressed a button. [`crate::band`] paints it.
+/// reader pressed a button. `crate::band` paints it.
 #[derive(Clone, Copy)]
 pub struct Band {
     /// A short screen name at the head of the left cluster, or `None` on the
@@ -43,7 +43,7 @@ pub struct Band {
     pub bars: u8,
     /// Whether this image fabricates its data (the firmware's `sim` feature),
     /// which the band says out loud. A field rather than a `cfg!` in
-    /// [`crate::band`] — or here — because the band is handed everything it
+    /// `crate::band` — or here — because the band is handed everything it
     /// draws, and a screen module that reads a build flag is a screen module
     /// that cannot be drawn anywhere else.
     pub sim: bool,
@@ -781,7 +781,7 @@ impl BrewingView {
         Scene::of(self.brew)
     }
 
-    /// Where the indeterminate animation is in its [`BREW_BEATS`]-tick cycle.
+    /// Where the indeterminate animation is in its `BREW_BEATS`-tick cycle.
     ///
     /// Derived from the elapsed time rather than counted: [`Brew::Done`]
     /// freezes the elapsed time,

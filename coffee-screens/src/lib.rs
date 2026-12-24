@@ -25,7 +25,7 @@
 //! [`care`] are the six screens. Each has a `draw` that takes the matching view
 //! model and paints it; [`brewing`] and [`care`] additionally have
 //! `draw_window`, for the repeat frames of the animated window they share.
-//! Two more are parts of screens: [`band`], the inverted strip every screen
+//! Two more are parts of screens: `band`, the inverted strip every screen
 //! wears across the top, and `strength`, the one phrase two of the screens say
 //! about the same brew — see their own docs.
 //!

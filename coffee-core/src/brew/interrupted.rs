@@ -14,7 +14,7 @@ pub const INTERRUPTED_MAX_SECS: u64 = 600;
 /// A brew seen to start whose end was not seen, because the link was lost.
 ///
 /// It ends one of two ways. Either the next session finds the same brew still
-/// running and the tracker resumes it ([`Interrupted::resumed_by`]), or the
+/// running and the tracker resumes it (`Interrupted::resumed_by`), or the
 /// machine's counter reveals that it finished and
 /// [`crate::history::History::on_publish`] fills the inferred event with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

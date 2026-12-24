@@ -10,7 +10,7 @@
 //!
 //! # A picture and a caption, and nothing else
 //!
-//! What fills the stage is one of [`scenes`]' pixel-art scenes — Clawd cranking
+//! What fills the stage is one of `scenes`' pixel-art scenes — Clawd cranking
 //! a burr grinder, or a glass machine plumbing coffee across the counter —
 //! picked per brew by [`Scene::of`] and playing the phase the machine is
 //! actually in. Under it are two lines: the phase as a solid badge beside the
@@ -49,15 +49,15 @@
 //! plays the scene's own celebration, and swaps the phase badge for `ENJOY`.
 //! Which face that is comes from the product code [`Brew::Done`] carries,
 //! because a product code is exactly the thing only the PROGRESS payload knows
-//! (see [`stage_of`]). A measured face that also has a whole-product
+//! (see `stage_of`). A measured face that also has a whole-product
 //! [`Brew::Done::volume_ml`] prints it in the same column the in-progress
-//! millilitres just vacated (see [`draw_figures`]).
+//! millilitres just vacated (see `draw_figures`).
 //!
 //! # Why the figures sit in fixed columns
 //!
 //! The caption's second line is not one string. Each figure — percentage,
-//! millilitres, beans — is drawn at a column of its own ([`PERCENT_R`],
-//! [`VOLUME_X`], [`BEANS_X`]) wide enough for the widest thing that figure can
+//! millilitres, beans — is drawn at a column of its own (`PERCENT_R`,
+//! `VOLUME_X`, `BEANS_X`) wide enough for the widest thing that figure can
 //! ever say, and the elapsed second is right-aligned against the far margin.
 //! That costs a few pixels of air between short figures and buys the one
 //! property a screen somebody is *watching* needs: nothing on it moves except
@@ -68,7 +68,7 @@
 //! face advances every digit by the same nine pixels: `40%` and `100%` therefore
 //! end on the same pixel, and the separator after them never twitches.
 //!
-//! The phase badge gets its own gutter ([`BADGE_ROOM`]) for the same reason, and
+//! The phase badge gets its own gutter (`BADGE_ROOM`) for the same reason, and
 //! the caption's two lines both start where that gutter ends — so the pill sits
 //! in a label column with the name and the figures ranged off one edge.
 //!
@@ -78,7 +78,7 @@
 //! in. They are consts, and public, because the firmware's display task
 //! refreshes *only* that rectangle through the panel's windowed partial path
 //! instead of pushing all 480x280 once a second: it allocates one
-//! [`PartialFrame`](epd3in7::PartialFrame) over exactly these four numbers and
+//! `PartialFrame` over exactly these four numbers and
 //! [`draw_window`] fills it. Two rules follow from that and are enforced here
 //! rather than there:
 //!
@@ -104,7 +104,7 @@
 //! callers and as [`super::provisioning`] and [`super::dashboard`] do — plus two
 //! more inside the caption, which are the formatter's rather than the glyph
 //! walker's: composing the figures is split off the generic drawing
-//! ([`figures`]) and split again per pair of `write!`s ([`write_volume`]),
+//! (`figures`) and split again per pair of `write!`s (`write_volume`),
 //! because a `write!` costs a few hundred bytes of [`core::fmt`] scaffolding in
 //! whatever frame it is written in and this crate denies
 //! `clippy::large_stack_frames`.
@@ -174,13 +174,13 @@ pub const STAGE_W: u16 = 480;
 /// Height of the animated stage.
 ///
 /// A multiple of 8, and required to stay one — see the module docs. It is
-/// [`SCENE_H`] plus [`CAPTION_H`], and nothing else: the air around the picture
+/// `SCENE_H` plus `CAPTION_H`, and nothing else: the air around the picture
 /// is *outside* the window (see the module docs), so it costs a windowed tick
 /// nothing. At 176 rows a tick costs 480 x 176 / 8 = 10 560 bytes of SPI.
 ///
 /// A sum rather than a literal, and the two addends are where an edit belongs:
-/// the picture's height is not a judgement call ([`SCENE_H`]) and the caption's
-/// is ([`CAPTION_H`]), so the only number a person picks is the one they are
+/// the picture's height is not a judgement call (`SCENE_H`) and the caption's
+/// is (`CAPTION_H`), so the only number a person picks is the one they are
 /// actually choosing.
 pub const STAGE_H: u16 = (SCENE_H + CAPTION_H) as u16;
 
@@ -282,7 +282,7 @@ const UNNAMED: &str = "a coffee";
 /// The stage's rectangle, in frame coordinates.
 ///
 /// Where [`draw`] puts the stage on the full screen. Its window-local twin is
-/// [`window`], which is the same rectangle moved to the origin. Both are
+/// `window`, which is the same rectangle moved to the origin. Both are
 /// derived from one set of consts, so a windowed frame and a full one cannot
 /// disagree about where a pixel goes.
 pub const fn stage() -> Rectangle {
@@ -294,7 +294,7 @@ pub const fn stage() -> Rectangle {
 
 /// The stage's rectangle, in the partial window's own coordinates.
 ///
-/// [`Point::zero`], because a [`PartialFrame`](epd3in7::PartialFrame) built with
+/// [`Point::zero`], because a `PartialFrame` built with
 /// `new_landscape(STAGE_X, STAGE_Y, ...)` draws with its origin at the top-left
 /// of the window — so window-local `(0, 0)` *is* screen `(STAGE_X, STAGE_Y)`,
 /// and the same [`draw_stage`] call lands on the same glass either way.
@@ -391,7 +391,7 @@ where
 /// Paint the stage, and only the stage, into a window-local frame.
 ///
 /// The animation's ordinary frame: the firmware's display task hands this a
-/// [`PartialFrame`](epd3in7::PartialFrame) built over [`STAGE_X`] and friends
+/// `PartialFrame` built over [`STAGE_X`] and friends
 /// and pushes the result through the panel's windowed partial path, so a tick
 /// costs 10.3 KiB of SPI (see [`STAGE_H`]) and a DU refresh of one band of
 /// glass rather than a whole 480x280 frame.
@@ -400,10 +400,10 @@ where
 /// frame, it is its own buffer, and the previous tick's dashes are still in it.
 ///
 /// The invariant that makes this safe to mix with [`draw`]: both paint
-/// through [`draw_stage`], one at [`stage`] and one at [`window`], and those
+/// through `draw_stage`, one at [`stage`] and one at `window`, and those
 /// two rectangles are the same four consts read twice — [`stage`] keeping the
 /// stage's origin because the frame it draws into is the whole panel,
-/// [`window`] dropping it to zero because the buffer it draws into *starts*
+/// `window` dropping it to zero because the buffer it draws into *starts*
 /// there. There is no second layout to keep in step, so a frame that arrives
 /// windowed and a frame that arrives whole cannot put a pixel in two different
 /// places.

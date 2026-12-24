@@ -23,7 +23,7 @@
 //!   server is up and accepting" rather than "somebody scraped recently". A
 //!   per-request stamp would reboot the board whenever Prometheus stopped
 //!   scraping for [`HTTP_GRACE_SECS`], and during an OTA trial boot that reboot
-//!   rolls back a good image. `http::ACCEPT_HEARTBEAT` (15 s) is the cadence on
+//!   rolls back a good image. `http::toolkit`'s `ACCEPT_HEARTBEAT` (15 s) is the cadence on
 //!   a board nobody talks to.
 //! - [`stamp_provisioning`]: the setup server's acceptor, on the same terms as
 //!   [`stamp_http`]. A separate heartbeat because the two servers are on
@@ -95,7 +95,7 @@ const NET_GRACE_SECS: u64 = 60;
 
 /// Liveness grace period for the HTTP server: time since an acceptor last
 /// finished waiting for a connection (see the module docs), independent of the
-/// scrape interval. Six `http::ACCEPT_HEARTBEAT` ticks fit inside it, leaving
+/// scrape interval. Six `ACCEPT_HEARTBEAT` ticks fit inside it, leaving
 /// room for a BLE session or an OTA writer monopolising the executor for
 /// seconds at a time.
 const HTTP_GRACE_SECS: u64 = 90;

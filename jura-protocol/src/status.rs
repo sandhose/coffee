@@ -143,7 +143,7 @@ const MAX_ALERT_BYTES: usize = 8;
 ///
 /// Byte 0 is the key echo and is skipped; bytes 1.. carry the bitfield
 /// MSB-first (see the module docs). Bits beyond 63 are ignored
-/// ([`MAX_ALERT_BYTES`]).
+/// (`MAX_ALERT_BYTES`).
 pub fn alert_bits(decoded: &[u8]) -> impl Iterator<Item = u8> + '_ {
     decoded
         .iter()

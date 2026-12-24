@@ -115,7 +115,7 @@ pub const TOTAL_CODE: u8 = 0x00;
 ///
 /// A care event's entry code is `CARE_CODE_BASE + kind`, where `kind` indexes
 /// `jura_protocol::stats::MAINTENANCE_KINDS` — the same order the `0x03` care
-/// section and [`crate::history::Summary::care_counts`] use, so there is one
+/// section and [`crate::history::Summary::cups_since_care`] use, so there is one
 /// numbering for maintenance in this crate and not two:
 ///
 /// | code | kind               |

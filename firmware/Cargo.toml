@@ -17,7 +17,7 @@ bench = false
 [features]
 default = []
 # A synthetic publisher that fabricates counter movements whenever no machine is
-# in range, through the real `metrics::publish` seam (see `sim`). Off by
+# in range, through the real `machine::publish` seam (see `sim`). Off by
 # default: it makes `/metrics` report coffee nobody drank.
 sim = []
 # Known-answer checks of the TLS backend's accelerated primitives against the
@@ -100,7 +100,7 @@ embassy-net = { version = "0.9.1", features = [
 ] }
 embedded-io-async = { version = "0.7.0", features = ["defmt"] }
 # `alloc-hooks`: the pusher watches the free heap while a TLS connection is
-# open (`push::tls::heap`).
+# open (`push::tls`).
 esp-alloc = { version = "0.11.0", features = ["alloc-hooks", "defmt", "esp32c6"] }
 esp-backtrace = { version = "0.20.0", features = [
   "defmt",
@@ -295,7 +295,7 @@ heapless         = { workspace = true }
 static_cell      = "2.1.1"
 # Only for its `AtomicU32`: `esp_hal::ram(unstable(persistent))` requires
 # `esp_hal::Persistable`, which is implemented for `portable_atomic`'s atomics
-# but not `core::sync::atomic`'s (see `metrics::BOOT_COUNT`). Keep it
+# but not `core::sync::atomic`'s (see `boot::BOOT_COUNT`). Keep it
 # semver-compatible with the version esp-hal depends on.
 portable-atomic = { version = "1.14", default-features = false }
 

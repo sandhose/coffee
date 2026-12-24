@@ -77,7 +77,7 @@ pub enum Trigger {
     /// The first lifetime / maintenance query of a session, run as soon as the
     /// link is up.
     Initial = 0,
-    /// The background cadence (`BACKGROUND_STATS_INTERVAL`, or the
+    /// The background cadence (`BACKGROUND_STATS_INTERVAL_MS`, or the
     /// maintenance fallback that rides on it).
     Interval = 1,
     /// An alert-bitfield edge said the counters just moved (see

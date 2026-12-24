@@ -25,7 +25,7 @@
 //!
 //! Modules are drawn as filled rectangles through the ordinary
 //! `embedded-graphics` path, at the largest whole number of pixels per module
-//! that fits [`QR_BOX`] — whole numbers because a QR scanner reading a code
+//! that fits `QR_BOX` — whole numbers because a QR scanner reading a code
 //! whose modules alternate between three and four pixels is a scanner reading
 //! noise. The mandatory four-module quiet zone is part of that budget rather
 //! than something the surrounding layout is trusted to provide.
@@ -332,7 +332,7 @@ where
 /// each, against 3918 at version 40.
 const MAX_VERSION: Version = Version::new(10);
 
-/// Bytes each of the encoder's buffers needs at [`MAX_VERSION`].
+/// Bytes each of the encoder's buffers needs at `MAX_VERSION`.
 pub const BUFFER_LEN: usize = MAX_VERSION.buffer_len();
 
 /// Error-correction level asked for. `Medium` is the usual choice for a code
@@ -351,7 +351,7 @@ pub enum Refusal {
     /// The `WIFI:` payload did not fit [`PAYLOAD_MAX`] bytes, which takes an
     /// SSID the configuration store would not have accepted.
     Payload,
-    /// The encoder refused a payload at [`MAX_VERSION`].
+    /// The encoder refused a payload at `MAX_VERSION`.
     Encode(DataTooLong),
 }
 

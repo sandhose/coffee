@@ -10,7 +10,7 @@ use crate::time::{self, SECS_PER_HOUR, civil_from_days, local_day_number, local_
 /// The small, `Copy` view of the history, sized to be cloned out of a critical
 /// section.
 ///
-/// `metrics::render` is a plain `fn` called from the HTTP handler, so whatever
+/// `firmware::exposition::render` is a plain `fn` called from the HTTP handler, so whatever
 /// it reads has to come out from behind a `critical_section::Mutex`, which
 /// rules out the 16.4 KiB [`Detail`].
 ///

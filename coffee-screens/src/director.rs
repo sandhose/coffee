@@ -129,7 +129,7 @@ use crate::view::{Network, SetupReason};
 /// [`GRAY_PUBLISH_DEBOUNCE`] is this same debounce's other half, for the two
 /// screens [`mode_of`] draws in [`Mode::Gray4`]. Which of the two applies is
 /// read from `mode_of(screen)` fresh at arm time, never stored — see
-/// [`redraw_debounce`] for why a screen switch between a publish and its
+/// `redraw_debounce` for why a screen switch between a publish and its
 /// deadline cannot leave the two disagreeing.
 ///
 /// [`Nfc`]: Screen::Nfc
@@ -181,7 +181,7 @@ pub const NETWORK_DEBOUNCE: Duration = Duration::from_secs(10);
 /// How far out a change in the published [`SystemStatus`] arms a redraw — the
 /// arm the status LED and the glass share.
 ///
-/// Three seconds, and not routed through [`redraw_debounce`]: this is the one
+/// Three seconds, and not routed through `redraw_debounce`: this is the one
 /// debounce a 4-gray screen does not stretch to [`GRAY_PUBLISH_DEBOUNCE`].
 /// Through that stretch a blocking alert that lights the LED at once would
 /// take the alert poll's two consecutive samples plus a thirty-second gray
@@ -201,7 +201,7 @@ pub const NETWORK_DEBOUNCE: Duration = Duration::from_secs(10);
 ///
 /// # How this composes with the alert poll
 ///
-/// The two mechanisms overlap and cannot compound, because [`arm`] is
+/// The two mechanisms overlap and cannot compound, because `arm` is
 /// earliest-wins and a render consumes the pending deadline (`armed = None`):
 ///
 /// - Status change while a gray publish/alert window is pending. The poll
@@ -221,7 +221,7 @@ pub const NETWORK_DEBOUNCE: Duration = Duration::from_secs(10);
 ///   status arm collapses the hold onto a fresh sample before arming (see
 ///   [`Director::on`]). That is safe because the mask has already been trust-gated at
 ///   its source (`ble::session` publishes no alerts until its
-///   `STATUS_TRUST_AFTER` settling window has passed) and because a status flip
+///   `STATUS_TRUST_AFTER_MS` settling window has passed) and because a status flip
 ///   is a single event, not the stream of info-level edges the hold exists for.
 ///
 /// What keeps all of this from costing flashes it has not earned is the content
@@ -311,7 +311,7 @@ pub const CARE_SCREEN_MAX: Duration = Duration::from_secs(80 * 60);
 /// partial refreshes — some two and a half thousand of them per programme.
 ///
 /// What is left to animate is the scene and the checklist's marker, and
-/// [`CareView`] paces both off this tick: it holds a picture for three of them
+/// [`CareView`](crate::view::CareView) paces both off this tick: it holds a picture for three of them
 /// and blinks the marker on alternate ones. At three seconds that is a frame
 /// every nine — about as often as somebody walking past would notice one move —
 /// and a blink slow enough to read as a blink rather than as a flicker. The

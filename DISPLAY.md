@@ -419,13 +419,10 @@ carried out by `firmware/src/display.rs` and `display/`:
   card changes the hash whatever the clock says (the identifier is in
   it), and so does the end of a tag hold — which is what gets both
   halves of the hold onto the glass.
-- **Which screen is up is published**, in one direction and for one
-  consumer: `display::screens()` is a 1-slot watch that `firmware::nfc`
-  observes non-blockingly to pace its RF duty cycle (300 ms while the
-  NFC screen shows, 1.5 s otherwise — WIRING.md's power budget). The
-  reader observes the display and never the reverse; a two-byte `Screen`
-  is deliberately all it can learn, so the scan loop cannot end up with
-  opinions about what is drawn.
+- **The reader is told when its screen is up**: the display calls
+  `nfc::set_foreground`, and `firmware::nfc` paces its RF duty cycle by it
+  (300 ms while the NFC screen shows, 1.5 s otherwise — WIRING.md's power
+  budget). One bool is all the scan loop learns about what is drawn.
 
 ## Data flow
 
@@ -434,7 +431,7 @@ clone plus one short `with_detail` closure that **copies out** the
 handful of arrays the screen needs (the seven-weekday profile, 24 heatmap cells +
 gap bits, ≤8 ticker entries, care numbers). The `DETAIL` lock is never
 held anywhere near an SPI transfer; render works from the copy.
-`metrics::snapshot()` supplies link state + alerts; `clock::now_unix()`
+`machine::snapshot()` supplies link state + alerts; `clock::now_unix()`
 + coffee-core's civil-time math supply local date/weekday/HH:MM.
 
 ## Refresh policy (docs/archive/STATS.md's plan, concretised)
@@ -640,8 +637,8 @@ in.
 ## As built
 
 Implemented in `firmware/src/display.rs` and `display/` (task: locks, watches,
-the panel, and each screen's `build_*` view-model constructor) and
-`coffee-screens` (the screens themselves — `band`, `dashboard`, `status`,
+the panel, and gathering each screen's data) and
+`coffee-screens` (the dashboard's view-model constructor, the screens themselves — `band`, `dashboard`, `status`,
 `nfc`, `provisioning`, `brewing` — and their view-model types; extracted
 into their own no_std crate once every module there stopped touching
 anything only the firmware knows, see coffee-screens/src/lib.rs and
@@ -655,7 +652,7 @@ that predate the crate split and still say `display/…` for what is now
 nobody was measuring. Rather than fake one from "the link is up",
 `net::rssi_dbm` was added: the connection manager already sits idle with
 the `WifiController` in hand every 5 s (it stamps the watchdog there), so
-it samples `rssi()` into one atomic. `coffee_core::label::signal_bars`
+it samples `rssi()` there, into the same record as the addresses. `coffee_core::label::signal_bars`
 quantises dBm to the staircase's four steps, in 10 dB bands so a
 stationary board does not flicker between two heights.
 
@@ -764,7 +761,7 @@ absent while `observed_hours_today` already counts real, empty hours.
 Absent under-claims there: had any observed hour counted anything the
 slot would exist, so every one of them is a measured zero, and a zero over
 the hours we watched — with the caption saying which hours we did not — is
-exactly what the card is for. `build_dashboard` therefore promotes `None`
+exactly what the card is for. `View::new` therefore promotes `None`
 to `Some(0)` when, and only when, some hour of today was observed. (Its
 own comments still describe the `~` this card used to wear; the promotion
 they justify is unchanged.)

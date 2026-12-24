@@ -40,7 +40,7 @@
 //!
 //! The week row has one column that is not an average: today's own, which
 //! carries the live count the TODAY card prints and grows with it through the
-//! day (see [`week_cells`]). Same four marks, same scale, nothing above changes
+//! day (see `week_cells`). Same four marks, same scale, nothing above changes
 //! — but it is what makes the underlined column worth a look before the kitchen
 //! has finished the day.
 //!
@@ -56,8 +56,8 @@
 //! |---|---|
 //! | the [`StatCard`]'s [`Tone::Muted`] lip | the card's drop shadow |
 //! | two [`Tone::Faint`] hairlines per bar row | the rows' only scale |
-//! | the engraved column between the two halves | the divider ([`draw_divider`]) |
-//! | the [`Tone::Faint`] lip under the band | the band's own shadow ([`band`]) |
+//! | the engraved column between the two halves | the divider (`draw_divider`) |
+//! | the [`Tone::Faint`] lip under the band | the band's own shadow (`band`) |
 //!
 //! Every one of them is either Faint — which is paper in black & white — or the
 //! card's own Muted shadow, so the 1-bit rendering of this screen is the same
@@ -67,7 +67,7 @@
 //!
 //! The second test is that no type sits on a grey: a caption-sized line of Ink
 //! on a Faint fill reads *dirty* on real glass rather than shelved (see
-//! [`draw_footer`]). Every grey in the table above is a hairline, a shadow or a
+//! `draw_footer`). Every grey in the table above is a hairline, a shadow or a
 //! lip.
 //!
 //! # Three ages of the same screen

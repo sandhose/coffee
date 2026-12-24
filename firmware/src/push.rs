@@ -195,7 +195,7 @@ pub(crate) fn observe_session_end() {
 }
 
 /// Queues the status transition this publish brings about, if any. Called by
-/// [`crate::status::set`] on every publish.
+/// [`crate::observe::status`] on every publish.
 ///
 /// A session feeds the care tracker and then publishes its status from the
 /// same poll, so [`crate::care::snapshot`] is current here every second.

@@ -26,11 +26,11 @@
 //!   because `CARE PROGRAMME` — what the screen calls a programme the machine
 //!   has not yet named — is 278 px in the face this sets, and no column that
 //!   also holds a picture is that wide.
-//! - The picture, on the left: [`scene`]'s crew at work, the one part that
+//! - The picture, on the left: `scene`'s crew at work, the one part that
 //!   moves.
 //! - How long it has been going, as the big figure, in whole minutes.
 //! - Roughly how much longer, hedged in words rather than numbered: see
-//!   [`caption`].
+//!   `caption`.
 //! - The four steps, as a checklist with the current one marked.
 //!
 //! There is no percentage and no bar. The machine does not publish one, and a
@@ -43,7 +43,7 @@
 //! This screen reuses [`super::brewing`]'s stage rectangle, constant for
 //! constant ([`STAGE_X`] and friends are re-exported from it rather than
 //! copied): the firmware allocates exactly one
-//! [`PartialFrame`](epd3in7::PartialFrame) for the animated screens and cannot
+//! `PartialFrame` for the animated screens and cannot
 //! afford a second, so anything that changes from tick to tick has to lie in
 //! the same y 64..240 the brewing stage occupies. Everything outside it — the
 //! band, the rule under it, both hazard bands and the label — is painted once
@@ -298,7 +298,7 @@ const fn stage() -> Rectangle {
 
 /// The window's rectangle, in the partial window's own coordinates.
 ///
-/// [`Point::zero`], because a [`PartialFrame`](epd3in7::PartialFrame) built
+/// [`Point::zero`], because a `PartialFrame` built
 /// with `new_landscape(STAGE_X, STAGE_Y, ...)` draws with its origin at the
 /// top-left of the window.
 const fn window() -> Rectangle {
@@ -328,7 +328,7 @@ where
 /// Paint the window, and only the window, into a window-local frame.
 ///
 /// The animation's ordinary frame, and the same bargain
-/// [`super::brewing::draw_window`] strikes: one [`draw_stage`] drawn at two
+/// [`super::brewing::draw_window`] strikes: one `draw_stage` drawn at two
 /// rectangles that are the same four constants read twice, so a frame that
 /// arrives windowed and a frame that arrives whole cannot put a pixel in two
 /// different places.

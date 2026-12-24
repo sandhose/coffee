@@ -85,7 +85,7 @@ pub const MAX_BREW_SECS: u64 = 180;
 ///
 /// Counted in polls rather than in seconds, so it means what it says only for as
 /// long as fallback-mode polls stay a second apart. The firmware's faster
-/// in-brew cadence (`BREW_STATUS_INTERVAL`) is gated on the PROGRESS payload
+/// in-brew cadence (`BREW_STATUS_INTERVAL_MS`) is gated on the PROGRESS payload
 /// being active for exactly this reason: a mode with no payload at all can never
 /// ask for it, so this hold cannot silently shrink to one second and start
 /// mistaking the blink for a brew.
@@ -205,8 +205,8 @@ pub enum Brew {
         /// so a doppio's two shots add up rather than the second replacing the
         /// first. Each completed step counts for the recipe the machine finished
         /// rather than for the last dispensed reading anybody saw
-        /// ([`Tracker::step_poured`]); see [`Tracker::accumulate`] for how the
-        /// step boundary is found, and [`Tracker::measurements`] for why a pair
+        /// (`Tracker::step_poured`); see `Tracker::accumulate` for how the
+        /// step boundary is found, and `Tracker::measurements` for why a pair
         /// product's two cups are doubled rather than banked.
         volume_ml: Option<u16>,
         /// Shot 1 strength in half-bean units (value = beans × 2), exactly as
@@ -216,7 +216,7 @@ pub enum Brew {
         /// Shot 2 strength, same units. `None` for every single-shot product —
         /// including the ones whose payload *did* report a second strength byte,
         /// which is a phantom the machine sets on products that have no second
-        /// shot. [`Tracker::measurements`] is where it is dropped and why.
+        /// shot. `Tracker::measurements` is where it is dropped and why.
         strength2: Option<u8>,
     },
 }
@@ -463,7 +463,7 @@ impl Tracker {
     /// * With `progress` absent, the fallback machine watches
     ///   `coffee_ready`: it must have been seen set at least once this session,
     ///   must now be clear, must not be accompanied by a blocking alert or any
-    ///   of [`SUPPRESS_BITS`], and must stay that way for
+    ///   of `SUPPRESS_BITS`, and must stay that way for
     ///   [`START_CONFIRM_POLLS`] samples. It ends on the rising edge of any of
     ///   [`BREW_EVENT_BITS`], and aborts if a blocking or suppressing alert
     ///   appears. A brew started this way is *not* ended by a later `None`
@@ -557,7 +557,7 @@ impl Tracker {
     /// The ready latch goes too: after a reconnect the machine's state is
     /// unobserved, and re-deriving "a brew is running" from a ready bit that
     /// was never seen set in *this* session is precisely the mistake
-    /// [`Tracker::saw_ready`] exists to prevent.
+    /// `Tracker::saw_ready` exists to prevent.
     pub fn reset(&mut self) -> Option<Brew> {
         let before = self.state;
         *self = Self {

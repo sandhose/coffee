@@ -7,7 +7,7 @@
 //!
 //! Nothing here reads a lock, awaits anything or decides when to refresh. It
 //! is handed a [`StatusView`] and paints it, under the same band every other
-//! screen wears ([`band`](super::band)).
+//! screen wears (`band`).
 //!
 //! # Rows, not cards
 //!

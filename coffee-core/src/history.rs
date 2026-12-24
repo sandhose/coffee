@@ -42,7 +42,7 @@
 //!   tolerance this model already states: a hole no wider than
 //!   [`MAX_OBSERVATION_GAP_SECS`] between the newest record on flash and the
 //!   first publish of the new boot is continuous coverage
-//!   ([`History::restored_coverage`], fed by [`History::on_shutdown`]).
+//!   (`History::restored_coverage`, fed by [`History::on_shutdown`]).
 //!   Otherwise every OTA update would hatch an hour the device spent only forty
 //!   seconds of restarting.
 //! * **Cross-boundary deltas land in the later bucket.** Counters are read
@@ -53,7 +53,7 @@
 //! * **Baselines are restored or seeded, never zeroed.** Replay rebuilds the
 //!   product counters from the newest baseline that carries them plus the events
 //!   recorded after it, and the first publish of a session credits what the
-//!   machine counted since ([`History::check_restored`] says when it may). With
+//!   machine counted since (`History::check_restored` says when it may). With
 //!   nothing to restore, that publish only records where the counters are. A
 //!   zero baseline would turn a lifetime counter into one fabricated morning.
 //! * **An implausible delta is refused, not clamped.** Past
@@ -416,7 +416,7 @@ impl Bucket {
 ///
 /// A brew is credited by whichever of the two paths sees it first, and never by
 /// both. [`History::on_brew`] credits a watched brew at its real instant and
-/// remembers it in [`History::unreconciled`]; the next
+/// remembers it in `History::unreconciled`; the next
 /// [`History::on_publish`] subtracts those remembered brews from the counter
 /// delta and credits only the *remainder* as synthetic events. The counters stay
 /// the ground truth for the count — they are absolute, so nothing can be lost —
@@ -571,7 +571,7 @@ impl History {
     /// The counters are the ground truth for the *count* — they are absolute, so
     /// no brew can be lost — but not the only witness. Each product's delta is
     /// first offset by the brews [`History::on_brew`] already credited and the
-    /// counter read can vouch for (see [`History::mature_unreconciled`]); only
+    /// counter read can vouch for (see `History::mature_unreconciled`); only
     /// the remainder is credited, as synthetic events flagged approximate at the
     /// publish instant.
     ///
@@ -946,10 +946,10 @@ impl History {
     /// One tiny baseline-ring record, stamped now and carrying nothing but the
     /// prefix (the anchor record's shape: a record that exists for its
     /// timestamp). Its whole job is to be there on the next boot: replay raises
-    /// [`History::newest_record_unix`] to this instant, and the first publish
+    /// `History::newest_record_unix` to this instant, and the first publish
     /// after the reboot then finds the hole small enough to treat coverage as
     /// continuous instead of hatching the hour — see
-    /// [`History::restored_coverage`], which is the half of this that does the
+    /// `History::restored_coverage`, which is the half of this that does the
     /// actual work. Without a record at the reboot instant there is nothing for
     /// that check to measure against: the newest record on flash is usually the
     /// last hour tick, up to an hour old, and every reboot loses its hour.

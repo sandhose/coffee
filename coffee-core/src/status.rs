@@ -34,7 +34,7 @@ impl SystemStatus {
     /// A short, lowercase name for a human — the display's status screen puts
     /// it in a badge.
     ///
-    /// [`defmt::Format`] renders the variant's Rust name, which suits logs but
+    /// `defmt::Format` renders the variant's Rust name, which suits logs but
     /// not the glass.
     pub const fn label(self) -> &'static str {
         match self {

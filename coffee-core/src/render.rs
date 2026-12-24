@@ -122,7 +122,7 @@ use crate::record::Ring;
 use crate::snapshot::{Rejected, Snapshot, Trigger};
 use crate::text::BufWriter;
 
-/// Bytes the firmware gives [`render`] to write a whole exposition into.
+/// Bytes the firmware gives [`render_into`] to write a whole exposition into.
 ///
 /// Defined here rather than in `firmware::http`, which owns the buffer, because
 /// this crate is the one that can *test* the fit — `the_body_fits_the_firmware_buffer`

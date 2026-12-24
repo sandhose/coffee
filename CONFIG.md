@@ -70,7 +70,7 @@ over the whole range:
 
 | | |
 |---|---|
-| key | `u8` — `config::Key`'s discriminant. Do not renumber. |
+| key | `u8` — `coffee_core::config::Key`'s discriminant. Do not renumber. |
 | value | `&[u8]`, valid UTF-8, validated in and out |
 | cache | `Cache::new_uncached()` |
 | buffer | one 128-byte `align(4)` static, behind the store's mutex |
@@ -327,7 +327,7 @@ one.
 
 ### `POST /reboot`
 
-Signals the existing `ota::rebooter`, which resets 500 ms later so the response
+Signals the existing `restart::rebooter`, which resets 500 ms later so the response
 drains first — the same mechanism `POST /update` uses, for the same reason.
 It touches **no otadata and no slot state**: it is `software_reset()` and
 nothing else, so the board comes back on exactly the image it was running.
@@ -376,7 +376,7 @@ Two ways to lock yourself out, both worth saying out loud:
 This store has a second front door. When the board has no credentials at all,
 or has had credentials that did not work for five minutes, it brings up a
 `coffee-setup` hotspot and serves a bare HTML form on it that writes **these
-same keys**, through `config::check` and `Config::set`/`Config::clear`,
+same keys**, through `coffee_core::config::check` and `Config::set`/`Config::clear`,
 and then reboots. PROVISIONING.md is the whole design; what matters here is
 that nothing about the store changes for it:
 

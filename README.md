@@ -78,7 +78,7 @@ The devkit (ESP32-C6-WROOM-1, 8 MB flash) enumerates as
 
 The `sim` feature adds a task that fabricates plausible counter movements
 (a scripted office day plus a random walk) through the real
-`metrics::publish` seam, whenever no BLE session is up — so the history
+`machine::publish` seam, whenever no BLE session is up — so the history
 aggregates, the `/metrics` output and the e-paper display all have something
 to render without the Jura in the room. It never claims a BLE connection
 (`jura_ble_connected` stays 0), and it steps back the moment a real machine
@@ -131,7 +131,7 @@ Over-the-air updates are [OTA.md](OTA.md) and `./ota.sh`.
   never sends. `ble::host_runner` calls `software_reset` after a grace period instead.
 - Protocol invariants: two-phase 0x0E readiness poll, alternating
   lifetime/maintenance queries, length validation before parse, the sanity
-  window in `metrics::publish`, a heartbeat every ~6 s, and `wdt::stamp_ble()`
+  window in `machine::publish`, a heartbeat every ~6 s, and `wdt::stamp_ble()`
   right after the session's main `Timer::at(wake).await`.
 
 Open items:

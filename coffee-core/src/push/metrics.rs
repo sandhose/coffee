@@ -54,7 +54,7 @@ pub enum PushFailure {
 
 impl PushFailure {
     /// Every reason, in the order [`PushFailure::index`] numbers them — which
-    /// is the index into [`Diagnostics::push_errors`]. Append only.
+    /// is the index into [`crate::render::Diagnostics::push_errors`]. Append only.
     pub const ALL: [Self; 6] = [
         Self::Encode,
         Self::Storage,

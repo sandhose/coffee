@@ -58,7 +58,7 @@ const SPEEDUP: u64 = 60;
 const TICK: Duration = Duration::from_secs(SIM_REFRESH_SECS / SPEEDUP);
 
 /// The simulated background refresh cadence, matching
-/// `ble::session::schedule`'s `BACKGROUND_STATS_INTERVAL`.
+/// [`coffee_core::session::BACKGROUND_STATS_INTERVAL_MS`].
 const SIM_REFRESH_SECS: u64 = 300;
 
 /// Simulated seconds one [`TICK`] advances the synthetic clock.

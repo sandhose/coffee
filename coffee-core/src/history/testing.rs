@@ -162,7 +162,7 @@ impl Bridge {
 
     /// One BLE refresh: the counters go through the real sanity window, and
     /// only an accepted verdict reaches the history — exactly the seam
-    /// `metrics::publish` implements.
+    /// `machine::publish` implements.
     pub(super) fn refresh(&mut self) {
         let candidate = Candidate::from_counters(self.machine.blob().into_iter());
         let uptime = self.at().uptime;

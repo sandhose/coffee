@@ -10,7 +10,7 @@
 //! Nothing here reads a lock, awaits anything or decides when to refresh. It is
 //! handed an [`NfcView`] — the reader's whole published record
 //! ([`coffee_core::reader::State`]), copied — and paints it, under the same
-//! band every other screen wears ([`band`](super::band)).
+//! band every other screen wears (`band`).
 //!
 //! # Two presentations, one screen
 //!

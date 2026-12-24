@@ -87,7 +87,7 @@ impl History {
     /// strength no counter delta can — so it is credited here and now, rather
     /// than waiting for a refresh to notice a number moved.
     ///
-    /// What that costs is a bookkeeping obligation, and [`History::unreconciled`]
+    /// What that costs is a bookkeeping obligation, and `History::unreconciled`
     /// is it: the counters will report this brew too, minutes later, and
     /// [`History::on_publish`] has to subtract it there. Everything in this
     /// method therefore has an inverse in that one.

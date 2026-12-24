@@ -88,7 +88,7 @@ on purpose (**decided**):
 
 `net::start` builds a second stack over `interfaces.access_point` (which used
 to be dropped on the floor) with its own `StackResources<8>` and its own runner
-task. The eight slots are `provisioning::SOCKET_QUEUE` (4) + DHCP + captive DNS
+task. The eight slots are `net::SETUP_SOCKETS` (4) + DHCP + captive DNS
 + mDNS + 1 spare; there is no DHCP-client slot and no resolver slot because the
 stack is statically addressed at **`10.67.31.1/24`**, gateway itself, no IPv6.
 
@@ -155,11 +155,11 @@ not beaconing.
   workers, a 2 KiB request-head buffer (a phone browser's head runs 600-750 B
   and an overflow closes the connection silently), a 2 KiB body cap and a
   required `Content-Length`. The body cap is sized so that *any* submission
-  whose decoded fields could still pass `config::check` reaches the parser —
+  whose decoded fields could still pass `coffee_core::config::check` reaches the parser —
   the four fields at their limits are 622 B once every byte is percent-encoded
   — because a 413 is an error the sender cannot comply with. `HEAD` is routed
   like the `GET` it asks about and answered with that response's head and none
-  of its body. It reuses `http::Heartbeat` — the acceptor wrapper that stamps
+  of its body. It reuses `http::toolkit::Heartbeat` — the acceptor wrapper that stamps
   the watchdog on every completed `accept()`, client or no client — with its
   **own** facet
   (`wdt::stamp_provisioning`, 90 s grace), because the two servers are on
@@ -191,14 +191,14 @@ One field per key, all writing the same store `POST /config` writes (CONFIG.md):
 | `hostname` | yes | unchanged |
 | `ota_token` | never (hint only) | unchanged |
 
-Validation is `config::check`'s, so the page and `POST /config` can never
+Validation is `coffee_core::config::check`'s, so the page and `POST /config` can never
 disagree about what a hostname is. The body is decoded and validated in full
 *before* anything touches flash, so a bad hostname cannot leave a half-applied
 network configuration behind. Prefilled values go through
 `coffee_core::setup::write_html_escaped` — an SSID is allowed to contain `<`.
 
 On success: a "reconnect to your normal Wi-Fi" page and
-`ota::request_reset("provisioning saved")`, because stored values only take
+`restart::request_reset("provisioning saved")`, because stored values only take
 effect at boot. That reboot is also what takes the access point down.
 
 The percent-decoder, the form splitter, the `WIFI:` payload builder and the
@@ -233,9 +233,9 @@ rule the `OnceLock` carried in its type is now an invariant instead:
 `net::entered_provisioning` is the only writer, it is the only place a sender
 is taken, and it refuses a second value. Two exits, both boots:
 
-- the form saves → `ota::request_reset("provisioning saved")`;
+- the form saves → `restart::request_reset("provisioning saved")`;
 - the station comes back and **holds** for `STABLE_LINK` while provisioning →
-  `ota::request_reset("wifi recovered during provisioning")`. Measured while
+  `restart::request_reset("wifi recovered during provisioning")`. Measured while
   the link is up (`net::hold_link`) rather than after it drops, because a link
   that recovers and then stays up never reaches the "held" branch at all.
 
