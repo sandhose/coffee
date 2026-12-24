@@ -266,7 +266,7 @@ pub struct Status {
 /// `PartialEq` because the display task also compares two of these to decide
 /// whether the status screen is worth redrawing, so it has to be exactly the
 /// network facts on the glass and nothing finer.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Network {
     /// Whether the station is associated with an access point.
     pub associated: bool,
@@ -570,7 +570,7 @@ impl NfcView {
 /// stored network") is the question the firmware enters provisioning on. Its
 /// own enum so that [`crate::provisioning`] matches on something that belongs
 /// to the glass.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SetupReason {
     /// The board has never been given a network.
     NoCredentials,

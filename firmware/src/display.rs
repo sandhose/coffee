@@ -29,106 +29,13 @@
 //! near an SPI transfer, which is the one hard rule the read API has: a panel
 //! refresh is two seconds of DMA and the history task must not wait on it.
 //!
-//! # Screens, and the one button
+//! # What is up, and when it is drawn
 //!
-//! [`Screen`] is which of them is up, and it is display-task-local state: all
-//! that leaves is whether the card screen is up, which [`crate::nfc`] paces its
-//! RF duty cycle from. [`crate::button`] turns a BOOT press into a queued event and has
-//! no opinion beyond that; the task drains the queue when it wakes and folds
-//! however many presses it finds into that many [`Screen::next`] advances and
-//! one redraw — pressing three times is one refresh, not three.
-//!
-//! A card presented to the reader also selects [`Screen::Nfc`], on exactly the
-//! terms a press does — same arming, same [`AUTO_RETURN`] — because somebody
-//! holding a card at the board is asking the same question a press asks. Only
-//! a card does that: the reader publishes on its own failures and retries too
-//! (see the scan arm in [`run`]), and those arm a redraw without touching which
-//! screen is up.
-//!
-//! # The three screens that take the glass without being asked
-//!
-//! [`Screen::Provisioning`], [`Screen::Care`] and [`Screen::Brewing`], and they
-//! are the reason the cycle is not the whole story. All three appear because
-//! the board decided something was worth looking at, and all three are
-//! outside [`Screen::next`] — nothing in the cycle leads to any of them.
-//!
-//! They differ in how they end. Provisioning never does: a board asking to be
-//! given a network keeps asking, so [`home`] moves with it. A brew ends by
-//! itself, so the brewing screen carries its own two deadlines
-//! ([`BREW_DONE_BEAT`] once the coffee is in the cup, [`BREW_SCREEN_MAX`] as
-//! the backstop for a brew that never admits to finishing) and hands the glass
-//! back to [`home`] on its own. A care programme ends by itself too, and the
-//! linger that shows the finished one is the tracker's rather than the panel's:
-//! [`coffee_core::care::Programme::Done`] stays published for
-//! [`DONE_LINGER_SECS`](coffee_core::care::DONE_LINGER_SECS), so this screen
-//! draws the end of the programme and leaves on the idle that follows it, with
-//! [`CARE_SCREEN_MAX`] behind that as the backstop.
-//!
-//! Provisioning outranks both, for the reason it outranks anything: a board
-//! that cannot join a network has a problem somebody must fix, and a machine
-//! busy with itself does not. Care over brewing is a tie-break and decides
-//! nothing — the machine cannot pour a coffee and descale itself at the same
-//! time, and the wire says so.
-//!
-//! A brew or a programme the reader navigates away from — a BOOT press, and for
-//! a brew a card at the reader as well — is dismissed: that brew, or that
-//! programme, never takes the glass again, and only the next one may. Otherwise
-//! pressing BOOT during a pour would be a button that undoes itself a second
-//! later.
-//!
-//! A switch is the one thing that always reaches the glass: [`Stamp`] carries
-//! the screen, so identical content on a different screen is still a change,
-//! and the refresh that follows is forced to [`RefreshMode::Full`] (the
-//! esp32-epaper "entering" rule — a DU diff between two unrelated screens is
-//! what leaves the previous one ghosting under the new one). Everything else
-//! about the schedule below is unchanged by which screen is up.
-//!
-//! [`AUTO_RETURN`] then brings any other screen back to
-//! [`Screen::Dashboard`] on its own.
-//!
-//! # When the glass is refreshed
-//!
-//! Nine inputs, one deadline. The task selects on the publish watch, the
+//! [`Director`] decides both. This task selects on the publish watch, the
 //! reader watch, the setup watch, the brew watch, the care watch, the status
-//! watch, the clock watch, the button queue and a timer — the first six share
-//! an arm, for the reason [`run`] gives there — and every path ends in arming
-//! a redraw rather than performing one:
-//!
-//! - a publish arms one [`PUBLISH_DEBOUNCE`] out — [`GRAY_PUBLISH_DEBOUNCE`]
-//!   instead while a 4-gray screen is up, because every redraw there is a
-//!   ~2.5 s flash rather than a quiet DU one — and further publishes inside
-//!   that window do not re-arm it — a morning rush is one update, one flash;
-//! - a brew arms one immediately and, while [`Screen::Brewing`] is up, keeps
-//!   arming one every [`BREW_TICK`]; a care programme does the same, at the
-//!   slower [`CARE_TICK`] and while [`Screen::Care`] is up — the two animated
-//!   screens on this panel, and the only place the schedule is a frame rate
-//!   rather than a debounce;
-//! - a change in [`crate::nfc`]'s published state arms one [`SCAN_DEBOUNCE`]
-//!   out, which covers a card, a reader that failed to start and a reader that
-//!   stopped answering alike;
-//! - a change in the published [`SystemStatus`] — the level the status LED
-//!   renders, and the only signal here that a person has already seen react —
-//!   arms one [`STATUS_DEBOUNCE`] out, on every screen and in either mode. It is
-//!   what makes "the LED went orange" and "the glass says so" the same event
-//!   rather than two events forty seconds apart;
-//! - the alert mask is polled every [`ALERT_POLL`] and a change that survives
-//!   two consecutive polls arms one [`ALERT_DEBOUNCE`] out — again
-//!   [`GRAY_PUBLISH_DEBOUNCE`] on a 4-gray screen — which is what carries the
-//!   detail the status watch cannot: the advisory [`AlertKind::Info`] bits ("no
-//!   beans", "descale due"), and a blocking bit coming or going while another
-//!   one holds the aggregate at [`SystemStatus::MachineAlert`]. Slow because
-//!   that mask flickers seventeen times in twelve minutes around a brew, and
-//!   none of those may cost a flash;
-//! - while [`Screen::Status`] is up, the same poll compares the network facts
-//!   that screen draws ([`data::network`]) and a change arms one
-//!   [`NETWORK_DEBOUNCE`] out; on every other screen a change only updates
-//!   the comparison;
-//! - a clock step arms one immediately, because the date, every ticker stamp
-//!   and both day windows appear at once when it lands;
-//! - a BOOT press arms one for now, because the reader is standing there
-//!   with their finger on the button;
-//! - and [`REDRAW_FLOOR`] bounds how stale the "updated HH:MM" stamp and the
-//!   ages beside it can get.
+//! watch, the clock watch, the button queue and a timer, turns whichever fired
+//! into an [`Input`], and draws when the [`Effects`] that come back say so.
+//! `coffee_screens::director` documents the policy.
 //!
 //! A redraw that comes due still has to get past the [`Stamp`] gate: a 64-bit
 //! projection of exactly the values that appear on the glass, plus a
@@ -199,13 +106,11 @@
 //! [`StatusView`]: coffee_screens::view::StatusView
 //! [`history::summary`]: crate::history::summary
 //! [`history::with_detail`]: crate::history::with_detail
-//! [`SystemStatus`]: crate::status::SystemStatus
-//! [`SystemStatus::MachineAlert`]: crate::status::SystemStatus::MachineAlert
 
-use coffee_core::brew::Brew;
-use coffee_core::care::Programme;
-use coffee_core::clock::Uptime;
 use coffee_l10n::L10n;
+use coffee_screens::director::{
+    self, Attention, Director, Effects, Initial, Input, REDRAW_FLOOR, Sample, Screen, mode_of,
+};
 use coffee_screens::view::{
     BREWING_TITLE, Band, BrewingView, CARE_TITLE, CareView, NFC_TITLE, NfcView, ProvisioningView,
     SETUP_TITLE, STATUS_TITLE, SetupReason,
@@ -218,9 +123,8 @@ use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_time::{Duration, Instant, Timer};
 use epd3in7::{BwFrame, Epd3in7, Gray4Frame, Mode, PartialFrame, RefreshMode, Rotation};
 use esp_hal::Async;
-use esp_hal::gpio::{Input, Output};
+use esp_hal::gpio::{self, Output};
 use esp_hal::spi::master::SpiDma;
-use jura_protocol::status::{AlertKind, alert_ef562};
 
 use crate::{clock, config, metrics, net};
 
@@ -228,12 +132,10 @@ mod data;
 mod panel;
 mod qr;
 mod schedule;
-mod screen;
 
-use data::{build_dashboard, build_status, care_beat, care_kind, care_step, link};
+use data::{build_dashboard, build_status, care_kind, care_step, link};
 use panel::{PanelState, Surface, show, show_window};
-use schedule::{Attention, Stamp, Woke, arm, redraw_debounce};
-use screen::{Screen, home, mode_of};
+use schedule::Stamp;
 
 /// The shared SPI2 bus, as `main` builds it.
 ///
@@ -248,217 +150,14 @@ pub type Device =
     SpiDeviceWithConfig<'static, NoopRawMutex, SpiDma<'static, Async>, Output<'static>>;
 
 /// The e-paper driver as it is instantiated here.
-pub type Panel = Epd3in7<Device, Input<'static>, Output<'static>, Output<'static>>;
+pub type Panel = Epd3in7<Device, gpio::Input<'static>, Output<'static>, Output<'static>>;
 
 // -- refresh policy ----------------------------------------------------------
-
-/// How far out a publish arms a redraw, while the current screen is drawn in
-/// [`Mode::Bw`] ([`mode_of`]). Further publishes inside the window do not
-/// re-arm it, so a burst coalesces into one update. The board is
-/// mains-powered and a Fast/DU refresh is cheap, so this is kept short: the
-/// brewing screen — the only [`Mode::Bw`] screen a publish reaches; [`Nfc`]
-/// and [`Provisioning`] arm their own redraws elsewhere — reacts within
-/// seconds of a counter publish rather than sitting on one for minutes.
-///
-/// [`GRAY_PUBLISH_DEBOUNCE`] is this same debounce's other half, for the two
-/// screens [`mode_of`] draws in [`Mode::Gray4`]. Which of the two applies is
-/// read from `mode_of(screen)` fresh at arm time, never stored — see the
-/// call site in [`run`] and [`redraw_debounce`] for why a screen switch
-/// between a publish and its deadline cannot leave the two disagreeing.
-///
-/// [`Nfc`]: Screen::Nfc
-/// [`Provisioning`]: Screen::Provisioning
-const PUBLISH_DEBOUNCE: Duration = Duration::from_secs(5);
-
-/// How far out a publish, or a held alert change, arms a redraw while the
-/// current screen is drawn in [`Mode::Gray4`] — [`Screen::Dashboard`] or
-/// [`Screen::Status`] ([`mode_of`]).
-///
-/// Every 4-gray redraw is the panel's ~2.5 s GC flash: 4-gray has one
-/// waveform and it is that one (see the module docs' "Two panel modes"
-/// section) — there is no DU refresh to make a quiet update out of, the way
-/// [`PUBLISH_DEBOUNCE`]'s five seconds assumes. At thirty seconds a burst of
-/// publishes (or alert-mask changes) on a gray screen coalesces into one flash
-/// every half a minute rather than chaining a flash to every counter publish
-/// in a morning rush. [`REDRAW_FLOOR`] is unaffected — it bounds staleness,
-/// not this debounce.
-const GRAY_PUBLISH_DEBOUNCE: Duration = Duration::from_secs(30);
-
-/// How often the alert mask is sampled. This also doubles as the display
-/// task's idle wake period — the wake deadline is `due.min(next_poll)` — so
-/// the task wakes every 5 s for a cheap snapshot compare. The
-/// two-consecutive-polls alert hold (see [`ALERT_DEBOUNCE`]) costs about
-/// twice this, short enough that "fill water" reaches the glass while the
-/// person is still standing at the machine.
-const ALERT_POLL: Duration = Duration::from_secs(5);
-
-/// How far out a held alert change arms a redraw while the current screen
-/// is drawn in [`Mode::Bw`] — short, because the reader of an alert is
-/// standing at the machine. [`GRAY_PUBLISH_DEBOUNCE`] takes over on a
-/// [`Mode::Gray4`] screen, for the same reason it takes over from
-/// [`PUBLISH_DEBOUNCE`]: a badge is still worth a redraw, just not a flash
-/// for every mask change the poll's own two-consecutive-polls hold lets
-/// through.
-const ALERT_DEBOUNCE: Duration = Duration::from_secs(5);
-
-/// How far out a change in the status screen's network facts arms a redraw,
-/// while that screen is up.
-///
-/// The facts are sampled every [`ALERT_POLL`] against a heartbeat that samples
-/// them every 5 s, and after an association they step through no address,
-/// IPv4, an IPv6 address and then its route within a few seconds. Ten seconds
-/// usually lands past that run, so it is drawn once; a value that keeps
-/// flapping costs at most one flash per ten seconds, and only for the
-/// [`AUTO_RETURN`] the status screen stays up after a press.
-const NETWORK_DEBOUNCE: Duration = Duration::from_secs(10);
-
-/// How far out a change in the published [`SystemStatus`] arms a redraw — the
-/// arm the status LED and the glass share.
-///
-/// Three seconds, and not routed through [`redraw_debounce`]: this is the one
-/// debounce a 4-gray screen does not stretch to [`GRAY_PUBLISH_DEBOUNCE`].
-/// Through that stretch a blocking alert that lights the LED at once would
-/// take the alert poll's two consecutive samples plus a thirty-second gray
-/// window (up to forty seconds) to reach the dashboard, and the panel would
-/// read "the machine is fine" while the LED beside it said otherwise. A
-/// publish is bookkeeping nobody is waiting for; a status change is the one
-/// event on this task somebody has already seen.
-///
-/// Not zero either, for two reasons that both point at three seconds. A 4-gray
-/// render is a ~2.5 s flash, so nothing shorter is perceptible next to the LED —
-/// the redraw would still be settling. And [`SystemStatus`] moves in short runs:
-/// a session teardown publishes `Scanning` immediately after clearing
-/// `connected`, and the way back up walks `Scanning` → `Connecting` →
-/// `Connected` with a GATT handshake between the last two. Three seconds draws
-/// the end of such a run once instead of drawing each step of it, which is the
-/// same bargain [`CLOCK_DEBOUNCE`] makes for the same duration.
-///
-/// # How this composes with the alert poll
-///
-/// The two mechanisms overlap and cannot compound, because [`arm`] is
-/// earliest-wins and a render consumes the pending deadline (`armed = None`):
-///
-/// - Status change while a gray publish/alert window is pending. The poll
-///   armed `now + 30 s`; the status change arms `now + 3 s`, which wins. The
-///   render at +3 s draws everything that has moved — the publish's counters
-///   too — and clears the arm; it does not draw at +3 s and again at +30 s.
-///   The cost of a status change is therefore at most one extra flash, never a
-///   pair.
-/// - The poll's hold coming due after a status-driven render. `stable !=
-///   held` fires whenever it fires and arms its own `now + 30 s` from there, so
-///   the advisory half of the strip keeps its own budget. A status change does
-///   not shorten that window for the next publish; it only pre-empts the
-///   pending one it happens to overlap.
-/// - The hold mid-flight when the status changes. A blocking flip would
-///   otherwise be armed by this and still draw the old mask, because the badge
-///   strip's content is `held` and `held` is up to two polls behind — so the
-///   status arm collapses the hold onto a fresh sample before arming (see
-///   [`run`]). That is safe because the mask has already been trust-gated at
-///   its source (`ble::session` publishes no alerts until its
-///   `STATUS_TRUST_AFTER` settling window has passed) and because a status flip
-///   is a single event, not the stream of info-level edges the hold exists for.
-///
-/// What keeps all of this from costing flashes it has not earned is the content
-/// gate, not another timer: a status change the dashboard does not render —
-/// `Scanning` → `Connecting` on a board nobody is standing at — hashes to the
-/// same [`Stamp`] and is skipped outright. The screens that do show it (the
-/// state row on [`Screen::Status`], the badge strip and the band's link mark on
-/// the dashboard) are the screens that should.
-///
-/// [`SystemStatus`]: crate::status::SystemStatus
-const STATUS_DEBOUNCE: Duration = Duration::from_secs(3);
-
-/// How far out the arrival of a clock (or a step) arms a redraw. Not zero: the
-/// history task is re-anchoring on the same signal, and letting it republish
-/// first means one redraw instead of two.
-const CLOCK_DEBOUNCE: Duration = Duration::from_secs(3);
-
-/// How far out a change in [`crate::nfc`]'s published state arms a redraw.
-///
-/// Short, and for the same reason [`ALERT_DEBOUNCE`] is: whoever is looking at
-/// a card screen is standing at the board with a card in their hand. Not zero
-/// like a BOOT press, because unlike a press a reader-state change can also be
-/// the reader talking to itself — a bring-up that failed, a poll that errored,
-/// a backoff that expired — and none of those has anybody waiting on it.
-const SCAN_DEBOUNCE: Duration = Duration::from_secs(1);
-
-/// Longest the glass may go without a redraw. Bounds how stale the "updated
-/// HH:MM" stamp and the ages next to it can be.
-const REDRAW_FLOOR: Duration = Duration::from_secs(20 * 60);
 
 /// The [`Stamp`] epoch's width. Equal to [`REDRAW_FLOOR`] so that the floor,
 /// which exists to move the clock on the screen along, always fires as a stamp
 /// change rather than something the gate skips.
 const EPOCH_SECS: u64 = REDRAW_FLOOR.as_secs();
-
-/// How long a non-dashboard screen stays up with nobody pressing anything.
-///
-/// Two minutes. The dashboard is what this panel is for — it is what the
-/// kitchen sees all day — and every other screen is something somebody walked
-/// over to check. A status check should therefore not need undoing: the reader
-/// presses BOOT, reads the address or the build id, walks away, and the glass
-/// is back to brews before they have finished their coffee. Long enough to read
-/// twenty rows twice without the screen moving under you, short enough that
-/// nobody comes back to a board that "is showing the wrong thing".
-///
-/// Any press restarts it, so holding a screen means pressing the whole way
-/// round the cycle rather than waiting.
-const AUTO_RETURN: Duration = Duration::from_secs(120);
-
-/// How long [`Screen::Brewing`] lingers after the coffee is in the cup.
-///
-/// Six seconds: long enough to read "enjoy" and the time the brew took while
-/// picking the cup up, short enough that nobody is still watching a finished
-/// brew when they walk away. Shorter than
-/// [`coffee_core::brew::DONE_LINGER_SECS`], which is the tracker's linger and
-/// is sized against the machine's own `coffee_ready` bit — this one is sized
-/// against a person.
-const BREW_DONE_BEAT: Duration = Duration::from_secs(6);
-
-/// Longest [`Screen::Brewing`] may hold the glass, whatever the tracker says.
-///
-/// Four minutes, against a tracker that already gives up on a wedged brew after
-/// [`coffee_core::brew::MAX_BREW_SECS`] (three). It is therefore not the normal
-/// way this screen ends and is not meant to be: it is the backstop for the one
-/// case the tracker cannot cover, a link that drops mid-brew so that no further
-/// sample — not even the idle one — ever arrives to say the pour is over.
-const BREW_SCREEN_MAX: Duration = Duration::from_secs(240);
-
-/// The brewing screen's frame period.
-///
-/// One second, which is the session's idle poll cadence. A pour is sampled
-/// twice that fast, but a value that moved already wakes this loop through the
-/// brew watch; an animation frame twice a second would buy nothing but partial
-/// refreshes, most of which the stamp gate would throw away (the DU refresh
-/// alone costs ~0.5 s).
-const BREW_TICK: Duration = Duration::from_secs(1);
-
-/// Longest [`Screen::Care`] may hold the glass, whatever the tracker says.
-///
-/// Eighty minutes, against a tracker that already abandons a programme that
-/// never ends after [`coffee_core::care::MAX_PROGRAMME_SECS`] (seventy-five),
-/// and a descale that takes forty. Like [`BREW_SCREEN_MAX`] it is therefore not
-/// the normal way this screen ends: it is the backstop for a link that drops
-/// mid-programme, so that no further sample — not even the idle one — ever
-/// arrives to say the descale is over.
-const CARE_SCREEN_MAX: Duration = Duration::from_secs(80 * 60);
-
-/// The care screen's frame period.
-///
-/// Three seconds, where the brewing screen's is one, because the two screens
-/// are watched for different lengths of time and say things that move at
-/// different speeds. A descale takes about forty minutes and both figures on
-/// this screen are drawn in whole minutes, so a 1 Hz tick would buy nothing but
-/// partial refreshes — some two and a half thousand of them per programme.
-///
-/// What is left to animate is the scene and the checklist's marker, and
-/// [`CareView`] paces both off this tick: it holds a picture for three of them
-/// and blinks the marker on alternate ones. At three seconds that is a frame
-/// every nine — about as often as somebody walking past would notice one move —
-/// and a blink slow enough to read as a blink rather than as a flicker. The
-/// effective period is nearer 3.5 s, the DU refresh's half second on top; see
-/// [`show_window`].
-const CARE_TICK: Duration = Duration::from_secs(3);
 
 /// Fast refreshes between two flashing full ones (driver's hygiene note).
 const FULL_EVERY: u32 = 5;
@@ -499,34 +198,48 @@ const FULL_AFTER: Duration = Duration::from_secs(60 * 60);
 /// over, where a brew never does.
 const WINDOWS_PER_FULL: u32 = 40;
 
-/// Alert bits worth a badge, as a mask over [`alert_ef562`]'s table.
-///
-/// [`AlertKind::Block`] and [`AlertKind::Info`] only: `State` bits are
-/// transient by definition (heating up, rinsing, "enjoy your product") and a
-/// badge for one would be gone before the next refresh, leaving a lie on the
-/// glass for twenty minutes. Unnamed bits are excluded for the same reason
-/// [`jura_protocol::status::mask_has_blocking`] excludes them — an unknown bit
-/// is far more likely a family-specific state than a real alert.
-fn badge_worthy(mask: u64) -> u64 {
-    let mut out = 0u64;
-    for bit in 0..64u8 {
-        if mask & (1 << bit) == 0 {
-            continue;
-        }
-        if matches!(
-            alert_ef562(bit),
-            Some((_, AlertKind::Block | AlertKind::Info))
-        ) {
-            out |= 1 << bit;
-        }
-    }
-    out
-}
-
 /// Tells the card reader whether its screen is up, for its poll pacing. Called
 /// at every screen change.
 fn announce(screen: Screen) {
     crate::nfc::set_foreground(screen == Screen::Nfc);
+}
+
+/// The machine's raw alert mask, zero while it has reported none.
+///
+/// Its own `#[inline(never)]` function so the snapshot clone never lands in the
+/// task's frame.
+#[inline(never)]
+fn alerts() -> u64 {
+    metrics::snapshot().alerts.unwrap_or(0)
+}
+
+/// Why the setup screen is up, in the screen's vocabulary.
+const fn setup_reason(reason: net::Provisioning) -> SetupReason {
+    match reason {
+        net::Provisioning::NoCredentials => SetupReason::NoCredentials,
+        net::Provisioning::Unreachable => SetupReason::Unreachable,
+    }
+}
+
+/// Logs what an input changed.
+fn trace(effects: &Effects, director: &Director) {
+    if let Some(status) = effects.status {
+        debug!("display: status -> {}, redrawing shortly", status);
+    }
+    if let Some(held) = effects.held {
+        debug!("display: alert mask held at {=u64:#x}", held);
+    }
+    if effects.network {
+        debug!("display: network changed, redrawing status shortly");
+    }
+    if let Some(cause) = effects.selected {
+        let screen = director.screen().name();
+        if cause.unasked() {
+            info!("display: {=str} {=str}", cause.label(), screen);
+        } else {
+            debug!("display: {=str} {=str}", cause.label(), screen);
+        }
+    }
 }
 
 // -- the task ----------------------------------------------------------------
@@ -663,78 +376,23 @@ pub async fn run(mut panel: Panel) {
     // reset by any full-screen refresh, whichever screen paid for it.
     let mut windows_since_full = 0u32;
     let mut last_full = Instant::now();
-    let mut last_draw = Instant::now();
 
-    // Whether the board is asking to be given a network, and why. Read once
-    // here rather than only awaited below, because the no-credentials path
-    // sets it inside `net::start` — long before this task is spawned.
-    let mut provisioning = net::provisioning();
-
-    // Which screen is up, and when it gives up on being up. `return_at` is
-    // `None` on whatever `home` is, which is the screen there is nothing to
-    // return from.
-    let mut screen = home(provisioning);
-    let mut return_at: Option<Instant> = None;
-    announce(screen);
-
-    // The brew being drawn, when one is. Kept rather than re-read at render
-    // time because the watch's published value is the view — see `brews`
-    // above — and because the screen has to keep drawing the finished brew for
-    // `BREW_DONE_BEAT` after the tracker has stopped talking about it.
-    let mut brew = crate::brew::snapshot();
-    // When the brewing screen gives up the glass: `BREW_DONE_BEAT` past a
-    // completion, `BREW_SCREEN_MAX` past an entry. The brewing screen's own
-    // deadline, kept apart from `return_at` because it is not an auto-return —
-    // a press does not restart it, it cancels it.
-    let mut brew_leave: Option<Instant> = None;
-    // The `since` of a brew the reader has navigated away from. Compared rather
-    // than counted, so a dismissal is exactly as long-lived as the brew that
-    // earned it: the next brew has a different start instant and takes the
-    // glass normally.
-    let mut dismissed: Option<Uptime> = None;
-
-    // The care programme being drawn, kept for the reason `brew` is: the watch's
-    // published value is the view, and `Programme::Done` has to stay on the
-    // glass for as long as the tracker goes on publishing it.
-    let mut programme = crate::care::snapshot();
-    // When the care screen was entered. One piece of state where the brewing
-    // screen has two, because it does both jobs: it is the origin `care_beat`
-    // counts the animation's ticks from, and it is what `CARE_SCREEN_MAX` is
-    // measured against. A programme needs no equivalent of `BREW_DONE_BEAT` —
-    // the linger that shows the finished one is the tracker's.
-    let mut care_since: Option<Instant> = None;
-    // The `since` of a programme the reader has pressed away, on the same terms
-    // as `dismissed` above and for the same reason.
-    let mut care_dismissed: Option<Uptime> = None;
-    // What the reader looked like the last time this task considered it.
-    // Compared rather than remembered as a flag, so a card that lands while a
-    // refresh is on the wire is still noticed on the next pass round the loop.
-    let mut last_attention = Attention::of(&crate::nfc::snapshot());
-
-    // The alert strip's two-poll hold: `seen` is the previous poll and `held`
-    // is the intersection, i.e. exactly the bits that have survived both.
-    let mut seen = 0u64;
-    let mut held = 0u64;
-    let mut next_poll = Instant::now();
-    // The status screen's network facts as of the last poll, tracked on every
-    // screen so that entering the status screen is not itself a change.
-    let mut last_network = data::network();
-    // The last published [`SystemStatus`] this task has acted on.
-    //
-    // Compared rather than trusted as a notification, as `last_attention` is
-    // for the reader: `crate::status` is a level and `ble::session`'s
-    // `Session::publish_status` republishes it at the end of every status
-    // read, so the watch fires once a second for the whole life of a session
-    // with the same value in it. What this task means by "the status changed"
-    // is the value moving.
-    //
-    // Seeded from the receiver rather than left `None` so that `main`'s
-    // `Booting` — or whatever the radios have published by the time this task is
-    // spawned — is not re-reported as a change on the first pass. The first
-    // frame goes up regardless (`armed` below starts at zero).
-    let mut last_state = system.as_mut().and_then(|receiver| receiver.try_get());
-    // Armed at zero so the first frame goes up immediately.
-    let mut armed = Some(Instant::now());
+    // Read once here rather than only awaited below: the no-credentials path
+    // sets `provisioning` inside `net::start`, long before this task is
+    // spawned. The status is seeded so that whatever the radios have published
+    // by now is not reported as a change on the first pass.
+    let mut director = Director::new(
+        Initial {
+            provisioning: net::provisioning().map(setup_reason),
+            brew: crate::brew::snapshot(),
+            programme: crate::care::snapshot(),
+            attention: Attention::of(&crate::nfc::snapshot()),
+            network: data::network(),
+            status: system.as_mut().and_then(|receiver| receiver.try_get()),
+        },
+        clock::now_uptime(),
+    );
+    announce(director.screen());
 
     info!(
         "display: 480x280, 4-gray dashboard and status, B/W elsewhere, redraw floor {} s",
@@ -742,8 +400,7 @@ pub async fn run(mut panel: Panel) {
     );
 
     loop {
-        let due = armed.unwrap_or(last_draw + REDRAW_FLOOR);
-        let wake = due.min(next_poll);
+        let wake = Instant::from_millis(director.wake_at().as_millis());
 
         let publish = async {
             match published.as_mut() {
@@ -775,7 +432,7 @@ pub async fn run(mut panel: Panel) {
         // `changed` because the no-credentials path enters provisioning inside
         // `net::start`, before this task is ever polled.
         let setup = async {
-            match (provisioning, setups.as_mut()) {
+            match (director.provisioning(), setups.as_mut()) {
                 (None, Some(receiver)) => receiver.get().await,
                 _ => core::future::pending().await,
             }
@@ -809,420 +466,60 @@ pub async fn run(mut panel: Panel) {
         // Six watches on one arm, which is where `embassy_futures` does stop —
         // a seventh would have to nest a `select` inside this one. The grouping
         // is a statement of meaning: every one of these says "something upstream
-        // moved, arm a redraw", and they differ only in how far out and in
-        // whether the screen should come to meet it. The other three arms of the
-        // outer select — the clock, the button and the deadline — are a
-        // different sentence.
+        // moved". The other three arms of the outer select — the clock, the
+        // button and the deadline — are a different sentence.
         let upstream = async {
             match select6(publish, scan, setup, brewed, cared, state).await {
-                Either6::First(()) => Woke::Publish,
-                Either6::Second(()) => Woke::Scan,
-                Either6::Third(reason) => Woke::Provisioning(reason),
-                Either6::Fourth(update) => Woke::Brew(update),
-                Either6::Fifth(update) => Woke::Care(update),
-                Either6::Sixth(state) => Woke::Status(state),
+                Either6::First(()) => Input::Publish,
+                // Non-blocking, and never a wait on the reader task; see
+                // `crate::nfc`'s module docs.
+                Either6::Second(()) => Input::Scan(Attention::of(&crate::nfc::snapshot())),
+                Either6::Third(reason) => Input::Provisioning(setup_reason(reason)),
+                Either6::Fourth(update) => Input::Brew(update),
+                Either6::Fifth(update) => Input::Care(update),
+                Either6::Sixth(status) => Input::Status {
+                    status,
+                    alerts: alerts(),
+                },
             }
         };
 
-        match select4(upstream, step, presses.receive(), Timer::at(wake)).await {
-            // Arming takes the earlier of the two deadlines, which is what
-            // gives a publish its debounce for free: a second publish inside
-            // the window asks for `now + <debounce>`, which is always later
-            // than what the first one asked for, so the window does not
-            // recede. A burst of publishes inside the window is one update —
-            // and, while a 4-gray screen is up, one flash rather than one
-            // every five seconds (`redraw_debounce`, `GRAY_PUBLISH_DEBOUNCE`).
-            Either4::First(Woke::Publish) => {
-                arm(
-                    &mut armed,
-                    Instant::now() + redraw_debounce(screen, PUBLISH_DEBOUNCE),
-                );
-                continue;
-            }
-            // The reader published something. What that is worth is decided
-            // here, from a three-value projection rather than from the
-            // publication itself.
-            //
-            // Whether to redraw soon is [`Attention`]: a card, a hold that
-            // expired, or the reader changing state. Not the whole
-            // record — a PN532 that comes up and dies in a loop publishes a
-            // rising error count every backoff cycle, and a panel that spent a
-            // flashing refresh on each of them would burn its refresh budget
-            // reporting a number nobody is waiting for. That number still
-            // reaches the glass on the next scheduled redraw, and at once if
-            // somebody presses BOOT to go and look.
-            //
-            // Whether to switch screens is narrower still: only a card. The
-            // same broken reader would otherwise take the kitchen's dashboard
-            // away every minute, forever.
-            Either4::First(Woke::Scan) => {
-                // Non-blocking, and never a wait on the reader task; see
-                // `crate::nfc`'s module docs.
-                let attention = Attention::of(&crate::nfc::snapshot());
-                if attention == last_attention {
-                    continue;
-                }
-                let presented = attention.scans != last_attention.scans;
-                last_attention = attention;
-
-                let now = Instant::now();
-                arm(&mut armed, now + SCAN_DEBOUNCE);
-                if !presented {
-                    continue;
-                }
-
-                // A card wins over a pour, and taking the glass off the brewing
-                // screen dismisses that brew exactly as a press does: somebody
-                // is holding a card at the board, and having the panel snap back
-                // to the coffee a second later would make the reader unusable
-                // for as long as the machine is running.
-                if screen == Screen::Brewing {
-                    dismissed = brew.started();
-                    brew_leave = None;
-                }
-
-                // Auto-show, on exactly the terms a BOOT press gets: the same
-                // `arm`, the same `AUTO_RETURN`, so the kitchen still gets its
-                // dashboard back two minutes later with nobody touching the
-                // board. Restarted on every card, as a press restarts it —
-                // somebody working through a handful of cards should not have
-                // the screen taken away mid-stack.
-                if screen != Screen::Nfc {
-                    screen = Screen::Nfc;
-                    announce(screen);
-                    debug!("display: card presented, screen -> {}", screen.name());
-                }
-                return_at = Some(now + AUTO_RETURN);
-                arm(&mut armed, now + AUTO_RETURN);
-                continue;
-            }
-            // The board has put up its setup hotspot. That is the one event
-            // that takes the screen without asking and does not give it back
-            // on a timer: `home` moves with it, so a press still leaves and
-            // the auto-return still comes back here. Armed for now because
-            // whoever is going to fix this is standing at the machine.
-            Either4::First(Woke::Provisioning(reason)) => {
-                provisioning = Some(reason);
-                screen = Screen::Provisioning;
-                return_at = None;
-                arm(&mut armed, Instant::now());
-                announce(screen);
-                info!("display: provisioning started, screen -> {}", screen.name());
-                continue;
-            }
-            // The brew tracker moved. Every arm of this stores the new value
-            // first — the render reads it, and a state this task declines to
-            // change screens for is still a state the glass may have to draw —
-            // and every arm ends in an `arm` for now, because a phase, a
-            // percentage or a completion is a thing somebody is watching for
-            // and must not wait out the next tick.
-            Either4::First(Woke::Brew(update)) => {
-                let now = Instant::now();
-                brew = update;
-                match update {
-                    // A brew nobody is showing yet. Provisioning outranks it, a
-                    // care programme outranks it, and so does a reader who has
-                    // already said no to this particular brew.
-                    Brew::Active { since, .. } if screen != Screen::Brewing => {
-                        if provisioning.is_none()
-                            && !programme.running()
-                            && dismissed != Some(since)
-                        {
-                            screen = Screen::Brewing;
-                            // Not an auto-return: this screen ends on its own
-                            // deadline, which the entry sets here as a backstop
-                            // in case no further sample ever arrives.
-                            return_at = None;
-                            brew_leave = Some(now + BREW_SCREEN_MAX);
-                            arm(&mut armed, now);
-                            announce(screen);
-                            info!("display: brew started, screen -> {}", screen.name());
-                        }
-                    }
-                    // Already up: a phase or a percentage moved, and the frame
-                    // showing it should not wait for the animation's next tick.
-                    Brew::Active { .. } => arm(&mut armed, now),
-                    // The coffee is in the cup. The screen stays for a beat to
-                    // say so — `Brew::Done` freezes the elapsed time, so what it
-                    // says is how long the brew took.
-                    Brew::Done { .. } if screen == Screen::Brewing => {
-                        brew_leave = Some(now + BREW_DONE_BEAT);
-                        arm(&mut armed, now);
-                    }
-                    // Aborted, timed out, or the link dropped. Nothing to
-                    // celebrate and nothing left to draw, so the glass goes
-                    // back at once rather than sitting on a frozen pour.
-                    Brew::Idle if screen == Screen::Brewing => {
-                        screen = home(provisioning);
-                        brew_leave = None;
-                        arm(&mut armed, now);
-                        announce(screen);
-                        debug!("display: brew ended, back to {}", screen.name());
-                    }
-                    Brew::Done { .. } | Brew::Idle => {}
-                }
-                continue;
-            }
-            // The care tracker moved, and the arm is the brew one's twin: the
-            // new value is stored first because the render reads it, and every
-            // path arms for now, because a step changing is the machine asking
-            // the operator for something.
-            Either4::First(Woke::Care(update)) => {
-                let now = Instant::now();
-                programme = update;
-                match update {
-                    // A programme nobody is showing yet. Provisioning outranks
-                    // it, and so does a reader who has already pressed this
-                    // particular programme away.
-                    Programme::Running { since, .. } if screen != Screen::Care => {
-                        if provisioning.is_none() && care_dismissed != Some(since) {
-                            // A pour and a programme cannot overlap on the wire,
-                            // so this is a tie-break rather than a contest — but
-                            // if one is somehow on the glass its deadline has to
-                            // go with it, or it would take the care screen away
-                            // in the middle of a descale.
-                            if screen == Screen::Brewing {
-                                dismissed = brew.started();
-                                brew_leave = None;
-                            }
-                            screen = Screen::Care;
-                            // Not an auto-return: this screen leaves when the
-                            // tracker says the programme is over, and
-                            // `CARE_SCREEN_MAX` past this instant if it never
-                            // does.
-                            return_at = None;
-                            care_since = Some(now);
-                            arm(&mut armed, now);
-                            announce(screen);
-                            info!(
-                                "display: care programme started, screen -> {}",
-                                screen.name()
-                            );
-                        }
-                    }
-                    // Already up: a step moved, and the frame saying so should
-                    // not wait for the animation's next tick.
-                    Programme::Running { .. } => arm(&mut armed, now),
-                    // Over. The screen says so for as long as the tracker keeps
-                    // publishing it — `DONE_LINGER_SECS`, a minute — which is
-                    // what puts the finished checklist in front of whoever has
-                    // to come back and put the tray in.
-                    Programme::Done { .. } if screen == Screen::Care => arm(&mut armed, now),
-                    // The linger expired, or the tracker gave up on a programme
-                    // that never ended. Either way there is nothing left to
-                    // draw.
-                    Programme::Idle if screen == Screen::Care => {
-                        screen = home(provisioning);
-                        care_since = None;
-                        arm(&mut armed, now);
-                        announce(screen);
-                        debug!("display: care programme over, back to {}", screen.name());
-                    }
-                    Programme::Done { .. } | Programme::Idle => {}
-                }
-                continue;
-            }
-            // The signal the status LED runs on, so the glass follows the LED
-            // within `STATUS_DEBOUNCE`.
-            //
-            // The value, not the notification, is the event: see `last_state` for
-            // why (a live session republishes the same level once a second).
-            Either4::First(Woke::Status(state)) => {
-                if last_state == Some(state) {
-                    continue;
-                }
-                last_state = Some(state);
-                let now = Instant::now();
-                // Collapse the alert strip's two-poll hold onto the mask as it
-                // stands right now, and do it here rather than leaving it to the
-                // poll below.
-                //
-                // Without this the arm would change nothing on the dashboard:
-                // the badge strip draws `held`, `held` is up to two
-                // `ALERT_POLL`s behind the bit that just lit the LED, so the
-                // redraw three seconds from now would hash identically to the
-                // frame already on the glass and be skipped.
-                //
-                // It does not weaken the hold, because the hold is not what makes
-                // this mask trustworthy: `ble::session` publishes no alerts at all
-                // until its `STATUS_TRUST_AFTER` window has passed, so the
-                // dongle's stale opening snapshot never reaches anybody (and
-                // `SystemStatus::MachineAlert` is computed from that same trusted
-                // read). What the hold is for is the stream of info-level edges
-                // a brew produces — seventeen in twelve minutes, measured — and a
-                // status flip is not one of those: `SystemStatus` is a coarse
-                // level that moves a handful of times an hour on a healthy board.
-                // `seen` moves with `held` so the next poll differences against
-                // what was actually promoted rather than re-firing on it.
-                let mask = badge_worthy(metrics::snapshot().alerts.unwrap_or(0));
-                seen = mask;
-                held = mask;
-                arm(&mut armed, now + STATUS_DEBOUNCE);
-                debug!("display: status -> {}, redrawing shortly", state);
-                continue;
-            }
-            // The clock changes the date, both day windows and every ticker
-            // stamp at once, so it is worth its own short debounce.
+        let woke = select4(upstream, step, presses.receive(), Timer::at(wake)).await;
+        let now = Instant::now();
+        let input = match woke {
+            Either4::First(input) => input,
             Either4::Second(()) => {
                 debug!("display: clock stepped, redrawing shortly");
-                arm(&mut armed, Instant::now() + CLOCK_DEBOUNCE);
-                continue;
+                Input::Clock
             }
             // A press, plus whatever else has queued up behind it while the
-            // last refresh was on the wire. Every one of them advances the
-            // cycle — three presses land three screens on — but only one
-            // redraw follows, because the loop arms rather than draws.
+            // last refresh was on the wire.
             Either4::Third(()) => {
-                // Pressing while a brew is on the glass means "not now": this
-                // brew is dismissed and cannot come back, or the press would be
-                // undone by the next PROGRESS sample a second later. Only the
-                // next brew, with a different start instant, may take the
-                // glass again.
-                if screen == Screen::Brewing {
-                    dismissed = brew.started();
-                    brew_leave = None;
-                }
-                // And the same for a programme, which needs it more: the care
-                // watch publishes on every step, so a press that only moved the
-                // screen on would be undone by the next one — minutes later, on
-                // a screen nobody was expecting back.
-                if screen == Screen::Care {
-                    care_dismissed = programme.started();
-                    care_since = None;
-                }
-                screen = screen.next();
+                let mut presses_seen = 1;
                 while presses.try_receive().is_ok() {
-                    screen = screen.next();
+                    presses_seen += 1;
                 }
-                let now = Instant::now();
-                // The reader is standing at the panel with a finger on the
-                // button, so this arms for now; the auto-return goes through
-                // the same earliest-wins schedule, so nothing has to poll for it.
-                arm(&mut armed, now);
-                // Keyed on `home` rather than on a variant, unlike every
-                // other match on `Screen` in this file: the rule is "anything
-                // that is not the screen this panel belongs on comes back to
-                // it", and which screen that is depends on whether the board
-                // is waiting to be configured.
-                return_at = if screen == home(provisioning) {
-                    None
-                } else {
-                    Some(now + AUTO_RETURN)
-                };
-                if let Some(at) = return_at {
-                    arm(&mut armed, at);
-                }
-                announce(screen);
-                debug!("display: screen -> {}", screen.name());
-                continue;
-            }
-            Either4::Fourth(()) => {}
-        }
-
-        let now = Instant::now();
-        // The badge strip's detail: bits that survive two consecutive polls. A
-        // status change also collapses this hold onto a fresh sample and arms a
-        // short redraw of its own, so what is left to this poll is what a
-        // `SystemStatus` cannot say:
-        // the advisory `Info` bits, and a blocking bit moving while another holds
-        // the aggregate at `MachineAlert`. The two do not fight, because `arm` is
-        // earliest-wins and a render consumes the pending deadline;
-        // `STATUS_DEBOUNCE` walks through every case of the overlap.
-        if now >= next_poll {
-            next_poll = now + ALERT_POLL;
-            let mask = badge_worthy(metrics::snapshot().alerts.unwrap_or(0));
-            let stable = mask & seen;
-            seen = mask;
-            if stable != held {
-                debug!("display: alert mask held at {=u64:#x}", stable);
-                held = stable;
-                arm(&mut armed, now + redraw_debounce(screen, ALERT_DEBOUNCE));
-            }
-            let network = data::network();
-            if network != last_network {
-                last_network = network;
-                if screen == Screen::Status {
-                    debug!("display: network changed, redrawing status shortly");
-                    arm(&mut armed, now + NETWORK_DEBOUNCE);
+                Input::Button {
+                    presses: presses_seen,
                 }
             }
-        }
+            Either4::Fourth(()) => {
+                Input::Deadline(director.poll_due(clock::uptime(now)).then(|| Sample {
+                    alerts: alerts(),
+                    network: data::network(),
+                }))
+            }
+        };
 
-        // Nobody has pressed anything for two minutes: back to what the
-        // kitchen expects to see. Re-armed and looped rather than drawn from
-        // here, so the deadline this iteration computed cannot be the stale
-        // one a switch has just invalidated.
-        if return_at.is_some_and(|at| now >= at) {
-            screen = home(provisioning);
-            return_at = None;
-            arm(&mut armed, now);
-            announce(screen);
-            debug!("display: idle, back to {}", screen.name());
+        let effects = director.on(input, clock::uptime(now));
+        trace(&effects, &director);
+        if effects.selected.is_some() {
+            announce(director.screen());
+        }
+        if !effects.draw {
             continue;
         }
-
-        // The brewing screen's own deadline, beside the auto-return and on the
-        // same terms: re-armed and looped rather than drawn from here. It is a
-        // beat past a completion and `BREW_SCREEN_MAX` past an entry, and it
-        // always hands the glass back to `home` — which is what makes the
-        // provisioning screen reappear underneath a brew that was poured while
-        // the setup hotspot was up.
-        if brew_leave.is_some_and(|at| now >= at) {
-            brew_leave = None;
-            screen = home(provisioning);
-            return_at = None;
-            arm(&mut armed, now);
-            announce(screen);
-            debug!("display: brew over, back to {}", screen.name());
-            continue;
-        }
-
-        // The care screen's ceiling, and the only deadline it has: the ordinary
-        // way out is the tracker's own idle, so this fires for a programme that
-        // stopped being published at all — a link that dropped mid-descale.
-        // Re-armed and looped like the two deadlines above it.
-        if screen == Screen::Care && care_since.is_some_and(|at| now >= at + CARE_SCREEN_MAX) {
-            care_since = None;
-            screen = home(provisioning);
-            return_at = None;
-            arm(&mut armed, now);
-            announce(screen);
-            debug!(
-                "display: care programme unheard from, back to {}",
-                screen.name()
-            );
-            continue;
-        }
-
-        if now < due {
-            continue;
-        }
-        armed = None;
-        // Except the auto-return, which survives the render it may well have
-        // caused: without this the pending deadline would be thrown away with
-        // everything else here, and the return would only be noticed at the
-        // next `ALERT_POLL` — a two-minute promise kept up to thirty seconds
-        // late. Re-arming is enough because `arm` is earliest-wins.
-        if let Some(at) = return_at {
-            arm(&mut armed, at);
-        }
-        // And the animation's next frame, armed here, before the stamp gate
-        // below: a frame that hashes identical to the last (a phase that has
-        // not moved inside the same second, a percentage the machine has not
-        // updated) is skipped by the gate with a `continue`, so a `BREW_TICK`
-        // armed past the gate would never be reached and the animation would
-        // stop at the first unchanged frame until `REDRAW_FLOOR`. Arming first
-        // costs one wake per tick, on the two screens that animate only.
-        match screen {
-            Screen::Brewing => arm(&mut armed, now + BREW_TICK),
-            Screen::Care => arm(&mut armed, now + CARE_TICK),
-            _ => {}
-        }
-        // Set before the stamp gate below, not after it: a redraw that turns
-        // out to change nothing has still been considered, and re-arming the
-        // floor from here is what keeps the loop from spinning on a deadline
-        // that has already passed.
-        last_draw = now;
+        let screen = director.screen();
 
         // One arm per screen, each of them build, gate and draw, rather than
         // one `enum` of views: the dashboard and status views differ by 250
@@ -1247,7 +544,7 @@ pub async fn run(mut panel: Panel) {
                         band_bars,
                         band_sim,
                     ),
-                    held,
+                    director.held(),
                     machine_total,
                 )
                 .await;
@@ -1312,9 +609,9 @@ pub async fn run(mut panel: Panel) {
                 // Only `home` and the wake arm above select this screen, and
                 // both hold a reason; the fall-back exists so that the match
                 // is total rather than because it can be reached.
-                let Some(reason) = provisioning else {
-                    screen = Screen::Dashboard;
-                    announce(screen);
+                let Some(reason) = director.provisioning() else {
+                    director.go_home();
+                    announce(director.screen());
                     continue;
                 };
                 let view = ProvisioningView {
@@ -1326,10 +623,7 @@ pub async fn run(mut panel: Panel) {
                         band_bars,
                         band_sim,
                     ),
-                    reason: match reason {
-                        net::Provisioning::NoCredentials => SetupReason::NoCredentials,
-                        net::Provisioning::Unreachable => SetupReason::Unreachable,
-                    },
+                    reason,
                     ssid: config::wifi_ssid(),
                     ap_ssid: net::ap_ssid(),
                     hostname: config::hostname(),
@@ -1376,7 +670,7 @@ pub async fn run(mut panel: Panel) {
                         band_bars,
                         band_sim,
                     ),
-                    brew,
+                    brew: director.brew(),
                     now: clock::uptime(now),
                 };
                 let stamp = Stamp::new(Screen::Brewing, view.content(), now);
@@ -1414,9 +708,10 @@ pub async fn run(mut panel: Panel) {
                 // arm above gives the glass back on that; the fall-back is here
                 // to keep the match total rather than because it can be
                 // reached.
+                let programme = director.programme();
                 let (Some(kind), Some(step)) = (programme.kind(), programme.step()) else {
-                    screen = home(provisioning);
-                    announce(screen);
+                    director.go_home();
+                    announce(director.screen());
                     continue;
                 };
                 let elapsed = coffee_core::care::elapsed_secs(&programme, clock::uptime(now));
@@ -1433,7 +728,7 @@ pub async fn run(mut panel: Panel) {
                     step: care_step(step),
                     elapsed_secs: elapsed,
                     eta_secs: coffee_core::care::eta_secs(kind, step, elapsed),
-                    beat: care_beat(care_since, now),
+                    beat: director.care_beat(clock::uptime(now)),
                 };
                 let stamp = Stamp::new(Screen::Care, view.content(), now);
                 if painted == Some(stamp) {
@@ -1463,8 +758,8 @@ pub async fn run(mut panel: Panel) {
         // out of the match, because it is a function of the screen alone and
         // every arm has finished with its frame by the time it yields a stamp.
         let surface = match mode_of(screen) {
-            Mode::Bw => Surface::Bw(&frame),
-            Mode::Gray4 => Surface::Gray4(&gray),
+            director::Mode::Bw => Surface::Bw(&frame),
+            director::Mode::Gray4 => Surface::Gray4(&gray),
         };
 
         // Full on the first draw, on entering a screen, and then on the

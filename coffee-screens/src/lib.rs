@@ -40,6 +40,7 @@ mod band;
 pub mod brewing;
 pub mod care;
 pub mod dashboard;
+pub mod director;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
 pub mod nfc;

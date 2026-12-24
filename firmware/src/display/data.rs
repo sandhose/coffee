@@ -4,9 +4,7 @@ use coffee_core::history::{TICKER_LEN, WeekdayStat};
 use coffee_core::snapshot::MachineId;
 use coffee_core::time::{self, SECS_PER_HOUR};
 use coffee_screens::view::{Band, CareKind, CareStep, Cell, Network, Status, StatusView, View};
-use embassy_time::Instant;
 
-use super::CARE_TICK;
 use crate::status::SystemStatus;
 use crate::{BUILD_ID, VERSION, clock, config, history, metrics, net, ota, storage};
 
@@ -213,22 +211,6 @@ pub(super) async fn build_status(
     .await;
 
     view
-}
-
-/// How many [`CARE_TICK`]s the care screen has been up for.
-///
-/// Counted off the instant the screen was entered rather than off the renders
-/// since, so the scene keeps the pace the clock sets whatever the stamp gate
-/// does with any one frame — and off the screen rather than off the programme,
-/// which is what [`CareView::beat`] asks for: a descale the board joined twenty
-/// minutes in starts its animation at the beginning rather than mid-stride.
-///
-/// [`CareView::beat`]: coffee_screens::view::CareView::beat
-pub(super) fn care_beat(entered: Option<Instant>, now: Instant) -> u32 {
-    let ticks = entered.map_or(0, |at| {
-        now.saturating_duration_since(at).as_secs() / CARE_TICK.as_secs()
-    });
-    ticks as u32
 }
 
 /// The tracker's programme, in the screen's own vocabulary.
