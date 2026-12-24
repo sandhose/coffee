@@ -44,7 +44,7 @@ async fn main(spawner: Spawner) -> ! {
         boot_count,
         defmt::Debug2Format(&reset_reason)
     );
-    firmware::status::set(firmware::status::SystemStatus::Booting);
+    firmware::observe::status(firmware::status::SystemStatus::Booting);
 
     let timg0 = TimerGroup::new(board.timg0);
     // Armed before `esp_rtos::start`: a panic or a wedged task during Wi-Fi/BLE
@@ -226,7 +226,7 @@ async fn main(spawner: Spawner) -> ! {
 
     // -------------------------------------------------------------------
     // Status LED, see `firmware::led`. `firmware::status` is what feeds it;
-    // BLE/net code below only ever calls `firmware::status::set`.
+    // BLE/net code below only ever calls `firmware::observe::status`.
     // -------------------------------------------------------------------
     let led = firmware::bsp::status_led(board.led);
     spawner.spawn(firmware::led::led_task(led).expect("Failed to spawn the LED task"));

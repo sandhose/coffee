@@ -6,16 +6,12 @@
 //! value, not every intermediate one, hence an
 //! [`embassy_sync::watch::Watch`]: [`set`] never blocks and never
 //! fails, and [`receiver`] hands out an independent cursor into "the latest
-//! value", so the net/BLE code that calls [`set`] knows nothing about who
-//! (if anyone) is listening or what they do with it.
+//! value".
 //!
-//! Callers only ever call [`set`]; nothing outside this module touches
-//! colors, blink patterns or RMT — see [`crate::led`] for the bridge task
-//! that maps a [`SystemStatus`] to what actually lights up.
-//!
-//! The coffee-log pusher sees every [`set`] too, and reduces the stream, with
-//! the care programme, to what the backend stores
-//! ([`crate::push::observe_status`]).
+//! The net and BLE code reports a status through [`crate::observe::status`],
+//! the one caller of [`set`], which also tells the coffee-log pusher. See
+//! [`crate::led`] for the bridge task that maps a [`SystemStatus`] to what
+//! actually lights up.
 
 pub use coffee_core::status::{SystemStatus, session_status};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -31,12 +27,10 @@ use embassy_sync::watch::{Receiver, Watch};
 /// count together with adding a consumer.
 static STATUS: Watch<CriticalSectionRawMutex, SystemStatus, 3> = Watch::new();
 
-/// Publishes the current system status. Never blocks, never fails: any
-/// number of callers can call this from anywhere, at any time, whether or
+/// Publishes the current system status. Never blocks, never fails, whether or
 /// not anything is listening.
-pub fn set(status: SystemStatus) {
+pub(crate) fn set(status: SystemStatus) {
     STATUS.sender().send(status);
-    crate::push::observe_status(status);
 }
 
 /// Subscribes to status changes. Returns `None` if more than two receivers

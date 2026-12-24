@@ -30,6 +30,7 @@ pub mod mdns;
 pub mod metrics;
 pub mod net;
 pub mod nfc;
+pub mod observe;
 pub mod ota;
 pub mod provisioning;
 pub mod push;

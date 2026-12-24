@@ -122,7 +122,7 @@
 //!
 //! # System status
 //!
-//! [`connection_task`] calls [`crate::status::set`] with
+//! [`connection_task`] calls [`crate::observe::status`] with
 //! [`crate::status::SystemStatus::WifiDown`] whenever the link is down
 //! (disconnected or a connect attempt failed). There is no matching clear on
 //! reconnect: the BLE app loop ([`crate::ble::app`]) sets its own status

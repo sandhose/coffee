@@ -28,7 +28,8 @@ use static_cell::StaticCell;
 use trouble_host::prelude::*;
 
 use crate::ble::scan::AdvSink;
-use crate::status::{self, SystemStatus};
+use crate::observe;
+use crate::status::SystemStatus;
 
 /// One connection at a time: the dongle only tolerates a single central, and
 /// there is only ever one machine.
@@ -124,7 +125,7 @@ async fn host_runner(mut runner: BleRunner, sink: &'static AdvSink) {
         Err(e) => warn!("[host] runner stopped: {:?}", e),
         Ok(()) => warn!("[host] runner stopped"),
     }
-    status::set(SystemStatus::BleDown);
+    observe::status(SystemStatus::BleDown);
     warn!(
         "[ble] host stack died, rebooting in {=u64} s",
         RUNNER_DEATH_GRACE.as_secs()

@@ -6,8 +6,8 @@
 //! aggregates, the e-paper and the dashboard all run unmodified against
 //! fabricated but well-formed data.
 //!
-//! If the sim ever needs a special path, the seam is wrong. A synthetic brew
-//! likewise runs through [`crate::brew::observe`] with a scripted alert mask
+//! A synthetic brew likewise runs through the real brew tracker, by way of
+//! [`crate::observe::synthetic`], with a scripted alert mask
 //! and a [`jura_protocol::progress::BrewProgress`] built from bytes via
 //! [`BrewProgress::parse`] (never a hand-built struct), at the ~1 s cadence
 //! the real session polls at (see [`script_brew`]).
@@ -45,7 +45,7 @@ use embassy_time::{Duration, Timer};
 use heapless::Vec;
 use jura_protocol::progress::{BrewProgress, Payload, encode};
 
-use crate::metrics;
+use crate::{metrics, observe};
 
 /// How much faster than real time the synthetic machine brews.
 ///
@@ -271,12 +271,11 @@ pub async fn run() {
                 if fill_water_nag {
                     mask |= 1 << 1; // fill_water
                 }
-                metrics::publish_alerts(mask);
                 // `Some(idle)` rather than `None`: a real session that reads the
                 // characteristic successfully always has a payload.
                 let idle = BrewProgress::parse(&encode(&Payload::IDLE))
                     .expect("a fixed 20-byte payload always parses");
-                crate::brew::observe(mask, Some(&idle));
+                observe::synthetic(mask, &idle);
             }
         }
     }
@@ -309,7 +308,7 @@ fn plausible_target_5ml(code: u8) -> u8 {
     }
 }
 
-/// Runs one scripted brew through the real [`crate::brew::observe`] seam, at a
+/// Runs one scripted brew through [`crate::observe::synthetic`], at a
 /// 1 s cadence matching the real session's poll rate.
 ///
 /// [`TICK`] compresses the background refresh cadence, not this: the
@@ -352,8 +351,7 @@ async fn script_brew(code: u8, fill_water_nag: bool) {
         ));
         let progress = BrewProgress::parse(&bytes).expect("a fixed 20-byte payload always parses");
 
-        metrics::publish_alerts(mask);
-        crate::brew::observe(mask, Some(&progress));
+        observe::synthetic(mask, &progress);
 
         Timer::after(Duration::from_secs(1)).await;
     }
@@ -362,14 +360,12 @@ async fn script_brew(code: u8, fill_water_nag: bool) {
     let terminal_bytes = encode(&Payload::finished(code));
     let terminal =
         BrewProgress::parse(&terminal_bytes).expect("a fixed 20-byte payload always parses");
-    metrics::publish_alerts(nag_mask);
-    crate::brew::observe(nag_mask, Some(&terminal));
+    observe::synthetic(nag_mask, &terminal);
     Timer::after(Duration::from_secs(1)).await;
 
     // coffee_ready returns; the idle payload matches it.
     let idle_bytes = encode(&Payload::IDLE);
     let idle = BrewProgress::parse(&idle_bytes).expect("a fixed 20-byte payload always parses");
     let idle_mask = nag_mask | (1 << 13);
-    metrics::publish_alerts(idle_mask);
-    crate::brew::observe(idle_mask, Some(&idle));
+    observe::synthetic(idle_mask, &idle);
 }

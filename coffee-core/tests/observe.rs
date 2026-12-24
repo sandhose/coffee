@@ -1,0 +1,142 @@
+//! Pins the delivery order of the firmware's fan-out, `firmware/src/observe.rs`.
+//!
+//! The firmware crate cannot run host tests, so its file is compiled here
+//! against consumers that record who was called.
+
+use std::cell::RefCell;
+
+use coffee_core::status::SystemStatus;
+use jura_protocol::progress::{BrewProgress, Payload, encode};
+
+#[path = "../../firmware/src/observe.rs"]
+mod observe;
+
+thread_local! {
+    static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn record(call: String) {
+    CALLS.with_borrow_mut(|calls| calls.push(call));
+}
+
+/// Everything recorded since the last call.
+fn calls() -> Vec<String> {
+    CALLS.take()
+}
+
+mod machine {
+    pub fn set_connected(connected: bool) {
+        super::record(format!("machine connected={connected}"));
+    }
+
+    pub fn publish_alerts(mask: u64) {
+        super::record(format!("machine alerts {mask:#x}"));
+    }
+}
+
+mod status {
+    pub fn set(status: super::SystemStatus) {
+        super::record(format!("status {status:?}"));
+    }
+}
+
+mod push {
+    pub fn observe_status(status: super::SystemStatus) {
+        super::record(format!("push status {status:?}"));
+    }
+
+    pub fn observe_session_end() {
+        super::record("push session end".into());
+    }
+
+    pub fn observe_alerts(mask: u64) {
+        super::record(format!("push alerts {mask:#x}"));
+    }
+}
+
+mod brew {
+    use super::BrewProgress;
+
+    pub fn observe(mask: u64, progress: Option<&BrewProgress>) {
+        let product = progress.map(|p| p.product);
+        super::record(format!("brew {mask:#x} {product:?}"));
+    }
+
+    pub fn observe_settling(progress: &BrewProgress) {
+        super::record(format!("brew settling {}", progress.product));
+    }
+
+    pub fn reset() {
+        super::record("brew reset".into());
+    }
+}
+
+mod care {
+    use super::BrewProgress;
+
+    pub fn observe(mask: u64, progress: Option<&BrewProgress>) {
+        let product = progress.map(|p| p.product);
+        super::record(format!("care {mask:#x} {product:?}"));
+    }
+
+    pub fn reset() {
+        super::record("care reset".into());
+    }
+}
+
+fn finished(product: u8) -> BrewProgress {
+    BrewProgress::parse(&encode(&Payload::finished(product))).unwrap()
+}
+
+#[test]
+fn a_status_reaches_the_level_then_the_push() {
+    observe::status(SystemStatus::Scanning);
+    assert_eq!(calls(), ["status Scanning", "push status Scanning"]);
+}
+
+#[test]
+fn a_new_session_only_raises_the_connected_flag() {
+    observe::connected();
+    assert_eq!(calls(), ["machine connected=true"]);
+}
+
+#[test]
+fn a_session_end_is_judged_before_the_trackers_forget() {
+    observe::disconnected();
+    assert_eq!(
+        calls(),
+        [
+            "machine connected=false",
+            "push session end",
+            "brew reset",
+            "care reset",
+        ]
+    );
+}
+
+#[test]
+fn alerts_reach_the_snapshot_then_the_push_and_no_tracker() {
+    observe::alerts(0x2000);
+    assert_eq!(calls(), ["machine alerts 0x2000", "push alerts 0x2000"]);
+}
+
+#[test]
+fn a_sample_reaches_the_brew_tracker_then_the_care_tracker() {
+    observe::sample(0x2000, Some(&finished(3)));
+    assert_eq!(calls(), ["brew 0x2000 Some(3)", "care 0x2000 Some(3)"]);
+
+    observe::sample(0x2000, None);
+    assert_eq!(calls(), ["brew 0x2000 None", "care 0x2000 None"]);
+}
+
+#[test]
+fn a_settling_payload_reaches_the_brew_tracker_alone() {
+    observe::settling(&finished(3));
+    assert_eq!(calls(), ["brew settling 3"]);
+}
+
+#[test]
+fn a_synthetic_poll_reaches_neither_the_push_nor_the_care_tracker() {
+    observe::synthetic(0x2000, &finished(3));
+    assert_eq!(calls(), ["machine alerts 0x2000", "brew 0x2000 Some(3)"]);
+}

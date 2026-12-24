@@ -9,7 +9,8 @@ use trouble_host::prelude::*;
 
 use super::{PROGRESS_BUF_LEN, STATUS_BUF_LEN, Session, is_fatal};
 use crate::clock::now_uptime;
-use crate::{metrics, status};
+use crate::observe;
+use crate::status::session_status;
 
 /// Logs what PROGRESS says while the session opens, to compare the reads inside
 /// [`STATUS_TRUST_AFTER_MS`] with the first one after it.
@@ -84,10 +85,7 @@ where
 
     /// Republishes the session's LED status from its two inputs.
     pub(super) fn publish_status(&self) {
-        status::set(status::session_status(
-            self.blocking_alert,
-            self.refresh_failed,
-        ));
+        observe::status(session_status(self.blocking_alert, self.refresh_failed));
     }
 
     // -------------------------------------------------------
@@ -147,14 +145,13 @@ where
             self.opening_log
                 .settling(self.watch.age_ms(now_uptime()), progress);
             if let Some(progress) = &progress {
-                crate::brew::observe_settling(progress);
+                observe::settling(progress);
             }
             self.pace_status(progress.as_ref());
             return Ok(());
         };
 
-        metrics::publish_alerts(mask);
-        crate::push::observe_alerts(mask);
+        observe::alerts(mask);
         // Every status poll also reads PROGRESS when this dongle serves it
         // (see `STATUS_INTERVAL_MS` on the rate). A dongle that doesn't serve
         // it, or a poll whose read/decode fails, falls back to the status
@@ -162,8 +159,7 @@ where
         let progress = self.read_progress().await?;
         self.opening_log
             .trusted(self.watch.age_ms(now_uptime()), progress);
-        crate::brew::observe(mask, progress.as_ref());
-        crate::care::observe(mask, progress.as_ref());
+        observe::sample(mask, progress.as_ref());
 
         self.pace_status(progress.as_ref());
 

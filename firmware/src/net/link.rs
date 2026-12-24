@@ -22,8 +22,8 @@ use super::ap::{
 #[cfg(doc)]
 use super::wait_for_ip;
 use super::{WifiConfig, link_local_address, station_config};
-use crate::status::{self, SystemStatus};
-use crate::{ota, wdt};
+use crate::status::SystemStatus;
+use crate::{observe, ota, wdt};
 
 /// Keeps the Wi-Fi station connected: configures the connection, connects, and reconnects with
 /// exponential backoff whenever it drops.
@@ -87,7 +87,7 @@ pub(super) async fn connection_task(
                         );
                     }
                 }
-                status::set(SystemStatus::WifiDown);
+                observe::status(SystemStatus::WifiDown);
 
                 let held = up_since.elapsed();
                 if held >= STABLE_LINK {
@@ -111,7 +111,7 @@ pub(super) async fn connection_task(
                     "net: Wi-Fi connect failed: {:?}, retrying in {} s",
                     e, backoff_secs
                 );
-                status::set(SystemStatus::WifiDown);
+                observe::status(SystemStatus::WifiDown);
                 true
             }
         };

@@ -17,7 +17,8 @@ use trouble_host::prelude::*;
 
 use crate::ble::scan::AdvSink;
 use crate::ble::{BleCentral, BleStack, MAX_SERVICES, Peer, session};
-use crate::{metrics, status, wdt};
+use crate::status::SystemStatus;
+use crate::{metrics, observe, wdt};
 
 /// Give up on a connection attempt if the dongle does not advertise within
 /// this window.
@@ -108,7 +109,7 @@ pub async fn run(stack: &'static BleStack, mut central: BleCentral, sink: &'stat
         let outcome = match peer {
             Some(peer) => attempt(stack, &mut central, peer).await,
             None => {
-                status::set(status::SystemStatus::NoDongle);
+                observe::status(SystemStatus::NoDongle);
                 Err(RoundFailure::NoDongle)
             }
         };
@@ -151,7 +152,7 @@ async fn idle(delay: Duration) {
 /// Borrows the central mutably because `Scanner` does, for the duration of
 /// the scan.
 async fn find_dongle(central: &mut BleCentral, sink: &'static AdvSink) -> Option<Peer> {
-    status::set(status::SystemStatus::Scanning);
+    observe::status(SystemStatus::Scanning);
     sink.clear();
     let mut scanner = Scanner::new(central);
     let found = match scanner
@@ -225,7 +226,7 @@ async fn attempt(
     // ---------------------------------------------------------------
     // 2. Connect.
     // ---------------------------------------------------------------
-    status::set(status::SystemStatus::Connecting);
+    observe::status(SystemStatus::Connecting);
     let addr = peer.addr;
     let accept_list = [Address::new(peer.kind, addr)];
     let connect_config = ConnectConfig {
@@ -291,8 +292,8 @@ async fn attempt(
     };
     info!("[gatt] negotiated att mtu = {=u16}", conn.att_mtu());
 
-    status::set(status::SystemStatus::Connected);
-    metrics::set_connected(true);
+    observe::status(SystemStatus::Connected);
+    observe::connected();
 
     // Statistics refreshes this session completed. A session that dies
     // before its first one counts as a failed refresh; one that ran
@@ -339,14 +340,11 @@ async fn attempt(
         "[ble] session ended after {=u32} statistics refresh(es)",
         refreshes.get()
     );
-    metrics::set_connected(false);
-    crate::push::observe_session_end();
-    crate::brew::reset();
-    crate::care::reset();
+    observe::disconnected();
     // Back to `Scanning` immediately rather than waiting out
     // the retry delay showing a stale `Connected`; the top of the
     // next iteration will set it again regardless.
-    status::set(status::SystemStatus::Scanning);
+    observe::status(SystemStatus::Scanning);
 
     // No goodbye write: a session only ends on error or link loss, so
     // the link is usually gone already and the write would only add a
@@ -359,7 +357,7 @@ async fn attempt(
     drop(conn);
 
     // Only a session that never got as far as its counters counts as a
-    // failed refresh; the drop itself is counted by `set_connected`.
+    // failed refresh; the drop itself is counted by `observe::disconnected`.
     if refreshes.get() == 0 {
         return Err(RoundFailure::SessionDied);
     }

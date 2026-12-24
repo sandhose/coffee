@@ -20,7 +20,8 @@ use super::link::start_access_point;
 use super::link::{apply_tx_power, connection_task};
 use super::ra::RaCounting;
 use super::{SOCKET_COUNT, WifiConfig, hostname, station_config};
-use crate::status::{self, SystemStatus};
+use crate::observe;
+use crate::status::SystemStatus;
 
 /// The two `embassy-net` stacks [`start`] brings up.
 ///
@@ -159,7 +160,7 @@ pub async fn start(
                 "net: no Wi-Fi credentials configured; bringing up the setup access point \
                  instead of a station"
             );
-            status::set(SystemStatus::WifiDown);
+            observe::status(SystemStatus::WifiDown);
             match controller.set_config(&access_point_config()) {
                 Ok(()) => {
                     apply_tx_power(&mut controller);

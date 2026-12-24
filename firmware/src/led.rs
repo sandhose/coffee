@@ -15,7 +15,7 @@
 //! - [`status_bridge`] subscribes to [`crate::status`] and translates every
 //!   status change into a [`LedCmd`], via [`set`]. This is the only place
 //!   that knows the mapping from a [`crate::status::SystemStatus`] to a
-//!   color; everything else calls [`crate::status::set`] and stays
+//!   color; everything else calls [`crate::observe::status`] and stays
 //!   completely unaware that there is an LED at all.
 //!
 //! [`set`] uses `try_send` on a small queue: a caller pushing a new command
