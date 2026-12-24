@@ -170,7 +170,8 @@ impl EventItem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::{Event, ProductDelta, Stamp};
+    use crate::record::{Baseline, Event, ProductDelta, Ring, Stamp};
+    use std::vec::Vec;
 
     fn item(event: &Event) -> Option<EventItem> {
         let mut buf = [0u8; 64];
@@ -237,5 +238,116 @@ mod tests {
             )),
             None
         );
+    }
+
+    /// What replay knows after these `(boot, uptime minute, unix minute)`
+    /// anchor records, in this order.
+    fn anchored(anchors: &[(u16, u32, u32)]) -> History {
+        let mut history = History::new();
+        for &(boot, uptime, unix) in anchors {
+            let mut buf = [0u8; 64];
+            let len = Baseline::anchor(boot, uptime, 0, unix)
+                .encode(&mut buf)
+                .unwrap();
+            history.replay_record(Ring::Baseline, RecordView::decode(&buf[..len]).unwrap());
+        }
+        history
+    }
+
+    /// The `at` of a brew of `boot` stamped `stamp`, ending at second 7 of its
+    /// minute when `timed`. The prefix alone, which dates the baselines, must
+    /// give the same minute.
+    fn at(known: &History, boot: u16, stamp: Stamp, timed: bool) -> Option<(i64, bool)> {
+        let mut event = Event::new(stamp, boot, 10, ProductDelta::new(2, 1));
+        if timed {
+            event = event.with_timing(BrewTiming::new(7, Some(31)));
+        }
+        let mut item = item(&event).unwrap();
+        item.date(known);
+        let second = if timed { 7 } else { 0 };
+        assert_eq!(
+            known.date_record(&item.prefix(), None).0,
+            item.at.map(|(unix, _)| unix - second)
+        );
+        item.at
+    }
+
+    #[test]
+    fn a_wall_clock_stamp_dates_itself_whatever_the_anchors() {
+        // The anchor of its own boot contradicts the stamp and is not used.
+        for known in [anchored(&[]), anchored(&[(9, 10, 30_000_000)])] {
+            let stamp = Stamp::Unix(29_942_520);
+            assert_eq!(at(&known, 9, stamp, true), Some((1_796_551_207, true)));
+            assert_eq!(at(&known, 9, stamp, false), Some((1_796_551_200, false)));
+        }
+    }
+
+    #[test]
+    fn an_uptime_stamp_is_dated_by_its_own_boot_up_to_the_anchor() {
+        let known = anchored(&[(9, 10, 29_942_530)]);
+        let up = Stamp::Uptime;
+        assert_eq!(at(&known, 9, up(4), true), Some((1_796_551_447, false)));
+        assert_eq!(at(&known, 9, up(4), false), Some((1_796_551_440, false)));
+        assert_eq!(at(&known, 9, up(0), false), Some((1_796_551_200, false)));
+        assert_eq!(at(&known, 9, up(10), false), Some((1_796_551_800, false)));
+        assert_eq!(at(&known, 9, up(11), false), None, "past the anchor");
+        assert_eq!(at(&known, 8, up(4), true), None, "another boot");
+    }
+
+    #[test]
+    fn an_uptime_stamp_is_undated_until_its_anchor_arrives() {
+        let stamp = Stamp::Uptime(4);
+        assert_eq!(at(&anchored(&[]), 9, stamp, true), None);
+        assert_eq!(at(&anchored(&[(8, 50, 29_000_000)]), 9, stamp, true), None);
+        assert_eq!(
+            at(
+                &anchored(&[(8, 50, 29_000_000), (9, 10, 29_942_530)]),
+                9,
+                stamp,
+                true
+            ),
+            Some((1_796_551_447, false))
+        );
+    }
+
+    #[test]
+    fn a_stamp_mapped_to_the_epoch_or_before_is_undated() {
+        let known = anchored(&[(9, 10, 5)]);
+        assert_eq!(at(&known, 9, Stamp::Uptime(5), false), None);
+        assert_eq!(at(&known, 9, Stamp::Uptime(6), false), Some((60, false)));
+    }
+
+    #[test]
+    fn the_anchor_with_the_highest_uptime_dates_a_boot() {
+        let (low, high) = ((9, 10, 29_942_530), (9, 20, 29_942_541));
+        for known in [anchored(&[low, high]), anchored(&[high, low])] {
+            assert_eq!(
+                at(&known, 9, Stamp::Uptime(15), false),
+                Some((29_942_536 * 60, false))
+            );
+        }
+        // At equal uptime the later record stands.
+        let known = anchored(&[(9, 10, 29_942_530), (9, 10, 29_942_531)]);
+        assert_eq!(
+            at(&known, 9, Stamp::Uptime(10), false),
+            Some((29_942_531 * 60, false))
+        );
+    }
+
+    #[test]
+    fn a_ninth_boot_takes_the_place_of_the_oldest_anchor() {
+        let anchor = |boot: u16| (boot, 10, 29_942_530 + u32::from(boot));
+        let dated = |known: &History| -> Vec<u16> {
+            (0..10)
+                .filter(|&boot| at(known, boot, Stamp::Uptime(4), false).is_some())
+                .collect()
+        };
+
+        let mut anchors: Vec<_> = (0..9).map(anchor).collect();
+        assert_eq!(dated(&anchored(&anchors)), [1, 2, 3, 4, 5, 6, 7, 8]);
+
+        // An anchor for the boot next in line moves the line on.
+        anchors.insert(8, anchor(0));
+        assert_eq!(dated(&anchored(&anchors)), [0, 2, 3, 4, 5, 6, 7, 8]);
     }
 }
