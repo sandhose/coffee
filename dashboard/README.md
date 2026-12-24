@@ -18,7 +18,9 @@ It is a TanStack Start app on a Cloudflare Worker, built with the `cf` CLI
 
 Each section of the page (`overview`, `daily`, `timeline`, `patterns`) has:
 
-- `src/server/<section>.ts`: its SQL. Shared fragments and the isolate cache are in `src/server/db.ts`.
+- `src/server/<section>.ts`: its data. `src/server/db.ts` has the isolate cache and
+  `allEvents` and `allSignals`, whose cached copies of the tables queries should
+  derive from: dates are computed, so a query by time scans the whole table.
 - `src/queries/<section>.ts`: its server function and its `queryOptions` factory.
 - `src/lib/types/<section>.ts`: the shape of its data.
 - `src/components/`: its component, which reads the URL search params and calls `useQuery`.
@@ -26,6 +28,11 @@ Each section of the page (`overview`, `daily`, `timeline`, `patterns`) has:
 The route loader in `src/routes/index.tsx` prefetches every section for the
 server render. Server functions must be `GET`: `src/server.ts` rejects every
 other method.
+
+What the data means is defined once in `src/lib/`: `products.ts` (cups, shots,
+alert bits), `incomplete.ts` (days with missing brews, workday means), `care.ts`
+(descale and clean sessions) and `machine/` (when the machine was on, off or
+waiting for someone).
 
 Polling and cache times are in `src/lib/freshness.ts`. Wrap queries in
 `cachedUntilChange` so that polls only run them again after the database changed.

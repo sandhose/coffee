@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyAway } from "./away";
+import { classifyAway, statusPoints } from "./away";
 
 const T = 1_798_000_000;
 const away = [{ ts: T, status: "away" as const }];
@@ -29,4 +29,14 @@ describe("classifyAway", () => {
     const points = [{ ts: T, status: "connected" as const }];
     expect(classifyAway(points, [T - 5], [])).toEqual(points);
   });
+});
+
+it("selects the changes of a period and the one before it", () => {
+  const status = (ts: number, name: string) => ({ ts, run: 1, seq: ts, status: name, bit: null, active: null });
+  const signals = [status(0, "connected"), status(5000, "scanning"), status(6000, "away"), status(7000, "connected"), status(9000, "away")];
+  expect(statusPoints(signals, [{ ts: 100 }, { ts: 8900 }], 6500, 9000)).toEqual([
+    { ts: 6000, status: "off" },
+    { ts: 7000, status: "connected" },
+  ]);
+  expect(statusPoints(signals, [{ ts: 8900 }], Infinity, Infinity)).toEqual([{ ts: 9000, status: "away" }]);
 });

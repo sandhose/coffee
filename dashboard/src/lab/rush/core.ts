@@ -56,6 +56,20 @@ export function longestRun(runs: Run[]): Run | null {
   return runs.reduce<Run | null>((best, r) => (best === null || r.brews > best.brews ? r : best), null);
 }
 
+/** How many runs are drawn brew by brew, from the longest or from the latest. */
+const STRIPS = 6;
+
+export type RunOrder = "longest" | "latest";
+
+export function stripRuns<T extends Pick<Run, "start" | "brews">>(runs: T[], order: RunOrder): T[] {
+  return [...runs].sort((a, b) => (order === "longest" ? b.brews - a.brews : 0) || b.start - a.start).slice(0, STRIPS);
+}
+
+/** When a brew started, or when it finished if its duration is unknown. */
+export function startOf(b: Brew): number {
+  return b.ts - (b.durationS ?? 0);
+}
+
 /** Pairs of consecutive brews on the same Paris day, for the days `include` accepts. */
 function sameDayPairs(brews: Brew[], include: (date: string) => boolean): [Brew, Brew][] {
   const pairs: [Brew, Brew][] = [];
@@ -252,6 +266,14 @@ export interface RightNow {
 }
 
 export const RECENT_S = 600;
+export const LAST_HOUR_S = 3600;
+
+/** What `rightNow` and a view of the last hour need of `brews`, which are sorted by time. */
+export function latestBrews(brews: Brew[], now: number): Brew[] {
+  let from = brews.length - 1;
+  while (from > 0 && (brews[from - 1]!.ts > now - LAST_HOUR_S || brews[from]!.ts - brews[from - 1]!.ts <= RUSH_GAP_S)) from--;
+  return brews.slice(Math.max(0, from));
+}
 
 /** `brews` are the latest ones, sorted by time; later than `now` means clock skew and counts as now. */
 export function rightNow(brews: Brew[], now: number): RightNow {

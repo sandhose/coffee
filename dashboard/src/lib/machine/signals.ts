@@ -12,6 +12,31 @@ export interface Signal {
   active: number | null;
 }
 
+/** A signal with its arrival time, which orders the runs whatever the board's clock said. */
+export interface StoredSignal extends Signal {
+  receivedMs: number;
+}
+
+/** The board's current run; only it says anything about the present. */
+export function newestRun(signals: StoredSignal[]): number | null {
+  return signals.reduce<StoredSignal | null>((m, s) => (m === null || s.receivedMs > m.receivedMs ? s : m), null)?.run ?? null;
+}
+
+/**
+ * Alert bits that are up. An alert that clears while the board is down never
+ * gets its falling edge, so those of older runs are not counted.
+ */
+export function activeAlerts(signals: StoredSignal[]): number[] {
+  const run = newestRun(signals);
+  const latest = new Map<number, StoredSignal>();
+  for (const s of signals) {
+    if (s.run !== run || s.bit === null) continue;
+    const before = latest.get(s.bit);
+    if (!before || s.seq > before.seq) latest.set(s.bit, s);
+  }
+  return [...latest.values()].filter((s) => s.active === 1).map((s) => s.bit!).sort((a, b) => a - b);
+}
+
 export type SupplyKind = "water" | "grounds" | "tray" | "beans";
 
 /** Alerts that stop the machine until someone acts. The tray and the grounds drawer come out together. */

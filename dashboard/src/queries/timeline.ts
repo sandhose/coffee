@@ -1,6 +1,7 @@
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
+import { unpackResult, type Packed } from "@/lib/event-columns";
 import { resolveAnchor, validateSearch, type DashboardSearch } from "@/lib/search";
 import { todayParis } from "@/lib/time";
 import type { TimelineData } from "@/lib/types/timeline";
@@ -22,6 +23,7 @@ export function timelineQuery({ zoom, date }: TimelineSearch) {
     queryKey: ["timeline", { zoom: zoom ?? "day", date: date ?? null }],
     queryFn: ({ signal }) => fetchTimeline({ data: { zoom, date }, signal }),
     placeholderData: keepPreviousData,
-    ...live<TimelineData>((data) => date === undefined || (data !== undefined && data.now < data.end)),
+    select: unpackResult<TimelineData>,
+    ...live<Packed<TimelineData>>((data) => date === undefined || (data !== undefined && data.now < data.end)),
   });
 }

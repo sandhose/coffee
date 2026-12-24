@@ -4,7 +4,7 @@ import { codeName, seriesColor } from "@/lib/products";
 import { formatClock, formatRelative, localParts } from "@/lib/time";
 import { useNow } from "@/lib/use-now";
 import { rushNowQuery } from "@/server/lab/rush";
-import { DAY_FROM_H, DAY_TO_H, NOW_SLOT_S, RECENT_S, expectedInWindow, rightNow, type Pace } from "./core";
+import { DAY_FROM_H, DAY_TO_H, LAST_HOUR_S, NOW_SLOT_S, RECENT_S, expectedInWindow, rightNow, type Pace } from "./core";
 import { BrewTip, tipProps } from "./parts";
 
 export const meta = {
@@ -19,7 +19,6 @@ const PACE: Record<Pace, { label: string; color: string }> = {
   rush: { label: "Rush", color: "var(--seq-7)" },
 };
 
-const STRIP_S = 3600;
 const LANE_PX = 14;
 
 export function Variant() {
@@ -31,8 +30,8 @@ export function Variant() {
   const usual = hour >= DAY_FROM_H && hour < DAY_TO_H && data.days > 0 ? expectedInWindow(data.profile, NOW_SLOT_S, secondOfDay) : null;
   const kind = data.workday ? "workday" : "weekend day";
   const scale = Math.max(8, state.recent, Math.ceil(usual ?? 0));
-  const strip = data.latest.filter((b) => b.ts > now - STRIP_S);
-  const x = (ts: number) => `${(1 - Math.max(0, now - ts) / STRIP_S) * 100}%`;
+  const strip = data.latest.filter((b) => b.ts > now - LAST_HOUR_S);
+  const x = (ts: number) => `${(1 - Math.max(0, now - ts) / LAST_HOUR_S) * 100}%`;
   const pace = PACE[state.pace];
   return (
     <div ref={tip.ref} className="relative">
@@ -75,7 +74,7 @@ export function Variant() {
 
       <h4 className="mt-5 text-xs font-medium">Last hour</h4>
       <div className="relative mt-1 h-9 overflow-hidden rounded-sm border-b border-[var(--baseline)]">
-        <span aria-hidden className="absolute inset-y-0 right-0 bg-muted" style={{ width: `${(RECENT_S / STRIP_S) * 100}%` }} />
+        <span aria-hidden className="absolute inset-y-0 right-0 bg-muted" style={{ width: `${(RECENT_S / LAST_HOUR_S) * 100}%` }} />
         {strip.map((b, i) => (
           <span
             key={`${b.ts}-${i}`}
@@ -93,8 +92,8 @@ export function Variant() {
         )}
       </div>
       <div className="mt-1 flex justify-between text-[11px] tabular-nums text-muted-foreground" aria-hidden>
-        <span>{formatClock(now - STRIP_S)}</span>
-        <span>{formatClock(now - STRIP_S / 2)}</span>
+        <span>{formatClock(now - LAST_HOUR_S)}</span>
+        <span>{formatClock(now - LAST_HOUR_S / 2)}</span>
         <span>now</span>
       </div>
       {tip.node}

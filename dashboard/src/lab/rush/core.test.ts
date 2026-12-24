@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { midnightUtc } from "@/lib/time";
 import {
-  bestOf, binGaps, busyShare, countBrews, detectRuns, expectedInWindow, gapsBetween, idleBetween,
-  longestRun, monthlyMeans, packLanes, rightNow, slotProfile, streaks, type Brew,
+  bestOf, binGaps, busyShare, countBrews, detectRuns, expectedInWindow, gapsBetween, idleBetween, latestBrews,
+  longestRun, monthlyMeans, packLanes, rightNow, slotProfile, streaks, stripRuns, type Brew,
 } from "./core";
 
 const NINE = midnightUtc("2026-12-17") + 9 * 3600;
@@ -98,6 +98,26 @@ describe("profiles", () => {
   it("fills unknown durations with the product's median", () => {
     const share = busyShare([brew(NINE), brew(NINE + 60, { durationS: null })], ["2026-12-17"], 1800);
     expect(share[18]).toBeCloseTo(80 / 1800);
+  });
+});
+
+describe("latestBrews", () => {
+  it("keeps the last hour, and all of a rush that began before it", () => {
+    const now = NINE + 4000;
+    expect(latestBrews(at(0, 500, 1000), now).map((b) => b.ts - NINE)).toEqual([500, 1000]);
+    expect(latestBrews(at(0, 200, 300, 420), now).map((b) => b.ts - NINE)).toEqual([200, 300, 420]);
+  });
+  it("keeps the last brew however old", () => {
+    expect(latestBrews(at(0, 500), NINE + 90_000)).toHaveLength(1);
+    expect(latestBrews([], NINE)).toEqual([]);
+  });
+});
+
+describe("stripRuns", () => {
+  it("takes the longest or the latest, newest first on a tie", () => {
+    const runs = Array.from({ length: 8 }, (_, i) => ({ start: i, brews: i === 0 ? 9 : 5 }));
+    expect(stripRuns(runs, "longest").map((r) => r.start)).toEqual([0, 7, 6, 5, 4, 3]);
+    expect(stripRuns(runs, "latest").map((r) => r.start)).toEqual([7, 6, 5, 4, 3, 2]);
   });
 });
 

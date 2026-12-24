@@ -37,8 +37,10 @@ function stateOf(status: string): MachineState | null {
   return status === "away" ? "off" : null;
 }
 
-/** Statuses the server has to fetch: the machine's own, and the monitor's while it searches for it. */
+/** Statuses `machineSpans` reads: the machine's own, and the monitor's while it searches for it. */
 export const SPAN_STATUSES = [...MACHINE_STATUSES, "scanning", "no_dongle", "connecting", "wifi_down", "ble_down"];
+/** Alert bits `machineSpans` and `blockSpans` read. */
+export const SPAN_BITS: ReadonlySet<number> = new Set([...SUPPLY_OF_BIT.keys(), ALERT_BIT.pleaseWait]);
 
 const byTime = (a: Signal, b: Signal) => a.ts - b.ts || a.seq - b.seq;
 

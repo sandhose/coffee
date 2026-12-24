@@ -1,9 +1,11 @@
 // What the section query modules share. The dashboard only runs SELECTs on the
 // coffee-log D1 database; time bucketing happens in the Worker (see lib/time.ts).
 
+import { getRequest } from "@tanstack/react-start/server";
 import { REVISION_TTL_MS } from "@/lib/freshness";
 import { recordingGaps, type RecordingGap } from "@/lib/incomplete";
-import { FLAG_APPROX, MACHINE_STATUSES, codeName, isCare } from "@/lib/products";
+import type { StoredSignal } from "@/lib/machine/signals";
+import { FLAG_APPROX, codeName, isCare } from "@/lib/products";
 import { localParts, todayParis } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
 
@@ -11,8 +13,7 @@ import type { EventItem } from "@/lib/types/event";
 // minute when the stamp is wall-clock, else undated (NULL). Queries repeat
 // this exact expression so one expression index on it would serve them all.
 export const TS = "COALESCE(at, CASE WHEN clock = 1 THEN t * 60 END)";
-export const SIGNAL_TS = "COALESCE(at, received_ms / 1000)";
-export const STATUS_LIST = MACHINE_STATUSES.map((s) => `'${s}'`).join(", ");
+const SIGNAL_TS = "COALESCE(at, received_ms / 1000)";
 
 export interface EventRow {
   ts: number;
@@ -24,9 +25,9 @@ export interface EventRow {
   strength: number | null;
   duration_s: number | null;
   machine: number;
+  /** The machine's lifetime brew counter. */
+  total: number;
 }
-
-export const EVENT_COLS = `${TS} AS ts, exact, code, n, flags, volume_ml, strength, duration_s, machine`;
 
 export function toItem(r: EventRow, primary: number | null): EventItem {
   return {
@@ -57,19 +58,46 @@ interface Entry {
 const MAX_ENTRIES = 200;
 const cache = new Map<string, Entry>();
 
+/** Loads under way, by the request that started them. */
+const underWay = new WeakMap<Request, Map<string, Promise<unknown>>>();
+
+function loadsOfRequest(): Map<string, Promise<unknown>> | null {
+  let request: Request;
+  try {
+    request = getRequest();
+  } catch {
+    return null;
+  }
+  const loads = underWay.get(request) ?? new Map<string, Promise<unknown>>();
+  underWay.set(request, loads);
+  return loads;
+}
+
 // Entries hold settled values, not promises: a promise tied to a request that
-// is cancelled never settles, and would hang every request awaiting it.
+// is cancelled never settles, and would hang every other request awaiting it.
+// Only the sections of one request share a load under way.
 async function memoize<T>(key: string, ttlMs: number, revision: string | null, load: () => Promise<T>): Promise<T> {
   const hit = cache.get(key);
   if (hit && hit.expires > Date.now() && hit.revision === revision) return hit.value as T;
-  const value = await load();
-  cache.delete(key);
-  cache.set(key, { expires: Date.now() + ttlMs, revision, value });
-  for (const oldest of cache.keys()) {
-    if (cache.size <= MAX_ENTRIES) break;
-    cache.delete(oldest);
+  const loads = loadsOfRequest();
+  const loadKey = `${key} ${revision}`;
+  const pending = loads?.get(loadKey);
+  if (pending) return pending as Promise<T>;
+  const loading = load().then((value) => {
+    cache.delete(key);
+    cache.set(key, { expires: Date.now() + ttlMs, revision, value });
+    for (const oldest of cache.keys()) {
+      if (cache.size <= MAX_ENTRIES) break;
+      cache.delete(oldest);
+    }
+    return value;
+  });
+  loads?.set(loadKey, loading);
+  try {
+    return await loading;
+  } finally {
+    loads?.delete(loadKey);
   }
-  return value;
 }
 
 /** Memoizes a result in the isolate for a fixed time. */
@@ -110,31 +138,65 @@ export async function cachedUntilChange<T>(db: D1Database, key: string, load: (t
   return memoize(key, TEN_MINUTES, `${today} ${await databaseRevision(db)}`, () => load(today));
 }
 
+export interface StoredEvents {
+  /** Brews and care programmes, by time and then code. */
+  dated: EventRow[];
+  /** Those without a usable time, which only count in all-time totals. */
+  undated: Omit<EventRow, "ts">[];
+}
+
+/**
+ * The whole `events` table. Dates are computed, so any selection by time reads
+ * every row anyway: queries derive from this copy and share one scan per change.
+ */
+export function allEvents(db: D1Database): Promise<StoredEvents> {
+  return cachedUntilChange(db, "events", async () => {
+    const { results } = await db
+      .prepare(
+        `SELECT ${TS} AS ts, exact, code, n, flags, volume_ml, strength, duration_s, machine, total
+         FROM events ORDER BY ts, code`,
+      )
+      .all<Omit<EventRow, "ts"> & { ts: number | null }>();
+    return {
+      dated: results.filter((r): r is EventRow => r.ts !== null),
+      undated: results.filter((r) => r.ts === null),
+    };
+  });
+}
+
+/** The whole `signals` table in time order, shared like `allEvents`. */
+export function allSignals(db: D1Database): Promise<StoredSignal[]> {
+  return cachedUntilChange(db, "signals", async () => {
+    const { results } = await db
+      .prepare(
+        `SELECT ${SIGNAL_TS} AS ts, run, seq, status, bit, active, received_ms AS receivedMs
+         FROM signals ORDER BY ts, run, seq`,
+      )
+      .all<StoredSignal>();
+    return results;
+  });
+}
+
 /** The machine with the most brews; others are loaners. */
 export function primaryMachine(db: D1Database): Promise<number | null> {
-  return cached("primary", TEN_MINUTES, async () => {
-    const row = await db
-      .prepare(`SELECT machine FROM events WHERE code < 128 GROUP BY machine ORDER BY SUM(n) DESC LIMIT 1`)
-      .first<{ machine: number }>();
-    return row?.machine ?? null;
+  return cachedUntilChange(db, "primary", async () => {
+    const { dated, undated } = await allEvents(db);
+    const brews = new Map<number, number>();
+    for (const e of [...dated, ...undated]) if (!isCare(e.code)) brews.set(e.machine, (brews.get(e.machine) ?? 0) + e.n);
+    return [...brews].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
   });
 }
 
 /** Paris date of the first dated brew. */
-export function firstBrewDate(db: D1Database): Promise<string | null> {
-  return cached("first-date", TEN_MINUTES, async () => {
-    const row = await db.prepare(`SELECT MIN(${TS}) AS first FROM events WHERE code < 128`).first<{ first: number | null }>();
-    return row?.first == null ? null : localParts(row.first).date;
-  });
+export async function firstBrewDate(db: D1Database): Promise<string | null> {
+  const first = (await allEvents(db)).dated.find((e) => !isCare(e.code));
+  return first ? localParts(first.ts).date : null;
 }
 
 /** When the regular machine's counter shows brews that never arrived. */
 export function missingBrews(db: D1Database): Promise<RecordingGap[]> {
   return cachedUntilChange(db, "missing-brews", async () => {
-    const { results } = await db
-      .prepare(`SELECT ${TS} AS ts, total FROM events WHERE code < 128 AND machine = ?1 AND ${TS} IS NOT NULL`)
-      .bind(await primaryMachine(db))
-      .all<{ ts: number; total: number }>();
-    return recordingGaps(results);
+    const [{ dated }, primary] = await Promise.all([allEvents(db), primaryMachine(db)]);
+    return recordingGaps(dated.filter((e) => !isCare(e.code) && e.machine === primary));
   });
 }

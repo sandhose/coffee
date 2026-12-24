@@ -1,35 +1,25 @@
-import { statusSegments, type StatusPoint } from "@/lib/aggregate";
+import { statusSegments } from "@/lib/aggregate";
 import { CARE_REPEAT_S, collapseCare } from "@/lib/care";
+import { packEvents, type Packed } from "@/lib/event-columns";
 import { gapsIn } from "@/lib/incomplete";
-import { CARE_CODE_BASE } from "@/lib/products";
+import { statusPoints } from "@/lib/machine/away";
 import { periodOf, type Zoom } from "@/lib/time";
 import type { TimelineData } from "@/lib/types/timeline";
-import { EVENT_COLS, cachedUntilChange, missingBrews, nowS, primaryMachine, toItem, type EventRow } from "./db";
-import { readStatusPoints, statusStatements } from "./status";
+import { allEvents, allSignals, cachedUntilChange, missingBrews, nowS, primaryMachine, toItem } from "./db";
 
-export async function getTimeline(db: D1Database, zoom: Zoom, anchor: string): Promise<TimelineData> {
+export async function getTimeline(db: D1Database, zoom: Zoom, anchor: string): Promise<Packed<TimelineData>> {
   const p = periodOf(zoom, anchor);
-  const { statusPoints, ...rest } = await cachedUntilChange(db, `timeline:${zoom}:${p.first}`, async () => {
-    const primary = await primaryMachine(db);
-    const [periodRes, ...statusRes] = await db.batch([
-      // Care events of the day before tell whether the period opens on a repeat.
-      db
-        .prepare(
-          `SELECT * FROM (SELECT ${EVENT_COLS} FROM events)
-           WHERE ts < ?2 AND (ts >= ?1 OR (code >= ${CARE_CODE_BASE} AND ts >= ?1 - ${CARE_REPEAT_S}))
-           ORDER BY ts, code`,
-        )
-        .bind(p.start, p.end),
-      ...(zoom === "month" ? [] : statusStatements(db, p.start, p.end)),
-    ]);
-    const rows = collapseCare(periodRes!.results as unknown as EventRow[]).filter((r) => r.ts >= p.start);
+  const { points, ...rest } = await cachedUntilChange(db, `timeline:${zoom}:${p.first}`, async () => {
+    const [{ dated }, primary, gaps] = await Promise.all([allEvents(db), primaryMachine(db), missingBrews(db)]);
+    // Care events of the day before tell whether the period opens on a repeat.
+    const rows = collapseCare(dated.filter((e) => e.ts >= p.start - CARE_REPEAT_S && e.ts < p.end)).filter((e) => e.ts >= p.start);
     return {
       ...p,
-      gaps: gapsIn(await missingBrews(db), p.first, p.next),
-      events: rows.map((r) => toItem(r, primary)),
-      statusPoints: readStatusPoints(statusRes) satisfies StatusPoint[],
+      gaps: gapsIn(gaps, p.first, p.next),
+      events: packEvents(rows.map((r) => toItem(r, primary))),
+      points: zoom === "month" ? [] : statusPoints(await allSignals(db), dated, p.start, p.end),
     };
   });
   const now = nowS();
-  return { ...rest, now, status: statusSegments(statusPoints, p.start, p.end, now) };
+  return { ...rest, now, status: statusSegments(points, p.start, p.end, now) };
 }

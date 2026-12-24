@@ -26,7 +26,7 @@ function startMinute(run: RushRun): number {
 }
 
 export function Variant() {
-  const { data } = useSuspenseQuery(runsQuery());
+  const data = useSuspenseQuery(runsQuery()).data.runs;
   const tip = useTip();
   if (data.length === 0) return <p className="text-sm text-muted-foreground">No rush recorded yet.</p>;
   const lo = Math.floor(Math.min(...data.map(startMinute)) / 60);

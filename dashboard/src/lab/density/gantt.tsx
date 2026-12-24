@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { TipRow } from "@/components/common";
 import { formatClock, formatShortDate, localParts } from "@/lib/time";
 import { daySecond, swarm, type DayEvents } from "./layout";
-import { REASON_LABEL, blockSpans, machineSpans, totalSeconds, type BlockSpan, type MachineSpan, type MachineState } from "@/lib/machine/spans";
+import { REASON_LABEL, totalSeconds, type BlockSpan, type MachineSpan, type MachineState } from "@/lib/machine/spans";
 import { BrewDot, BrewTip, DayRow, DensityPanel, HourAxis, HourGrid, Legend, LegendItem, NowLine, ScrubRow, eventText, type Mark, type Plot } from "./shared";
 
 export const meta = {
@@ -142,10 +142,7 @@ export function Variant() {
     >
       {(plot) => {
         const { data } = plot;
-        const rows = plot.days.map((day) => {
-          const spans = machineSpans(data.signals, day.start, day.end, data.now);
-          return { day, spans, blocks: blockSpans(data.signals, spans, data.now) };
-        });
+        const rows = plot.days.map((day, i) => ({ day, ...data.machine[i]! }));
         const on = totalSeconds(rows.flatMap((r) => r.spans.filter((s) => s.state !== "off")));
         const blocks = rows.flatMap((r) => r.blocks);
         const known = rows.some((r) => r.spans.length > 0);

@@ -2,11 +2,13 @@
 // radio dropped out. This tells the two apart from what happened just before.
 
 import type { StatusPoint } from "../aggregate";
+import { ALERT_BIT, MACHINE_STATUSES } from "../products";
+import type { Signal } from "./signals";
 
 /** Longest delay between a please_wait alert and the board losing the machine. */
 const SHUTDOWN_S = 15;
 /** The machine switches off after an hour idle; stamps may be a few minutes early or late. */
-export const IDLE_S = 55 * 60;
+const IDLE_S = 55 * 60;
 
 function anyWithin(sorted: number[], from: number, to: number): boolean {
   let lo = 0;
@@ -32,4 +34,20 @@ export function classifyAway(points: StatusPoint[], waits: number[], uses: numbe
     const idle = !anyWithin(uses, p.ts - IDLE_S, p.ts);
     return shutdown || idle ? { ts: p.ts, status: "off" } : p;
   });
+}
+
+const isMachineStatus = (s: Signal): s is Signal & StatusPoint => (MACHINE_STATUSES as readonly (string | null)[]).includes(s.status);
+
+/**
+ * The machine's status changes in [start, end) and the last one before `start`,
+ * with `away` and `off` told apart. `signals` and `events` are in time order.
+ */
+export function statusPoints(signals: Signal[], events: { ts: number }[], start: number, end: number): StatusPoint[] {
+  const points = signals.filter(isMachineStatus);
+  const from = points.findLastIndex((p) => p.ts < start);
+  return classifyAway(
+    points.slice(Math.max(0, from)).filter((p) => p.ts < end).map(({ ts, status }) => ({ ts, status })),
+    signals.filter((s) => s.bit === ALERT_BIT.pleaseWait && s.active === 1).map((s) => s.ts),
+    events.map((e) => e.ts),
+  );
 }

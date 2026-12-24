@@ -3,14 +3,15 @@ import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
 import {
   BUSY_SLOT_S, DAY_FROM_H, DAY_TO_H, NOW_SLOT_S, QUEUE_IDLE_S, RUSH_GAP_S, bestOf, binGaps, busyShare, countBrews, detectRuns, gapsBetween, idleBetween,
-  longestRun, monthlyMeans, slotProfile, smooth, streaks, type Best, type Bin, type Brew, type MonthMean, type Streak,
+  latestBrews, longestRun, monthlyMeans, slotProfile, smooth, startOf, streaks, stripRuns, type Best, type Bin, type Brew, type MonthMean, type Streak,
 } from "@/lab/rush/core";
+import { emptySeries, type SeriesCounts } from "@/lib/aggregate";
 import { FIRST_FULL_DATE, completeWorkdays, gapDates, isCompleteDay } from "@/lib/incomplete";
-import { FLAG_APPROX, cupsOf, shotsOf } from "@/lib/products";
+import { FLAG_APPROX, cupsOf, isCare, seriesOf, shotsOf } from "@/lib/products";
 import { median } from "@/lib/stats";
 import { addDays, isWorkday, localParts, midnightUtc, startOfWeek } from "@/lib/time";
 import { live } from "@/queries/live";
-import { TS, cachedUntilChange, missingBrews, nowS } from "../db";
+import { allEvents, cachedUntilChange, missingBrews, nowS } from "../db";
 
 interface Loaded {
   brews: Brew[];
@@ -25,11 +26,10 @@ interface Loaded {
 
 function loadBrews(db: D1Database): Promise<Loaded> {
   return cachedUntilChange(db, "lab:rush:brews", async () => {
-    const { results } = await db
-      .prepare(`SELECT ${TS} AS ts, code, n, flags, volume_ml, duration_s, exact FROM events WHERE code < 128 ORDER BY ts`)
-      .all<{ ts: number | null; code: number; n: number; flags: number; volume_ml: number | null; duration_s: number | null; exact: number | null }>();
+    const { dated, undated } = await allEvents(db);
     const out: Loaded = { brews: [], volumeMl: 0, volumeKnown: 0, total: 0, cups: 0, shots: 0 };
-    for (const r of results) {
+    for (const r of [...undated.map((e) => ({ ...e, ts: null })), ...dated]) {
+      if (isCare(r.code)) continue;
       out.total += r.n;
       out.cups += r.n * cupsOf(r.code);
       out.shots += r.n * shotsOf(r.code);
@@ -57,14 +57,28 @@ export interface RushRun {
   date: string;
   start: number;
   end: number;
+  /** When the first brew started, as far as its duration is known. */
+  from: number;
   brews: number;
-  rows: Brew[];
+  mix: SeriesCounts;
+}
+
+export interface Rushes {
+  runs: RushRun[];
+  /** The runs that are drawn brew by brew. */
+  strips: (RushRun & { rows: Brew[] })[];
 }
 
 const fetchRuns = createServerFn({ method: "GET" }).handler(() =>
-  cachedUntilChange(env.DB, "lab:rush:runs", async (): Promise<RushRun[]> => {
+  cachedUntilChange(env.DB, "lab:rush:runs", async (): Promise<Rushes> => {
     const { brews } = await loadBrews(env.DB);
-    return detectRuns(brews).map((r) => ({ ...r, date: localParts(r.start).date }));
+    const runs = detectRuns(brews).map(({ rows, ...run }) => {
+      const mix = emptySeries();
+      for (const b of rows) mix[seriesOf(b.code)] += b.n;
+      return { ...run, date: localParts(run.start).date, from: startOf(rows[0]!), mix, rows };
+    });
+    const strips = new Set([...stripRuns(runs, "longest"), ...stripRuns(runs, "latest")]);
+    return { runs: runs.map(({ rows, ...run }) => run), strips: [...strips] };
   }),
 );
 
@@ -72,7 +86,7 @@ export function runsQuery() {
   return queryOptions({
     queryKey: ["lab", "rush", "runs"],
     queryFn: ({ signal }) => fetchRuns({ signal }),
-    ...live<RushRun[]>(() => true),
+    ...live<Rushes>(() => true),
   });
 }
 
@@ -129,7 +143,7 @@ function sharedHours(profile: number[]): number[] {
 
 export interface RushNow {
   now: number;
-  /** Brews of the last hours before the latest one, sorted by time. */
+  /** The last hour of brews and the rush they belong to, sorted by time. */
   latest: Brew[];
   /** Mean brews per `NOW_SLOT_S` slot, smoothed over neighbouring slots; 0 outside the shared hours. */
   profile: number[];
@@ -138,10 +152,9 @@ export interface RushNow {
   days: number;
 }
 
-const LATEST_ROWS = 60;
-
 const fetchNow = createServerFn({ method: "GET" }).handler(async (): Promise<RushNow> => {
-  const data = await cachedUntilChange(env.DB, "lab:rush:now", async (today): Promise<Omit<RushNow, "now">> => {
+  const now = nowS();
+  const data = await cachedUntilChange(env.DB, "lab:rush:now", async (today): Promise<Omit<RushNow, "now" | "latest">> => {
     const { brews } = await loadBrews(env.DB);
     const incomplete = await incompleteDates(env.DB);
     const workday = isWorkday(today);
@@ -149,9 +162,9 @@ const fetchNow = createServerFn({ method: "GET" }).handler(async (): Promise<Rus
     for (let d = addDays(today, -PROFILE_DAYS); d < today; d = addDays(d, 1)) {
       if (isCompleteDay(d, today, incomplete) && isWorkday(d) === workday) dates.push(d);
     }
-    return { latest: brews.slice(-LATEST_ROWS), profile: sharedHours(smooth(slotProfile(brews, dates, NOW_SLOT_S))), workday, days: dates.length };
+    return { profile: sharedHours(smooth(slotProfile(brews, dates, NOW_SLOT_S))), workday, days: dates.length };
   });
-  return { now: nowS(), ...data };
+  return { now, latest: latestBrews((await loadBrews(env.DB)).brews, now), ...data };
 });
 
 export function rushNowQuery() {

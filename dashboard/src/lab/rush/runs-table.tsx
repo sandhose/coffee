@@ -3,8 +3,7 @@ import { createSortedRowModel, rowSortingFeature, tableFeatures, useTable, type 
 import { useState } from "react";
 import { Swatch, TipRow, useTip } from "@/components/common";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { emptySeries } from "@/lib/aggregate";
-import { SERIES, seriesOf } from "@/lib/products";
+import { SERIES } from "@/lib/products";
 import { formatDate, formatShortDate } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { runsQuery, type RushRun } from "@/server/lab/rush";
@@ -29,7 +28,7 @@ const columns: ColumnDef<typeof features, RushRun>[] = [
 const HIDE_NARROW: Record<string, string> = { length: "hidden sm:table-cell" };
 
 export function Variant() {
-  const { data } = useSuspenseQuery(runsQuery());
+  const data = useSuspenseQuery(runsQuery()).data.runs;
   const [all, setAll] = useState(false);
   const tip = useTip();
   const table = useTable({
@@ -115,8 +114,7 @@ export function Variant() {
 }
 
 function MixBar({ run, max, tip }: { run: RushRun; max: number; tip: ReturnType<typeof useTip> }) {
-  const mix = emptySeries();
-  for (const b of run.rows) mix[seriesOf(b.code)] += b.n;
+  const { mix } = run;
   const parts = SERIES.filter((s) => mix[s.key] > 0);
   const content = (
     <>

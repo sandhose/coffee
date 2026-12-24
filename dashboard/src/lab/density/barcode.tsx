@@ -1,7 +1,7 @@
 import { seriesColor } from "@/lib/products";
 import { formatShortDate } from "@/lib/time";
 import { daySecond, type DayEvents } from "./layout";
-import { machineSpans } from "@/lib/machine/spans";
+import type { MachineSpan } from "@/lib/machine/spans";
 import { BrewTip, DayRow, DensityPanel, HourAxis, Legend, LegendItem, NowLine, ScrubRow, eventText, type Mark, type Plot } from "./shared";
 
 export const meta = {
@@ -12,10 +12,10 @@ export const meta = {
 
 const MIN_TICK = 1.5;
 
-function StripRow({ plot, day }: { plot: Plot; day: DayEvents }) {
+function StripRow({ plot, day, spans }: { plot: Plot; day: DayEvents; spans: MachineSpan[] }) {
   const { data, x, pxPerSecond } = plot;
   const height = data.zoom === "day" ? 88 : 30;
-  const off = machineSpans(data.signals, day.start, day.end, data.now).filter((s) => s.state === "off");
+  const off = spans.filter((s) => s.state === "off");
   const left = x(plot.lo * 3600);
   const right = x(plot.hi * 3600);
   const ticks = [...day.brews, ...day.care]
@@ -73,8 +73,8 @@ export function Variant() {
     >
       {(plot) => (
         <>
-          {plot.days.map((day) => (
-            <StripRow key={day.date} plot={plot} day={day} />
+          {plot.days.map((day, i) => (
+            <StripRow key={day.date} plot={plot} day={day} spans={plot.data.machine[i]!.spans} />
           ))}
           <HourAxis plot={plot} />
         </>

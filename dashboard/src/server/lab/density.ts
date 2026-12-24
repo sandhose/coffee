@@ -1,14 +1,14 @@
 import { queryOptions } from "@tanstack/react-query";
 import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
-import { SUPPLY_OF_BIT, type Signal } from "@/lib/machine/signals";
-import { SPAN_STATUSES } from "@/lib/machine/spans";
-import { ALERT_BIT } from "@/lib/products";
+import { packEvents, unpackResult, type Packed } from "@/lib/event-columns";
+import type { Signal } from "@/lib/machine/signals";
+import { SPAN_BITS, SPAN_STATUSES, blockSpans, machineSpans, type BlockSpan, type MachineSpan } from "@/lib/machine/spans";
 import { resolveAnchor } from "@/lib/search";
-import { isDate, periodOf, todayParis } from "@/lib/time";
+import { addDays, isDate, midnightUtc, periodOf, todayParis } from "@/lib/time";
 import type { EventItem } from "@/lib/types/event";
 import { live } from "@/queries/live";
-import { EVENT_COLS, SIGNAL_TS, cachedUntilChange, nowS, primaryMachine, toItem, type EventRow } from "../db";
+import { allEvents, allSignals, cachedUntilChange, nowS, primaryMachine, toItem } from "../db";
 
 export type DensityZoom = "day" | "week";
 
@@ -16,6 +16,11 @@ export interface DensityPeriod {
   zoom: DensityZoom;
   /** Absent: the current day or week. */
   date?: string;
+}
+
+export interface MachineDay {
+  spans: MachineSpan[];
+  blocks: BlockSpan[];
 }
 
 export interface DensityData {
@@ -28,39 +33,38 @@ export interface DensityData {
   now: number;
   /** Oldest first. */
   events: EventItem[];
-  /** Those of the period, and enough earlier ones to know the machine's state at its start. */
-  signals: Signal[];
+  /** One entry per day of the period. */
+  machine: MachineDay[];
 }
 
 const LOOKBACK_S = 2 * 86_400;
-const STATUSES = SPAN_STATUSES.map((s) => `'${s}'`).join(", ");
-const BITS = [...SUPPLY_OF_BIT.keys(), ALERT_BIT.pleaseWait].join(", ");
 
-async function getDensity(db: D1Database, zoom: DensityZoom, anchor: string): Promise<Omit<DensityData, "now">> {
+/** The signals of [start, end), and enough earlier ones to know the machine's state at `start`. */
+function signalsAround(signals: Signal[], start: number, end: number): Signal[] {
+  const from = start - LOOKBACK_S;
+  const known = signals.filter((s) => (s.bit === null ? SPAN_STATUSES.includes(s.status!) : SPAN_BITS.has(s.bit)));
+  const before = known.findLast((s) => s.ts < from && s.status !== null);
+  return [...(before ? [before] : []), ...known.filter((s) => s.ts >= from && s.ts < end)];
+}
+
+async function getDensity(db: D1Database, zoom: DensityZoom, anchor: string): Promise<Packed<DensityData>> {
   const p = periodOf(zoom, anchor);
-  return cachedUntilChange(db, `lab:density:${zoom}:${p.first}`, async () => {
-    const primary = await primaryMachine(db);
-    const signals = `SELECT ${SIGNAL_TS} AS ts, run, seq, status, bit, active FROM signals`;
-    const [events, inPeriod, before] = await db.batch([
-      db.prepare(`SELECT * FROM (SELECT ${EVENT_COLS} FROM events) WHERE ts >= ?1 AND ts < ?2 ORDER BY ts, code`).bind(p.start, p.end),
-      db
-        .prepare(`${signals} WHERE ${SIGNAL_TS} >= ?1 AND ${SIGNAL_TS} < ?2 AND (status IN (${STATUSES}) OR bit IN (${BITS})) ORDER BY ts, seq`)
-        .bind(p.start - LOOKBACK_S, p.end),
-      db
-        .prepare(`${signals} WHERE status IN (${STATUSES}) AND ${SIGNAL_TS} < ?1 ORDER BY ts DESC, seq DESC LIMIT 1`)
-        .bind(p.start - LOOKBACK_S),
-    ]);
+  const { signals, ...rest } = await cachedUntilChange(db, `lab:density:${zoom}:${p.first}`, async () => {
+    const [{ dated }, signals, primary] = await Promise.all([allEvents(db), allSignals(db), primaryMachine(db)]);
     return {
+      ...p,
       zoom,
-      anchor,
-      first: p.first,
-      next: p.next,
-      start: p.start,
-      end: p.end,
-      events: (events!.results as unknown as EventRow[]).map((r) => toItem(r, primary)),
-      signals: [...before!.results, ...inPeriod!.results] as unknown as Signal[],
+      events: packEvents(dated.filter((e) => e.ts >= p.start && e.ts < p.end).map((e) => toItem(e, primary))),
+      signals: signalsAround(signals, p.start, p.end),
     };
   });
+  const now = nowS();
+  const machine: MachineDay[] = [];
+  for (let date = p.first; date < p.next; date = addDays(date, 1)) {
+    const spans = machineSpans(signals, midnightUtc(date), midnightUtc(addDays(date, 1)), now);
+    machine.push({ spans, blocks: blockSpans(signals, spans, now) });
+  }
+  return { ...rest, anchor, now, machine };
 }
 
 const fetchDensity = createServerFn({ method: "GET" })
@@ -68,15 +72,13 @@ const fetchDensity = createServerFn({ method: "GET" })
     zoom: raw.zoom === "day" ? "day" : "week",
     date: typeof raw.date === "string" && isDate(raw.date) ? raw.date : undefined,
   }))
-  .handler(async ({ data }): Promise<DensityData> => {
-    const anchor = resolveAnchor(data.date, todayParis());
-    return { ...(await getDensity(env.DB, data.zoom, anchor)), anchor, now: nowS() };
-  });
+  .handler(({ data }) => getDensity(env.DB, data.zoom, resolveAnchor(data.date, todayParis())));
 
 export function densityQuery({ zoom, date }: DensityPeriod) {
   return queryOptions({
     queryKey: ["lab", "density", { zoom, date: date ?? null }],
     queryFn: ({ signal }) => fetchDensity({ data: { zoom, date }, signal }),
-    ...live<DensityData>((data) => date === undefined || (data !== undefined && data.now < data.end)),
+    select: unpackResult<DensityData>,
+    ...live<Packed<DensityData>>((data) => date === undefined || (data !== undefined && data.now < data.end)),
   });
 }

@@ -3,9 +3,10 @@ import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
 import { REFERENCE_WEEKS, toDays, type PaceData } from "@/lab/pace/pace";
 import { gapDates } from "@/lib/incomplete";
+import { isCare } from "@/lib/products";
 import { addDays, isDate, localParts, midnightUtc, startOfWeek } from "@/lib/time";
 import { live } from "@/queries/live";
-import { TS, cachedUntilChange, missingBrews, nowS } from "../db";
+import { allEvents, cachedUntilChange, missingBrews, nowS } from "../db";
 
 /** Monday of the week to compare, or undefined for the current week. */
 interface PaceInput {
@@ -18,11 +19,9 @@ async function getPace(db: D1Database, week: string | undefined): Promise<PaceDa
     const monday = week && week < thisWeek ? week : thisWeek;
     const first = addDays(monday, -7 * REFERENCE_WEEKS);
     const next = monday === thisWeek ? addDays(today, 1) : addDays(monday, 7);
-    const { results } = await db
-      .prepare(`SELECT ts, n FROM (SELECT ${TS} AS ts, n FROM events WHERE code < 128) WHERE ts >= ?1 AND ts < ?2`)
-      .bind(midnightUtc(first), midnightUtc(next))
-      .all<{ ts: number; n: number }>();
-    const rows = results.map((r) => {
+    const [start, end] = [midnightUtc(first), midnightUtc(next)];
+    const brews = (await allEvents(db)).dated.filter((e) => !isCare(e.code) && e.ts >= start && e.ts < end);
+    const rows = brews.map((r) => {
       const l = localParts(r.ts);
       return { date: l.date, minute: l.hour * 60 + l.minute, n: r.n };
     });

@@ -3,8 +3,8 @@ import { useState } from "react";
 import { Swatch, useTip } from "@/components/common";
 import { SERIES, codeName, seriesColor } from "@/lib/products";
 import { formatClock, formatShortDate } from "@/lib/time";
-import { runsQuery, type RushRun } from "@/server/lab/rush";
-import { packLanes, type Brew } from "./core";
+import { runsQuery, type Rushes } from "@/server/lab/rush";
+import { packLanes, startOf, stripRuns, type Brew, type RunOrder } from "./core";
 import { BrewTip, Choice, TimelineLink, tipProps } from "./parts";
 
 export const meta = {
@@ -12,20 +12,15 @@ export const meta = {
   blurb: "Six rushes brew by brew, on the same scale of minutes since the first brew.",
 };
 
-const ROWS = 6;
 const LANE_PX = 12;
-
-function startOf(b: Brew): number {
-  return b.ts - (b.durationS ?? 0);
-}
 
 export function Variant() {
   const { data } = useSuspenseQuery(runsQuery());
-  const [order, setOrder] = useState<"longest" | "latest">("longest");
+  const [order, setOrder] = useState<RunOrder>("longest");
   const tip = useTip();
-  const runs = [...data].sort((a, b) => (order === "longest" ? b.brews - a.brews : 0) || b.start - a.start).slice(0, ROWS);
+  const runs = stripRuns(data.strips, order);
   if (runs.length === 0) return <p className="text-sm text-muted-foreground">No rush recorded yet.</p>;
-  const minutes = Math.max(5, ...data.map((r) => Math.ceil((r.end - startOf(r.rows[0]!)) / 60)));
+  const minutes = Math.max(5, ...data.runs.map((r) => Math.ceil((r.end - r.from) / 60)));
   const step = minutes > 10 ? 5 : 1;
   const ticks = Array.from({ length: Math.floor(minutes / step) + 1 }, (_, i) => i * step);
   return (
@@ -68,8 +63,8 @@ export function Variant() {
   );
 }
 
-function Strip({ run, minutes, ticks, tip }: { run: RushRun; minutes: number; ticks: number[]; tip: ReturnType<typeof useTip> }) {
-  const t0 = startOf(run.rows[0]!);
+function Strip({ run, minutes, ticks, tip }: { run: Rushes["strips"][number]; minutes: number; ticks: number[]; tip: ReturnType<typeof useTip> }) {
+  const t0 = run.from;
   const x = (ts: number) => ((ts - t0) / 60 / minutes) * 100;
   const lanes = packLanes(run.rows.map((b) => (b.durationS === null ? { from: b.ts, to: b.ts + 1 } : { from: b.ts, to: b.ts })));
   const stacked = (b: Brew) => run.rows.filter((o) => o.durationS === null && o.ts === b.ts).length;
