@@ -379,6 +379,8 @@ pub struct BrewProgress {
     /// Byte 3 as the payload has it, markers and 0xff included: what
     /// [`Self::strength1`] was decoded from.
     pub raw_strength1: u8,
+    /// Byte 4 as the payload has it: what [`Self::strength2`] was decoded from.
+    pub raw_strength2: u8,
     /// Shot 1 strength in half-bean units (value = beans x 2), `None` for
     /// 0xff ("not applicable", e.g. hot water) and for anything above
     /// [`MAX_PLAUSIBLE_STRENGTH_HALF_BEANS`], which cannot be a strength —
@@ -445,6 +447,7 @@ impl BrewProgress {
             phase: Phase::classify(decoded[1]),
             product: decoded[2],
             raw_strength1: decoded[3],
+            raw_strength2: decoded[4],
             strength1: half_bean(decoded[3]),
             strength2: half_bean(decoded[4]),
             step_dispensed: decoded[5],
@@ -873,7 +876,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!((october.strength1, october.strength2), (Some(3), Some(5)));
-        assert_eq!(october.raw_strength1, 3);
+        assert_eq!((october.raw_strength1, october.raw_strength2), (3, 5));
     }
 
     /// Every phase the captures hold has a name, and the names the operator's

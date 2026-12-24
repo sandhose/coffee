@@ -26,8 +26,10 @@
 //!                          of the prefix's minute, in the prefix's clock, and
 //!                          started `duration_secs` before that
 //!   0x09 brew recipe       strength_byte u8 (0xFF not applicable), target_ml
-//!                          u16 (0xFFFF unknown): PROGRESS byte 3 undecoded, and
-//!                          the first target volume the brew showed
+//!                          u16 (0xFFFF unknown), second_byte u8 (0xFF not
+//!                          applicable, absent in older records): PROGRESS
+//!                          byte 3 undecoded, the first target volume the brew
+//!                          showed, and the first PROGRESS byte 4
 //! ```
 //!
 //! Everything is little-endian and decoded with `from_le_bytes` on slices: the
@@ -226,7 +228,8 @@ pub const BREW_TIMING_LEN: usize = 3;
 pub const DURATION_UNKNOWN: u16 = 0xFFFF;
 
 /// Bytes of a brew-recipe payload: `strength_byte` u8 then `target_ml` u16.
-pub const BREW_RECIPE_LEN: usize = 3;
+/// and `second_byte` u8. Version 4 records also exist without the last byte.
+pub const BREW_RECIPE_LEN: usize = 4;
 
 /// Worst-case encoded length of an event record: the delta entry plus the brew
 /// detail, timing and recipe a live brew carries.
@@ -266,7 +269,7 @@ pub mod tag {
     /// within the prefix's minute, and how long it ran. Version 3; see
     /// [`super::BrewTiming`].
     pub const BREW_TIMING: u8 = 0x08;
-    /// `strength_byte u8, target_ml u16` — what the machine reported about a
+    /// `strength_byte u8, target_ml u16, second_byte u8` — what the machine reported about a
     /// live-observed brew's recipe, undecoded. Version 4; see
     /// [`super::RecipeDetail`].
     pub const BREW_RECIPE: u8 = 0x09;
@@ -863,6 +866,8 @@ impl BrewTiming {
 pub struct RecipeDetail {
     /// The wire value, [`STRENGTH_UNKNOWN`] included.
     strength_raw: u8,
+    /// The wire value, [`STRENGTH_UNKNOWN`] included.
+    second_raw: u8,
     /// The wire value, [`VOLUME_UNKNOWN`] included.
     target_raw: u16,
 }
@@ -871,6 +876,7 @@ impl RecipeDetail {
     /// Nothing reported.
     pub const NONE: Self = Self {
         strength_raw: STRENGTH_UNKNOWN,
+        second_raw: STRENGTH_UNKNOWN,
         target_raw: VOLUME_UNKNOWN,
     };
 
@@ -879,8 +885,15 @@ impl RecipeDetail {
     pub const fn new(strength_byte: u8, target_ml: u16) -> Self {
         Self {
             strength_raw: strength_byte,
+            second_raw: STRENGTH_UNKNOWN,
             target_raw: target_ml,
         }
+    }
+
+    /// Attach PROGRESS byte 4, whose 0xFF reads back as `None` too.
+    pub const fn with_second_byte(mut self, second_byte: u8) -> Self {
+        self.second_raw = second_byte;
+        self
     }
 
     /// The last strength byte the brew reported, undecoded: a half-bean count on
@@ -890,6 +903,18 @@ impl RecipeDetail {
     /// Not a strength. [`Event::strength`] is the decoded one.
     pub const fn strength_byte(self) -> Option<u8> {
         match self.strength_raw {
+            STRENGTH_UNKNOWN => None,
+            byte => Some(byte),
+        }
+    }
+
+    /// The second strength byte in the first sample of the brew, undecoded.
+    ///
+    /// On single products probably the strength stored in the machine's recipe,
+    /// which [`Self::strength_byte`] leaves when somebody turns the knob; see
+    /// `docs/protocol-map.md`.
+    pub const fn second_byte(self) -> Option<u8> {
+        match self.second_raw {
             STRENGTH_UNKNOWN => None,
             byte => Some(byte),
         }
@@ -908,16 +933,19 @@ impl RecipeDetail {
     }
 
     const fn is_none(self) -> bool {
-        self.strength_raw == STRENGTH_UNKNOWN && self.target_raw == VOLUME_UNKNOWN
+        self.strength_raw == STRENGTH_UNKNOWN
+            && self.second_raw == STRENGTH_UNKNOWN
+            && self.target_raw == VOLUME_UNKNOWN
     }
 
-    /// Decode a section payload. `None` if it is shorter than
-    /// [`BREW_RECIPE_LEN`]; bytes past it are ignored.
+    /// Decode a section payload. `None` if it is too short for the strength byte
+    /// and the target; bytes past [`BREW_RECIPE_LEN`] are ignored.
     fn decode(payload: &[u8]) -> Option<Self> {
-        let [strength, lo, hi, ..] = *payload else {
+        let [strength, lo, hi, ref rest @ ..] = *payload else {
             return None;
         };
-        Some(Self::new(strength, u16::from_le_bytes([lo, hi])))
+        let second = rest.first().copied().unwrap_or(STRENGTH_UNKNOWN);
+        Some(Self::new(strength, u16::from_le_bytes([lo, hi])).with_second_byte(second))
     }
 }
 
@@ -1041,6 +1069,7 @@ impl Event {
             w.section(tag::BREW_RECIPE, BREW_RECIPE_LEN)?;
             w.u8(self.recipe.strength_raw)?;
             w.u16(self.recipe.target_raw)?;
+            w.u8(self.recipe.second_raw)?;
         }
         Ok(w.used)
     }
@@ -1387,7 +1416,7 @@ mod tests {
     /// A live brew's event record: one cup, measured and timed, so the brew
     /// detail, brew timing and recipe sections are all there.
     #[rustfmt::skip]
-    const GOLDEN_LIVE_EVENT: [u8; 31] = [
+    const GOLDEN_LIVE_EVENT: [u8; 32] = [
         0x04,                    // version 4
         0x01,                    // flags: TIME_VALID (a measured cup is exact)
         0x23, 0x01,              // boot_id 0x0123
@@ -1401,9 +1430,10 @@ mod tests {
         0x08, 0x03,              // section 0x08, 3 bytes
         0x14,                    //   completed at second 20 of 09:00
         0x1F, 0x00,              //   after 31 s, so started 08:59:49
-        0x09, 0x03,              // section 0x09, 3 bytes
+        0x09, 0x04,              // section 0x09, 4 bytes
         0x80,                    //   strength byte 0x80
         0x64, 0x00,              //   first target 100 ml
+        0x05,                    //   first second strength byte 0x05
     ];
 
     /// A live brew's event record as version 3 wrote it: measured and timed, with
@@ -1504,7 +1534,7 @@ mod tests {
         )
         .with_brew_detail(Some(115), Some(8))
         .with_timing(BrewTiming::new(u64::from(MINUTE) * 60 + 20, Some(31)))
-        .with_recipe(RecipeDetail::new(0x80, 100))
+        .with_recipe(RecipeDetail::new(0x80, 100).with_second_byte(0x05))
     }
 
     fn anchor() -> Baseline<'static> {
@@ -1775,6 +1805,7 @@ mod tests {
         let recipe = view.brew_recipe();
         assert_eq!(recipe.strength_byte(), Some(0x80));
         assert_eq!(recipe.target_ml(), Some(100));
+        assert_eq!(recipe.second_byte(), Some(0x05));
         assert_eq!(
             view.brew_strength(),
             Some(8),
@@ -1782,17 +1813,34 @@ mod tests {
         );
 
         let mut buf = [0u8; EVENT_MAX_LEN];
-        for (recipe, strength_byte, target_ml) in [
+        for (recipe, strength_byte, target_ml, second_byte) in [
             // Hot water: 0xFF is the machine's own "not applicable".
-            (RecipeDetail::new(0xFF, 240), None, Some(240)),
-            (RecipeDetail::new(0xFE, VOLUME_UNKNOWN), Some(0xFE), None),
-            (RecipeDetail::new(0, 0), Some(0), Some(0)),
+            (RecipeDetail::new(0xFF, 240), None, Some(240), None),
+            (
+                RecipeDetail::new(0xFE, VOLUME_UNKNOWN),
+                Some(0xFE),
+                None,
+                None,
+            ),
+            (
+                RecipeDetail::new(0, 0).with_second_byte(0),
+                Some(0),
+                Some(0),
+                Some(0),
+            ),
+            (
+                RecipeDetail::NONE.with_second_byte(0x05),
+                None,
+                None,
+                Some(0x05),
+            ),
         ] {
             let used = live_event().with_recipe(recipe).encode(&mut buf).unwrap();
             let back = RecordView::decode(&buf[..used]).unwrap().brew_recipe();
             assert_eq!(back, recipe);
             assert_eq!(back.strength_byte(), strength_byte);
             assert_eq!(back.target_ml(), target_ml);
+            assert_eq!(back.second_byte(), second_byte);
         }
 
         let used = live_event()
@@ -1823,23 +1871,25 @@ mod tests {
         assert_eq!(v3.brew_recipe(), RecipeDetail::NONE);
     }
 
-    /// A recipe payload too short to hold both fields yields neither, and one
-    /// that a later version widened still yields these two.
+    /// A recipe payload too short for its first two fields yields neither, one
+    /// without the second strength byte yields those two, and one that a later
+    /// version widened still yields all three.
     #[test]
-    fn a_short_recipe_section_yields_nothing_and_a_longer_one_still_reads() {
+    fn a_recipe_section_reads_as_far_as_it_goes() {
         let at = GOLDEN_LIVE_EVENT_V3.len();
-        let mut short = GOLDEN_LIVE_EVENT.to_vec();
-        short.pop();
-        short[at + 1] = 2;
-        let view = RecordView::decode(&short).unwrap();
-        assert_eq!(view.brew_recipe(), RecipeDetail::NONE);
-        assert_eq!(view.brew_timing().unwrap().duration_secs(), Some(31));
-
-        let mut longer = GOLDEN_LIVE_EVENT.to_vec();
-        longer[at + 1] = 4;
-        longer.push(0x77);
-        let view = RecordView::decode(&longer).unwrap();
-        assert_eq!(view.brew_recipe(), RecipeDetail::new(0x80, 100));
+        let of_len = |len: usize| {
+            let mut record = GOLDEN_LIVE_EVENT.to_vec();
+            record[at + 1] = len as u8;
+            record.resize(at + 2 + len, 0x77);
+            let view = RecordView::decode(&record).unwrap();
+            assert_eq!(view.brew_timing().unwrap().duration_secs(), Some(31));
+            view.brew_recipe()
+        };
+        let two = RecipeDetail::new(0x80, 100);
+        assert_eq!(of_len(2), RecipeDetail::NONE);
+        assert_eq!(of_len(3), two);
+        assert_eq!(of_len(4), two.with_second_byte(0x05));
+        assert_eq!(of_len(5), two.with_second_byte(0x05));
     }
 
     /// The timing section under the decoder's rules: a short or out-of-range
@@ -2006,7 +2056,7 @@ mod tests {
         // The events with nothing to measure — every synthetic one, every care
         // one — stay the size version 1 wrote.
         assert_eq!(event().encode(&mut buf), Ok(16));
-        assert_eq!(EVENT_MAX_LEN, 31);
+        assert_eq!(EVENT_MAX_LEN, 32);
         assert_eq!(size_of::<Option<BrewTiming>>(), 4);
         assert_eq!(size_of::<Event>(), 28);
 

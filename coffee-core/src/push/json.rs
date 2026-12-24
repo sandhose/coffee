@@ -130,6 +130,9 @@ fn write_event(out: &mut Out<'_>, e: &EventItem) -> fmt::Result {
     if let Some(raw) = e.recipe.strength_byte() {
         write!(out, ",\"raw\":{raw}")?;
     }
+    if let Some(raw2) = e.recipe.second_byte() {
+        write!(out, ",\"raw2\":{raw2}")?;
+    }
     if let Some(target) = e.recipe.target_ml() {
         write!(out, ",\"target\":{target}")?;
     }
@@ -267,7 +270,7 @@ pub struct Refusal {
     /// The item the backend objects to: the first bad one, events first.
     pub item: Option<Item>,
     /// The objection is that it does not know a key the board can leave out
-    /// ([`RecipeDetail`](crate::record::RecipeDetail)'s `raw` or `target`).
+    /// ([`RecipeDetail`](crate::record::RecipeDetail)'s `raw`, `raw2` or `target`).
     pub optional_key: bool,
 }
 
@@ -292,7 +295,9 @@ pub fn parse_refusal(body: &[u8]) -> Refusal {
         item,
         optional_key: matches!(item, Some(Item::Event(_)))
             && after(body, b"\"error\":\"unknown_field\"").is_some()
-            && (rest.starts_with(b".raw\"") || rest.starts_with(b".target\"")),
+            && [&b".raw\""[..], b".raw2\"", b".target\""]
+                .iter()
+                .any(|key| rest.starts_with(key)),
     }
 }
 
@@ -507,7 +512,7 @@ mod tests {
             ml: Some(115),
             strength: Some(16),
             timing: Some(BrewTiming::new(42, Some(31))),
-            recipe: RecipeDetail::new(16, 100),
+            recipe: RecipeDetail::new(16, 100).with_second_byte(16),
             at: Some((29_942_520 * 60 + 42, true)),
         };
         [
@@ -586,7 +591,7 @@ mod tests {
         early.timing = Some(BrewTiming::new(42, None));
         assert_eq!(
             render(Some(1), &[early], &[]),
-            r#"{"machine":1,"events":[{"boot":17,"flags":1,"t":29942520,"total":10234,"code":3,"n":1,"ml":115,"strength":16,"raw":16,"target":100}]}"#
+            r#"{"machine":1,"events":[{"boot":17,"flags":1,"t":29942520,"total":10234,"code":3,"n":1,"ml":115,"strength":16,"raw":16,"raw2":16,"target":100}]}"#
         );
     }
 
@@ -684,6 +689,12 @@ mod tests {
                 r#"{"error":"unknown_field","message":"unknown field \"raw\"","at":"events[24].raw"}"#
             ),
             refusal(Some(Item::Event(24)), true)
+        );
+        assert_eq!(
+            parse(
+                r#"{"error":"unknown_field","message":"unknown field \"raw2\"","at":"events[0].raw2"}"#
+            ),
+            refusal(Some(Item::Event(0)), true)
         );
         assert_eq!(
             parse(

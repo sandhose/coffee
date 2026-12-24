@@ -363,6 +363,8 @@ pub struct Tracker {
     /// The target volume of the current brew's first sample, before the volume
     /// knob could move it. `None` for a brew that began in fallback mode.
     first_target_ml: Option<u16>,
+    /// Byte 4 in the same sample.
+    first_second_byte: u8,
     /// Whether the current brew's first sample was already pouring.
     partial: bool,
     /// The brew the last lost link cut, until it is resumed, accounted for by
@@ -396,6 +398,7 @@ impl Tracker {
             strength2: None,
             strength_byte: STRENGTH_UNKNOWN,
             first_target_ml: None,
+            first_second_byte: STRENGTH_UNKNOWN,
             partial: false,
             interrupted: None,
         }
@@ -441,6 +444,7 @@ impl Tracker {
         self.first_target_ml
             .map_or(RecipeDetail::NONE, |target_ml| {
                 RecipeDetail::new(self.strength_byte, target_ml)
+                    .with_second_byte(self.first_second_byte)
             })
     }
 
@@ -645,6 +649,7 @@ impl Tracker {
         self.strength2 = payload.strength2;
         self.strength_byte = payload.raw_strength1;
         self.first_target_ml = Some(payload.step_target_ml());
+        self.first_second_byte = payload.raw_strength2;
         // A doppio's second grind has nothing dispensed in its step yet, but its
         // percent carries the first shot.
         self.partial = payload.phase == ProgressPhase::Pouring
@@ -663,6 +668,7 @@ impl Tracker {
         self.partial = brew.partial;
         self.strength_byte = brew.recipe.strength_byte().unwrap_or(STRENGTH_UNKNOWN);
         self.first_target_ml = brew.recipe.target_ml();
+        self.first_second_byte = brew.recipe.second_byte().unwrap_or(STRENGTH_UNKNOWN);
         self.accumulate(payload);
     }
 
@@ -2004,7 +2010,10 @@ mod tests {
             }
         ));
         let event = sim.tracker.completed().expect("a completed brew");
-        assert_eq!(event.recipe, RecipeDetail::new(0x08, 100));
+        assert_eq!(
+            event.recipe,
+            RecipeDetail::new(0x08, 100).with_second_byte(0x08)
+        );
         assert!(!event.partial);
     }
 
@@ -2251,8 +2260,9 @@ mod tests {
         assert!(sim.tick_mask(0).expect("a start").active());
     }
 
-    /// A brew watched from its grind keeps the recipe size it opened with while
-    /// the knob moves the target, and the strength byte it ended with.
+    /// A brew watched from its grind keeps the recipe size and the second strength
+    /// byte it opened with while the knob moves both, and the strength byte it
+    /// ended with.
     #[test]
     fn a_completed_brew_carries_its_first_target_and_its_last_strength_byte() {
         let mut sim = Sim::new();
@@ -2265,7 +2275,10 @@ mod tests {
         let event = sim.tracker.completed().expect("a completed brew");
         assert_eq!(event.volume_ml, Some(130));
         assert_eq!(event.strength, Some(8));
-        assert_eq!(event.recipe, RecipeDetail::new(0x08, 100));
+        assert_eq!(
+            event.recipe,
+            RecipeDetail::new(0x08, 100).with_second_byte(0x05)
+        );
         assert!(!event.partial);
     }
 

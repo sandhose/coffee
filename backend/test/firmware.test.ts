@@ -127,6 +127,7 @@ describe("requests of the firmware", () => {
       strength_beans: e.strength === undefined ? null : (e.strength as number) / 2,
       duration_s: e.dur ?? null,
       strength_raw: e.raw ?? null,
+      strength2_raw: e.raw2 ?? null,
       target_ml: e.target ?? null,
     }));
     const facts = read.map(({ received_at, name, ...rest }) => rest);

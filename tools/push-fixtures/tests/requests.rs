@@ -60,7 +60,7 @@ fn varies<T>(values: impl Iterator<Item = Option<T>>) -> bool {
 fn every_optional_field_is_sent_and_left_out() {
     let events: Vec<EventItem> = batches().iter().flat_map(|b| b.events.to_vec()).collect();
     // No `..` in these patterns: a new field needs a case in the corpus.
-    let field = |of: fn(&EventItem) -> [bool; 6]| events.iter().map(of).collect::<Vec<_>>();
+    let field = |of: fn(&EventItem) -> [bool; 7]| events.iter().map(of).collect::<Vec<_>>();
     let present = field(|event| {
         let EventItem {
             boot: _,
@@ -80,11 +80,12 @@ fn every_optional_field_is_sent_and_left_out() {
             strength.is_some(),
             timing.and_then(|t| t.duration_secs()).is_some(),
             recipe.strength_byte().is_some(),
+            recipe.second_byte().is_some(),
             recipe.target_ml().is_some(),
             at.is_some(),
         ]
     });
-    for i in 0..6 {
+    for i in 0..7 {
         assert!(varies(present.iter().map(|p| p[i].then_some(()))), "{i}");
     }
     let exact: BTreeSet<_> = events.iter().filter_map(|e| Some(e.at?.1)).collect();

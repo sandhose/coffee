@@ -53,8 +53,9 @@ compact JSON:
 
 - `"at":"events[3]…"` or `"at":"signals[0]…"` says which item to isolate. Without
   it the board halves the batch until it finds the item.
-- `"error":"unknown_field"` with `at` ending in `.raw` or `.target` makes it send
-  the batch again without those two keys. The rows are stored without them.
+- `"error":"unknown_field"` with `at` ending in `.raw`, `.raw2` or `.target` makes
+  it send the batch again without those three keys. The rows are stored without
+  them.
 
 | Status | `error` | Cause |
 |--------|---------|-------|
@@ -350,7 +351,7 @@ Every part comes from the flash record, so a live push and the later replay
 of the same record produce the same id, and the second one is a duplicate.
 The id leaves out:
 
-- `n`, `ml`, `strength`, `dur`, `raw`, `target`, `at`, `exact` and the rest of `flags`, which
+- `n`, `ml`, `strength`, `dur`, `raw`, `raw2`, `target`, `at`, `exact` and the rest of `flags`, which
   describe the event rather than identify it.
 
 `clock` is part of the id so that uptime minute 30 and unix minute 30 are not
@@ -369,7 +370,7 @@ That would need the same machine serial, boot id, uptime minute, total and
 code again, which is not worth guarding against.
 
 **Fill-in on duplicates.** When a duplicate brings `ml`, `strength`, `dur`,
-`raw`, `target` or `at` that the stored row lacks, those columns are filled in. A stored value
+`raw`, `raw2`, `target` or `at` that the stored row lacks, those columns are filled in. A stored value
 is never overwritten, with one exception: an `exact: true` dating replaces a
 stored `exact: false` one. An estimate never replaces anything, and an exact
 dating never replaces another exact one. All other columns keep the first

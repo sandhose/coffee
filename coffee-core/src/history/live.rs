@@ -658,7 +658,10 @@ mod tests {
         assert_eq!(event.entry, ProductDelta::new(COFFEE, 1));
         assert!(event.prefix.flags.contains(Flags::APPROX));
         assert_eq!((event.volume_ml, event.strength), (Some(115), Some(8)));
-        assert_eq!(event.recipe, RecipeDetail::new(0x08, 115));
+        assert_eq!(
+            event.recipe,
+            RecipeDetail::new(0x08, 115).with_second_byte(0)
+        );
         let timing = event.timing.expect("the start is known");
         assert_eq!(
             i64::from(event.prefix.time) * 60 + i64::from(timing.start_offset_secs().unwrap()),

@@ -51,6 +51,7 @@ const RECIPE: &str = "0004_recipe_detail";
 const SNAPSHOTS: &str = "0005_snapshots";
 const READINGS: &str = "0007_readings";
 const MEMORY: &str = "0008_memory_marks";
+const SECOND_STRENGTH: &str = "0009_strength2_raw";
 
 /// The `POST /v1/events` body. `machine` is stored with each item.
 pub const BATCH: &[Key] = &[
@@ -71,6 +72,7 @@ pub const EVENT: &[Key] = &[
     key("strength", "events.strength", BASE).optional(),
     key("dur", "events.duration_s", BASE).optional(),
     key("raw", "events.strength_raw", RECIPE).optional(),
+    key("raw2", "events.strength2_raw", SECOND_STRENGTH).optional(),
     key("target", "events.target_ml", RECIPE).optional(),
     key("at", "events.at", BASE).optional(),
     key("exact", "events.exact", BASE).optional(),

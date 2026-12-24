@@ -81,6 +81,12 @@
       "migration": "0004_recipe_detail"
     },
     {
+      "name": "raw2",
+      "optional": true,
+      "stored": "events.strength2_raw",
+      "migration": "0009_strength2_raw"
+    },
+    {
       "name": "target",
       "optional": true,
       "stored": "events.target_ml",

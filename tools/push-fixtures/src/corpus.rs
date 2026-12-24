@@ -277,7 +277,7 @@ impl Corpus {
                 .with_brew_detail(Some(115), Some(16))
                 .with_timing(BrewTiming::new(42, Some(31)))
         };
-        let recipe = RecipeDetail::new(16, 100);
+        let recipe = RecipeDetail::new(16, 100).with_second_byte(16);
         self.events("brew", &[watched(0, 0x03).with_recipe(recipe)]);
         self.events("brew-without-recipe", &[watched(1, 0x03)]);
         self.events(
@@ -305,11 +305,15 @@ impl Corpus {
                 .with_recipe(RecipeDetail::new(8, VOLUME_UNKNOWN))],
         );
         self.events(
+            "brew-knob-turned",
+            &[watched(9, 0x03).with_recipe(RecipeDetail::new(3, 100).with_second_byte(5))],
+        );
+        self.events(
             "brew-double",
             &[
                 watched(7, 0x13)
                     .with_brew_detail(Some(200), None)
-                    .with_recipe(RecipeDetail::new(0x80, 100)),
+                    .with_recipe(RecipeDetail::new(0x80, 100).with_second_byte(0x80)),
                 watched(8, 0x30)
                     .with_brew_detail(Some(90), Some(32))
                     .with_recipe(RecipeDetail::new(16, 45)),
@@ -355,7 +359,7 @@ impl Corpus {
             &[uptime(0, 0, 0)
                 .with_brew_detail(Some(0), Some(0))
                 .with_timing(BrewTiming::new(0, Some(0)))
-                .with_recipe(RecipeDetail::new(0, 0))],
+                .with_recipe(RecipeDetail::new(0, 0).with_second_byte(0))],
         );
     }
 
@@ -534,7 +538,10 @@ impl Corpus {
                 )
                 .with_brew_detail(Some(VOLUME_UNKNOWN - 1), Some(STRENGTH_UNKNOWN - 1))
                 .with_timing(BrewTiming::new(59, Some(u16::MAX - 1)))
-                .with_recipe(RecipeDetail::new(STRENGTH_UNKNOWN - 1, VOLUME_UNKNOWN - 1))
+                .with_recipe(
+                    RecipeDetail::new(STRENGTH_UNKNOWN - 1, VOLUME_UNKNOWN - 1)
+                        .with_second_byte(STRENGTH_UNKNOWN - 1),
+                )
                 .approx()
                 .partial()
             })

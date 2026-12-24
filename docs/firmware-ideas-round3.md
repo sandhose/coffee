@@ -162,7 +162,7 @@ It fits in `Delivery::settle` and `prepare_into`, and is fully testable on the h
 **Built.** The backend's `at` narrows the search when it names the row. After three
 drops in a row the board tries every 30 minutes and gives up one more row every 8
 hours, so a long run of bad rows cannot block the ring for good. A backend that
-does not know `raw` or `target` gets the batch without them.
+does not know `raw`, `raw2` or `target` gets the batch without them.
 
 **Accept when** a bad row among 30 costs one row, and a backend that refuses everything costs at most three.
 

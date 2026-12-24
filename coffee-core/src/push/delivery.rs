@@ -34,8 +34,8 @@
 //! smaller than the last refused one: up to the item the answer names, or else
 //! half. A bad item among [`BATCH_EVENTS`] costs at most seven requests.
 //!
-//! When the backend does not know `raw` or `target`, the batch goes again
-//! without them. The next one carries them again.
+//! When the backend does not know `raw`, `raw2` or `target`, the batch goes
+//! again without all three. The next one carries them again.
 //!
 //! A backend that refuses item after item is more likely at fault than the
 //! items; [`Doubt`] then limits the loss.
@@ -54,14 +54,14 @@ use crate::record::{RecipeDetail, RecordView};
 /// [`WORST_BODY`] bytes. Bounded by the request region of the borrowed buffer
 /// ([`super::arena::REQUEST_LEN`]), well under the backend's 256 events and
 /// 64 KiB; each batch costs one pass over the Events ring.
-pub const BATCH_EVENTS: usize = 25;
+pub const BATCH_EVENTS: usize = 24;
 
 /// Signals per request.
 pub const BATCH_SIGNALS: usize = 4;
 
 /// The longest body [`super::json::render_batch`] can produce for one batch;
 /// [`super::arena`] sizes the request region from it.
-pub const WORST_BODY: usize = 4801;
+pub const WORST_BODY: usize = 4892;
 
 /// First retry delay.
 pub const BACKOFF_BASE_SECS: u32 = 5;
@@ -1058,7 +1058,7 @@ mod tests {
         bad_signal: &'a dyn Fn(&SignalItem) -> bool,
         /// Names the first bad item, as `at`.
         names: bool,
-        /// Predates `raw` and `target`.
+        /// Predates `raw`, `raw2` and `target`.
         old: bool,
     }
 
@@ -1571,7 +1571,7 @@ mod tests {
             ml: Some(65_534),
             strength: Some(254),
             timing: Some(BrewTiming::new(59, Some(65_534))),
-            recipe: RecipeDetail::new(254, 65_534),
+            recipe: RecipeDetail::new(254, 65_534).with_second_byte(254),
             at: Some((u32::MAX.into(), false)),
         };
         let signal = SignalItem {

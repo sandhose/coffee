@@ -377,7 +377,7 @@ fn a_refused_batch_goes_again_up_to_the_item_the_answer_names() {
 fn a_batch_goes_again_without_the_optional_keys_a_backend_does_not_know() {
     let (batch, body) = refused("unknown-event-key");
     assert!(!parse_refusal(body.as_bytes()).optional_key);
-    for key in ["raw", "target"] {
+    for key in ["raw", "raw2", "target"] {
         let refusal = parse_refusal(body.replace("later", key).as_bytes());
         assert!(refusal.optional_key, "{key}");
 
