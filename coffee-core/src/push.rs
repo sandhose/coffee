@@ -2,7 +2,7 @@
 //! the contract).
 //!
 //! Everything here is pure: no sockets, no flash, no clock. The firmware's
-//! `push` task reads the Events ring, owns the connection and the timers, and
+//! `push` task reads the rings, owns the connection and the timers, and
 //! asks this module what to send and what an answer means.
 //!
 //! - [`endpoint`]: the provisioned URL, split into scheme, host, port and path
@@ -19,6 +19,8 @@
 //! - [`report`]: which transitions go into that queue.
 //! - [`delivery`]: the state machine that walks the Events ring in order,
 //!   builds batches, and steps past what the backend acked or refused.
+//! - [`snapshots`]: the same for the Baseline ring, one record at a time.
+//! - [`position`]: where in a ring the backend is, shared by the two.
 //! - [`metrics`]: the `jura_push_*` series.
 //! - [`arena`]: how one drain divides the buffer it borrows from `/metrics`.
 //! - [`ticket`]: the one-ticket rule of the TLS session store.
@@ -48,9 +50,11 @@ pub mod http;
 pub mod json;
 pub mod ledger;
 pub mod metrics;
+pub mod position;
 pub mod report;
 pub mod service;
 pub mod signal;
+pub mod snapshots;
 pub mod ticket;
 pub mod tls;
 

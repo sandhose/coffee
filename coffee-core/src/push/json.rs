@@ -3,11 +3,13 @@
 //! The request body is rendered by hand into a caller-supplied buffer, compact
 //! and in a fixed key order. Only fields the backend defines are written: it
 //! rejects unknown ones. The response bodies are flat objects of non-negative
-//! integers; [`parse_ack`] and [`parse_cursor`] read them without allocating.
+//! integers; [`parse_ack`], [`parse_cursor`] and [`parse_snapshot_cursor`] read
+//! them without allocating.
 
 use core::fmt::{self, Write as _};
 
 use super::signal::{SignalItem, SignalKind};
+use super::snapshots::{SnapshotId, SnapshotItem};
 use super::{EventItem, Identity};
 
 /// The earliest `at` the backend accepts: 2024-01-01T00:00Z.
@@ -146,6 +148,58 @@ fn write_signal(out: &mut Out<'_>, s: &SignalItem) -> fmt::Result {
     }
 }
 
+/// Renders one `POST /v1/snapshots` body into `buf` and returns its length.
+/// `at` is the record's completion in unix seconds, if anything dates it.
+pub fn render_snapshot(
+    buf: &mut [u8],
+    machine: u16,
+    item: &SnapshotItem,
+    at: Option<i64>,
+) -> Result<usize, Overflow> {
+    let mut out = Out {
+        buf,
+        len: 0,
+        overflow: false,
+    };
+    if write_snapshot(&mut out, machine, item, at).is_err() || out.overflow {
+        return Err(Overflow);
+    }
+    Ok(out.len)
+}
+
+fn write_snapshot(
+    out: &mut Out<'_>,
+    machine: u16,
+    item: &SnapshotItem,
+    at: Option<i64>,
+) -> fmt::Result {
+    let prefix = &item.prefix;
+    write!(
+        out,
+        "{{\"machine\":{machine},\"boot\":{},\"flags\":{},\"t\":{},\"total\":{}",
+        prefix.boot_id,
+        prefix.flags.bits(),
+        prefix.time,
+        prefix.total
+    )?;
+    if let Some(at) = at.filter(|at| *at >= MIN_AT) {
+        write!(out, ",\"at\":{at}")?;
+    }
+    for (i, counter) in item.counters.iter().enumerate() {
+        out.write_str(if i == 0 { ",\"counters\":{" } else { "," })?;
+        write!(out, "\"{}\":{}", counter.code, counter.count)?;
+    }
+    out.write_char('}')?;
+    if let Some(care) = item.care {
+        for (i, count) in care.iter().enumerate() {
+            out.write_str(if i == 0 { ",\"care\":[" } else { "," })?;
+            write!(out, "{count}")?;
+        }
+        out.write_char(']')?;
+    }
+    out.write_char('}')
+}
+
 /// A `200` answer to `POST /v1/events`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Ack {
@@ -245,6 +299,20 @@ pub fn parse_cursor(body: &[u8]) -> Option<Option<Identity>> {
         None if !any => Some(None),
         None => None,
     }
+}
+
+/// Reads a `GET /v1/snapshots/cursor` body, as [`parse_cursor`] does.
+pub fn parse_snapshot_cursor(body: &[u8]) -> Option<Option<SnapshotId>> {
+    let fields = parse_fields(body)?;
+    if let (None, None, None, None) = (fields.boot, fields.clock, fields.t, fields.total) {
+        return Some(None);
+    }
+    Some(Some(SnapshotId {
+        boot: u16::try_from(fields.boot?).ok()?,
+        clock: u8::try_from(fields.clock?).ok().filter(|c| *c <= 1)?,
+        t: fields.t?,
+        total: fields.total?,
+    }))
 }
 
 struct Parser<'a> {

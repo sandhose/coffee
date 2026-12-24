@@ -21,6 +21,15 @@
 //! so it goes out after every older unsent one, and its `boot`, `flags`, `t`,
 //! `total` and `code` are the stored ones, which the backend's dedupe needs.
 //!
+//! # Counter baselines
+//!
+//! The Baseline ring goes to `POST /v1/snapshots`, one record at a time, by the
+//! same reader and over the same connection. [`coffee_core::push::snapshots`]
+//! holds its position and its pace. [`Pusher::next_job`] only turns to it once
+//! no event or signal is left and no heartbeat is due, before every request,
+//! and its failures end the session without a wait, so it delays a brew by one
+//! request at most.
+//!
 //! # Machine serial
 //!
 //! Event records carry no serial. The ledger is filled from the Baseline ring
@@ -55,9 +64,9 @@
 //! reboot the board. Every await is bounded ([`CONNECT_TIMEOUT`],
 //! [`EXCHANGE_TIMEOUT`]) and the ring read yields per record, so the task never
 //! holds the executor. It waits for an IPv4 lease like the other network tasks
-//! and never touches flash except to read the Events ring, which an OTA write
+//! and never touches flash except to read the two rings, which an OTA write
 //! interleaves with at sector granularity. A reboot between a request and its
-//! answer is harmless: the next boot reads the backend's cursor and resends from
+//! answer is harmless: the next boot reads the backend's cursors and resends from
 //! there.
 
 pub mod connector;
@@ -75,6 +84,7 @@ use coffee_core::push::json::{self, Ack};
 use coffee_core::push::ledger::Ledger;
 use coffee_core::push::report::Reporter;
 use coffee_core::push::signal::SignalItem;
+use coffee_core::push::snapshots::{SnapshotDelivery, SnapshotId, SnapshotItem};
 use coffee_core::push::{Identity, delivery::BATCH_SIGNALS};
 use coffee_core::record::{Record, RecordView, Ring};
 use coffee_core::render::BufWriter;
@@ -119,6 +129,9 @@ const NOT_READY_SECS: u32 = 30;
 /// Raised when there may be something new to send.
 static NUDGE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
+/// Set when the history task wrote a baseline with counters.
+static BASELINE_WRITTEN: AtomicBool = AtomicBool::new(false);
+
 /// Machine-serial changes, from the Baseline ring.
 static LEDGER: CsMutex<RefCell<Ledger>> = CsMutex::new(RefCell::new(Ledger::new()));
 
@@ -146,11 +159,17 @@ pub fn note_replayed(ring: Ring, view: RecordView<'_>) {
 /// Tells the pusher the history task wrote `record`.
 pub fn note_written(record: &Record<'_>) {
     match record {
-        Record::Baseline(baseline) => critical_section::with(|cs| {
-            LEDGER
-                .borrow_ref_mut(cs)
-                .observe_baseline(&baseline.prefix, baseline.machine_serial)
-        }),
+        Record::Baseline(baseline) => {
+            critical_section::with(|cs| {
+                LEDGER
+                    .borrow_ref_mut(cs)
+                    .observe_baseline(&baseline.prefix, baseline.machine_serial)
+            });
+            if !baseline.counters.is_empty() {
+                BASELINE_WRITTEN.store(true, Ordering::Relaxed);
+                NUDGE.signal(());
+            }
+        }
         Record::Event(_) => NUDGE.signal(()),
         Record::Hourly(_) => {}
     }
@@ -235,6 +254,7 @@ pub async fn run(stack: Stack<'static>, rings: Option<Rings>) {
     );
     let mut pusher = Pusher {
         delivery: Delivery::new(),
+        snapshots: SnapshotDelivery::new(),
         endpoint,
         token,
         heartbeat: Heartbeat::new(),
@@ -246,7 +266,8 @@ pub async fn run(stack: Stack<'static>, rings: Option<Rings>) {
 
 /// What a drain session ended with.
 enum End {
-    /// Nothing left to send.
+    /// Nothing left to send for now. Wait for a nudge or for the next
+    /// snapshot to come due.
     Drained,
     /// Start another session at once: the server closed the connection, or a
     /// scrape is waiting for the buffer.
@@ -269,11 +290,21 @@ enum Job {
         /// the heap before the request is rendered.
         heap: u32,
     },
+    /// `GET /v1/snapshots/cursor` for this machine.
+    SnapshotCursor(u16),
+    /// `POST /v1/snapshots` with the body [`Pusher::next_snapshot`] rendered.
+    Snapshot {
+        /// The record sent.
+        id: SnapshotId,
+        /// Length of the body, which starts at [`HEAD_LEN`].
+        body_len: usize,
+    },
 }
 
 struct Pusher {
     delivery: Delivery,
     heartbeat: Heartbeat,
+    snapshots: SnapshotDelivery,
     endpoint: Endpoint<'static>,
     token: &'static str,
     rings: Option<Rings>,
@@ -312,13 +343,14 @@ impl Pusher {
 
     /// How long an idle pusher sleeps unless nudged.
     fn idle_wait(&self) -> Duration {
-        match heartbeat_machine() {
-            Some(machine) => {
-                let due = self.heartbeat.due_in(machine, clock::now_uptime());
-                RESCAN_INTERVAL.min(Duration::from_secs(u64::from(due.max(1))))
-            }
-            None => RESCAN_INTERVAL,
-        }
+        let now = clock::now_uptime();
+        let heartbeat = heartbeat_machine().map(|machine| self.heartbeat.due_in(machine, now));
+        let snapshot = self.snapshots.wait_secs(now);
+        heartbeat
+            .into_iter()
+            .chain(snapshot)
+            .map(|secs| Duration::from_secs(u64::from(secs.max(1))))
+            .fold(RESCAN_INTERVAL, Duration::min)
     }
 
     /// The heartbeat to send, if one is due.
@@ -343,7 +375,7 @@ impl Pusher {
         };
         let request = regions.request;
 
-        let Some(mut job) = self.next_job(&mut work).await else {
+        let Some(mut job) = self.next_job(&mut work, request).await else {
             return End::Drained;
         };
         if let Err(not_ready) = connector.ready() {
@@ -362,16 +394,16 @@ impl Pusher {
             Ok(Ok(conn)) => conn,
             Ok(Err(e)) => {
                 warn!("push: cannot connect: {}", e);
-                return End::Wait(self.failed(job, &work, Outcome::NetworkError));
+                return self.failed(job, &work, Outcome::NetworkError);
             }
             Err(_) => {
                 warn!("push: connect timed out");
-                return End::Wait(self.failed(job, &work, Outcome::NetworkError));
+                return self.failed(job, &work, Outcome::NetworkError);
             }
         };
         loop {
             let Some(rendered) = self.render(job, &work, request) else {
-                return End::Wait(self.failed(job, &work, Outcome::ProtocolError));
+                return self.failed(job, &work, Outcome::ProtocolError);
             };
             work.parser = ResponseParser::new();
             let exchanged = with_timeout(
@@ -381,23 +413,23 @@ impl Pusher {
             .await;
             let reusable = match exchanged {
                 Ok(Ok(reusable)) => reusable,
-                Ok(Err(outcome)) => return End::Wait(self.failed(job, &work, outcome)),
+                Ok(Err(outcome)) => return self.failed(job, &work, outcome),
                 Err(_) => {
                     warn!("push: request timed out");
-                    return End::Wait(self.failed(job, &work, Outcome::NetworkError));
+                    return self.failed(job, &work, Outcome::NetworkError);
                 }
             };
-            let wait = self.answered(job, &work);
+            let end = self.answered(job, &work);
             publish(&self.delivery);
-            if wait > 0 {
+            if let Some(end) = end {
                 let _ = with_timeout(CLOSE_TIMEOUT, conn.close()).await;
-                return End::Wait(wait);
+                return end;
             }
             if !reusable || scratch::scrape_waiting() {
                 let _ = with_timeout(CLOSE_TIMEOUT, conn.close()).await;
                 return End::Again;
             }
-            match self.next_job(&mut work).await {
+            match self.next_job(&mut work, request).await {
                 Some(next) => job = next,
                 None => {
                     let _ = with_timeout(CLOSE_TIMEOUT, conn.close()).await;
@@ -408,9 +440,10 @@ impl Pusher {
     }
 
     /// The next request: a cursor read while the position is unknown, else
-    /// the next batch, else a heartbeat if one is due, or `None` when there is
-    /// nothing to send.
-    async fn next_job(&mut self, work: &mut Work) -> Option<Job> {
+    /// the next batch, else a heartbeat if one is due, else the next snapshot
+    /// (whose body goes into `request`), or `None` when there is nothing to
+    /// send.
+    async fn next_job(&mut self, work: &mut Work, request: &mut [u8]) -> Option<Job> {
         let live = metrics::snapshot().machine.map(|m| m.serial);
         let mut machines: heapless::Vec<u16, 9> =
             critical_section::with(|cs| LEDGER.borrow_ref(cs).machines().collect());
@@ -464,11 +497,73 @@ impl Pusher {
             });
         })
         .await;
-        if work.batch.is_empty() {
-            self.heartbeat_job()
-        } else {
-            Some(Job::Batch)
+        if !work.batch.is_empty() {
+            return Some(Job::Batch);
         }
+        if let Some(heartbeat) = self.heartbeat_job() {
+            return Some(heartbeat);
+        }
+        self.next_snapshot(&machines, live, request).await
+    }
+
+    /// The next request about the Baseline ring, if one is due.
+    async fn next_snapshot(
+        &mut self,
+        machines: &[u16],
+        live: Option<u16>,
+        request: &mut [u8],
+    ) -> Option<Job> {
+        // Taken before the ring is read, so that a baseline written during the
+        // read is looked for again.
+        if BASELINE_WRITTEN.swap(false, Ordering::Relaxed) {
+            self.snapshots.wake();
+        }
+        let now = clock::now_uptime();
+        if self.snapshots.wait_secs(now) != Some(0) {
+            return None;
+        }
+        if let Some(machine) = self.snapshots.cursor_needed(machines.iter().copied()) {
+            return Some(Job::SnapshotCursor(machine));
+        }
+
+        let (front, back) = arena::carve_snapshot(request)?;
+        let Ok(mut item) = Placed::new(back, SnapshotItem::new()) else {
+            unreachable!("the snapshot region is 8-aligned and long enough");
+        };
+        let (Some(rings), Some(mut scan)) = (self.rings, self.snapshots.scan(&mut item)) else {
+            self.snapshots.set_drained();
+            return None;
+        };
+        if !rings.read_baselines(|view| scan.offer(view)).await {
+            let random = self.rng.random();
+            self.snapshots.put_off(Outcome::ServerError, now, random);
+            return None;
+        }
+        if item.is_empty() {
+            self.snapshots.set_drained();
+            return None;
+        }
+
+        let (machine, at) = history::with_detail(|history| {
+            let date = |prefix: &_| history.date_record(prefix, None).0;
+            let at = date(&item.prefix);
+            let machine = item.serial.or_else(|| {
+                critical_section::with(|cs| LEDGER.borrow_ref(cs).machine_for(at, date)).or(live)
+            });
+            (machine, at)
+        })
+        .await;
+        let Some(machine) = machine else {
+            self.snapshots.set_drained();
+            return None;
+        };
+        let Ok(body_len) = json::render_snapshot(&mut front[HEAD_LEN..], machine, &item, at) else {
+            unreachable!("the snapshot region holds the longest body");
+        };
+        Some(Job::Snapshot {
+            id: item.id(),
+            body_len,
+        })
     }
 
     /// Reads the Events ring from the position into `outcome`, when there is
@@ -489,7 +584,8 @@ impl Pusher {
     }
 
     /// Renders `job` into `buf`: the head at the front, the body from
-    /// [`HEAD_LEN`]. `None` if it does not fit, which the sizes rule out.
+    /// [`HEAD_LEN`] unless it is there already. `None` if it does not fit,
+    /// which the sizes rule out.
     fn render(&self, job: Job, work: &Work, buf: &mut [u8]) -> Option<Rendered> {
         let (head, body) = buf.split_at_mut(HEAD_LEN);
         let (request, body_len) = match job {
@@ -516,13 +612,21 @@ impl Pusher {
                     len,
                 )
             }
+            Job::SnapshotCursor(machine) => (Request::SnapshotCursor { machine }, 0),
+            Job::Snapshot { body_len, .. } => (
+                Request::Snapshot {
+                    content_length: body_len,
+                },
+                body_len,
+            ),
         };
         let head_len = http::write_head(head, &self.endpoint, request, self.token).ok()?;
         Some(Rendered { head_len, body_len })
     }
 
-    /// Settles a request that got no usable answer; returns the wait.
-    fn failed(&mut self, job: Job, work: &Work, outcome: Outcome) -> u32 {
+    /// Settles a request that got no usable answer; returns how the session
+    /// ends.
+    fn failed(&mut self, job: Job, work: &Work, outcome: Outcome) -> End {
         let now = clock::now_uptime();
         let random = self.rng.random();
         let wait = match job {
@@ -535,13 +639,18 @@ impl Pusher {
                     .wait_secs
             }
             Job::Heartbeat { .. } => self.delivery.heartbeat_settled(outcome, now, random),
+            Job::SnapshotCursor(_) | Job::Snapshot { .. } => {
+                self.snapshots.put_off(outcome, now, random);
+                return End::Drained;
+            }
         };
         publish(&self.delivery);
-        wait
+        End::Wait(wait)
     }
 
-    /// Settles a request from its parsed response; returns the wait.
-    fn answered(&mut self, job: Job, work: &Work) -> u32 {
+    /// Settles a request from its parsed response; returns how the session
+    /// ends, or `None` to go on with the next request.
+    fn answered(&mut self, job: Job, work: &Work) -> Option<End> {
         let parser = &work.parser;
         let status = parser.status();
         let outcome = Outcome::of_status(status);
@@ -550,7 +659,7 @@ impl Pusher {
         }
         let now = clock::now_uptime();
         let random = self.rng.random();
-        match job {
+        let wait = match job {
             Job::Cursor(machine) => {
                 let answer: core::result::Result<Option<Identity>, Outcome> = match outcome {
                     Outcome::Ok => json::parse_cursor(parser.body()).ok_or(Outcome::ProtocolError),
@@ -594,7 +703,28 @@ impl Pusher {
                 }
                 settled.wait_secs
             }
-        }
+            Job::SnapshotCursor(machine) => {
+                let answer = match outcome {
+                    Outcome::Ok => {
+                        json::parse_snapshot_cursor(parser.body()).ok_or(Outcome::ProtocolError)
+                    }
+                    other => Err(other),
+                };
+                let failed = answer.is_err();
+                self.snapshots.cursor_read(machine, answer, now, random);
+                return failed.then_some(End::Drained);
+            }
+            Job::Snapshot { id, .. } => {
+                info!(
+                    "push: snapshot at {=u32} (total {=u32}): {}",
+                    id.t, id.total, outcome
+                );
+                self.snapshots.settle(id, outcome, now, random);
+                return (!matches!(outcome, Outcome::Ok | Outcome::Dropped))
+                    .then_some(End::Drained);
+            }
+        };
+        (wait > 0).then_some(End::Wait(wait))
     }
 }
 

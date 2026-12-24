@@ -1,4 +1,4 @@
-//! Just enough HTTP/1.1 for the pusher's requests: the request head, and a response
+//! Just enough HTTP/1.1 for the API's requests: the request head, and a response
 //! parser fed whatever slices the connection hands back.
 //!
 //! The parser keeps the status, the framing (`Content-Length`, chunked, or
@@ -42,6 +42,16 @@ pub enum Request<'a> {
         /// The other query parameters.
         facts: Facts<'a>,
     },
+    /// `POST /v1/snapshots` with a JSON body of this many bytes.
+    Snapshot {
+        /// Body length.
+        content_length: usize,
+    },
+    /// `GET /v1/snapshots/cursor?machine=<serial>`.
+    SnapshotCursor {
+        /// Machine serial.
+        machine: u16,
+    },
 }
 
 struct Out<'a> {
@@ -78,13 +88,19 @@ pub fn write_head(
                 write!(out, "GET {}/v1/cursor?machine={machine}", endpoint.prefix)?;
                 facts.write_query(&mut out)?;
             }
+            Request::Snapshot { .. } => write!(out, "POST {}/v1/snapshots", endpoint.prefix)?,
+            Request::SnapshotCursor { machine } => write!(
+                out,
+                "GET {}/v1/snapshots/cursor?machine={machine}",
+                endpoint.prefix
+            )?,
         }
         write!(out, " HTTP/1.1\r\nHost: {}", endpoint.authority_host)?;
         if !endpoint.port_is_default() {
             write!(out, ":{}", endpoint.port)?;
         }
         write!(out, "\r\nAuthorization: Bearer {token}\r\n")?;
-        if let Request::Events { content_length } = request {
+        if let Request::Events { content_length } | Request::Snapshot { content_length } = request {
             write!(
                 out,
                 "Content-Type: application/json\r\nContent-Length: {content_length}\r\n"
@@ -395,6 +411,16 @@ mod tests {
             head(Request::Cursor { machine: 4660 }, "http://[::1]:8787/log/"),
             "GET /log/v1/cursor?machine=4660 HTTP/1.1\r\nHost: [::1]:8787\r\n\
              Authorization: Bearer tok\r\n\r\n"
+        );
+        assert!(
+            head(Request::Snapshot { content_length: 7 }, "http://h/log").starts_with(
+                "POST /log/v1/snapshots HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer tok\r\n\
+                 Content-Type: application/json\r\nContent-Length: 7\r\n\r\n"
+            )
+        );
+        assert!(
+            head(Request::SnapshotCursor { machine: 5 }, "http://h")
+                .starts_with("GET /v1/snapshots/cursor?machine=5 HTTP/1.1\r\n")
         );
         let endpoint = Endpoint::parse("http://h").unwrap();
         assert_eq!(

@@ -15,6 +15,7 @@ use core::mem::{align_of, size_of};
 
 use super::delivery::{Batch, ScanOutcome, WORST_BODY};
 use super::http::ResponseParser;
+use super::snapshots::{SnapshotItem, WORST_SNAPSHOT_BODY};
 use crate::render::BODY_LEN;
 
 /// The pusher's working state for one drain: the batch in flight, the ring
@@ -65,6 +66,12 @@ const _: () = assert!(HEAD_LEN + WORST_BODY <= REQUEST_LEN);
 // The response is read through the request region, one TLS record at a time.
 const _: () = assert!(REQUEST_LEN >= TLS_IN);
 
+/// Where [`SnapshotItem`] sits in the request region while it is rendered.
+const SNAPSHOT_ITEM_AT: usize = (HEAD_LEN + WORST_SNAPSHOT_BODY).next_multiple_of(8);
+
+const _: () = assert!(align_of::<SnapshotItem>() <= 8);
+const _: () = assert!(SNAPSHOT_ITEM_AT + size_of::<SnapshotItem>() <= REQUEST_LEN);
+
 /// The buffer, split. Every region is exclusive.
 #[derive(Debug)]
 pub struct Regions<'a> {
@@ -99,6 +106,13 @@ pub fn carve(buf: &mut [u8]) -> Option<Regions<'_>> {
         tls_out,
         request,
     })
+}
+
+/// Splits the request region for building a snapshot request: the head and
+/// body at the front, and room for the [`SnapshotItem`] it is rendered from,
+/// which the response may overwrite.
+pub fn carve_snapshot(request: &mut [u8]) -> Option<(&mut [u8], &mut [u8])> {
+    request.split_at_mut_checked(SNAPSHOT_ITEM_AT)
 }
 
 #[cfg(test)]

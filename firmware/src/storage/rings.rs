@@ -478,8 +478,8 @@ impl Rings {
         replay
     }
 
-    /// Reads the Events ring, oldest record first, into `apply`. The pusher's
-    /// read path (see [`crate::push`]).
+    /// Reads the Events ring, oldest record first, into `apply`. One of the
+    /// pusher's two read paths (see [`crate::push`]).
     ///
     /// Holds the queues' mutex for the whole pass, so [`Rings::push_record`]
     /// waits rather than appending under the iterator, and yields after every
@@ -487,34 +487,57 @@ impl Rings {
     /// whether the whole ring was read; a failure is logged but not counted
     /// against the history's health, since a read the pusher retries later
     /// must not disable the writer.
-    pub async fn read_events<F>(self, mut apply: F) -> bool
+    pub async fn read_events<F>(self, apply: F) -> bool
     where
         F: FnMut(RecordView<'_>),
     {
         let mut queues = self.0.lock().await;
         let queues = &mut *queues;
-        let mut iterator: QueueIterator<'_, _, _> = match queues.events.iter().await {
-            Ok(iterator) => iterator,
+        read_ring(&mut queues.events, &mut queues.buf, Ring::Events, apply).await
+    }
+
+    /// Reads the Baseline ring as [`Rings::read_events`] reads the Events ring.
+    pub async fn read_baselines<F>(self, apply: F) -> bool
+    where
+        F: FnMut(RecordView<'_>),
+    {
+        let mut queues = self.0.lock().await;
+        let queues = &mut *queues;
+        read_ring(&mut queues.baseline, &mut queues.buf, Ring::Baseline, apply).await
+    }
+}
+
+/// The pass behind [`Rings::read_events`] and [`Rings::read_baselines`].
+async fn read_ring<const PAGES: usize, F>(
+    queue: &mut RingQueue<PAGES>,
+    buf: &mut RecordBuf,
+    ring: Ring,
+    mut apply: F,
+) -> bool
+where
+    F: FnMut(RecordView<'_>),
+{
+    let mut iterator: QueueIterator<'_, _, _> = match queue.iter().await {
+        Ok(iterator) => iterator,
+        Err(e) => {
+            error!("storage: {} ring cannot be iterated: {}", ring, e);
+            return false;
+        }
+    };
+    loop {
+        match iterator.next(&mut buf.0).await {
+            Ok(Some(entry)) => {
+                if let Ok(view) = RecordView::decode(&entry) {
+                    apply(view);
+                }
+            }
+            Ok(None) => return true,
             Err(e) => {
-                error!("storage: events ring cannot be iterated: {}", e);
+                error!("storage: {} ring read stopped: {}", ring, e);
                 return false;
             }
-        };
-        loop {
-            match iterator.next(&mut queues.buf.0).await {
-                Ok(Some(entry)) => {
-                    if let Ok(view) = RecordView::decode(&entry) {
-                        apply(view);
-                    }
-                }
-                Ok(None) => return true,
-                Err(e) => {
-                    error!("storage: events ring read stopped: {}", e);
-                    return false;
-                }
-            }
-            yield_now().await;
         }
+        yield_now().await;
     }
 }
 
