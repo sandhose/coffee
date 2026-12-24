@@ -455,6 +455,13 @@ impl Updater {
             .map_err(|_| Reject::Busy)
     }
 
+    /// The largest image an update may be, in bytes: the app slots' size in the
+    /// partition table on the chip.
+    pub fn slot_size(self) -> u32 {
+        // `Slots` only exists when both slots are this size.
+        self.slots.size(Slot::Ota0)
+    }
+
     /// The slot geometry, reachable without the engine lock.
     fn slots(self) -> Slots {
         self.slots

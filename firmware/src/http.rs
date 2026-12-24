@@ -33,8 +33,9 @@
 //!   TXT key advertises, see [`crate::mdns`]); `/` is there so that typing
 //!   `http://coffee.local/` into a browser shows something useful.
 //! - `POST /update` takes a firmware image, `POST /update/revert` asks for the
-//!   previous slot back; see [`serve_update`] and [`crate::ota`]. Registered
-//!   only when an OTA token is configured and the device has OTA slots.
+//!   previous slot back, `GET /update` for the size of the slots; see
+//!   [`serve_update`] and [`crate::ota`]. Registered only when an OTA token is
+//!   configured and the device has OTA slots.
 //! - `GET /config` lists the runtime configuration, `POST /config` stores it
 //!   and `POST /reboot` puts it into effect; see below and [`crate::config`].
 //!   Registered on the same OTA token the update routes use.
@@ -53,6 +54,7 @@
 //! ```text
 //! POST /update         body = the espflash `save-image` output
 //! POST /update/revert  no body; marks the running slot invalid and reboots
+//! GET /update          answers slot_bytes=<n>, the largest image it takes
 //! Authorization: Bearer $OTA_TOKEN
 //! ```
 //!

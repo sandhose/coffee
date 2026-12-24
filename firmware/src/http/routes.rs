@@ -14,7 +14,7 @@ use embedded_io_async::{Read, Write};
 use super::scrape::serve_metrics;
 use super::settings::{serve_config, serve_reboot, store_config};
 use super::toolkit::{Response, refuse, respond};
-use super::update::serve_update;
+use super::update::{serve_slot_size, serve_update};
 use super::{
     CONFIG_PATH, METRICS_PATHS, NO_CONFIG_BODY, NOT_ALLOWED_BODY, NOT_FOUND_BODY, REBOOT_PATH,
     REVERT_PATH, TAG, UNAUTHORIZED_BODY, UPDATE_PATH,
@@ -173,12 +173,21 @@ impl Handler for Routes {
                 },
                 Method::Post,
             ) => serve_update(task_id, conn, updater, revert, length).await,
-            (Route::Update { .. }, _) => {
+            (
+                Route::Update {
+                    updater,
+                    revert: false,
+                    ..
+                },
+                Method::Get,
+            ) => serve_slot_size(task_id, conn, updater).await,
+            (Route::Update { revert, .. }, _) => {
+                let allow = if revert { "POST" } else { "GET, POST" };
                 respond(
                     task_id,
                     conn,
                     Response::new(TAG, 405, "Method Not Allowed", NOT_ALLOWED_BODY)
-                        .with_headers(&[("Allow", "POST")]),
+                        .with_headers(&[("Allow", allow)]),
                 )
                 .await
             }

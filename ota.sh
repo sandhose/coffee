@@ -47,6 +47,26 @@ curl_update() {
         "$@"
 }
 
+# The size of the app slots in the partition table on the board, which may differ
+# from partitions.csv: OTA never changes the table. Firmware that answers 405
+# here only runs on boards with 2 MiB slots.
+board_slot_size() {
+    local response status size
+    response=$(curl --no-progress-meter -H "Authorization: Bearer $OTA_TOKEN" \
+        -w '\n%{http_code}' "http://$HOST/update")
+    status=${response##*$'\n'}
+    case "$status" in
+    200) size=$(sed -n 's/^slot_bytes=\([0-9][0-9]*\)$/\1/p' <<<"$response") ;;
+    405) size=2097152 ;;
+    *) size= ;;
+    esac
+    if [ -z "$size" ]; then
+        echo "ota.sh: cannot read the slot size from http://$HOST/update (HTTP $status)" >&2
+        return 1
+    fi
+    echo "$size"
+}
+
 if [ "${1:-}" = "--revert" ]; then
     echo "ota.sh: asking http://$HOST to roll back to the other slot"
     curl_update -X POST "http://$HOST/update/revert"
@@ -61,8 +81,8 @@ echo "ota.sh: building"
 
 # `save-image` without --merge writes just the app image, which is exactly what
 # a slot holds. Run from the repo root so espflash finds espflash.toml (and,
-# through it, partitions.csv), so its size check is against the real 2 MiB
-# partition rather than its built-in single-app default. --flash-size is
+# through it, partitions.csv), so its size check is against that table's slots
+# rather than its built-in single-app default. --flash-size is
 # lowercase: the CLI's value enum is `8mb` while the TOML key wants `8MB`, and
 # neither accepts the other's spelling.
 #
@@ -72,7 +92,12 @@ echo "ota.sh: imaging"
 espflash save-image --chip esp32c6 --flash-size 8mb "$ELF" "$IMAGE"
 
 SIZE=$(wc -c <"$IMAGE" | tr -d ' ')
-echo "ota.sh: pushing $SIZE bytes to http://$HOST/update"
+SLOT_SIZE=$(board_slot_size)
+if [ "$SIZE" -gt "$SLOT_SIZE" ]; then
+    echo "ota.sh: the image is $SIZE bytes but the board's slots are $SLOT_SIZE; not pushing" >&2
+    exit 1
+fi
+echo "ota.sh: pushing $SIZE bytes (of $SLOT_SIZE) to http://$HOST/update"
 
 # --data-binary, not --data: the latter mangles newlines. @ reads the file, so
 # curl sets Content-Length, which the device requires to size the slot write.

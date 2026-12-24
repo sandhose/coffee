@@ -232,7 +232,8 @@ Open items:
 The firmware serves Prometheus text format on port 80 at `/metrics` (and at `/`,
 so a browser pointed at the board shows something). The same server also
 answers, each gated behind the bearer token from [CONFIG.md](CONFIG.md) and
-absent entirely (404) when it is unset: `POST /update` and `POST /update/revert`
+absent entirely (404) when it is unset: `POST /update`, `POST /update/revert`
+and `GET /update`, which reports the slot size `ota.sh` checks an image against
 (firmware updates, see [OTA.md](OTA.md)), and `GET /config`, `POST /config`
 and `POST /reboot` (the runtime configuration store). Any other path 404s and
 a known path with the wrong method 405s. Give the board a DHCP reservation,

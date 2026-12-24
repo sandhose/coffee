@@ -1,12 +1,13 @@
-//! `POST /update` and `POST /update/revert`.
+//! `GET /update`, `POST /update` and `POST /update/revert`.
 
-use core::fmt::Display;
+use core::fmt::{Display, Write as _};
 
 use defmt::{Display2Format, info, warn};
 use edge_http::io::Error as HttpError;
 use edge_http::io::server::Connection;
 use edge_nal::TcpSplit;
 use embedded_io_async::{Read, Write};
+use heapless::String;
 
 use super::toolkit::{Response, refuse, respond};
 use super::{REVERTING_BODY, TAG, UPDATED_BODY};
@@ -82,6 +83,22 @@ where
         }
         Err(reject) => reject_update(task_id, conn, reject).await,
     }
+}
+
+/// Answers with the size of the app slots, as `slot_bytes=<decimal>`, which
+/// `ota.sh` checks an image against before it uploads it.
+pub(super) async fn serve_slot_size<T, const N: usize>(
+    task_id: impl Display + Copy,
+    conn: &mut Connection<'_, T, N>,
+    updater: Updater,
+) -> Result<(), HttpError<T::Error>>
+where
+    T: Read + Write + TcpSplit,
+{
+    // "slot_bytes=", ten digits and a newline.
+    let mut body: String<22> = String::new();
+    let _ = writeln!(body, "slot_bytes={}", updater.slot_size());
+    respond(task_id, conn, Response::new(TAG, 200, "OK", &body)).await
 }
 
 /// Logs a refused update and answers it without draining the body.
