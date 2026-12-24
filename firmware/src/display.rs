@@ -37,10 +37,9 @@
 //! into an [`Input`], and draws when the [`Effects`] that come back say so.
 //! `coffee_screens::director` documents the policy.
 //!
-//! A redraw that comes due still has to get past the [`Stamp`] gate: a 64-bit
-//! projection of exactly the values that appear on the glass, plus a
-//! [`REDRAW_FLOOR`]-wide epoch so the floor itself always counts as a change.
-//! Equal stamps mean the refresh is skipped outright.
+//! A redraw that comes due still has to get past [`Glass`], which remembers what
+//! is on the panel: an unchanged frame is skipped, and a changed one goes out as
+//! a partial window, a quiet refresh or a flashing one.
 //!
 //! # Two panel modes, one per screen
 //!
@@ -59,25 +58,7 @@
 //! sequence, one to two seconds), which also wipes the controller's diff base
 //! — so the first refresh after one is always [`RefreshMode::Full`]. That
 //! costs nothing extra in practice: a mode change can only happen on a screen
-//! change, and a screen change already forces `Full` on its own ("entering",
-//! below).
-//!
-//! # When the glass is flashed
-//!
-//! On the black-and-white screens, waveform hygiene follows the driver's own
-//! guidance: [`RefreshMode::Fast`] (DU, no flash) normally,
-//! [`RefreshMode::Full`] on the first draw and then every [`FULL_EVERY`]
-//! refreshes or [`FULL_AFTER`], whichever comes first. On the 4-gray ones
-//! there is nothing to schedule — every render is the GC flash — so a 4-gray
-//! render simply resets the counters below and the black-and-white screen that
-//! comes after it starts from a clean slate it was going to get anyway.
-//!
-//! The two animated screens' repeat frames are the one exception, and they are
-//! a different shape of refresh rather than a different waveform: a tick that
-//! stays on the screen redraws the stage alone — [`brewing::stage`], which
-//! [`care`] reuses constant for constant — through [`show_window`], and does
-//! not count towards [`FULL_EVERY`] at all. Their own bound is
-//! [`WINDOWS_PER_FULL`], which explains why the two are separate counters.
+//! change, and [`Glass::refresh`] already asks for `Full` there.
 //!
 //! # Why the panel stays awake between renders
 //!
@@ -111,6 +92,7 @@ use coffee_l10n::L10n;
 use coffee_screens::director::{
     self, Attention, Director, Effects, Initial, Input, REDRAW_FLOOR, Sample, Screen, mode_of,
 };
+use coffee_screens::glass::{Glass, Refresh};
 use coffee_screens::view::{
     BREWING_TITLE, Band, BrewingView, CARE_TITLE, CareView, NFC_TITLE, NfcView, ProvisioningView,
     SETUP_TITLE, STATUS_TITLE, SetupReason,
@@ -120,7 +102,7 @@ use defmt::{debug, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
 use embassy_futures::select::{Either4, Either6, select4, select6};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Instant, Timer};
 use epd3in7::{BwFrame, Epd3in7, Gray4Frame, Mode, PartialFrame, RefreshMode, Rotation};
 use esp_hal::Async;
 use esp_hal::gpio::{self, Output};
@@ -131,11 +113,9 @@ use crate::{clock, config, metrics, net};
 mod data;
 mod panel;
 mod qr;
-mod schedule;
 
 use data::{build_dashboard, build_status, care_kind, care_step, link};
 use panel::{PanelState, Surface, show, show_window};
-use schedule::Stamp;
 
 /// The shared SPI2 bus, as `main` builds it.
 ///
@@ -151,52 +131,6 @@ pub type Device =
 
 /// The e-paper driver as it is instantiated here.
 pub type Panel = Epd3in7<Device, gpio::Input<'static>, Output<'static>, Output<'static>>;
-
-// -- refresh policy ----------------------------------------------------------
-
-/// The [`Stamp`] epoch's width. Equal to [`REDRAW_FLOOR`] so that the floor,
-/// which exists to move the clock on the screen along, always fires as a stamp
-/// change rather than something the gate skips.
-const EPOCH_SECS: u64 = REDRAW_FLOOR.as_secs();
-
-/// Fast refreshes between two flashing full ones (driver's hygiene note).
-const FULL_EVERY: u32 = 5;
-
-/// Longest a fast refresh may follow the last full one.
-const FULL_AFTER: Duration = Duration::from_secs(60 * 60);
-
-/// Windowed animation ticks between two full-screen refreshes.
-///
-/// The animated screens' own hygiene bound, and not
-/// [`FULL_EVERY`] — a windowed tick does not touch that counter at all. The two
-/// are answers to different questions:
-///
-/// - [`FULL_EVERY`] bounds ghosting on screens that hold the glass for hours. A
-///   dashboard is entered once and then refreshed by a schedule with no end, so
-///   the only thing that can ever clear it is a count of its own refreshes.
-/// - This one bounds ghosting on a screen that lives for about a minute and is
-///   bracketed by two flashing `Full`s it cannot avoid: entering it is a screen
-///   change and so is leaving it, and the "entering" rule forces `Full` on
-///   both. Everything in between is one small band of glass being redrawn at
-///   1 Hz, which is exactly the pattern the driver's "roughly every 5 partials"
-///   note is written about — but the note is about a panel that may never see a
-///   full frame again, and here one is at most a minute away by construction.
-///
-/// Forty, i.e. about a minute of [`BREW_TICK`]s (the effective period is nearer
-/// 1.5 s — a 1 s arm plus the DU refresh's ~0.5 s — so the real bound is a
-/// minute of glass rather than of ticks). A normal brew never reaches it; what
-/// does is the pathological one the tracker's own
-/// [`MAX_BREW_SECS`](coffee_core::brew::MAX_BREW_SECS) and [`BREW_SCREEN_MAX`]
-/// exist for, and those brews get a mid-pour flash rather than four minutes of
-/// accumulating partials.
-///
-/// [`Screen::Care`] is the case the second bullet does not describe: it holds
-/// the glass for as long as the descale does, so forty windows is not a
-/// backstop there but the schedule itself — a flash every forty [`CARE_TICK`]s,
-/// i.e. about every two minutes of a forty-minute descale. The bound is the
-/// same one; what is different is that this screen reaches it, twenty times
-/// over, where a brew never does.
-const WINDOWS_PER_FULL: u32 = 40;
 
 /// Tells the card reader whether its screen is up, for its poll pacing. Called
 /// at every screen change.
@@ -368,19 +302,12 @@ pub async fn run(mut panel: Panel) {
     }
 
     let mut panel_state = PanelState::Fresh;
-    let mut painted: Option<Stamp> = None;
-    let mut fast_since_full = 0u32;
-    // Consecutive windowed pushes since the glass last saw a whole frame. Its
-    // own counter beside `fast_since_full` rather than a share of it — see
-    // `WINDOWS_PER_FULL` for why the two bounds are different bounds — and
-    // reset by any full-screen refresh, whichever screen paid for it.
-    let mut windows_since_full = 0u32;
-    let mut last_full = Instant::now();
-
     // Read once here rather than only awaited below: the no-credentials path
     // sets `provisioning` inside `net::start`, long before this task is
     // spawned. The status is seeded so that whatever the radios have published
     // by now is not reported as a change on the first pass.
+    let started = clock::now_uptime();
+    let mut glass = Glass::new(started);
     let mut director = Director::new(
         Initial {
             provisioning: net::provisioning().map(setup_reason),
@@ -390,7 +317,7 @@ pub async fn run(mut panel: Panel) {
             network: data::network(),
             status: system.as_mut().and_then(|receiver| receiver.try_get()),
         },
-        clock::now_uptime(),
+        started,
     );
     announce(director.screen());
 
@@ -485,7 +412,7 @@ pub async fn run(mut panel: Panel) {
         };
 
         let woke = select4(upstream, step, presses.receive(), Timer::at(wake)).await;
-        let now = Instant::now();
+        let now = clock::now_uptime();
         let input = match woke {
             Either4::First(input) => input,
             Either4::Second(()) => {
@@ -503,15 +430,13 @@ pub async fn run(mut panel: Panel) {
                     presses: presses_seen,
                 }
             }
-            Either4::Fourth(()) => {
-                Input::Deadline(director.poll_due(clock::uptime(now)).then(|| Sample {
-                    alerts: alerts(),
-                    network: data::network(),
-                }))
-            }
+            Either4::Fourth(()) => Input::Deadline(director.poll_due(now).then(|| Sample {
+                alerts: alerts(),
+                network: data::network(),
+            })),
         };
 
-        let effects = director.on(input, clock::uptime(now));
+        let effects = director.on(input, now);
         trace(&effects, &director);
         if effects.selected.is_some() {
             announce(director.screen());
@@ -548,10 +473,9 @@ pub async fn run(mut panel: Panel) {
                     machine_total,
                 )
                 .await;
-                let stamp = Stamp::new(Screen::Dashboard, view.content(), now);
-                if painted == Some(stamp) {
+                let Some(stamp) = glass.changed(Screen::Dashboard, view.content(), now) else {
                     continue;
-                }
+                };
                 // Into the 4-gray buffer: the screen is generic over the
                 // frame, so the mode is chosen here and nowhere in
                 // `coffee_screens`.
@@ -576,10 +500,9 @@ pub async fn run(mut panel: Panel) {
                     machine_age,
                 )
                 .await;
-                let stamp = Stamp::new(Screen::Status, view.content(), now);
-                if painted == Some(stamp) {
+                let Some(stamp) = glass.changed(Screen::Status, view.content(), now) else {
                     continue;
-                }
+                };
                 status::draw(&mut gray, &l10n, &view);
                 stamp
             }
@@ -596,12 +519,11 @@ pub async fn run(mut panel: Panel) {
                         band_sim,
                     ),
                     reader: crate::nfc::snapshot(),
-                    now: clock::uptime(now),
+                    now,
                 };
-                let stamp = Stamp::new(Screen::Nfc, view.content(), now);
-                if painted == Some(stamp) {
+                let Some(stamp) = glass.changed(Screen::Nfc, view.content(), now) else {
                     continue;
-                }
+                };
                 nfc::draw(&mut frame, &l10n, &view);
                 stamp
             }
@@ -630,10 +552,9 @@ pub async fn run(mut panel: Panel) {
                     ap_passphrase: net::AP_PASSPHRASE,
                     ap_address: net::AP_ADDRESS,
                 };
-                let stamp = Stamp::new(Screen::Provisioning, view.content(), now);
-                if painted == Some(stamp) {
+                let Some(stamp) = glass.changed(Screen::Provisioning, view.content(), now) else {
                     continue;
-                }
+                };
                 // The codes are memoised in `qr`, which is where the statics
                 // live: composing them is a once-per-boot encode, and the
                 // screen is only ever handed the result.
@@ -656,10 +577,8 @@ pub async fn run(mut panel: Panel) {
             //
             // Every other case falls through to the full-screen path below:
             // entering the screen (no diff base for this composition), a
-            // panel that is not `Ready`, a windowed push that failed, and the
-            // `WINDOWS_PER_FULL`-th tick. That path resets the window budget,
-            // and — through `WINDOWS_PER_FULL` in the mode decision — the last
-            // of those cases is a flashing `Full` rather than a quiet one.
+            // panel that is not `Ready`, a windowed push that failed, and a spent
+            // window budget, for which `Glass::refresh` asks for a flash.
             Screen::Brewing => {
                 let view = BrewingView {
                     band: Band::of(
@@ -671,26 +590,18 @@ pub async fn run(mut panel: Panel) {
                         band_sim,
                     ),
                     brew: director.brew(),
-                    now: clock::uptime(now),
+                    now,
                 };
-                let stamp = Stamp::new(Screen::Brewing, view.content(), now);
-                if painted == Some(stamp) {
+                let Some(stamp) = glass.changed(Screen::Brewing, view.content(), now) else {
                     continue;
-                }
-                if painted.is_some_and(|painted| painted.screen == Screen::Brewing)
-                    && panel_state == PanelState::Ready(Mode::Bw)
-                    && windows_since_full < WINDOWS_PER_FULL
-                {
+                };
+                if glass.windowed(stamp, panel_state == PanelState::Ready(Mode::Bw)) {
                     brewing::draw_window(&mut stage, &view);
                     if show_window(&mut panel, &mut panel_state, &stage)
                         .await
                         .is_some()
                     {
-                        windows_since_full += 1;
-                        painted = Some(stamp);
-                        // Without touching `fast_since_full` or
-                        // `last_full`: a windowed tick is not one of the
-                        // refreshes those two bound. See `WINDOWS_PER_FULL`.
+                        glass.window_painted(stamp);
                         continue;
                     }
                 }
@@ -714,7 +625,7 @@ pub async fn run(mut panel: Panel) {
                     announce(director.screen());
                     continue;
                 };
-                let elapsed = coffee_core::care::elapsed_secs(&programme, clock::uptime(now));
+                let elapsed = coffee_core::care::elapsed_secs(&programme, now);
                 let view = CareView {
                     band: Band::of(
                         Some(CARE_TITLE),
@@ -728,23 +639,18 @@ pub async fn run(mut panel: Panel) {
                     step: care_step(step),
                     elapsed_secs: elapsed,
                     eta_secs: coffee_core::care::eta_secs(kind, step, elapsed),
-                    beat: director.care_beat(clock::uptime(now)),
+                    beat: director.care_beat(now),
                 };
-                let stamp = Stamp::new(Screen::Care, view.content(), now);
-                if painted == Some(stamp) {
+                let Some(stamp) = glass.changed(Screen::Care, view.content(), now) else {
                     continue;
-                }
-                if painted.is_some_and(|painted| painted.screen == Screen::Care)
-                    && panel_state == PanelState::Ready(Mode::Bw)
-                    && windows_since_full < WINDOWS_PER_FULL
-                {
+                };
+                if glass.windowed(stamp, panel_state == PanelState::Ready(Mode::Bw)) {
                     care::draw_window(&mut stage, &view);
                     if show_window(&mut panel, &mut panel_state, &stage)
                         .await
                         .is_some()
                     {
-                        windows_since_full += 1;
-                        painted = Some(stamp);
+                        glass.window_painted(stamp);
                         continue;
                     }
                 }
@@ -762,55 +668,20 @@ pub async fn run(mut panel: Panel) {
             director::Mode::Gray4 => Surface::Gray4(&gray),
         };
 
-        // Full on the first draw, on entering a screen, and then on the
-        // driver's hygiene schedule. "Entering" is the esp32-epaper rule and it
-        // is not optional: DU drives only the pixels where the panel's two RAM
-        // banks differ, so a Fast refresh between two unrelated compositions
-        // leaves the outgoing screen ghosting under the incoming one wherever
-        // they happen to agree.
-        let entering = painted.is_none_or(|painted| painted.screen != stamp.screen);
-        let refresh = match surface {
-            // Nothing to decide: 4-gray has one waveform and it is the GC
-            // flash, which `display_gray4` runs whatever it is handed; `show`
-            // reports the same back.
-            Surface::Gray4(_) => RefreshMode::Full,
-            Surface::Bw(_) => {
-                if entering
-                    || windows_since_full >= WINDOWS_PER_FULL
-                    || fast_since_full >= FULL_EVERY
-                    || now.saturating_duration_since(last_full) >= FULL_AFTER
-                {
-                    RefreshMode::Full
-                } else {
-                    RefreshMode::Fast
-                }
-            }
+        let refresh = match glass.refresh(stamp, now) {
+            Refresh::Full => RefreshMode::Full,
+            Refresh::Fast => RefreshMode::Fast,
         };
 
         // `show` may upgrade a Fast render to Full (a fresh panel, or one in
-        // the other mode, has no diff base) — the hygiene counters track what
-        // actually ran on the glass.
+        // the other mode, has no diff base), so what is recorded is what ran.
         let Some(ran) = show(&mut panel, &mut panel_state, surface, refresh).await else {
             continue;
         };
-
-        painted = Some(stamp);
-        // A whole frame has been on the wire, whichever waveform carried it, so
-        // the animation's budget starts again from here.
-        windows_since_full = 0;
-        match ran {
-            // Every 4-gray render lands here, and that is the whole of the
-            // hygiene bookkeeping the two gray screens need: `fast_since_full`
-            // and `last_full` bound DU ghosting, which is a black-and-white
-            // concept, and a flash has just cleared the glass anyway. The B/W
-            // screen that follows one therefore starts from zero — and would
-            // have got a `Full` regardless, because arriving on it is both a
-            // screen change and a mode change.
-            RefreshMode::Full => {
-                fast_since_full = 0;
-                last_full = now;
-            }
-            _ => fast_since_full += 1,
-        }
+        let ran = match ran {
+            RefreshMode::Full => Refresh::Full,
+            RefreshMode::Fast | RefreshMode::Turbo => Refresh::Fast,
+        };
+        glass.painted(stamp, ran, now);
     }
 }

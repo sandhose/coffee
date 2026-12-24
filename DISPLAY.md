@@ -372,7 +372,8 @@ NFC → dashboard:
   screen is a flash about every two minutes rather than a backstop it
   never reaches.
 
-Mechanics, all of them in `firmware/src/display.rs` and `display/`:
+Mechanics, decided in `coffee-screens/src/director.rs` and `glass.rs` and
+carried out by `firmware/src/display.rs` and `display/`:
 
 - A press is queued by `firmware::button` (a depth-4 channel, so a press
   landing during a two-second refresh is not lost) and folded by the
@@ -456,7 +457,7 @@ the outer `select4` takes that arm, the clock, the button and the deadline:
   is read from the screen that is up *right now*, not the one that was
   up when the publish fired — a screen switch between the two can only
   move the deadline earlier, never later (see `arm`'s earliest-wins
-  rule, `firmware/src/display/schedule.rs`).
+  rule, `coffee-screens/src/director.rs`).
 - **Reader path**: a change in `firmware::nfc`'s published state arms a
   redraw ~1 s out — short because whoever is looking at a card screen is
   standing at the board, not zero like a press because a reader-state
@@ -638,8 +639,8 @@ in.
 
 ## As built
 
-Implemented in `firmware/src/display.rs` and `display/` (task: locks, watches, refresh
-policy, and each screen's `build_*` view-model constructor) and
+Implemented in `firmware/src/display.rs` and `display/` (task: locks, watches,
+the panel, and each screen's `build_*` view-model constructor) and
 `coffee-screens` (the screens themselves — `band`, `dashboard`, `status`,
 `nfc`, `provisioning`, `brewing` — and their view-model types; extracted
 into their own no_std crate once every module there stopped touching

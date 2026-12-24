@@ -171,7 +171,7 @@ pub(super) async fn show(
 /// `#[inline(never)]` for the reason [`show`] is: the DMA transaction futures
 /// inside it are around a kilobyte each and must not land in [`run`]'s frame.
 ///
-/// [`BREW_TICK`]: super::BREW_TICK
+/// [`BREW_TICK`]: coffee_screens::director::BREW_TICK
 /// [`run`]: super::run
 #[inline(never)]
 pub(super) async fn show_window(

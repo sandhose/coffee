@@ -563,7 +563,7 @@ impl Canvas {
     /// repaints through DU, which drives pixels between the two rails without
     /// clearing what was there: a fine pattern that lands on different pixels
     /// each second accumulates exactly the residue the firmware's every-40th
-    /// full refresh (`WINDOWS_PER_FULL`, in `firmware/src/display.rs`) exists
+    /// full refresh ([`WINDOWS_PER_FULL`](crate::glass::WINDOWS_PER_FULL)) exists
     /// to flush, and it accumulates it fastest at the highest spatial frequency
     /// on the screen. Steam, flames, beans, confetti, gears, cranks, drips and
     /// the pipe's advancing front are therefore solid, always — and each

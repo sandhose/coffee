@@ -4,9 +4,10 @@
 //! Each screen's `draw` is generic over `D: DrawTarget, D::Color: ToneColor`
 //! rather than over a concrete frame type, and each view model is a plain
 //! snapshot the caller builds elsewhere and hands in whole. The task — the
-//! locks, the watches, the refresh schedule, the panel itself — lives in
-//! `firmware::display`; this crate is everything downstream of "here is this
-//! render's data".
+//! locks, the watches, the panel itself — lives in `firmware::display`; this
+//! crate is everything downstream of "here is this render's data", plus the
+//! task's decisions: [`director`] picks the screen and the next redraw, and
+//! [`glass`] picks the refresh.
 //!
 //! # The view-model contract
 //!
@@ -24,12 +25,12 @@
 //! [`care`] are the six screens. Each has a `draw` that takes the matching view
 //! model and paints it; [`brewing`] and [`care`] additionally have
 //! `draw_window`, for the repeat frames of the animated window they share.
-//! Two modules here are not screens: [`band`],
-//! the inverted strip every screen wears across the top, and `strength`, the
-//! one phrase two of the screens say about the same brew — see their own docs.
+//! Two more are parts of screens: [`band`], the inverted strip every screen
+//! wears across the top, and `strength`, the one phrase two of the screens say
+//! about the same brew — see their own docs.
 //!
-//! Nothing in any of these modules reads a lock, awaits anything, or decides
-//! when to refresh: every one of them is handed a view model that is already
+//! No screen module reads a lock, awaits anything, or decides when to refresh:
+//! every one of them is handed a view model that is already
 //! whole and paints it, so they can be exercised straight from a host test
 //! (`coffee-preview` draws them from `fixtures`).
 
@@ -43,6 +44,7 @@ pub mod dashboard;
 pub mod director;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
+pub mod glass;
 pub mod nfc;
 pub mod provisioning;
 pub mod status;
