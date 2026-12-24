@@ -79,6 +79,7 @@ counting again:
   `machineStatus`; `machine/firmware.ts`: which of the monitor's runs say
   `machine_off` themselves, so that the rules that guess it from what happened
   before only read the others; `machine/contact.ts`: whether the monitor was offline;
+  `machine/monitor.ts`: the monitor's own runs and outages;
   `machine/incidents.ts` and `machine/spans.ts`: incidents and
   stops, loaded with `machineLog`.
 - `hours.ts`: the hours a time-of-day axis spans. Working hours are a readability
@@ -143,4 +144,5 @@ Each variant is mounted in its own panel, error boundary and suspense boundary.
 To move a variant to the main page, turn it into a component that takes its data
 as props, move it and its query to the folders above, and leave a lab entry that
 renders it with `promoted` set to its section in `meta`. The "Every brew" topic
-reads the timeline's own query, and its promoted entries draw the timeline's views.
+reads the timeline's own query, and its promoted entries draw the timeline's views. The
+"Monitor" topic is about the board itself: its runs, outages, heap and Wi-Fi signal.

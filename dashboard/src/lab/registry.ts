@@ -13,6 +13,9 @@ import * as histogram from "./density/histogram";
 import * as hours from "./density/hours";
 import * as ridgeline from "./density/ridgeline";
 import * as topProducts from "./example/top-products";
+import * as monitorHealth from "./monitor/health";
+import * as monitorReadings from "./monitor/readings";
+import * as monitorRuns from "./monitor/runs";
 import * as gapHistogram from "./rush/gap-histogram";
 import * as queueNow from "./rush/queue-now";
 import * as recordsBoard from "./rush/records-board";
@@ -68,4 +71,5 @@ export const registry: Record<string, LabVariant[]> = {
     suppliesWhen,
     suppliesTable,
   ],
+  Monitor: [monitorHealth, monitorRuns, monitorReadings],
 };

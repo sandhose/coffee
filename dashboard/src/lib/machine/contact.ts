@@ -7,7 +7,7 @@ import type { MonitorContact, Outage } from "../types/contact";
 export const OFFLINE_AFTER_S = 25 * 60;
 
 /** Longest delay between a monitor's first signal and the contact that ends the outage. */
-const START_S = 120;
+export const START_S = 120;
 
 /** Since when the monitor has been offline, or null while it is not known to be. */
 export function offlineSince({ lastHeard, heartbeats }: MonitorContact, now: number): number | null {
