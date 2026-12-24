@@ -102,6 +102,7 @@ pub fn corpus() -> Vec<Case> {
     corpus.watched_brews();
     corpus.counted_brews();
     corpus.uptime_brews();
+    corpus.far_future();
     corpus.every_code();
     corpus.signals();
     corpus.snapshots();
@@ -351,6 +352,21 @@ impl Corpus {
                 .with_brew_detail(Some(0), Some(0))
                 .with_timing(BrewTiming::new(0, Some(0)))
                 .with_recipe(RecipeDetail::new(0, 0))],
+        );
+    }
+
+    /// A record whose stamp is past what the backend can store as a time.
+    fn far_future(&mut self) {
+        let stamp = Stamp::Unix(u32::MAX);
+        let record = Event::new(stamp, BOOT, 10_304, ProductDelta::new(0x03, 1));
+        self.events(
+            "brew-far-future",
+            &[record.with_timing(BrewTiming::new(12, Some(29)))],
+        );
+        self.snapshot(
+            "snapshot-far-future",
+            Baseline::new(stamp, BOOT, 10_304, &[ProductCount::new(3, 4040)])
+                .with_machine_serial(MACHINE),
         );
     }
 

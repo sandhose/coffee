@@ -16,6 +16,15 @@ use super::{EventItem, Identity};
 /// The earliest `at` the backend accepts: 2024-01-01T00:00Z.
 pub const MIN_AT: i64 = 1_704_067_200;
 
+/// The latest `at` the backend accepts.
+pub const MAX_AT: i64 = u32::MAX as i64;
+
+/// Whether the backend accepts this `at`. It refuses the whole request over one
+/// that it does not, so an item goes without instead.
+fn sendable(at: &i64) -> bool {
+    (MIN_AT..=MAX_AT).contains(at)
+}
+
 /// The body did not fit the buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Overflow;
@@ -124,9 +133,7 @@ fn write_event(out: &mut Out<'_>, e: &EventItem) -> fmt::Result {
     if let Some(target) = e.recipe.target_ml() {
         write!(out, ",\"target\":{target}")?;
     }
-    if let Some((at, exact)) = e.at
-        && at >= MIN_AT
-    {
+    if let Some((at, exact)) = e.at.filter(|(at, _)| sendable(at)) {
         write!(out, ",\"at\":{at},\"exact\":{exact}")?;
     }
     out.write_char('}')
@@ -138,9 +145,7 @@ fn write_signal(out: &mut Out<'_>, s: &SignalItem) -> fmt::Result {
         "{{\"run\":{},\"seq\":{},\"boot\":{}",
         s.run, s.seq, s.boot
     )?;
-    if let Some(at) = s.at
-        && at >= MIN_AT
-    {
+    if let Some(at) = s.at.filter(sendable) {
         write!(out, ",\"at\":{at}")?;
     }
     match s.kind {
@@ -183,7 +188,7 @@ fn write_snapshot(
         prefix.time,
         prefix.total
     )?;
-    if let Some(at) = at.filter(|at| *at >= MIN_AT) {
+    if let Some(at) = at.filter(sendable) {
         write!(out, ",\"at\":{at}")?;
     }
     for (i, counter) in item.counters.iter().enumerate() {
@@ -227,7 +232,7 @@ fn write_reading(out: &mut Out<'_>, run: u32, r: &Reading, at: Option<i64>) -> f
         "{{\"machine\":{},\"run\":{run},\"seq\":{}",
         r.machine, r.seq
     )?;
-    if let Some(at) = at.filter(|at| *at >= MIN_AT) {
+    if let Some(at) = at.filter(sendable) {
         write!(out, ",\"at\":{at}")?;
     }
     write!(out, ",\"total\":{},\"wear\":{{", r.total)?;
@@ -524,6 +529,42 @@ mod tests {
             render(Some(1), &[early], &[]),
             r#"{"machine":1,"events":[{"boot":17,"flags":1,"t":29942520,"total":10234,"code":3,"n":1,"ml":115,"strength":16,"raw":16,"target":100}]}"#
         );
+    }
+
+    #[test]
+    fn a_time_the_backend_would_refuse_is_left_out() {
+        let sent = |at| {
+            let [mut event, ..] = example_events();
+            event.at = Some((at, false));
+            let [mut signal, _] = example_signals();
+            signal.at = Some(at);
+            let reading = Reading {
+                seq: 0,
+                at: crate::clock::Uptime::ZERO,
+                machine: 1,
+                total: 2,
+                wear: jura_protocol::stats::Wear {
+                    cleaning: Some(0),
+                    filter_change: None,
+                    descaling: None,
+                },
+            };
+            let mut buf = [0u8; 256];
+            let snapshot = render_snapshot(&mut buf, 1, &SnapshotItem::new(), Some(at)).unwrap();
+            let snapshot = buf[..snapshot].to_vec();
+            let reading = render_reading(&mut buf, 1, &reading, Some(at)).unwrap();
+            [
+                render(Some(1), &[event], &[]),
+                render(None, &[], &[signal]),
+                std::string::String::from_utf8(snapshot).unwrap(),
+                std::string::String::from_utf8(buf[..reading].to_vec()).unwrap(),
+            ]
+            .map(|body| body.contains("\"at\":"))
+        };
+        assert_eq!(sent(MIN_AT - 1), [false; 4]);
+        assert_eq!(sent(MIN_AT), [true; 4]);
+        assert_eq!(sent(MAX_AT), [true; 4]);
+        assert_eq!(sent(MAX_AT + 1), [false; 4]);
     }
 
     #[test]

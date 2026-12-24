@@ -6,7 +6,7 @@ export const MAX_EVENTS = 256;
 export const MAX_SIGNALS = 64;
 
 // 2024-01-01T00:00Z. A wall-clock value below this is a corrupt record or an
-// unsynced clock mislabelled as synced. There is no upper bound: the board's
+// unsynced clock mislabelled as synced. The only upper bound is 32 bits: the board's
 // clock has run ahead, and a rejected batch would be dropped for good.
 export const MIN_UNIX_MINUTE = 28_401_120;
 export const MIN_UNIX_SECOND = MIN_UNIX_MINUTE * 60;

@@ -39,7 +39,7 @@ pub const BURST: u8 = 4;
 pub const PAUSE_SECS: u32 = 300;
 
 /// The longest body [`super::json::render_snapshot`] can produce.
-pub const WORST_SNAPSHOT_BODY: usize = 1188;
+pub const WORST_SNAPSHOT_BODY: usize = 1186;
 
 /// The fields the backend identifies a snapshot by, besides its machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -525,7 +525,7 @@ mod tests {
             ..Prefix::new(Stamp::Unix(u32::MAX), u16::MAX, u32::MAX)
         };
         item.care = Some([u16::MAX; CARE_KINDS]);
-        let body = render(&item, u16::MAX, Some(i64::from(u32::MAX) * 60));
+        let body = render(&item, u16::MAX, Some(u32::MAX.into()));
         assert_eq!(body.len(), WORST_SNAPSHOT_BODY);
     }
 }

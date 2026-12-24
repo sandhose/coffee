@@ -263,10 +263,11 @@ function intParam(url: URL, name: string, min: number, max: number, fallback?: n
 }
 
 // at_s: unix seconds of an event, from the board's dating if sent, else the
-// start of its minute when the record is wall-clock stamped, else NULL.
+// start of its minute when the record is wall-clock stamped and that fits the
+// 32 bits of `at`, else NULL.
 // sort_s orders the read views; undated rows sort by arrival.
 const RESOLVED = `SELECT *, COALESCE(at_s, received_ms / 1000) AS sort_s FROM (
-  SELECT *, COALESCE(at, CASE WHEN clock = 1 THEN t * 60 END) AS at_s FROM events)`;
+  SELECT *, COALESCE(at, CASE WHEN clock = 1 AND t <= 71582788 THEN t * 60 END) AS at_s FROM events)`;
 
 interface EventDbRow {
   machine: number;

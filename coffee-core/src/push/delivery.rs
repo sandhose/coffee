@@ -48,7 +48,7 @@ pub const BATCH_SIGNALS: usize = 4;
 
 /// The longest body [`super::json::render_batch`] can produce for one batch;
 /// [`super::arena`] sizes the request region from it.
-pub const WORST_BODY: usize = 4859;
+pub const WORST_BODY: usize = 4801;
 
 /// First retry delay.
 pub const BACKOFF_BASE_SECS: u32 = 5;
@@ -1178,13 +1178,13 @@ mod tests {
             strength: Some(254),
             timing: Some(BrewTiming::new(59, Some(65_534))),
             recipe: RecipeDetail::new(254, 65_534),
-            at: Some((i64::from(u32::MAX) * 60 + 59, false)),
+            at: Some((u32::MAX.into(), false)),
         };
         let signal = SignalItem {
             run: u32::MAX,
             seq: u32::MAX,
             boot: u16::MAX,
-            at: Some(i64::from(u32::MAX) * 60 + 59),
+            at: Some(u32::MAX.into()),
             kind: SignalKind::Status("abcdefghijklmnopqrstuvwxyz012345"),
         };
         let events = [event; BATCH_EVENTS];

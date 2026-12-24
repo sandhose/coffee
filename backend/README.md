@@ -110,7 +110,7 @@ same way: whatever the record holds.
 | `dur`      | integer 0..65535 | no | timing section: brew duration in seconds. With `APPROX`, the row is a brew seen to start but not to finish: `dur` and the time are estimates, and together give its real start. |
 | `raw`      | integer 0..254   | no | recipe section: the machine's strength byte, undecoded. A half-bean count on single products, a marker on pairs (`0x80` at the knob's lowest notch). Not a strength; stored as `strength_raw`. Omit when not applicable; never send `0xFF`. |
 | `target`   | integer 0..65534 | no | recipe section: the target volume in the brew's first sample, for one cup of a pair or one shot of a doppio. The stored recipe size, unless `PARTIAL` is set. Stored as `target_ml`. |
-| `at`       | integer ≥ 1704067200 | no, but with `exact` | the board's best dating of the completion, unix seconds. No upper bound: a clock running ahead is stored as sent. |
+| `at`       | integer 1704067200..2³²−1 | no, but with `exact` | the board's best dating of the completion, unix seconds. A clock running ahead is stored as sent; the board omits a time that does not fit, which a corrupt stamp can give. |
 | `exact`    | boolean          | with `at` | `true` when `at` is to the second from a wall-clock record (`t*60` + the timing section's second); `false` when it is an estimate, e.g. an uptime stamp dated through an anchor, or a unix minute with no second |
 
 There is no separate seconds field: an exact `at` already carries the second.
@@ -122,7 +122,7 @@ There is no separate seconds field: an exact `at` already carries the second.
 | `run`    | integer 0..2³²−1 | yes | drawn at random by the board once per boot (hardware RNG) and kept for the whole boot |
 | `seq`    | integer 0..2³²−1 | yes | per-run sequence number, assigned when the transition happens |
 | `boot`   | integer 0..65535 | yes | board boot id; informational only |
-| `at`     | integer ≥ 1704067200 | no | wall-clock unix seconds of the transition; omit when the clock is not synced |
+| `at`     | integer 1704067200..2³²−1 | no | wall-clock unix seconds of the transition; omit when the clock is not synced |
 | `alert`  | integer 0..63    | one of `alert`/`status` | alert bit index (`jura_protocol::status::alert_ef562`); the board does not send bit 13, `coffee_ready`, and sends bits 0, 1, 2, 4, 10, 33 and 34 at least once per boot even when they are clear |
 | `on`     | boolean          | with `alert` | new level of that bit |
 | `status` | string `[a-z][a-z0-9_]{0,31}` | one of `alert`/`status` | the board sends `booting` at once, once per boot, then `away` (no session with the machine), `machine_off` (no session because the machine switched off), `connected`, `machine_alert` (a blocking alert), `descaling`, `cleaning` and `care` (a care programme of a kind not yet known, which may later turn into `descaling`) once each has held for 60 s, dated when it began. A running programme outranks `connected` and `machine_alert`. Any name matching the pattern is stored. |
@@ -233,7 +233,7 @@ Ring records without counters (anchor and shutdown records) are not sent.
 |------------|------------------|----------|--------|
 | `machine`  | integer 0..65535 | yes | the record's machine serial |
 | `boot`, `flags`, `t`, `total` | as for an event | yes | the record's prefix, verbatim |
-| `at`       | integer ≥ 1704067200 | no | the board's dating of the record, unix seconds, to the minute; omitted for an uptime stamp without an anchor |
+| `at`       | integer 1704067200..2³²−1 | no | the board's dating of the record, unix seconds, to the minute; omitted for an uptime stamp without an anchor |
 | `counters` | object, not empty | yes | lifetime count (0..2³²−1) by product code, a decimal string 1..127 |
 | `care`     | array of 6 integers 0..65535 | no | maintenance counters, in care code order: cleaning, filter change, descaling, cappuccino rinse, coffee rinse, cappuccino clean |
 
@@ -275,7 +275,7 @@ There is one reading per request, and the delivery contract is that of a batch.
 | `machine` | integer 0..65535 | yes | machine serial |
 | `run`     | integer 0..2³²−1 | yes | the run id its signals carry |
 | `seq`     | integer 0..2³²−1 | yes | per-run number of the reading, counted apart from the signals' |
-| `at`      | integer ≥ 1704067200 | no | unix seconds of the read; omitted when the clock is not synced |
+| `at`      | integer 1704067200..2³²−1 | no | unix seconds of the read; omitted when the clock is not synced |
 | `total`   | integer 0..2³²−1 | yes | the machine's lifetime brew counter, as last read before the percentages |
 | `wear`    | object, not empty | yes | percent (0..254) by service: `cleaning`, `filter_change`, `descaling`. A service without an interval, such as the filter when none is fitted, is left out. |
 
@@ -378,7 +378,7 @@ The identity keeps the raw stamp (`flags`, `t`) and the backend never
 rewrites it. For humans, the read endpoints date an event by:
 
 1. `at`, if the board sent one (`exact` tells to-the-second from estimated);
-2. otherwise `t * 60` if `clock = 1` (to the minute, `exact: false`);
+2. otherwise `t * 60` if `clock = 1` and it fits the range of `at` (to the minute, `exact: false`);
 3. otherwise nothing: `"at": null`, counted in `undated_brews`.
 
 A later push of the same record with an `at` dates it after the fact (see

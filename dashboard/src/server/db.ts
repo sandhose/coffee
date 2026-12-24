@@ -19,9 +19,10 @@ import type { WearReading } from "@/lib/wear";
 import { medianVolumes, plausibleVolume, type MedianVolumes } from "@/lib/volume";
 
 // How the read endpoints date an event: the board's `at`, else the unix
-// minute when the stamp is wall-clock, else undated (NULL). Queries repeat
+// minute when the stamp is wall-clock and fits 32 bits in seconds, else undated
+// (NULL). Queries repeat
 // this exact expression so one expression index on it would serve them all.
-export const TS = "COALESCE(at, CASE WHEN clock = 1 THEN t * 60 END)";
+export const TS = "COALESCE(at, CASE WHEN clock = 1 AND t <= 71582788 THEN t * 60 END)";
 const SIGNAL_TS = "COALESCE(at, received_ms / 1000)";
 
 export interface EventRow {
