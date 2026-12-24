@@ -7,10 +7,11 @@ import { Availability } from "./availability";
 import { IncidentLanes } from "./day-lanes";
 import { GroundsCountdown } from "./grounds-countdown";
 import { NowCard } from "./now-card";
+import { useNear } from "../use-near";
 
 export function Machine() {
   const overview = useQuery(overviewQuery());
-  const supplies = useQuery(suppliesQuery());
+  const supplies = useQuery({ ...suppliesQuery(), enabled: useNear() });
   const summary = supplies.data?.summary;
   const machine = overview.data?.machine;
   const failed = [overview, supplies].find((q) => !q.data);

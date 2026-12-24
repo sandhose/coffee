@@ -1,9 +1,30 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { SECTIONS, type SectionId } from "@/lib/sections";
-import { cn } from "@/lib/utils";
+import { cn, prefersReducedMotion } from "@/lib/utils";
 import { withSearch } from "./common";
 import { opensHere } from "./timeline-link";
+
+const SETTLE_MS = 3000;
+const TAKES_OVER = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+
+/**
+ * Scrolls to a section and stays with it while the sections on the way load
+ * and change height, until the reader does something or a few seconds pass.
+ */
+function scrollToSection(id: SectionId, behavior: ScrollBehavior) {
+  const align = () => document.getElementById(id)?.scrollIntoView({ behavior, block: "start" });
+  const observer = new ResizeObserver(align);
+  const stop = () => {
+    observer.disconnect();
+    clearTimeout(timer);
+    for (const type of TAKES_OVER) window.removeEventListener(type, stop);
+  };
+  const timer = setTimeout(stop, SETTLE_MS);
+  for (const type of TAKES_OVER) window.addEventListener(type, stop, { passive: true });
+  observer.observe(document.body);
+  align();
+}
 
 /** Links to a section of the main page and keeps the rest of the URL. */
 export function SectionLink({ id, className, children, current }: { id: SectionId; className?: string; children: ReactNode; current?: boolean }) {
@@ -16,7 +37,8 @@ export function SectionLink({ id, className, children, current }: { id: SectionI
       onClick={(e) => {
         if (!opensHere(e)) return;
         e.preventDefault();
-        void navigate({ to: "/", hash: id, search: withSearch({}), replace: true });
+        void navigate({ to: "/", hash: id, search: withSearch({}), replace: true, resetScroll: false, hashScrollIntoView: false });
+        scrollToSection(id, prefersReducedMotion() ? "instant" : "smooth");
       }}
     >
       {children}
@@ -57,6 +79,10 @@ function useSectionInView(): SectionId {
 /** Stays at the top of the window; on narrow screens it scrolls sideways and keeps the current section in sight. */
 export function SectionNav() {
   const current = useSectionInView();
+  useEffect(() => {
+    const linked = SECTIONS.find((s) => `#${s.id}` === window.location.hash);
+    if (linked) scrollToSection(linked.id, "instant");
+  }, []);
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const box = strip.current;

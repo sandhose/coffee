@@ -2,6 +2,7 @@ import { CatchBoundary } from "@tanstack/react-router";
 import { Suspense, lazy, useEffect, useRef, useState, type ComponentType } from "react";
 import { SECTIONS, type SectionId } from "@/lib/sections";
 import { QueryFallback, Section } from "./common";
+import { NearContext } from "./use-near";
 
 /** Distance from the window at which a section starts to load. */
 const MARGIN_PX = 800;
@@ -21,27 +22,33 @@ export function deferred(id: SectionId, load: () => Promise<ComponentType>) {
   return function DeferredSection() {
     const root = useRef<HTMLDivElement>(null);
     const [near, setNear] = useState(false);
+    const [reached, setReached] = useState(false);
     useEffect(() => {
-      if (near || !root.current) return;
-      const observer = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setNear(true), {
-        rootMargin: `${MARGIN_PX}px 0px`,
-      });
-      observer.observe(root.current);
-      return () => observer.disconnect();
-    }, [near]);
-    if (!near) {
-      return (
-        <div ref={root}>
-          <Placeholder id={id} />
-        </div>
+      const observer = new IntersectionObserver(
+        (entries) => {
+          const now = entries.at(-1)!.isIntersecting;
+          setNear(now);
+          if (now) setReached(true);
+        },
+        { rootMargin: `${MARGIN_PX}px 0px` },
       );
-    }
+      observer.observe(root.current!);
+      return () => observer.disconnect();
+    }, []);
     return (
-      <CatchBoundary getResetKey={() => id} errorComponent={() => <Placeholder id={id} failed />}>
-        <Suspense fallback={<Placeholder id={id} />}>
-          <Content />
-        </Suspense>
-      </CatchBoundary>
+      <div ref={root}>
+        {reached ? (
+          <CatchBoundary getResetKey={() => id} errorComponent={() => <Placeholder id={id} failed />}>
+            <Suspense fallback={<Placeholder id={id} />}>
+              <NearContext value={near}>
+                <Content />
+              </NearContext>
+            </Suspense>
+          </CatchBoundary>
+        ) : (
+          <Placeholder id={id} />
+        )}
+      </div>
     );
   };
 }

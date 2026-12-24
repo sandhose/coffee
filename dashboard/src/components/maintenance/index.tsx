@@ -4,10 +4,11 @@ import { overviewQuery } from "@/queries/overview";
 import { Panel, QueryFallback, Section } from "../common";
 import { CareIntervals } from "./intervals";
 import { MaintenancePanel } from "./panel";
+import { useNear } from "../use-near";
 
 export function Maintenance() {
   const overview = useQuery(overviewQuery());
-  const care = useQuery(careQuery());
+  const care = useQuery({ ...careQuery(), enabled: useNear() });
   const failed = [overview, care].find((q) => !q.data);
   return (
     <Section id="maintenance" title="Maintenance" description="Descaling and cleaning, which are run together here.">

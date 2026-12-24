@@ -14,6 +14,7 @@ import { Columns, LegendItem, MarkerSwatch } from "./columns";
 import { DateJump, Panel, PlainLink, QueryFallback, Section, Segmented, StepLink, Swatch, TipRow, fmt, fmt1, useDashboardSearch, useSearchNavigate } from "./common";
 import { Heatmap, hourLabel, type HeatRow } from "./heatmap";
 import { useTimelineJump } from "./use-jump";
+import { useNear } from "./use-near";
 
 const fmt2 = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 });
 
@@ -332,7 +333,7 @@ const COMPARISONS: { key: CompareMode; label: string }[] = [
 
 export function Patterns() {
   const { pmode = "week", week, cmp = "12w" } = useDashboardSearch();
-  const query = useQuery(patternsQuery({ pmode, week, cmp }));
+  const query = useQuery({ ...patternsQuery({ pmode, week, cmp }), enabled: useNear() });
   const { data } = query;
   return (
     <Section

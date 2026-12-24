@@ -40,7 +40,7 @@ section nav reads. Each one has:
 The route loader in `src/routes/index.tsx` prefetches Now, Today and Timeline for
 the server render. The sections after them are `deferred`: their code and data
 load when the reader gets near, and until then a placeholder of about the same
-height (`SECTION_HEIGHT`) stands in. Server functions must be `GET`:
+height (`SECTION_HEIGHT`) stands in. They only poll while near (`useNear`). Server functions must be `GET`:
 `src/server.ts` rejects every other method.
 
 To link to a day from anywhere, use `TimelineLink` or `useTimelineJump`.

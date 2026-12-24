@@ -6,6 +6,7 @@ import type { Records as RecordsData } from "@/lib/types/rush";
 import { recordsQuery } from "@/queries/rush";
 import { QueryFallback, Section, fmt } from "./common";
 import { TimelineLink } from "./timeline-link";
+import { useNear } from "./use-near";
 
 const GRAMS_PER_SHOT = [7, 10] as const;
 
@@ -109,7 +110,7 @@ export function RecordsBoard({ data }: { data: RecordsData }) {
 }
 
 export function Records() {
-  const query = useQuery(recordsQuery());
+  const query = useQuery({ ...recordsQuery(), enabled: useNear() });
   return (
     <Section id="records" title="Records" description="All-time bests and totals. Those with a date open it in the timeline.">
       {query.data ? <RecordsBoard data={query.data} /> : <QueryFallback query={query} section="records" />}

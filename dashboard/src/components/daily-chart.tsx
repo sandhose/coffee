@@ -12,6 +12,7 @@ import { LegendItem } from "./columns";
 import { QueryFallback, Section, Segmented, Swatch, TipRow, fmt, fmt1, useDashboardSearch } from "./common";
 import { ChartContainer, ChartTooltip, type ChartConfig } from "./ui/chart";
 import { isPointerClick, useTimelineJump } from "./use-jump";
+import { useNear } from "./use-near";
 
 const config = Object.fromEntries(SERIES.map((s) => [s.key, { label: s.label, color: s.color }])) satisfies ChartConfig;
 
@@ -33,7 +34,7 @@ function summary({ range, buckets, workdays }: DailyData): ReactNode {
 
 export function DailyChart() {
   const { range = "30" } = useDashboardSearch();
-  const query = useQuery(dailyQuery({ range }));
+  const query = useQuery({ ...dailyQuery({ range }), enabled: useNear() });
   const { data } = query;
   return (
     <Section
