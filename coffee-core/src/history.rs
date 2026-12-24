@@ -121,6 +121,7 @@ use core::num::NonZeroU32;
 
 use heapless::Vec;
 
+use crate::anchors::BootAnchors;
 use crate::brew::Interrupted;
 use crate::clock::Uptime;
 use crate::record::{
@@ -129,13 +130,12 @@ use crate::record::{
 use crate::snapshot::{Accepted, Snapshot};
 use crate::time::{self, HEATMAP_DAYS, local_day_number};
 
-use anchors::BootAnchor;
 use batch::{PendingAnchor, PendingBaseline, PendingHourly};
 use care::CareDone;
 use live::Unreconciled;
 use replay::{Deferred, ReplayKey};
 
-pub use anchors::Precision;
+pub use crate::anchors::{MAX_REPLAY_ANCHORS, Precision};
 pub use batch::Batch;
 pub use containers::{CounterSet, DeltaSet, Recent};
 pub use detail::{CareState, DayWindow, Detail, HourWindow, Records, TickerEntry, WeekdayStat};
@@ -208,14 +208,6 @@ pub const UNRECONCILED: usize = 16;
 /// maintenance counters moving in it means something other than people making
 /// coffee.
 pub const MAX_EVENTS_PER_PUBLISH: usize = 8;
-
-/// Boots whose [`Flags::ANCHOR`] record replay can hold at once.
-///
-/// An anchor is only useful to records from its own boot, and only records
-/// written *before* that boot's first sync are undatable at all — so this only
-/// has to cover the recent boots that spent time without a clock. Eight is
-/// several days of the pathological case (boot, write, never sync, reboot).
-pub const MAX_REPLAY_ANCHORS: usize = 8;
 
 /// Undatable records replay holds while it waits for their boot's anchor.
 ///
@@ -502,9 +494,7 @@ pub struct History {
     replayed: Recent<ReplayKey, REPLAY_MEMO>,
     /// `(boot_id, uptime) -> unix` mappings collected from the anchor records,
     /// which is what dates the records written before a boot's first sync.
-    anchors: [Option<BootAnchor>; MAX_REPLAY_ANCHORS],
-    /// Round-robin insertion point in [`History::anchors`].
-    next_anchor: u8,
+    anchors: BootAnchors,
     /// Undatable records waiting for their boot's anchor to turn up.
     pending: Vec<Deferred, MAX_PENDING_REPLAY>,
     /// Newest wall-clock instant any replayed record was stamped with — a hard
@@ -546,8 +536,7 @@ impl History {
             epoch_uncertain: false,
             generation: 0,
             replayed: Recent::new(ReplayKey::EMPTY),
-            anchors: [None; MAX_REPLAY_ANCHORS],
-            next_anchor: 0,
+            anchors: BootAnchors::new(),
             pending: Vec::new(),
             newest_record_unix: None,
             last_boot_unix: None,

@@ -2,13 +2,13 @@
 
 use core::num::NonZeroU32;
 
-use super::anchors::Precision;
 use super::containers::CounterSet;
 use super::detail::{DayWindow, TickerEntry};
 use super::now::Now;
 use super::{
     BASELINE_READ_LAG_MINUTES, History, MAX_PLAUSIBLE_BUCKET_BREWS, WINDOW_PRODUCTS, credit_instant,
 };
+use crate::anchors::Precision;
 use crate::clock::Uptime;
 use crate::record::{
     BrewTiming, Flags, Prefix, RecordView, Ring, STRENGTH_UNKNOWN, TOTAL_CODE, care_kind,
@@ -183,7 +183,7 @@ impl History {
             return;
         }
 
-        let unix = self.replay_unix(&prefix);
+        let unix = self.anchors.unix(&prefix);
         if ring == Ring::Events {
             self.advance_restored(&prefix, unix, view);
         }

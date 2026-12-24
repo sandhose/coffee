@@ -1,87 +1,32 @@
-//! Boot anchors: dating the records a boot wrote before its first sync.
+//! Dating what replay reads, through [`BootAnchors`].
 
-use super::{History, MAX_REPLAY_ANCHORS};
+use super::History;
+use crate::anchors::{BootAnchors, Precision};
 use crate::record::{BrewTiming, Prefix};
 
-/// How far a [`ReplayedEvent`]'s instant can be trusted.
-///
-/// [`ReplayedEvent`]: super::ReplayedEvent
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum Precision {
-    /// Wall-clock time to the second: a [`Flags::TIME_VALID`] record carrying a
-    /// brew-timing section.
-    ///
-    /// [`Flags::TIME_VALID`]: crate::record::Flags::TIME_VALID
-    Second,
-    /// Good to the minute at best. Either the record carries no timing, so the
-    /// instant is the start of its stamp's minute, or it was stamped with
-    /// uptime and dated through an anchor, whose minute-truncated mapping
-    /// leaves the second up to a minute off either way.
-    Minute,
-}
-
-/// One boot's `(uptime, unix)` mapping, as an anchor record carries it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct BootAnchor {
-    /// The boot whose stamps this dates.
-    boot_id: u16,
-    /// The anchor record's own uptime stamp, in minutes.
-    uptime_minutes: u32,
-    /// The unix minute that uptime was.
-    unix_minute: u32,
-}
-
 impl History {
-    /// Unix seconds of a record's completion and how far they can be trusted,
-    /// as [`History::replayed_event`] dates an events-ring record: the prefix's
-    /// minute (through its boot's anchor when uptime-stamped) plus the timing's
-    /// second. `None` for an uptime stamp whose boot has no anchor.
+    /// The boot anchors known so far: all a reader of the rings needs to date
+    /// a record the way this history does.
+    pub fn anchors(&self) -> &BootAnchors {
+        &self.anchors
+    }
+
+    /// Dates a record ([`BootAnchors::date_record`]).
     pub fn date_record(
         &self,
         prefix: &Prefix,
         timing: Option<BrewTiming>,
     ) -> (Option<i64>, Precision) {
-        let precision = match timing {
-            Some(_) if prefix.time_valid() => Precision::Second,
-            _ => Precision::Minute,
-        };
-        let completed = self
-            .replay_unix(prefix)
-            .map(|unix| unix + timing.map_or(0, |t| i64::from(t.end_second())));
-        (completed, precision)
+        self.anchors.date_record(prefix, timing)
     }
 
     /// Learns one boot's `(uptime, unix)` mapping and dates everything that was
     /// waiting for it.
     pub(super) fn register_anchor(&mut self, boot_id: u16, uptime_minutes: u32, unix_minute: u32) {
-        let anchor = BootAnchor {
-            boot_id,
-            uptime_minutes,
-            unix_minute,
-        };
-        // One anchor per boot, and the one with the highest uptime wins:
-        // [`History::dated`] refuses any stamp past its anchor's own uptime, so
-        // a higher anchor dates strictly more of that boot's records. Replay
-        // sees records in no order — a half-erased page can hand back the ring
-        // from anywhere — so "whichever arrived last" would let an earlier
-        // anchor undate every record written after it.
-        let slot = self
-            .anchors
-            .iter()
-            .position(|a| a.is_some_and(|a| a.boot_id == boot_id))
-            .unwrap_or(self.next_anchor as usize);
-        let superseded = self.anchors[slot]
-            .is_none_or(|held| held.boot_id != boot_id || held.uptime_minutes <= uptime_minutes);
-        if superseded {
-            self.anchors[slot] = Some(anchor);
-        }
-        if slot == self.next_anchor as usize {
-            self.next_anchor = (self.next_anchor + 1) % MAX_REPLAY_ANCHORS as u8;
-        }
+        self.anchors.register(boot_id, uptime_minutes, unix_minute);
 
         for entry in core::mem::take(&mut self.pending) {
-            match self.dated(entry.boot_id, entry.uptime_minutes) {
+            match self.anchors.dated(entry.boot_id, entry.uptime_minutes) {
                 Some(unix) => {
                     self.note_newest(unix);
                     self.apply_deferred(entry, unix);
@@ -93,34 +38,6 @@ impl History {
                 }
             }
         }
-    }
-
-    /// The wall-clock instant a replayed record describes, if it has one.
-    pub(super) fn replay_unix(&self, prefix: &Prefix) -> Option<i64> {
-        if prefix.time_valid() {
-            return Some(i64::from(prefix.time) * 60);
-        }
-        self.dated(prefix.boot_id, prefix.time)
-    }
-
-    /// Dates an uptime stamp through the anchor of its own boot.
-    ///
-    /// Refuses a stamp *later* than the anchor's own: everything a boot writes
-    /// after its first sync carries wall-clock time, so an uptime stamp past
-    /// the anchor is a truncated-`boot_id` collision between two boots rather
-    /// than a record this anchor may speak for.
-    fn dated(&self, boot_id: u16, uptime_minutes: u32) -> Option<i64> {
-        let anchor = self
-            .anchors
-            .iter()
-            .flatten()
-            .find(|a| a.boot_id == boot_id)?;
-        if uptime_minutes > anchor.uptime_minutes {
-            return None;
-        }
-        let minute = i64::from(anchor.unix_minute) - i64::from(anchor.uptime_minutes)
-            + i64::from(uptime_minutes);
-        (minute > 0).then_some(minute * 60)
     }
 }
 
@@ -202,7 +119,7 @@ mod tests {
 
     /// Two anchors from one boot, in the order a rotated ring hands them back.
     ///
-    /// [`History::dated`] refuses any stamp past its anchor's own uptime, so
+    /// [`BootAnchors::dated`](crate::anchors::BootAnchors::dated) refuses any stamp past its anchor's own uptime, so
     /// the higher-uptime anchor dates strictly more of that boot's records and
     /// is the one that must be kept. "Whichever arrived last" would let the
     /// earlier anchor undate everything written after it — and replay sees

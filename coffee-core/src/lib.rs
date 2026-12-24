@@ -21,6 +21,7 @@
 #![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]
 
+pub mod anchors;
 pub mod brew;
 pub mod care;
 pub mod clock;
