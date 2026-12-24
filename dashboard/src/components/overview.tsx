@@ -46,12 +46,12 @@ export function Freshness() {
     <span className="whitespace-nowrap">
       Updated {formatClock(data.now)} Paris time.{" "}
       <span
-        className="ml-1 inline-flex items-center gap-1.5"
+        className="ml-1"
         title={following ? "New brews appear on their own" : "The last update failed; retrying"}
       >
         <span
           aria-hidden
-          className="size-1.5 rounded-full"
+          className="mr-1.5 inline-block size-1.5 rounded-full align-middle"
           style={{ background: following ? "var(--status-good)" : "var(--chart-other)" }}
         />
         {following ? "Live" : "Not updating"}

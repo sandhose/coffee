@@ -1,0 +1,35 @@
+import { QueryErrorResetBoundary } from "@tanstack/react-query";
+import { CatchBoundary } from "@tanstack/react-router";
+import { Suspense } from "react";
+import { Panel, QueryFallback } from "@/components/common";
+import type { LabVariant } from "./variant";
+
+/** Mounts one variant so that its loading and its failures stay inside its panel. */
+export function VariantFrame({ variant: { meta, Variant } }: { variant: LabVariant }) {
+  return (
+    <Panel title={meta.title} note={meta.blurb}>
+      <QueryErrorResetBoundary>
+        {({ reset }) => (
+          <CatchBoundary
+            getResetKey={() => meta.title}
+            errorComponent={({ reset: remount }) => (
+              <QueryFallback
+                query={{
+                  isError: true,
+                  refetch: () => {
+                    reset();
+                    remount();
+                  },
+                }}
+              />
+            )}
+          >
+            <Suspense fallback={<QueryFallback query={{ isError: false, refetch: reset }} />}>
+              <Variant />
+            </Suspense>
+          </CatchBoundary>
+        )}
+      </QueryErrorResetBoundary>
+    </Panel>
+  );
+}

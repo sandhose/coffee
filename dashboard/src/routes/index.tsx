@@ -1,5 +1,5 @@
 import { noop } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute } from "@tanstack/react-router";
 import { DailyChart } from "@/components/daily-chart";
 import { Footnotes, Freshness, Maintenance, Tiles } from "@/components/overview";
 import { Patterns } from "@/components/patterns";
@@ -38,7 +38,16 @@ function Dashboard() {
           Every brew at the coworking coffee machine. <Freshness />
         </>
       }
-      footer={<Footnotes />}
+      footer={
+        <>
+          <Footnotes />
+          <p className="mt-3">
+            <Link to="/lab" className="underline-offset-2 hover:text-foreground hover:underline">
+              Lab
+            </Link>
+          </p>
+        </>
+      }
     >
       <Tiles />
       <Timeline />
