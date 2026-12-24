@@ -402,6 +402,21 @@ pub fn render_into(
     history: Option<&Summary>,
     diagnostics: &Diagnostics,
 ) {
+    render_device(out, diagnostics);
+    render_storage(out, diagnostics);
+    render_clock(out, diagnostics);
+    render_network(out, diagnostics);
+    render_brewing(out, diagnostics);
+    render_history(out, history);
+    render_counters(out, snapshot, diagnostics.now);
+    render_care(out, snapshot);
+    render_alerts(out, snapshot);
+    render_link(out, snapshot);
+    render_machine_info(out, snapshot);
+}
+
+/// The reset reason, boot count, OTA state and heap.
+fn render_device(out: &mut BufWriter<'_>, diagnostics: &Diagnostics) {
     // Boot/allocator diagnostics: unlike everything below, these do not
     // depend on ever having talked to the coffee machine, so they render
     // unconditionally from the very first scrape.
@@ -456,7 +471,10 @@ pub fn render_into(
         "jura_heap_bytes{{state=\"total\"}} {}",
         diagnostics.heap_total
     );
+}
 
+/// The flash and the history rings.
+fn render_storage(out: &mut BufWriter<'_>, diagnostics: &Diagnostics) {
     // Storage diagnostics, same reasoning: they describe the device, not the
     // machine, so they render from the first scrape on.
     //
@@ -551,7 +569,10 @@ pub fn render_into(
             replay.millis % 1000
         );
     }
+}
 
+/// The wall clock.
+fn render_clock(out: &mut BufWriter<'_>, diagnostics: &Diagnostics) {
     // Clock diagnostics. `jura_time_synced` is always present — a 0 is a real
     // observation ("no wall clock yet"), and it is the first thing to look at
     // when the hour-keyed history stops moving. The age below it is not, since
@@ -575,7 +596,10 @@ pub fn render_into(
         );
         let _ = writeln!(out, "jura_clock_last_sync_age_seconds {age}");
     }
+}
 
+/// The Wi-Fi station.
+fn render_network(out: &mut BufWriter<'_>, diagnostics: &Diagnostics) {
     let ipv6 = &diagnostics.ipv6;
     let _ = out.write_str(
         "# HELP jura_ipv6_router_advertisements_total IPv6 router advertisements received on the \
@@ -661,7 +685,10 @@ pub fn render_into(
         );
         let _ = write_ip_info(out, "jura_ipv6_info", info);
     }
+}
 
+/// Live brew and care programme state.
+fn render_brewing(out: &mut BufWriter<'_>, diagnostics: &Diagnostics) {
     // Live brew state, from the machine's progress characteristic (the same
     // signal the brewing screen renders from) rather than from the snapshot,
     // so it renders whether or not a stats refresh has ever succeeded. Always
@@ -712,7 +739,10 @@ pub fn render_into(
          # TYPE jura_brew_aborted_total counter\n",
     );
     let _ = writeln!(out, "jura_brew_aborted_total {}", diagnostics.brew_aborts);
+}
 
+/// The series derived from the brew history.
+fn render_history(out: &mut BufWriter<'_>, history: Option<&Summary>) {
     // The device's own windowing of the counters. Cheap: a handful
     // of scalars out of a ~200-byte `Summary`, no heatmap (see the module
     // docs). Each window is absent rather than zero when the device cannot
@@ -860,12 +890,10 @@ pub fn render_into(
             }
         }
     }
+}
 
-    // Machine identity is rendered only on jura_machine_info, not on every
-    // series below (see the module doc's rationale) — that's the info-metric
-    // pattern, and it keeps these series' label sets stable across a machine
-    // swap.
-
+/// The product counters and their freshness.
+fn render_counters(out: &mut BufWriter<'_>, snapshot: &Snapshot, now: Uptime) {
     // Anything derived from an actual read stays absent until there has been
     // one; a fabricated zero would be indistinguishable from a real reading.
     if let Some(last_success) = snapshot.last_success {
@@ -898,10 +926,13 @@ pub fn render_into(
         let _ = writeln!(
             out,
             "jura_ble_last_success_age_seconds {}",
-            age_seconds(diagnostics.now, last_success)
+            age_seconds(now, last_success)
         );
     }
+}
 
+/// The maintenance counters and service wear.
+fn render_care(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
     if let Some(care) = snapshot.care {
         let _ = out.write_str(
             "# HELP jura_care_total Maintenance operations counter, as reported by the machine.\n\
@@ -928,7 +959,10 @@ pub fn render_into(
             }
         }
     }
+}
 
+/// The alert and state bits.
+fn render_alerts(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
     if let Some(alerts) = snapshot.alerts {
         // The status bitfield splits into two families by the machine XML's
         // alert type: `jura_alert` for things a human should fix (block =
@@ -970,7 +1004,10 @@ pub fn render_into(
             }
         }
     }
+}
 
+/// The statistics refreshes and the BLE session.
+fn render_link(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
     let _ = out.write_str(
         "# HELP jura_ble_rounds_total BLE statistics refreshes by outcome since boot.\n\
          # TYPE jura_ble_rounds_total counter\n",
@@ -1031,7 +1068,10 @@ pub fn render_into(
          # TYPE jura_ble_disconnects_total counter\n",
     );
     let _ = writeln!(out, "jura_ble_disconnects_total {}", snapshot.disconnects);
+}
 
+/// The machine's identity, rendered only here (see the module docs).
+fn render_machine_info(out: &mut BufWriter<'_>, snapshot: &Snapshot) {
     if let Some(machine) = snapshot.machine {
         // BLE addresses go over the air little-endian, which is the byte
         // order `MachineId::addr` is stored in (see its doc comment); reverse
