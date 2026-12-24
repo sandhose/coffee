@@ -11,10 +11,12 @@ use u8g2_fonts::{FontRenderer, fonts};
 // smallest cut is 18px, so small text uses Lucida Bright (`lubB` bold /
 // `lubR` regular) instead, which goes down to 8px and still reads as a serif.
 //
-// Every face is a `_tf` cut — those carry all of Latin-1, which is what makes
-// the middle dot in "EF562M · co-working kitchen" render. `_tr` would stop at
-// ASCII 127 and `_tn` at the digits. Anything above U+00FF — an em dash, say
-// — is *not* in a `_tf` cut, so separators have to stay inside Latin-1.
+// The subtitle, label and caption faces are `_tf` cuts, which carry all of
+// Latin-1: that is what makes the middle dot in "EF562M · co-working kitchen"
+// render. The title and metric faces are `_tr` cuts, which stop at ASCII 127
+// and take half the flash; text drawn in them has to be ASCII. No face has
+// anything above U+00FF (an em dash, say), so separators have to stay inside
+// Latin-1.
 //
 // `with_ignore_unknown_chars` keeps a missing glyph from silently aborting a
 // whole string: the renderer returns an error for unknown code points, and
@@ -25,19 +27,20 @@ use u8g2_fonts::{FontRenderer, fonts};
 // font header — and a `Theme` full of `&'static FontRenderer` is one word per
 // role either way.
 
-/// Titles: the display face, at its largest cut.
+/// Titles: the display face, at its largest cut. ASCII only.
 static FONT_TITLE: FontRenderer =
-    FontRenderer::new::<fonts::u8g2_font_osb29_tf>().with_ignore_unknown_chars(true);
+    FontRenderer::new::<fonts::u8g2_font_osb29_tr>().with_ignore_unknown_chars(true);
 /// The secondary line that shares a title's baseline — a date, an identity.
 static FONT_SUBTITLE: FontRenderer =
     FontRenderer::new::<fonts::u8g2_font_osr18_tf>().with_ignore_unknown_chars(true);
-/// The one big number inside a card.
+/// The one big number inside a card. ASCII only.
 static FONT_METRIC: FontRenderer =
-    FontRenderer::new::<fonts::u8g2_font_osb26_tf>().with_ignore_unknown_chars(true);
+    FontRenderer::new::<fonts::u8g2_font_osb26_tr>().with_ignore_unknown_chars(true);
 /// A number that has to be a number without leading the page — a notch below
 /// [`FONT_METRIC`], so a card row keeps the visual lead over a chart's total.
+/// ASCII only.
 static FONT_METRIC_SMALL: FontRenderer =
-    FontRenderer::new::<fonts::u8g2_font_osb21_tf>().with_ignore_unknown_chars(true);
+    FontRenderer::new::<fonts::u8g2_font_osb21_tr>().with_ignore_unknown_chars(true);
 /// Small caps labels: the tab at the top of a card, a chart's day initials.
 static FONT_LABEL: FontRenderer =
     FontRenderer::new::<fonts::u8g2_font_lubB08_tf>().with_ignore_unknown_chars(true);
@@ -60,13 +63,14 @@ static FONT_CAPTION: FontRenderer =
 /// screen that wants the serif theme with a tighter margin writes
 /// `Theme { margin: 12, ..*ui::SERIF }`.
 pub struct Theme {
-    /// Face for a screen's title. See [`Header`](super::Header).
+    /// Face for a screen's title, ASCII only. See [`Header`](super::Header).
     pub title: &'static FontRenderer,
     /// Face for the line that shares the title's baseline on the right.
     pub subtitle: &'static FontRenderer,
-    /// Face for a [`StatCard`](super::StatCard)'s big number.
+    /// Face for a [`StatCard`](super::StatCard)'s big number, ASCII only.
     pub metric: &'static FontRenderer,
     /// Face for a number that must not out-shout a [`StatCard`]'s metric.
+    /// ASCII only.
     ///
     /// [`StatCard`]: super::StatCard
     pub metric_small: &'static FontRenderer,
