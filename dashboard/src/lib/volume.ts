@@ -13,6 +13,21 @@ export interface VolumeRow {
   volume_ml: number | null;
 }
 
+/**
+ * The most one brew of a product can pour, in ml: 80 per cup of ristretto or
+ * espresso, 240 per cup of coffee, 160 for a doppio, 250 of hot water. A pot
+ * has no known limit.
+ */
+const MAX_ML: Readonly<Record<number, number>> = {
+  0x01: 80, 0x02: 80, 0x03: 240, 0x0d: 250, 0x11: 160, 0x12: 160,
+  0x13: 480, 0x2d: 250, 0x2f: 240, 0x30: 160, 0x3f: 480,
+};
+
+/** `volume_ml`, or null where it is more than the product can pour. */
+export function plausibleVolume(code: number, volume_ml: number | null): number | null {
+  return volume_ml !== null && volume_ml > (MAX_ML[code] ?? Infinity) ? null : volume_ml;
+}
+
 /** Median recorded ml of one brew, by product code. */
 export type MedianVolumes = ReadonlyMap<number, number>;
 
@@ -29,7 +44,7 @@ export function medianVolumes(rows: Iterable<VolumeRow>): MedianVolumes {
 
 export interface Volume {
   ml: number;
-  /** The brew came without a volume, and `ml` is the median of its product. */
+  /** The brew has no volume, and `ml` is the median of its product. */
   estimated: boolean;
 }
 

@@ -14,7 +14,7 @@ import { ALERT_BIT, FLAG_APPROX, FLAG_PARTIAL, codeName, isCare, recipeMl } from
 import { localParts, todayParis } from "@/lib/time";
 import type { Outage } from "@/lib/types/contact";
 import type { EventItem } from "@/lib/types/event";
-import { medianVolumes, type MedianVolumes } from "@/lib/volume";
+import { medianVolumes, plausibleVolume, type MedianVolumes } from "@/lib/volume";
 
 // How the read endpoints date an event: the board's `at`, else the unix
 // minute when the stamp is wall-clock, else undated (NULL). Queries repeat
@@ -162,6 +162,7 @@ export interface StoredEvents {
  * The whole `events` table. Dates are computed, so any selection by time reads
  * every row anyway: queries derive from this copy and share one scan per change.
  * It is sorted here because D1 bills an ORDER BY as a second read of each row.
+ * Volumes pass through `plausibleVolume`.
  */
 export function allEvents(db: D1Database): Promise<StoredEvents> {
   return cachedUntilChange(db, "events", async () => {
@@ -171,6 +172,7 @@ export function allEvents(db: D1Database): Promise<StoredEvents> {
          FROM events`,
       )
       .all<Omit<EventRow, "ts"> & { ts: number | null }>();
+    for (const r of results) r.volume_ml = plausibleVolume(r.code, r.volume_ml);
     return {
       dated: results.filter((r): r is EventRow => r.ts !== null).sort((a, b) => a.ts - b.ts || a.code - b.code),
       undated: results.filter((r) => r.ts === null),

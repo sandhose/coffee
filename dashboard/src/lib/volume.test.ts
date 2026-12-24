@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { bucketBrews } from "./aggregate";
-import { asMeasure, bucketVolume, formatAmount, formatLitres, formatMeasure, formatTick, medianVolumes, mlOf, pouredBy, volumeOf } from "./volume";
+import { asMeasure, bucketVolume, formatAmount, formatLitres, formatMeasure, formatTick, medianVolumes, mlOf, plausibleVolume, pouredBy, volumeOf } from "./volume";
 
 const COFFEE = 0x03;
 const TWO_COFFEES = 0x13;
@@ -16,6 +16,22 @@ describe("medianVolumes", () => {
       [COFFEE, 100],
       [TWO_COFFEES, 160],
     ]);
+  });
+});
+
+describe("plausibleVolume", () => {
+  it("keeps a volume up to the product's limit and drops one above it", () => {
+    expect(plausibleVolume(COFFEE, 240)).toBe(240);
+    expect(plausibleVolume(COFFEE, 245)).toBeNull();
+    expect(plausibleVolume(TWO_COFFEES, 480)).toBe(480);
+    expect(plausibleVolume(TWO_COFFEES, 485)).toBeNull();
+    expect(plausibleVolume(HOT_WATER, 250)).toBe(250);
+    expect(plausibleVolume(HOT_WATER, 610)).toBeNull();
+  });
+
+  it("leaves unknown volumes and products without a limit alone", () => {
+    expect(plausibleVolume(COFFEE, null)).toBeNull();
+    expect(plausibleVolume(0x0c, 900)).toBe(900);
   });
 });
 

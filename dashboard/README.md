@@ -88,8 +88,8 @@ The page uses one word per quantity:
 | cup | What a brew fills: two for the double products, one for the rest, an Espresso doppio included |
 | shot | One grind of coffee, estimated: one per cup, two for a doppio, none for hot water |
 | volume, poured | What a brew poured, both cups of a double included. Summed in litres, hot water included |
-| recorded | Volume that came with the brew |
-| estimated | Volume of a brew that came without one: the median of its product over all brews. Drawn hatched, or named next to the total |
+| recorded | Volume that came with the brew. One above what its product can pour counts as none |
+| estimated | Volume of a brew without a recorded one: the median of its product over all brews. Drawn hatched, or named next to the total |
 | measure | What a chart adds up: brews, cups, or litres (recorded and estimated) |
 | missing | Brews that the machine counted and the database never got |
 | incomplete day | A day with missing brews |
