@@ -7,20 +7,20 @@ import type { TimelineData } from "@/lib/types/timeline";
 import { getTimeline } from "@/server/timeline";
 import { live } from "./live";
 
-type TimelineSearch = Pick<DashboardSearch, "zoom" | "date" | "page">;
+type TimelineSearch = Pick<DashboardSearch, "zoom" | "date">;
 
 const fetchTimeline = createServerFn({ method: "GET" })
   .validator((raw: TimelineSearch): TimelineSearch => validateSearch({ ...raw }))
   .handler(({ data }) => {
     const anchor = resolveAnchor(data.date, todayParis());
-    return getTimeline(env.DB, data.zoom ?? "day", anchor, data.page ?? 1);
+    return getTimeline(env.DB, data.zoom ?? "day", anchor);
   });
 
-export function timelineQuery({ zoom, date, page }: TimelineSearch) {
+export function timelineQuery({ zoom, date }: TimelineSearch) {
   return queryOptions({
     // A null date follows the current day.
-    queryKey: ["timeline", { zoom: zoom ?? "day", date: date ?? null, page: page ?? 1 }],
-    queryFn: ({ signal }) => fetchTimeline({ data: { zoom, date, page }, signal }),
+    queryKey: ["timeline", { zoom: zoom ?? "day", date: date ?? null }],
+    queryFn: ({ signal }) => fetchTimeline({ data: { zoom, date }, signal }),
     placeholderData: keepPreviousData,
     ...live<TimelineData>((data) => date === undefined || (data !== undefined && data.now < data.end)),
   });
