@@ -455,4 +455,6 @@ Old rows keep their old shape, so most rules must stay for dates before the rele
 | #7 | Nothing; the "Usual interval" median stops being the only forecast | `dueSince` |
 | #8 | "No strength for doubles" copy, for new brews | The same copy for old brews |
 
+The #1 limits are in place, by board run instead of by date: runs in `board_runs` are read literally (`dashboard/src/lib/machine/firmware.ts`). `heardAlerts` stays for all runs, as an alert can still arrive before the status that has to hold for 60 s.
+
 To delete the #1 rules outright, write the derived `machine_off` statuses into D1 once for the 43 past switch-offs. That changes production data, so ask first.

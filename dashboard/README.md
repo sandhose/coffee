@@ -76,7 +76,9 @@ counting again:
   that "usual" is taken from.
 - `care.ts`: care sessions and reminders, loaded with `careLog`.
 - `machine/away.ts`: whether the machine was on, off or out of reach, loaded with
-  `machineStatus`; `machine/contact.ts`: whether the monitor was offline;
+  `machineStatus`; `machine/firmware.ts`: which of the monitor's runs say
+  `machine_off` themselves, so that the rules that guess it from what happened
+  before only read the others; `machine/contact.ts`: whether the monitor was offline;
   `machine/incidents.ts` and `machine/spans.ts`: incidents and
   stops, loaded with `machineLog`.
 - `hours.ts`: the hours a time-of-day axis spans. Working hours are a readability
@@ -105,7 +107,7 @@ The page uses one word per quantity:
 | usual | What earlier complete days had, at the same time of day. For a weekday, the median of that weekday over the 12 weeks before |
 | rush | 5 or more brews in a row, finishing at most 2 minutes apart |
 | on | The monitor hears the machine and it is switched on; care programmes and stops are part of it |
-| off | The machine shut down: it announced it, or nobody had used it for 55 minutes |
+| off | The machine shut down, as the monitor reported. Its older firmware did not say so: there, the machine announced it, or nobody had used it for 55 minutes |
 | out of reach | The monitor lost the machine in any other way, or is starting |
 | monitor | The board that listens to the machine and sends what it hears |
 | offline | The monitor was not heard for over 25 minutes, or was down between two contacts. Without heartbeats its silence means nothing |

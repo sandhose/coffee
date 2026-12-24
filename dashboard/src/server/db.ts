@@ -8,11 +8,12 @@ import type { StatusPoint } from "@/lib/aggregate";
 import { careHistory, type CareHistory, type ReminderEdge } from "@/lib/care";
 import { allGaps, countedSpans, type CountedSpan } from "@/lib/snapshots";
 import { statusPoints } from "@/lib/machine/away";
+import { explicitRuns, type ExplicitRuns } from "@/lib/machine/firmware";
 import { buildLog, type MachineLog } from "@/lib/machine/incidents";
 import type { StoredSignal } from "@/lib/machine/signals";
 import { ALERT_BIT, FLAG_APPROX, FLAG_PARTIAL, codeName, isCare, recipeMl } from "@/lib/products";
 import { localParts, todayParis } from "@/lib/time";
-import type { Outage } from "@/lib/types/contact";
+import type { MonitorRun, Outage } from "@/lib/types/contact";
 import type { EventItem } from "@/lib/types/event";
 import { medianVolumes, plausibleVolume, type MedianVolumes } from "@/lib/volume";
 
@@ -202,23 +203,40 @@ export function allSignals(db: D1Database): Promise<StoredSignal[]> {
   });
 }
 
+/** Times the monitor could not be heard, in time order. */
+export function monitorOutages(db: D1Database): Promise<Outage[]> {
+  return cachedUntilChange(db, "outages", async () => {
+    const { results } = await db.prepare("SELECT from_ms / 1000 AS 'from', to_ms / 1000 AS 'to' FROM outages").all<Outage>();
+    return results.sort((a, b) => a.from - b.from);
+  });
+}
+
+/** Every run of the monitor that sent a heartbeat, in time order; those without a start come first. */
+export function monitorRuns(db: D1Database): Promise<MonitorRun[]> {
+  return cachedUntilChange(db, "monitor-runs", async () => {
+    const { results } = await db.prepare("SELECT run, boot, fw, started_ms / 1000 AS started FROM board_runs").all<MonitorRun>();
+    return results.sort((a, b) => (a.started ?? 0) - (b.started ?? 0));
+  });
+}
+
+async function runsSayingOff(db: D1Database): Promise<ExplicitRuns> {
+  const [runs, signals] = await Promise.all([monitorRuns(db), allSignals(db)]);
+  return explicitRuns(runs.map((r) => r.run), signals);
+}
+
 /** Every change of the machine's status; whatever the page says about on, off, out of reach or a monitor that was offline comes from it. */
 export function machineStatus(db: D1Database): Promise<StatusPoint[]> {
   return cachedUntilChange(db, "machine-status", async () => {
-    const [signals, { dated }, outages] = await Promise.all([
-      allSignals(db),
-      allEvents(db),
-      db.prepare("SELECT from_ms / 1000 AS 'from', to_ms / 1000 AS 'to' FROM outages").all<Outage>(),
-    ]);
-    return statusPoints(signals, dated, outages.results);
+    const [signals, { dated }, outages, explicit] = await Promise.all([allSignals(db), allEvents(db), monitorOutages(db), runsSayingOff(db)]);
+    return statusPoints(signals, dated, outages, explicit);
   });
 }
 
 /** When someone had to see to the machine; stops and incidents both come from it. */
 export function machineLog(db: D1Database): Promise<MachineLog> {
   return cachedUntilChange(db, "machine-log", async () => {
-    const [signals, points, { dated }] = await Promise.all([allSignals(db), machineStatus(db), allEvents(db)]);
-    return buildLog(signals, points, dated.filter((e) => !isCare(e.code)));
+    const [signals, points, { dated }, explicit] = await Promise.all([allSignals(db), machineStatus(db), allEvents(db), runsSayingOff(db)]);
+    return buildLog(signals, points, dated.filter((e) => !isCare(e.code)), explicit);
   });
 }
 

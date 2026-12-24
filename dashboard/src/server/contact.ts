@@ -3,7 +3,7 @@ import type { MonitorContact } from "@/lib/types/contact";
 import { cached, nowS } from "./db";
 
 /**
- * Heartbeats change `contacts` and nothing else, so they are not part of the
+ * Every heartbeat changes `contacts`, which is therefore not part of the
  * database revision: each one would make every section read its tables again.
  */
 export async function getContact(db: D1Database): Promise<MonitorContact> {

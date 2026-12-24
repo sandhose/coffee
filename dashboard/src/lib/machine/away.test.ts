@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { classifyAway, statusPoints } from "./away";
+import { classifyAway, statusPoints as build } from "./away";
+import { explicitRuns } from "./firmware";
+import type { Outage } from "../types/contact";
+import type { Signal } from "./signals";
 
 const T = 1_798_000_000;
-const away = [{ ts: T, status: "away" as const }];
-const statusOf = (waits: number[], uses: number[]) => classifyAway(away, waits, uses)[0]!.status;
+const away = [{ ts: T, status: "away" as const, run: 1 }];
+const statusOf = (waits: number[], uses: number[], explicit: number[] = []) => classifyAway(away, waits, uses, new Set(explicit))[0]!.status;
 
 describe("classifyAway", () => {
   it("reads a please_wait rise just before as a shutdown", () => {
@@ -26,13 +29,21 @@ describe("classifyAway", () => {
   });
 
   it("leaves the other statuses alone", () => {
-    const points = [{ ts: T, status: "connected" as const }];
-    expect(classifyAway(points, [T - 5], [])).toEqual(points);
+    const point = { ts: T, status: "connected" as const };
+    expect(classifyAway([{ ...point, run: 1 }], [T - 5], [], new Set())).toEqual([point]);
+  });
+
+  it("takes the word of a run that would have said machine_off", () => {
+    expect(statusOf([T - 7], [], [1])).toBe("away");
+    expect(statusOf([T - 7], [], [2])).toBe("off");
   });
 });
 
-const status = (ts: number, name: string) => ({ ts, run: 1, seq: ts, status: name, bit: null, active: null });
-const alert = (ts: number, bit: number) => ({ ts, run: 1, seq: ts, status: null, bit, active: 1 });
+const status = (ts: number, name: string, run = 1): Signal => ({ ts, run, seq: ts, status: name, bit: null, active: null });
+const alert = (ts: number, bit: number, run = 1): Signal => ({ ts, run, seq: ts, status: null, bit, active: 1 });
+/** `runs` are those that sent a heartbeat. */
+const statusPoints = (signals: Signal[], events: { ts: number }[], outages: Outage[] = [], runs: number[] = []) =>
+  build(signals, events, outages, explicitRuns(runs, signals));
 
 describe("statusPoints", () => {
   it("skips the monitor's own statuses", () => {
@@ -98,5 +109,27 @@ describe("statusPoints", () => {
 
   it("keeps an away without a restart apart from the off before it", () => {
     expect(pointsOf([status(1000, "machine_off"), status(2000, "away")])).toEqual([[1000, "off"], [2000, "away"]]);
+  });
+
+  it("guesses for runs of older firmware only, on either side of an update", () => {
+    const old = [status(0, "connected"), alert(8993, 17), status(9000, "away"), status(20_000, "connected"), status(30_000, "away"), status(31_000, "connected")];
+    const recent = [status(40_000, "booting", 2), status(40_050, "connected", 2), status(50_000, "away", 2), status(51_000, "connected", 2), alert(60_000, 17, 2), status(60_005, "away", 2)];
+    expect(statusPoints([...old, ...recent], [], [], [2]).map((p) => [p.ts, p.status])).toEqual([
+      [0, "connected"],
+      [9000, "off"],
+      [20_000, "connected"],
+      [30_000, "off"],
+      [31_000, "connected"],
+      [40_000, "booting"],
+      [40_050, "connected"],
+      [50_000, "away"],
+      [51_000, "connected"],
+      [60_005, "away"],
+    ]);
+  });
+
+  it("keeps a machine that an older run lost off when the board restarts with newer firmware", () => {
+    const signals = [status(0, "connected"), alert(8993, 17), status(9000, "away"), status(12_000, "booting", 2), status(12_002, "away", 2)];
+    expect(statusPoints(signals, [], [], [2]).at(-1)).toEqual({ ts: 9000, status: "off" });
   });
 });

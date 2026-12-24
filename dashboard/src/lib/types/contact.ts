@@ -12,3 +12,12 @@ export interface Outage {
   from: number;
   to: number;
 }
+
+/** The monitor from one start to the next. */
+export interface MonitorRun {
+  run: number;
+  boot: number | null;
+  /** Its firmware build. */
+  fw: string | null;
+  started: number | null;
+}

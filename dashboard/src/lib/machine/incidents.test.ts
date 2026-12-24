@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { statusPoints } from "./away";
 import { buildLog as build, foldDrawer, type Incident } from "./incidents";
+import { explicitRuns } from "./firmware";
 import type { Signal, SupplyKind } from "./signals";
 
 const T0 = 1_796_630_400;
@@ -19,7 +20,8 @@ const byTime = (a: Signal, b: Signal) => a.ts - b.ts || a.seq - b.seq;
 const inUse = [-60, 3000, 8950].map((s) => ({ ts: T0 + s }));
 const buildLog = (rows: Signal[], brews: { ts: number; n: number }[]) => {
   const sorted = [...rows].sort(byTime);
-  return build(sorted, statusPoints(sorted, inUse), brews);
+  const explicit = explicitRuns([], rows);
+  return build(sorted, statusPoints(sorted, inUse, [], explicit), brews, explicit);
 };
 
 const shape = (rows: Signal[], brews: { ts: number; n: number }[] = []) =>
@@ -46,6 +48,13 @@ describe("buildLog", () => {
   it("does not take an alert that the shutdown itself cleared for a fix", () => {
     expect(shape(run([[0, "connected"], [100, 2, 1], [3599, 2, 0], [3600, 17, 1], [3607, "away"]]))).toEqual([
       ["grounds", 100, 3599, "machine_off"],
+    ]);
+  });
+
+  it("takes a clear just before `machine_off` for a fix, as the board holds back those of the shutdown", () => {
+    expect(shape(run([[0, "connected"], [100, 2, 1], [200, 1, 1], [3590, 2, 0], [3600, 17, 1], [3607, "machine_off"]]))).toEqual([
+      ["grounds", 100, 3590, "fixed"],
+      ["water", 200, 3607, "machine_off"],
     ]);
   });
 

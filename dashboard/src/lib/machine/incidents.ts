@@ -2,6 +2,7 @@
 // had to do something for the machine to make coffee again.
 
 import { brewsBetween, type StatusPoint } from "../aggregate";
+import type { ExplicitRuns } from "./firmware";
 import { FLAP_S, SUPPLY_OF_BIT, type Signal, type SupplyKind } from "./signals";
 import { stateOf, type MachineState } from "./spans";
 
@@ -36,7 +37,10 @@ export interface MachineLog {
 
 const KINDS: SupplyKind[] = ["water", "grounds", "tray", "beans"];
 
-/** The machine drops its alerts this shortly before the board loses it, at most. */
+/**
+ * The machine drops its alerts this shortly before the board loses it, at most.
+ * Firmware that says `machine_off` holds these back.
+ */
 const SHUTDOWN_CLEAR_S = 20;
 
 /** The spans of `points` in one of `states`; the last one is open while it lasts. */
@@ -52,8 +56,8 @@ function spansIn(points: StatusPoint[], states: MachineState[]): Span[] {
   return out;
 }
 
-/** `signals` are all there are, in time order, and `points` what `statusPoints` made of them. */
-export function buildLog(signals: Signal[], points: StatusPoint[], brews: { ts: number; n: number }[]): MachineLog {
+/** `signals` are all there are, in time order, `points` what `statusPoints` made of them, and `explicit` what it was given. */
+export function buildLog(signals: Signal[], points: StatusPoint[], brews: { ts: number; n: number }[], explicit: ExplicitRuns): MachineLog {
   const stateAt = new Map(points.map((p) => [p.ts, stateOf(p.status)]));
   const raw: Incident[] = [];
   const levels = new Set<number>();
@@ -101,7 +105,8 @@ export function buildLog(signals: Signal[], points: StatusPoint[], brews: { ts: 
       unheard.clear();
       if (stateAt.has(ts)) {
         close(ts, "machine_off", KINDS);
-        for (const incident of raw) if (incident.endedBy === "fixed" && ts - incident.end! <= SHUTDOWN_CLEAR_S) incident.endedBy = "machine_off";
+        if (!explicit.has(run))
+          for (const incident of raw) if (incident.endedBy === "fixed" && ts - incident.end! <= SHUTDOWN_CLEAR_S) incident.endedBy = "machine_off";
       }
       stale = true;
       continue;
