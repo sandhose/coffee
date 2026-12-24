@@ -6,6 +6,12 @@ import * as calendarHeatmap from "./calendar/heatmap";
 import * as calendarMonths from "./calendar/months";
 import * as calendarTotals from "./calendar/totals";
 import * as calendarWeeks from "./calendar/weeks";
+import * as barcode from "./density/barcode";
+import * as beeswarm from "./density/beeswarm";
+import * as gantt from "./density/gantt";
+import * as histogram from "./density/histogram";
+import * as hours from "./density/hours";
+import * as ridgeline from "./density/ridgeline";
 import * as topProducts from "./example/top-products";
 import * as gapHistogram from "./rush/gap-histogram";
 import * as queueNow from "./rush/queue-now";
@@ -36,6 +42,7 @@ import type { LabVariant } from "./variant";
 /** Variants by topic, in display order. */
 export const registry: Record<string, LabVariant[]> = {
   "Today against a normal day": [paceGlance, paceCurve, paceHours, paceWeek, paceRace, paceDifference],
+  "Every brew of a day or week": [beeswarm, hours, histogram, gantt, barcode, ridgeline],
   Example: [topProducts],
   Maintenance: [careNext, careTimeline, careIntervals, careLog],
   Calendar: [calendarHeatmap, calendarMonths, calendarWeeks, calendarTotals],
