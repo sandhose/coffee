@@ -149,6 +149,7 @@ where
             last_progress: [0u8; PROGRESS_BUF_LEN],
             last_progress_len: 0,
             last_progress_active: false,
+            opening_log: Default::default(),
             sched: Schedule::new(),
         }))
     }

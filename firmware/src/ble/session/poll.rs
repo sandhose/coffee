@@ -49,6 +49,52 @@ pub(super) const EVENT_REFRESH_DELAY: Duration = Duration::from_secs(10);
 /// a session (truth observed at t+7 s on the EF562M, see docs/archive/RESEARCH.md).
 const STATUS_TRUST_AFTER: Duration = Duration::from_secs(10);
 
+/// Logs what PROGRESS says while the session opens, to compare the reads inside
+/// [`STATUS_TRUST_AFTER`] with the first one after it.
+#[derive(Default)]
+pub(super) struct OpeningLog {
+    /// Phase, product, percent and [`BrewProgress::active`] as last logged.
+    last: Option<(u8, u8, u8, bool)>,
+    closed: bool,
+}
+
+impl OpeningLog {
+    /// A sample from inside the window, logged when it differs from the last.
+    fn settling(&mut self, start: Instant, progress: Option<BrewProgress>) {
+        let Some(p) = progress else { return };
+        let seen = (p.raw_phase, p.product, p.percent, p.active());
+        if self.last != Some(seen) {
+            self.log("settling", start, p);
+            self.last = Some(seen);
+        }
+    }
+
+    /// The first sample after the window, logged once.
+    fn trusted(&mut self, start: Instant, progress: Option<BrewProgress>) {
+        let Some(p) = progress else { return };
+        if !self.closed {
+            self.log("trusted", start, p);
+            self.closed = true;
+        }
+    }
+
+    fn log(&self, window: &str, start: Instant, p: BrewProgress) {
+        let ms = start.elapsed().as_millis();
+        info!(
+            "[progress] {=str} t+{=u64} ms: phase 0x{=u8:02x}, product 0x{=u8:02x}, {=u8} %, active {=bool}",
+            window,
+            ms,
+            p.raw_phase,
+            p.product,
+            p.percent,
+            p.active()
+        );
+        if self.last.is_none() && !self.closed && p.active() {
+            info!("[progress] brew already in progress at the session's first sample");
+        }
+    }
+}
+
 impl<'a, 'd, C, P> Session<'a, 'd, C, P>
 where
     C: Controller,
@@ -136,6 +182,8 @@ where
         // are logged but the previous session's values stay published.
         if self.session_start.elapsed() < STATUS_TRUST_AFTER {
             debug!("[status] dongle snapshot still settling, not publishing");
+            let progress = self.read_progress().await?;
+            self.opening_log.settling(self.session_start, progress);
             return Ok(());
         }
 
@@ -146,6 +194,7 @@ where
         // it, or a poll whose read/decode fails, falls back to the status
         // bits alone (`progress` stays `None` for that sample).
         let progress = self.read_progress().await?;
+        self.opening_log.trusted(self.session_start, progress);
         crate::brew::observe(mask, progress.as_ref());
         crate::care::observe(mask, progress.as_ref());
 

@@ -150,5 +150,6 @@ pub struct Session<'a, 'd, C: Controller, P: PacketPool> {
     /// Whether `last_progress` was an active brew, so the payload that
     /// finally goes idle still gets logged once.
     last_progress_active: bool,
+    opening_log: poll::OpeningLog,
     sched: Schedule,
 }
