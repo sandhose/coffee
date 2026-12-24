@@ -7,6 +7,7 @@ import { Shell } from "@/components/shell";
 import { Timeline } from "@/components/timeline";
 import { Today } from "@/components/today";
 import { validateSearch } from "@/lib/search";
+import { contactQuery } from "@/queries/contact";
 import { overviewQuery } from "@/queries/overview";
 import { paceQuery } from "@/queries/pace";
 import { rushNowQuery } from "@/queries/rush";
@@ -23,6 +24,7 @@ export const Route = createFileRoute("/")({
     // A failed section reports its own error, so none of them fails the page.
     await Promise.all([
       queryClient.query(overviewQuery()).catch(noop),
+      queryClient.query(contactQuery()).catch(noop),
       queryClient.query(rushNowQuery()).catch(noop),
       queryClient.query(paceQuery()).catch(noop),
       queryClient.query(timelineQuery(deps)).catch(noop),

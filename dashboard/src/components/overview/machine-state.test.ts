@@ -39,4 +39,26 @@ describe("readMachine", () => {
     });
   });
 
+  it("says when the monitor was last heard", () => {
+    const contact = { now, lastHeard: now - 300, heartbeats: true };
+    expect(readMachine({ status: "off", since: now - 7200, alerts: [] }, now, contact)).toMatchObject({
+      label: "Off",
+      heard: "Monitor last heard 5 min ago",
+    });
+  });
+
+  it("does not pass the last status off as current while the monitor is offline", () => {
+    const contact = { now, lastHeard: now - 3600, heartbeats: true };
+    expect(readMachine({ status: "connected", since: now - 7200, alerts: [] }, now, contact)).toMatchObject({
+      label: "Monitor offline",
+      since: "today 13:00",
+      detail: "Machine at last contact: on",
+      inContact: false,
+      heard: null,
+    });
+    expect(readMachine({ status: "machine_alert", since: now - 7200, alerts: [1] }, now, contact)).toMatchObject({
+      detail: "At last contact: Fill the water tank",
+      urgent: false,
+    });
+  });
 });

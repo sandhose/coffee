@@ -28,12 +28,12 @@ section nav reads. Each one has:
 
 | Section | Data |
 |---------|------|
-| Now | `overview`, and `rush` for how busy the machine is |
+| Now | `overview`, `contact` for the monitor, and `rush` for how busy the machine is |
 | Today | `pace` |
 | Timeline | `timeline` |
 | Per day | `daily`, `calendar` |
 | Patterns | `patterns` |
-| Machine | `supplies`; its state comes from `overview`, like the Machine tile |
+| Machine | `supplies`; its state comes from `overview` and `contact`, like the Machine tile |
 | Maintenance | `overview`, `care` |
 | Records | `rush` |
 
@@ -72,7 +72,8 @@ counting again:
   that "usual" is taken from.
 - `care.ts`: care sessions and reminders, loaded with `careLog`.
 - `machine/away.ts`: whether the machine was on, off or out of reach, loaded with
-  `machineStatus`; `machine/incidents.ts` and `machine/spans.ts`: incidents and
+  `machineStatus`; `machine/contact.ts`: whether the monitor was offline;
+  `machine/incidents.ts` and `machine/spans.ts`: incidents and
   stops, loaded with `machineLog`.
 - `hours.ts`: the hours a time-of-day axis spans. Working hours are a readability
   default: a chart widens to fit what it shows, or offers all hours.
@@ -99,6 +100,8 @@ The page uses one word per quantity:
 | on | The monitor hears the machine and it is switched on; care programmes and stops are part of it |
 | off | The machine shut down: it announced it, or nobody had used it for 55 minutes |
 | out of reach | The monitor lost the machine in any other way, or is starting |
+| monitor | The board that listens to the machine and sends what it hears |
+| offline | The monitor was not heard for over 25 minutes, or was down between two contacts. Without heartbeats its silence means nothing |
 | needs attention | The machine's own alert status |
 | incident | One supply (water, grounds drawer, drip tray or beans) that needs someone, from its alert until the alert clears |
 | stop | A time the machine could not brew: incidents that overlap make one stop |
@@ -110,6 +113,7 @@ The page uses one word per quantity:
 
 Polling and cache times are in `src/lib/freshness.ts`. Wrap queries in
 `cachedUntilChange` so that polls only run them again after the database changed.
+Heartbeats do not count as a change: `contact` is read on its own.
 
 ## Lab
 

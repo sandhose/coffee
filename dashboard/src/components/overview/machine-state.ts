@@ -1,5 +1,8 @@
 import { STATUS_LABEL, type MachineStatus } from "@/lib/products";
+import { offlineSince } from "@/lib/machine/contact";
+import type { MonitorContact } from "@/lib/types/contact";
 import type { MachineNow } from "@/lib/types/overview";
+import { formatRelative } from "@/lib/time";
 import { formatWhen } from "./format";
 
 export const STATUS_COLOR: Record<MachineStatus, string> = {
@@ -11,6 +14,7 @@ export const STATUS_COLOR: Record<MachineStatus, string> = {
   descaling: "var(--seq-6)",
   cleaning: "var(--seq-6)",
   booting: "var(--baseline)",
+  offline: "var(--baseline)",
 };
 
 export interface MachineState {
@@ -22,7 +26,7 @@ export interface MachineState {
 }
 
 export function machineState(status: MachineStatus): MachineState {
-  const off = status === "off";
+  const off = status === "off" || status === "offline";
   return {
     label: STATUS_LABEL[status],
     // The timeline's colour for `off` is a background tint, too faint for a dot.
@@ -62,20 +66,27 @@ export interface MachineReading extends MachineState {
   detail: string;
   /** Someone can act on `detail` now. */
   urgent: boolean;
+  /** When the monitor last spoke, or null when `since` says it or it is not known. */
+  heard: string | null;
 }
 
 /** What the page says about the machine's present state, wherever it says it. */
-export function readMachine({ status, since, alerts }: MachineNow, now: number): MachineReading {
+export function readMachine({ status: reported, since: reportedSince, alerts }: MachineNow, now: number, contact?: MonitorContact): MachineReading {
+  const offline = contact ? offlineSince(contact, now) : null;
+  const status = offline === null ? reported : "offline";
+  const since = offline ?? reportedSince;
   const state = machineState(status);
   const actions = alertActions(alerts).join(" · ");
   const when = status === "off" ? "when it went off" : "at last contact";
   let detail = state.inContact ? "Nothing to refill or empty" : `Nothing to refill or empty ${when}`;
   if (actions) detail = state.inContact ? actions : `${when[0]!.toUpperCase()}${when.slice(1)}: ${actions}`;
   else if (status === "machine_alert") detail = "See the message on its display";
+  else if (status === "offline") detail = `Machine ${when}: ${STATUS_LABEL[reported].toLowerCase()}`;
   return {
     ...state,
     since: formatWhen(since, now),
     detail,
     urgent: state.inContact && actions !== "",
+    heard: offline === null && contact?.lastHeard != null ? `Monitor last heard ${formatRelative(contact.lastHeard, now)}` : null,
   };
 }

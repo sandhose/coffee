@@ -1,3 +1,5 @@
+import { useQuery } from "@tanstack/react-query";
+import { contactQuery } from "@/queries/contact";
 import { PER_WORKDAY_WEEKS } from "@/lib/periods";
 import { seriesColor } from "@/lib/products";
 import { formatClock, formatDayMonth, formatRelative, formatShortDate, weekdayOf } from "@/lib/time";
@@ -255,6 +257,7 @@ function LastBrewTile({ overview }: { overview: Overview }) {
 
 function MachineTile({ overview }: { overview: Overview }) {
   const now = useNow(overview.now);
+  const { data: contact } = useQuery(contactQuery());
   const { machine } = overview;
   const more = (
     <SectionLink id="machine" className="text-xs underline-offset-2 hover:text-foreground hover:underline">
@@ -269,7 +272,7 @@ function MachineTile({ overview }: { overview: Overview }) {
       </Tile>
     );
   }
-  const { label, color, shape, since, detail, urgent } = readMachine(machine, now);
+  const { label, color, shape, since, detail, urgent, heard } = readMachine(machine, now, contact);
   return (
     <Tile label="Machine" corner={more} className="max-sm:col-span-2">
       <div className="mt-1 flex items-center gap-2 text-lg font-semibold">
@@ -278,6 +281,7 @@ function MachineTile({ overview }: { overview: Overview }) {
       </div>
       <div className="mt-1 text-xs tabular-nums text-muted-foreground">since {since}</div>
       <div className={cn("text-xs text-muted-foreground", urgent && "font-medium text-foreground")}>{detail}</div>
+      {heard && <div className="text-xs tabular-nums text-muted-foreground">{heard}</div>}
     </Tile>
   );
 }

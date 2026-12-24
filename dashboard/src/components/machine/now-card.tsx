@@ -1,3 +1,5 @@
+import { useQuery } from "@tanstack/react-query";
+import { contactQuery } from "@/queries/contact";
 import { TipRow, Swatch, useTip } from "../common";
 import type { MachineNow } from "@/lib/types/overview";
 import { cn } from "@/lib/utils";
@@ -27,6 +29,7 @@ function Headline({ summary, reading, now }: { summary: SuppliesSummary; reading
           ? `stopped for ${formatDuration(Math.max(...ongoing.map((i) => secondsOf(i, now))))}`
           : `since ${reading.since}`}
       </p>
+      {reading.heard && <p className="text-xs tabular-nums text-muted-foreground">{reading.heard}</p>}
     </div>
   );
 }
@@ -41,7 +44,8 @@ function usual(summary: SuppliesSummary, kind: SupplyKind): string {
 export function NowCard({ summary, machine, serverNow }: { summary: SuppliesSummary; machine: MachineNow; serverNow: number }) {
   const now = useNow(serverNow);
   const tip = useTip();
-  const reading = readMachine(machine, now);
+  const { data: contact } = useQuery(contactQuery());
+  const reading = readMachine(machine, now, contact);
   const forecast = drawerForecast(summary, machine.alerts);
   return (
     <div className="@container">

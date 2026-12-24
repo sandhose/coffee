@@ -5,8 +5,8 @@ import type { MachineStatus } from "../products";
 import type { Incident } from "./incidents";
 import { CARE_STATUSES, type SupplyKind } from "./signals";
 
-/** `away`: out of the monitor's reach, or the monitor is starting, so nothing is known. */
-export type MachineState = "on" | "off" | "care" | "away";
+/** `away`: out of the monitor's reach, or the monitor is starting; `offline`: the monitor is down. Nothing is known in either. */
+export type MachineState = "on" | "off" | "care" | "away" | "offline";
 
 export interface MachineSpan {
   from: number;
@@ -33,7 +33,7 @@ export const REASON_LABEL: Record<SupplyKind, string> = {
 export function stateOf(status: MachineStatus): MachineState {
   if (CARE_STATUSES.has(status)) return "care";
   if (status === "connected" || status === "machine_alert") return "on";
-  return status === "off" ? "off" : "away";
+  return status === "off" || status === "offline" ? status : "away";
 }
 
 /** The machine's states within [start, min(end, now)), from the points of `statusPoints`. */

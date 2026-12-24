@@ -10,18 +10,20 @@ import { formatSpan } from "../format-span";
 import { onRovingKey } from "../link";
 import { pct } from "../model";
 
-const STATE_LABEL: Record<MachineState, string> = { on: "On", off: "Off", care: "Care programme", away: "Out of reach" };
+const STATE_LABEL: Record<MachineState, string> = { on: "On", off: "Off", care: "Care programme", away: "Out of reach", offline: "Monitor offline" };
 const STATE_CLASS: Record<MachineState, string> = {
   on: "inset-0 rounded-[2px]",
   care: "inset-0 rounded-[2px]",
   off: "inset-x-0 top-1/2 h-0.5 -translate-y-1/2",
   away: "inset-x-0 top-1/2 h-0 border-t border-dashed border-muted-foreground",
+  offline: "inset-x-0 top-1/2 h-0 border-t-2 border-dotted border-muted-foreground",
 };
 const STATE_COLOR: Record<MachineState, string | undefined> = {
   on: `color-mix(in srgb, ${STATUS_COLOR.connected} 50%, var(--card))`,
   care: STATUS_COLOR.care,
   off: "var(--baseline)",
   away: undefined,
+  offline: undefined,
 };
 const STOP_STYLE = { background: STATUS_COLOR.machine_alert };
 const NOT_FIXED_STYLE = {
@@ -121,7 +123,7 @@ function Key({ className, style, children }: { className: string; style?: React.
   );
 }
 
-const STATES: MachineState[] = ["on", "off", "care", "away"];
+const STATES: MachineState[] = ["on", "off", "care", "away", "offline"];
 
 /** Only what the period shows. */
 export function MachineLegend({ data }: { data: TimelineData }) {
@@ -129,7 +131,7 @@ export function MachineLegend({ data }: { data: TimelineData }) {
   return (
     <>
       {STATES.filter((s) => present.has(s)).map((s) => (
-        <Key key={s} className={s === "off" ? "h-0.5" : s === "away" ? "border-t border-dashed border-muted-foreground" : "h-2.5 rounded-[2px]"} style={{ background: STATE_COLOR[s] }}>
+        <Key key={s} className={s === "off" ? "h-0.5" : s === "away" ? "border-t border-dashed border-muted-foreground" : s === "offline" ? "border-t-2 border-dotted border-muted-foreground" : "h-2.5 rounded-[2px]"} style={{ background: STATE_COLOR[s] }}>
           {STATE_LABEL[s]}
         </Key>
       ))}

@@ -2,11 +2,13 @@ import { statusSegments } from "@/lib/aggregate";
 import { CARE_REPEAT_S, collapseCare } from "@/lib/care";
 import { packEvents, type Packed } from "@/lib/event-columns";
 import { gapsIn } from "@/lib/incomplete";
+import { offlineAfter, offlineSince } from "@/lib/machine/contact";
 import { foldDrawer } from "@/lib/machine/incidents";
 import { clip, stopsOf } from "@/lib/machine/spans";
 import { isCare } from "@/lib/products";
 import { periodOf, type Zoom } from "@/lib/time";
 import type { TimelineData } from "@/lib/types/timeline";
+import { getContact } from "./contact";
 import { allEvents, cachedUntilChange, machineStatus, machineLog, missingBrews, nowS, primaryMachine, toItem } from "./db";
 
 export async function getTimeline(db: D1Database, zoom: Zoom, anchor: string): Promise<Packed<TimelineData>> {
@@ -24,10 +26,11 @@ export async function getTimeline(db: D1Database, zoom: Zoom, anchor: string): P
     };
   });
   const now = nowS();
+  const offline = zoom === "month" ? null : offlineSince(await getContact(db), now);
   return {
     ...rest,
     now,
-    status: statusSegments(points, p.start, p.end, now),
-    stops: clip(stopsOf(incidents, now), p.start, p.end),
+    status: statusSegments(offline === null ? points : [...points, offlineAfter(points, offline)], p.start, p.end, now),
+    stops: clip(stopsOf(incidents, offline ?? now), p.start, p.end),
   };
 }

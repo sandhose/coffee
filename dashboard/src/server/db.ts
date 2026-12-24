@@ -7,10 +7,12 @@ import { recordingGaps, type RecordingGap } from "@/lib/incomplete";
 import type { StatusPoint } from "@/lib/aggregate";
 import { careHistory, type CareHistory, type ReminderEdge } from "@/lib/care";
 import { statusPoints } from "@/lib/machine/away";
+import { markOutages } from "@/lib/machine/contact";
 import { buildLog, type MachineLog } from "@/lib/machine/incidents";
 import type { StoredSignal } from "@/lib/machine/signals";
 import { ALERT_BIT, FLAG_APPROX, codeName, isCare } from "@/lib/products";
 import { localParts, todayParis } from "@/lib/time";
+import type { Outage } from "@/lib/types/contact";
 import type { EventItem } from "@/lib/types/event";
 import { medianVolumes, type MedianVolumes } from "@/lib/volume";
 
@@ -191,11 +193,15 @@ export function allSignals(db: D1Database): Promise<StoredSignal[]> {
   });
 }
 
-/** Every change of the machine's status; whatever the page says about on, off or out of reach comes from it. */
+/** Every change of the machine's status; whatever the page says about on, off, out of reach or a monitor that was offline comes from it. */
 export function machineStatus(db: D1Database): Promise<StatusPoint[]> {
   return cachedUntilChange(db, "machine-status", async () => {
-    const [signals, { dated }] = await Promise.all([allSignals(db), allEvents(db)]);
-    return statusPoints(signals, dated);
+    const [signals, { dated }, outages] = await Promise.all([
+      allSignals(db),
+      allEvents(db),
+      db.prepare("SELECT from_ms / 1000 AS 'from', to_ms / 1000 AS 'to' FROM outages").all<Outage>(),
+    ]);
+    return markOutages(statusPoints(signals, dated), outages.results);
   });
 }
 
