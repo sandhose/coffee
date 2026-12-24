@@ -10,7 +10,8 @@
 Tracking coffee consumption at the co-working space, by talking BLE to the
 Jura X300's "TT214H BlueFrog" dongle from an ESP32-C6 and pushing the brew
 counters over WiFi. Protocol details and firmware-path research:
-[docs/archive/RESEARCH.md](docs/archive/RESEARCH.md).
+[docs/archive/RESEARCH.md](docs/archive/RESEARCH.md), and what each field means in
+[docs/protocol-map.md](docs/protocol-map.md).
 
 ## Layout
 

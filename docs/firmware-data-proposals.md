@@ -73,16 +73,26 @@ As of 2026-12-24. "Built" means merged with host tests. Nothing has been flashed
 
 Deploy backend, then dashboard, then firmware. The backend answers 400 to unknown keys (`backend/src/validate.ts:103-104`) and the board drops a batch on a 4xx. A push to `main` applies the migrations and deploys the backend, then the dashboard (`.github/workflows/deploy.yml`). It does not flash the board, which needs `ota.sh`.
 
-### At the machine (about one hour in total)
+### At the machine
 
-The probe script needs the board off, because the dongle accepts one client.
+About two hours in total, and each test stands alone. Field names are in the [protocol map](protocol-map.md).
 
-| Test | Unblocks |
-|---|---|
-| Strength sweep on doubles, 10-20 min | #8 |
-| Catch one switch-on rinse and one switch-off rinse in a measuring cup | Water used by rinses (#5) |
-| Pull the drawer for 2, 5, 8 and 15 s when it is nearly full, and see whether the alert resets | The 5 s threshold in `lib/supplies.ts` |
-| Press the off button once, and let the machine time out once | Whether the two look different (#1) |
+The dongle accepts one client, so the board must be off for anything that uses a script. The scripts write a JSONL file; type a note at each action, and move the file to `docs/captures/`. `probe` below is `scripts/bluefrog_probe.py`. Steps marked "board on" need no script: the board's own records answer them.
+
+Ordered by value:
+
+| # | Test | Exact steps | Record | Settles |
+|---|---|---|---|---|
+| 1 | Strength of doubles, 15 min | `probe --strength-sweep --interval 0.2`. For 2 espressi, then 2 coffee: start the brew, and turn the knob one notch at a time to the top and back **during the grind**. Before the grind the machine ignores it. Then one of each without touching the knob | Knob position and time at each notch; bytes 3 and 4 | Whether `0x80` means "not set", what `0xfe` is, and #8 |
+| 2 | Temperature, 5 min | In the menu, note the temperature of 2 espressi and hot water. Brew a coffee, change its temperature setting, brew again, put it back | Setting and byte 11 for each brew | Byte 11 |
+| 3 | Stored strength, 5 min | Note coffee's stored strength in the menu, then change it by one. Brew once without the knob and once turning it during the grind. Put it back. Works with the board on, reading `strength2_raw` | Setting, and bytes 3 and 4 for both brews | Byte 4 |
+| 4 | Switch on and off, 15 min | `probe --only power-cycle --interval 0.2`. Press off, wait for the rinse, wait a minute, switch on, wait until ready. Put a measuring cup under the spout for each rinse. Then let the machine time out once with the script still running | Time of each display message; ml per rinse; whether the link drops | Phases `0x20`, `0x21`, `0x25`, bits 11, 18, 26 and 47, water used by rinses (#5), and whether the off button and the timeout look different (#1) |
+| 5 | Stop a brew early, 2 min, board on | Read the coffee count in the machine's statistics menu. Start a coffee, stop it half way, read the count again. Repeat, stopping during the grind | Both counts; the board's log line; whether an event arrives, with which volume | Whether a stopped brew counts, and #9 |
+| 6 | Drawer, 5 min, board on | When the drawer is nearly full, pull it for 2, 5, 8 and 15 s without emptying it | Whether the grounds alert comes back at once or after a full count | The 5 s threshold in `lib/supplies.ts` |
+| 7 | Raw advertisement, 5 min | With a BLE scanner on a phone, read the dongle's whole manufacturer data (company `0x00ab`) with the machine ready, brewing, with the tank out, and off | The hex string in each state | Whether anything after the 12 parsed bytes is live |
+| 8 | Programming menu, 5 min | `probe --interval 0.2`, leaving it at its first prompt. Open the menu, walk to one product's settings, stop 10 s on each screen, leave. Do it twice | Display text and time of each screen | The phase `0xFF` layout, bit 29, and whether the menu can be read passively |
+| 9 | A clean on its own | Next time only a clean is due, start `scripts/bluefrog_clean.py` before touching the machine | Time of each prompt and button press | The clean without a descale before it; only 10-13 is complete, and it followed one |
+| 10 | Settings lock, 3 min | `probe --interval 0.2`, leaving it at its first prompt. Start a coffee and turn the knob during the grind. If the machine refuses, press every button that might explain it | The display message; STATUS and byte 3 | Whether the lock reported on 2026-08-14 still exists, and bit 39 |
 
 ### Logging-only trials
 
@@ -364,7 +374,7 @@ So it counts up and 100 means due. Step size and linearity are unknown. The one 
 **Experiment.** `scripts/bluefrog_probe.py --strength-sweep` walks the knob during three grinds.
 
 - **Distinct bytes per notch:** extend the table in `progress.rs`. No wire, schema or flash change. Effort S.
-- **Same byte at every notch:** the machine does not report it. Close this proposal.
+- **Same byte at every notch:** the machine does not report it. JURA's own machine files point this way: none gives `0x11`, `0x12` or `0x13` a strength setting. Close this proposal.
 - **Unclear:** forward the raw byte as below.
 
 **Optional detail section (only if needed).** Add tag `0x09` with the raw strength byte and the target volume from the first active sample.

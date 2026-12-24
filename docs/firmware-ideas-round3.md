@@ -212,6 +212,8 @@ Also worth sending with the heartbeat: uptime and the lowest free heap. The TLS 
 
 ## Protocol findings
 
+The full map is [protocol-map.md](protocol-map.md).
+
 **Statistics mode `0x40` is decoded.** Its two values are cups, with a double counted twice. The first covers the machine's life, the second the resettable bank:
 
 | Capture | Mode `0x40` | Brews + doubles, mode `0x01` | Brews + doubles, mode `0x10` |
@@ -230,9 +232,9 @@ The board can compute this from what it reads already, so there is no reason to 
 | Status bit 149 | Always set | None |
 | Other status bits above 47 | Never seen | None |
 | PROGRESS byte 14, high digit | Number of grinds in the recipe, low digit the current one; 0 for hot water | None beyond the product code |
-| PROGRESS byte 11 | `0x11` or `0x22`; `0x2f` shows both on different days | Unknown |
-| PROGRESS second layout (`ff 50 01 04`) | Seen twice, at transitions, refused by the parser | Unknown |
-| Mode 8, byte 4 | `0d` and `0f` for a minute each around a rinse | Maybe rinse progress; collect with P7's trial |
+| PROGRESS byte 11 | `0x11` or `0x22`, one value per product so far. Probably the temperature setting | None yet |
+| PROGRESS second layout (`ff 50 01 04`) | The programming menu (`P_Mode`). Seen twice, refused by the parser | None |
+| Mode 8, byte 4 | `0d` and `0f` for a minute each, one mid-soak and one idle | Unknown; collect with P7's trial |
 | Advertisement | Key, article, serial, dates. Nothing live | None |
 
 ## Considered and dropped
