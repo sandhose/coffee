@@ -19,7 +19,7 @@
 //! # Known-answer tests of the RSA verifier and the software modexp.
 //! cargo test
 //!
-//! # Plain HTTP against `wrangler dev`: one keep-alive connection carrying a
+//! # Plain HTTP against the backend's `pnpm dev`: one keep-alive connection carrying a
 //! # cursor read, a batch of BATCH_EVENTS events and a second cursor read.
 //! cargo run --release -- plain <host:port> <token>
 //! ```

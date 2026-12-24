@@ -1,6 +1,6 @@
 {
-  "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["node_modules", "dist", ".wrangler"],
+  "include": ["**/*.ts", "**/*.tsx", ".cloudflare/types"],
+  "exclude": ["node_modules", "dist"],
   "compilerOptions": {
     "strict": true,
     "noUncheckedIndexedAccess": true,

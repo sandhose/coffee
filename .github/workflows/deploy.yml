@@ -30,7 +30,7 @@ jobs:
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      WRANGLER_SEND_METRICS: "false"
+      CF_SEND_TELEMETRY: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,10 +50,10 @@ jobs:
 
       # The dashboard reads the same database, so migrations land before either worker changes.
       - name: Apply D1 migrations
-        run: pnpm exec wrangler d1 migrations apply coffee-log --remote
+        run: pnpm exec cf d1 migrations apply 7ffed791-f4cd-4fd1-b4e7-7054aaf2796a
 
       - name: Deploy
-        run: pnpm exec wrangler deploy
+        run: pnpm exec cf deploy
 
   dashboard:
     name: Deploy dashboard worker
@@ -67,7 +67,7 @@ jobs:
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      WRANGLER_SEND_METRICS: "false"
+      CF_SEND_TELEMETRY: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,6 +86,5 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
 
-      # Deploys the config the vite build wrote to dist/, which .wrangler/deploy/config.json points to.
       - name: Deploy
-        run: pnpm exec wrangler deploy
+        run: pnpm exec cf deploy --prebuilt

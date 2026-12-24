@@ -287,10 +287,12 @@ UTC (−720..840). Only days with events are listed:
 pnpm install
 pnpm test                 # vitest in workerd, against a local D1 with the migrations applied
 pnpm typecheck
-export WRANGLER_SEND_METRICS=false
-pnpm exec wrangler d1 migrations apply coffee-log --remote
-pnpm exec wrangler deploy
-pnpm exec wrangler secret put DEVICE_TOKEN   # and READ_TOKEN
+export CF_SEND_TELEMETRY=false
+pnpm exec cf auth login
+# Applies to the remote database; add --local for the one `pnpm dev` uses.
+pnpm exec cf d1 migrations apply 7ffed791-f4cd-4fd1-b4e7-7054aaf2796a
+pnpm run deploy
+pnpm exec cf workers secrets update DEVICE_TOKEN --worker coffee-log --type secret_text   # and READ_TOKEN
 ```
 
 The deployed tokens are kept in `backend/.dev.vars`, which is gitignored.

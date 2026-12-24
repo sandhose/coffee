@@ -34,6 +34,8 @@ target/
 
 # Worker builds (backend/ and dashboard/ ignore these too).
 node_modules/
+.cloudflare/
+# State left by Wrangler; holds local database copies.
 .wrangler/
 dist/
 .dev.vars*

@@ -14,6 +14,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CF_SEND_TELEMETRY: "false"
 
 jobs:
   rust-host:
@@ -102,6 +103,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
       - run: pnpm run test
+      - run: pnpm run build
 
   dashboard:
     name: Dashboard worker
@@ -124,7 +126,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: dashboard/pnpm-lock.yaml
 
-      # postinstall runs `wrangler types`, which generates the worker-configuration.d.ts that typecheck needs.
+      # postinstall runs `cf workers types`, which generates the .cloudflare/types that typecheck needs.
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
       - run: pnpm run test
