@@ -12,7 +12,7 @@ set -euo pipefail
 
 STACK_FLOOR=$((48 * 1024))     # STACK_FLOOR in firmware/build.rs
 STACK_MARGIN_MIN=2000
-OTA_IMAGE_MAX=2070000          # the OTA slot is 2,097,152 B
+OTA_IMAGE_MAX=2000000          # the OTA slot is 2,097,152 B
 RTC_PERSISTENT_EXPECTED=20     # RETAINED_SIZE in firmware/build.rs
 RTC_MAX=$((16 * 1024))         # the chip's RTC memory
 BODY_SPARE=1024                # what the_body_fits_the_firmware_buffer keeps free
