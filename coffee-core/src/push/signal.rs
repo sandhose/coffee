@@ -14,7 +14,7 @@
 //!
 //! Status signals carry [`PushedStatus`], not the board's detailed status:
 //! [`StatusFilter`] turns the stream of published statuses into the
-//! transitions worth a row.
+//! transitions worth a row. [`super::report`] puts the pieces together.
 
 use heapless::Deque;
 
@@ -142,34 +142,46 @@ impl<const N: usize> Default for SignalQueue<N> {
     }
 }
 
+/// Alert bit 17, `please_wait`: up for the last 5-8 s before the machine
+/// switches off, and for a few seconds after a brew.
+pub const PLEASE_WAIT: u64 = 1 << 17;
+
 /// Turns successive alert masks into per-bit transitions.
 ///
 /// The first mask of a boot reports every set bit as switched on, so the
 /// backend learns what was already active; a bit that cleared while the board
 /// was down is reported when it next changes. Later masks report only the bits
 /// that moved, so a poll that reads the same mask again reports nothing.
+///
+/// A machine that is switching off clears alerts nobody has dealt with, so a
+/// bit that clears under [`PLEASE_WAIT`] is reported by the first mask without
+/// it, if it is still clear then.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AlertEdges {
-    last: Option<u64>,
+    /// The bits whose last reported level is on.
+    reported: u64,
 }
 
 impl AlertEdges {
     /// No mask seen yet.
     pub const fn new() -> Self {
-        Self { last: None }
+        Self { reported: 0 }
     }
 
-    /// Feeds one trusted mask; returns the bits that changed against the last
-    /// one, and their new level.
+    /// Feeds one trusted mask; returns the transitions to report, the bits
+    /// that rose before those that cleared.
     pub fn observe(&mut self, mask: u64) -> impl Iterator<Item = (u8, bool)> {
-        let changed = match self.last {
-            Some(last) => last ^ mask,
-            None => mask,
+        let rose = mask & !self.reported;
+        let cleared = if mask & PLEASE_WAIT != 0 {
+            0
+        } else {
+            self.reported & !mask
         };
-        self.last = Some(mask);
-        (0..64u8).filter_map(move |bit| {
-            (changed & (1 << bit) != 0).then_some((bit, mask & (1 << bit) != 0))
-        })
+        self.reported = (self.reported | rose) & !cleared;
+        let bits = |set: u64| (0..64u8).filter(move |bit| set & (1 << bit) != 0);
+        bits(rose)
+            .map(|bit| (bit, true))
+            .chain(bits(cleared).map(|bit| (bit, false)))
     }
 }
 
@@ -181,6 +193,8 @@ pub enum PushedStatus {
     /// No session with the machine: scanning, no dongle found, connecting, or
     /// waiting between attempts.
     Away,
+    /// No session with the machine, because it switched off.
+    MachineOff,
     /// A session with the machine is up.
     Connected,
     /// A session is up and the machine reports a blocking alert.
@@ -204,11 +218,24 @@ impl PushedStatus {
         }
     }
 
+    /// Whether a session with the machine is up.
+    pub const fn in_contact(self) -> bool {
+        match self {
+            Self::Booting | Self::Away | Self::MachineOff => false,
+            Self::Connected
+            | Self::MachineAlert
+            | Self::Descaling
+            | Self::Cleaning
+            | Self::Care => true,
+        }
+    }
+
     /// The name the backend stores (`[a-z][a-z0-9_]{0,31}`).
     pub const fn wire_name(self) -> &'static str {
         match self {
             Self::Booting => "booting",
             Self::Away => "away",
+            Self::MachineOff => "machine_off",
             Self::Connected => "connected",
             Self::MachineAlert => "machine_alert",
             Self::Descaling => "descaling",
@@ -231,10 +258,16 @@ pub const STATUS_DEBOUNCE_MS: u64 = 60_000;
 /// last sent status before then cancels it. Maturity is checked when the next
 /// status is observed, so the caller must keep observing: the firmware's BLE
 /// task republishes its status every round and every session poll.
+///
+/// Coming into contact ([`PushedStatus::in_contact`]) holds as one state: a
+/// change from one contact status to another does not restart its debounce. The
+/// status the contact began with is sent, and then the change if it holds.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StatusFilter {
     sent: Option<PushedStatus>,
     pending: Option<(PushedStatus, Uptime)>,
+    /// What the pending contact has changed to since it began.
+    next: Option<(PushedStatus, Uptime)>,
 }
 
 impl StatusFilter {
@@ -243,6 +276,7 @@ impl StatusFilter {
         Self {
             sent: None,
             pending: None,
+            next: None,
         }
     }
 
@@ -257,7 +291,7 @@ impl StatusFilter {
             Some((pending, since))
                 if now.as_millis().saturating_sub(since.as_millis()) >= STATUS_DEBOUNCE_MS =>
             {
-                self.pending = None;
+                self.pending = self.next.take();
                 self.sent = Some(pending);
                 Some((since, pending))
             }
@@ -266,14 +300,26 @@ impl StatusFilter {
         let Some(status) = status else {
             return matured;
         };
-        if self.sent.is_none() {
+        let Some(sent) = self.sent else {
             self.sent = Some(status);
             return Some((now, status));
-        }
-        if self.sent == Some(status) {
-            self.pending = None;
-        } else if self.pending.map(|(p, _)| p) != Some(status) {
-            self.pending = Some((status, now));
+        };
+        match self.pending {
+            Some((began, _)) if !sent.in_contact() && began.in_contact() && status.in_contact() => {
+                if status == began {
+                    self.next = None;
+                } else if self.next.map(|(n, _)| n) != Some(status) {
+                    self.next = Some((status, now));
+                }
+            }
+            _ => {
+                self.next = None;
+                if status == sent {
+                    self.pending = None;
+                } else if self.pending.map(|(p, _)| p) != Some(status) {
+                    self.pending = Some((status, now));
+                }
+            }
         }
         matured
     }
@@ -308,13 +354,13 @@ mod tests {
     ) -> Vec<(u64, &'static str)> {
         let mut filter = StatusFilter::new();
         if let Some(start) = start {
-            let first = filter.observe(Uptime::ZERO, start.pushed(Programme::Idle));
+            let first = filter.observe(Uptime::ZERO, start.pushed(Programme::Idle, false));
             assert!(first.is_some());
         }
         statuses
             .into_iter()
             .filter_map(|(secs, status, programme)| {
-                filter.observe(Uptime::from_secs(secs), status.pushed(programme))
+                filter.observe(Uptime::from_secs(secs), status.pushed(programme, false))
             })
             .map(|(at, pushed)| (at.as_secs(), pushed.wire_name()))
             .collect()
@@ -446,9 +492,40 @@ mod tests {
 
     #[test]
     fn a_new_candidate_restarts_the_debounce() {
-        // Connected at 0 is replaced as the candidate by an alert at 50, which
-        // has held only 30 s when the next status arrives at 80.
-        let statuses = [(0, Connected), (50, MachineAlert), (80, MachineAlert)];
+        // The programme at 0 is replaced as the candidate by an alert at 50,
+        // which has held only 30 s when the next status arrives at 80.
+        let statuses = [
+            (0, Connected, running(Kind::Unknown)),
+            (50, MachineAlert, Programme::Idle),
+            (80, MachineAlert, Programme::Idle),
+        ];
+        assert_eq!(filtered_care(Some(Connected), statuses), []);
+    }
+
+    #[test]
+    fn contact_is_dated_at_its_start_whatever_the_alerts_do() {
+        // A blocking alert that comes and goes every 20 s.
+        let flapping = (100..400).map(|t| {
+            let alert = t >= 110 && t / 20 % 2 == 0;
+            (t, if alert { MachineAlert } else { Connected })
+        });
+        assert_eq!(filtered(Some(Scanning), flapping), [(100, "connected")]);
+    }
+
+    #[test]
+    fn an_alert_soon_after_contact_follows_it() {
+        let statuses = polls(Connected, 100, 11).chain(polls(MachineAlert, 111, 300));
+        assert_eq!(
+            filtered(Some(Scanning), statuses),
+            [(100, "connected"), (111, "machine_alert")]
+        );
+    }
+
+    #[test]
+    fn a_contact_shorter_than_the_debounce_is_nothing() {
+        let statuses = polls(Connected, 100, 11)
+            .chain(polls(MachineAlert, 111, 30))
+            .chain(machine_off(141, 600));
         assert_eq!(filtered(Some(Scanning), statuses), []);
     }
 
@@ -503,7 +580,12 @@ mod tests {
             .chain(programme_polls(running(Kind::Unknown), 1230, 600));
         assert_eq!(
             filtered_care(Some(Connected), long_drop),
-            [(10, "descaling"), (610, "away"), (1230, "care")]
+            [
+                (10, "descaling"),
+                (610, "away"),
+                (1212, "connected"),
+                (1230, "care")
+            ]
         );
 
         let short_drop = programme_polls(running(Kind::Descaling), 10, 600)
@@ -524,6 +606,7 @@ mod tests {
         for status in [
             PushedStatus::Booting,
             PushedStatus::Away,
+            PushedStatus::MachineOff,
             PushedStatus::Connected,
             PushedStatus::MachineAlert,
             PushedStatus::Descaling,
@@ -583,7 +666,40 @@ mod tests {
         assert_eq!(edges.observe((1 << 1) | (1 << 33)).count(), 0);
         assert_eq!(
             edges.observe((1 << 33) | (1 << 63)).collect::<Vec<_>>(),
-            [(1, false), (63, true)]
+            [(63, true), (1, false)]
         );
+    }
+
+    #[test]
+    fn an_alert_cleared_by_the_shutdown_is_not_reported() {
+        let mut edges = AlertEdges::new();
+        let _ = edges.observe(1 << 2);
+        assert_eq!(edges.observe(PLEASE_WAIT).collect::<Vec<_>>(), [(17, true)]);
+        assert_eq!(edges.observe(PLEASE_WAIT).count(), 0);
+        // Back up at the next start: it never went away.
+        assert_eq!(edges.observe(1 << 2).collect::<Vec<_>>(), [(17, false)]);
+    }
+
+    #[test]
+    fn a_clear_held_back_is_reported_once_the_wait_ends() {
+        let mut edges = AlertEdges::new();
+        let _ = edges.observe(1 << 1);
+        let _ = edges.observe(PLEASE_WAIT);
+        assert_eq!(
+            edges.observe(0).collect::<Vec<_>>(),
+            [(1, false), (17, false)]
+        );
+    }
+
+    #[test]
+    fn an_alert_that_rises_during_the_wait_is_reported_at_once() {
+        // The drawer fills up: please_wait after the brew, then empty_grounds.
+        let mut edges = AlertEdges::new();
+        let _ = edges.observe(PLEASE_WAIT);
+        assert_eq!(
+            edges.observe(PLEASE_WAIT | (1 << 2)).collect::<Vec<_>>(),
+            [(2, true)]
+        );
+        assert_eq!(edges.observe(1 << 2).collect::<Vec<_>>(), [(17, false)]);
     }
 }

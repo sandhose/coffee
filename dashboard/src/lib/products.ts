@@ -138,8 +138,9 @@ export function alertLabel(bit: number): string {
 }
 
 /** Status names that describe the machine; the board sends all but `off` and `offline`, which are derived. */
-export const MACHINE_STATUSES = ["booting", "away", "off", "offline", "connected", "machine_alert", "descaling", "cleaning", "care"] as const;
-export type MachineStatus = (typeof MACHINE_STATUSES)[number];
+export const MACHINE_STATUSES = ["booting", "away", "machine_off", "off", "offline", "connected", "machine_alert", "descaling", "cleaning", "care"] as const;
+/** What the pages show: the board's `machine_off` and an `away` read as a switch-off are both `off`. */
+export type MachineStatus = Exclude<(typeof MACHINE_STATUSES)[number], "machine_off">;
 
 /** `care` is a running care programme whose kind the board does not know yet. */
 export const STATUS_LABEL: Record<MachineStatus, string> = {

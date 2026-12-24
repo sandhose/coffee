@@ -7,7 +7,6 @@ import { recordingGaps, type RecordingGap } from "@/lib/incomplete";
 import type { StatusPoint } from "@/lib/aggregate";
 import { careHistory, type CareHistory, type ReminderEdge } from "@/lib/care";
 import { statusPoints } from "@/lib/machine/away";
-import { markOutages } from "@/lib/machine/contact";
 import { buildLog, type MachineLog } from "@/lib/machine/incidents";
 import type { StoredSignal } from "@/lib/machine/signals";
 import { ALERT_BIT, FLAG_APPROX, FLAG_PARTIAL, codeName, isCare, recipeMl } from "@/lib/products";
@@ -209,7 +208,7 @@ export function machineStatus(db: D1Database): Promise<StatusPoint[]> {
       allEvents(db),
       db.prepare("SELECT from_ms / 1000 AS 'from', to_ms / 1000 AS 'to' FROM outages").all<Outage>(),
     ]);
-    return markOutages(statusPoints(signals, dated), outages.results);
+    return statusPoints(signals, dated, outages.results);
   });
 }
 

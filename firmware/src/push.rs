@@ -73,8 +73,8 @@ use coffee_core::push::heartbeat::{Facts, Heartbeat};
 use coffee_core::push::http::{self, Request, ResponseParser};
 use coffee_core::push::json::{self, Ack};
 use coffee_core::push::ledger::Ledger;
-use coffee_core::push::service::ServiceHold;
-use coffee_core::push::signal::{AlertEdges, SignalItem, SignalKind, SignalQueue, StatusFilter};
+use coffee_core::push::report::Reporter;
+use coffee_core::push::signal::SignalItem;
 use coffee_core::push::{Identity, delivery::BATCH_SIGNALS};
 use coffee_core::record::{Record, RecordView, Ring};
 use coffee_core::render::BufWriter;
@@ -122,19 +122,10 @@ static NUDGE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// Machine-serial changes, from the Baseline ring.
 static LEDGER: CsMutex<RefCell<Ledger>> = CsMutex::new(RefCell::new(Ledger::new()));
 
-/// Unsent alert and status transitions.
-static SIGNALS: CsMutex<RefCell<SignalQueue<SIGNAL_QUEUE>>> =
-    CsMutex::new(RefCell::new(SignalQueue::new()));
-
-/// Keeps the service requests set while the machine starts, stops or runs a
-/// programme.
-static SERVICE: CsMutex<RefCell<ServiceHold>> = CsMutex::new(RefCell::new(ServiceHold::new()));
-
-/// Turns alert masks into per-bit transitions.
-static ALERTS: CsMutex<RefCell<AlertEdges>> = CsMutex::new(RefCell::new(AlertEdges::new()));
-
-/// Turns published statuses into the status transitions to send.
-static STATUS: CsMutex<RefCell<StatusFilter>> = CsMutex::new(RefCell::new(StatusFilter::new()));
+/// Turns alert masks and published statuses into transitions, and holds the
+/// unsent ones.
+static SIGNALS: CsMutex<RefCell<Reporter<SIGNAL_QUEUE>>> =
+    CsMutex::new(RefCell::new(Reporter::new()));
 
 /// This boot's signal run id, drawn from the hardware RNG when the task
 /// starts (the radios are up by then, so the RNG has its entropy source).
@@ -165,41 +156,34 @@ pub fn note_written(record: &Record<'_>) {
     }
 }
 
-/// Queues the alert bits that changed, after [`ServiceHold`]. Call with every
-/// trusted alert mask; a mask equal to the last one queues nothing.
+/// Queues the alert bits that changed. Call with every trusted alert mask;
+/// a mask equal to the last one queues nothing.
 pub fn observe_alerts(mask: u64) {
     let now = clock::now_uptime();
-    let queued = critical_section::with(|cs| {
-        let mask = SERVICE.borrow_ref_mut(cs).observe(mask);
-        let mut signals = SIGNALS.borrow_ref_mut(cs);
-        let mut queued = false;
-        for (bit, on) in ALERTS.borrow_ref_mut(cs).observe(mask) {
-            signals.push(now, SignalKind::Alert { bit, on });
-            queued = true;
-        }
-        queued
-    });
-    if queued {
+    if critical_section::with(|cs| SIGNALS.borrow_ref_mut(cs).alerts(now, mask)) {
         NUDGE.signal(());
     }
 }
 
-/// Queues the status transition [`StatusFilter`] reports, if any. Called by
+/// Decides whether the session that just ended did so because the machine
+/// switched off. Reads the brew and care trackers, so call it before they are
+/// reset, and before publishing the status that follows.
+pub fn observe_session_end() {
+    let (brew, programme) = (crate::brew::snapshot(), crate::care::snapshot());
+    if critical_section::with(|cs| SIGNALS.borrow_ref_mut(cs).session_ended(brew, programme)) {
+        info!("push: the machine is switched off");
+    }
+}
+
+/// Queues the status transition this publish brings about, if any. Called by
 /// [`crate::status::set`] on every publish.
 ///
 /// A session feeds the care tracker and then publishes its status from the
 /// same poll, so [`crate::care::snapshot`] is current here every second.
 pub fn observe_status(status: SystemStatus) {
     let now = clock::now_uptime();
-    let pushed = status.pushed(crate::care::snapshot());
-    let queued = critical_section::with(|cs| {
-        let (at, pushed) = STATUS.borrow_ref_mut(cs).observe(now, pushed)?;
-        SIGNALS
-            .borrow_ref_mut(cs)
-            .push(at, SignalKind::Status(pushed.wire_name()));
-        Some(())
-    });
-    if queued.is_some() {
+    let programme = crate::care::snapshot();
+    if critical_section::with(|cs| SIGNALS.borrow_ref_mut(cs).status(now, status, programme)) {
         NUDGE.signal(());
     }
 }
@@ -211,7 +195,7 @@ pub fn render_metrics(out: &mut BufWriter<'_>) {
 }
 
 fn publish(delivery: &Delivery) {
-    let dropped = critical_section::with(|cs| SIGNALS.borrow_ref(cs).dropped());
+    let dropped = critical_section::with(|cs| SIGNALS.borrow_ref(cs).queue().dropped());
     let mut stats = *delivery.stats();
     stats.signals_dropped = dropped;
     if TLS.load(Ordering::Relaxed) {
@@ -447,6 +431,7 @@ impl Pusher {
         let signals: heapless::Vec<SignalItem, BATCH_SIGNALS> = critical_section::with(|cs| {
             SIGNALS
                 .borrow_ref(cs)
+                .queue()
                 .iter()
                 .take(BATCH_SIGNALS)
                 .map(|s| s.item(run, boot, |at| anchor.and_then(|a| a.unix_at(at))))

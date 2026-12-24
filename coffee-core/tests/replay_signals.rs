@@ -5,6 +5,10 @@
 //! edge, `<unix> <status>` for a status. The masks are rebuilt from the edges;
 //! edges of one poll share a second.
 
+use coffee_core::brew::Brew;
+use coffee_core::care::Programme;
+use coffee_core::clock::Uptime;
+use coffee_core::push::report::Reporter;
 use coffee_core::push::service::ServiceHold;
 use coffee_core::push::signal::AlertEdges;
 
@@ -77,4 +81,20 @@ fn each_service_request_is_one_incident() {
     for bit in (0..64).filter(|bit| ![33, 34].contains(bit)) {
         assert_eq!(of_bit(&held, bit), of_bit(&raw, bit), "bit {bit}");
     }
+}
+
+/// Of the 45 sessions that ended for more than a minute, the two on 2026-12-07
+/// at 15:59 and 2026-12-22 at 14:54 ended with the machine still on.
+#[test]
+fn switch_offs_are_told_from_dropouts() {
+    let masks = masks();
+    let mut reporter = Reporter::<12>::new();
+    let ends = SIGNALS.lines().filter_map(|l| l.strip_suffix(" away"));
+    let (off, on): (Vec<u32>, Vec<u32>) = ends.map(|at| at.parse().unwrap()).partition(|&at| {
+        let (_, mask) = masks.iter().rfind(|(seen, _)| *seen <= at).unwrap();
+        reporter.alerts(Uptime::ZERO, *mask);
+        reporter.session_ended(Brew::Idle, Programme::Idle)
+    });
+    assert_eq!(off.len(), 43);
+    assert_eq!(on, [1_796_655_554, 1_797_947_679]);
 }

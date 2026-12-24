@@ -369,6 +369,7 @@ async fn attempt(
         refreshes.get()
     );
     metrics::set_connected(false);
+    crate::push::observe_session_end();
     crate::brew::reset();
     crate::care::reset();
     // Back to `Scanning` immediately rather than waiting out

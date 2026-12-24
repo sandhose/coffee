@@ -16,6 +16,7 @@
 //!   serials the Baseline ring carries.
 //! - [`service`]: holds the service requests through the machine's transitions.
 //! - [`signal`]: the RAM queue of alert and status transitions.
+//! - [`report`]: which transitions go into that queue.
 //! - [`delivery`]: the state machine that walks the Events ring in order,
 //!   builds batches, and steps past what the backend acked or refused.
 //! - [`metrics`]: the `jura_push_*` series.
@@ -47,6 +48,7 @@ pub mod http;
 pub mod json;
 pub mod ledger;
 pub mod metrics;
+pub mod report;
 pub mod service;
 pub mod signal;
 pub mod ticket;

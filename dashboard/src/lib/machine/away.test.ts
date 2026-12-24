@@ -55,4 +55,48 @@ describe("statusPoints", () => {
       { ts: 9900, status: "connected" },
     ]);
   });
+
+  // Brews at every turn, so that no `away` is read as the auto-off.
+  const inUse = [0, 1000, 2000, 3000, 4000].map((ts) => ({ ts }));
+  const pointsOf = (signals: Parameters<typeof statusPoints>[0]) => statusPoints(signals, inUse).map((p) => [p.ts, p.status]);
+
+  it("takes the board's word that the machine is off, until its next alert", () => {
+    expect(pointsOf([status(0, "connected"), status(1000, "machine_off"), alert(2000, 1)])).toEqual([
+      [0, "connected"],
+      [1000, "off"],
+      [2000, "connected"],
+    ]);
+  });
+
+  it("keeps the machine off across restarts of the board", () => {
+    const off = [status(0, "connected"), status(1000, "machine_off"), status(1500, "booting"), status(1501, "away"), status(1600, "booting"), status(1602, "away")];
+    expect(pointsOf([...off, status(2000, "connected")])).toEqual([
+      [0, "connected"],
+      [1000, "off"],
+      [2000, "connected"],
+    ]);
+  });
+
+  it("shows an outage while the machine is off, and off again after it", () => {
+    const signals = [status(1000, "machine_off"), status(9000, "booting"), status(9002, "away"), status(9500, "connected")];
+    expect(statusPoints(signals, inUse, [{ from: 5000, to: 8995 }]).map((p) => [p.ts, p.status])).toEqual([
+      [1000, "off"],
+      [5000, "offline"],
+      [9000, "off"],
+      [9500, "connected"],
+    ]);
+  });
+
+  it("lets go of off once a restarted board has heard the machine", () => {
+    const signals = [status(1000, "machine_off"), status(1500, "booting"), status(1510, "connected"), status(2000, "away")];
+    expect(pointsOf(signals).slice(1)).toEqual([[1510, "connected"], [2000, "away"]]);
+    expect(pointsOf([status(1000, "machine_off"), status(1500, "booting"), alert(1520, 1), status(2000, "away")]).slice(1)).toEqual([
+      [1520, "connected"],
+      [2000, "away"],
+    ]);
+  });
+
+  it("keeps an away without a restart apart from the off before it", () => {
+    expect(pointsOf([status(1000, "machine_off"), status(2000, "away")])).toEqual([[1000, "off"], [2000, "away"]]);
+  });
 });
