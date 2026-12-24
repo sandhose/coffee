@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use coffee_core::brew::{self, Brew};
 use coffee_core::care::{self, Programme};
 use coffee_core::clock::Uptime;
-use coffee_core::event::BrewEvent;
 use jura_protocol::progress::BrewProgress;
 use jura_protocol::status::alert_mask;
 
@@ -97,24 +96,27 @@ fn replay(name: &str) -> Vec<String> {
             "STATUS" => mask = Some(alert_mask(&record.decoded)),
             "PROGRESS" => {
                 let trusted = opened.is_some_and(|at| record.at - at >= TRUST_AFTER_MS);
-                let (Some(mask), true) = (mask, trusted) else {
-                    continue;
-                };
                 let now = Uptime::from_millis(record.at);
                 let progress = BrewProgress::parse(&record.decoded);
                 let was_brewing = brews.state().active();
                 let was_running = programmes.programme().running();
-                match brews.observe(mask, progress.as_ref(), now) {
-                    Some(done @ Brew::Done { .. }) => {
-                        let e = BrewEvent::from_done(done).expect("PROGRESS names the product");
+                let settled = mask.filter(|_| trusted);
+                let change = match settled {
+                    Some(mask) => brews.observe(mask, progress.as_ref(), now),
+                    None => progress.and_then(|p| brews.observe_settling(&p, now)),
+                };
+                match change {
+                    Some(Brew::Done { .. }) => {
+                        let e = brews.completed().expect("PROGRESS names the product");
                         log.push(format!(
-                            "{} brew 0x{:02x} {} ml {}+{} half-beans {} s",
+                            "{} brew 0x{:02x} {} ml {}+{} half-beans {} s{}",
                             clock(record.at),
                             e.code,
                             e.volume_ml.unwrap_or(0),
                             e.strength.unwrap_or(0),
                             e.strength2.unwrap_or(0),
                             e.duration_secs.unwrap_or(0),
+                            if e.partial { ", partial" } else { "" },
                         ));
                     }
                     Some(Brew::Idle) if was_brewing => {
@@ -122,6 +124,7 @@ fn replay(name: &str) -> Vec<String> {
                     }
                     _ => {}
                 }
+                let Some(mask) = settled else { continue };
                 let programme = programmes.observe(mask, progress.as_ref(), now);
                 if let Programme::Done { since, at, kind } = programme
                     && was_running
@@ -171,6 +174,7 @@ fn captures_replay_to_the_brews_and_programmes_that_were_made() {
         (
             "bluefrog-care-20261013-110201.jsonl",
             &[
+                "11:02:18 brew 0x03 130 ml 3+0 half-beans 1 s, partial",
                 "11:03:27 brew 0x2f 175 ml 8+0 half-beans 50 s",
                 "11:15:05 programme lost with the link",
                 "11:24:03 programme lost with the link",

@@ -184,6 +184,10 @@ where
             debug!("[status] dongle snapshot still settling, not publishing");
             let progress = self.read_progress().await?;
             self.opening_log.settling(self.session_start, progress);
+            if let Some(progress) = &progress {
+                crate::brew::observe_settling(progress);
+            }
+            self.pace_status(progress.as_ref());
             return Ok(());
         }
 
@@ -198,26 +202,7 @@ where
         crate::brew::observe(mask, progress.as_ref());
         crate::care::observe(mask, progress.as_ref());
 
-        // Adaptive cadence (see `BREW_STATUS_INTERVAL`), decided by the
-        // payload rather than by the tracker's published state, because the
-        // tracker also reports `Active` for a brew
-        // it started from the alert bits alone, whose start is confirmed by
-        // counting polls (`coffee_core::brew::START_CONFIRM_POLLS` — a two-poll
-        // hold that means ~2 s only because the polls are seconds apart), and
-        // for `crate::demo`'s scripted brew, which has its own 1 Hz feeder.
-        // Neither wants its clock rescaled; only the mode that gains resolution
-        // from a faster poll asks for one.
-        //
-        // Dated from after the two reads rather than from the deadline they
-        // were due at, so a fast cadence can never compound their latency into
-        // a poll that is always overdue: what this promises is that much quiet
-        // between polls, not that many polls a second.
-        self.status_interval = if progress.as_ref().is_some_and(BrewProgress::active) {
-            BREW_STATUS_INTERVAL
-        } else {
-            STATUS_INTERVAL
-        };
-        self.sched.next_status = Instant::now() + self.status_interval;
+        self.pace_status(progress.as_ref());
 
         // Event-triggered refreshes: the machine announces the end of a
         // dispense and its care routines in this bitfield, so the counters can
@@ -271,6 +256,31 @@ where
         self.blocking_alert = jura::status::mask_has_blocking(mask);
         self.publish_status();
         Ok(())
+    }
+
+    /// Sets the adaptive cadence (see [`BREW_STATUS_INTERVAL`]) and the next
+    /// poll's deadline.
+    ///
+    /// Decided by the payload rather than by the tracker's published state,
+    /// because the tracker also reports `Active` for a brew it started from the
+    /// alert bits alone, whose start is confirmed by counting polls
+    /// (`coffee_core::brew::START_CONFIRM_POLLS` — a two-poll hold that means
+    /// ~2 s only because the polls are seconds apart), and for `crate::demo`'s
+    /// scripted brew, which has its own 1 Hz feeder. Neither wants its clock
+    /// rescaled; only the mode that gains resolution from a faster poll asks for
+    /// one.
+    ///
+    /// Dated from after the two reads rather than from the deadline they were
+    /// due at, so a fast cadence can never compound their latency into a poll
+    /// that is always overdue: what this promises is that much quiet between
+    /// polls, not that many polls a second.
+    fn pace_status(&mut self, progress: Option<&BrewProgress>) {
+        self.status_interval = if progress.is_some_and(BrewProgress::active) {
+            BREW_STATUS_INTERVAL
+        } else {
+            STATUS_INTERVAL
+        };
+        self.sched.next_status = Instant::now() + self.status_interval;
     }
 
     /// Brings the maintenance refresh forward to [`EVENT_REFRESH_DELAY`] from

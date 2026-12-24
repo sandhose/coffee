@@ -227,6 +227,11 @@ const BASELINE_READ_LAG_MINUTES: i64 = 60;
 /// where the heatmap's epoch tags roll them off.
 pub const REPLAY_MEMO: usize = 32;
 
+/// How long before a counter read a watched brew may have completed and still be
+/// missing from it: the statistics handshake (about 10 s) plus the machine's own
+/// delay in committing the counter, for which the firmware waits 10 s.
+const COUNTER_COMMIT_SECS: u32 = 30;
+
 /// Seconds between two [`Flags::BOOT`] baseline records.
 ///
 /// OTA development reboots the device dozens of times a day, and a full
@@ -586,6 +591,11 @@ impl<const N: usize> DeltaSet<N> {
     /// Every `(code, delta)`, in first-seen order.
     pub fn iter(&self) -> impl Iterator<Item = (u8, u8)> + '_ {
         (0..self.len as usize).map(move |i| (self.codes[i], self.deltas[i]))
+    }
+
+    /// `code`'s delta, or 0 if it holds none.
+    pub fn get(&self, code: u8) -> u8 {
+        self.iter().find(|&(c, _)| c == code).map_or(0, |(_, d)| d)
     }
 
     /// Removes `code`'s delta and returns it, or 0 if it holds none.
@@ -2134,7 +2144,15 @@ impl History {
     /// than "now" for the mirror-image reason — the statistics handshake takes
     /// about ten seconds, and a brew that completed inside it is both in the blob
     /// and already credited live.
-    fn mature_unreconciled(&mut self, read_at: Option<Uptime>) -> (DeltaSet<WINDOW_PRODUCTS>, u32) {
+    ///
+    /// An entry within [`COUNTER_COMMIT_SECS`] before the read may or may not be
+    /// in it. Given the snapshot being differenced, such an entry also stays when
+    /// its product's counter did not move far enough to account for it.
+    fn mature_unreconciled(
+        &mut self,
+        read_at: Option<Uptime>,
+        differenced: Option<&Snapshot>,
+    ) -> (DeltaSet<WINDOW_PRODUCTS>, u32) {
         // No read instant at all means nothing has ever been published, so there
         // is no later reading for an entry to be held back for.
         let cutoff = match read_at {
@@ -2145,7 +2163,12 @@ impl History {
         let mut total = 0u32;
         let mut kept: Vec<Unreconciled, UNRECONCILED> = Vec::new();
         for entry in self.unreconciled.iter() {
-            if entry.at_secs <= cutoff {
+            let settled = entry.at_secs.saturating_add(COUNTER_COMMIT_SECS) <= cutoff;
+            if settled
+                || (entry.at_secs <= cutoff
+                    && u32::from(matured.get(entry.code))
+                        < self.counter_movement(differenced, entry.code))
+            {
                 matured.add(entry.code, 1);
                 total = total.saturating_add(1);
             } else {
@@ -2159,6 +2182,17 @@ impl History {
             self.unreconciled.push(entry);
         }
         (matured, total)
+    }
+
+    /// How far `snapshot` moves `code`'s counter past the baseline. Unbounded
+    /// when nothing is differenced or the product has no baseline yet: the read
+    /// is then taken whole.
+    fn counter_movement(&self, snapshot: Option<&Snapshot>, code: u8) -> u32 {
+        let (Some(snapshot), Some(previous)) = (snapshot, self.live_counters.get(code)) else {
+            return u32::MAX;
+        };
+        let reported = snapshot.counters.iter().find(|&&(c, _)| c == code);
+        reported.map_or(0, |&(_, count)| count.saturating_sub(previous))
     }
 
     // -- care ---------------------------------------------------------------
@@ -2266,7 +2300,7 @@ impl History {
             // includes them, so there is no delta left for them to be
             // subtracted from. Keeping them would make the next publish
             // subtract them from an unrelated interval and lose a brew.
-            let _ = self.mature_unreconciled(snapshot.last_success);
+            let _ = self.mature_unreconciled(snapshot.last_success, None);
             self.detail.epoch_breaks = self.detail.epoch_breaks.saturating_add(1);
             self.epoch_uncertain = true;
             if let Some(unix) = now.unix {
@@ -2292,7 +2326,7 @@ impl History {
             // statistics handshake finished — is already inside the absolute
             // counters being seeded here, so it is dropped from the queue
             // rather than carried into the first real delta.
-            let _ = self.mature_unreconciled(snapshot.last_success);
+            let _ = self.mature_unreconciled(snapshot.last_success, None);
             self.cover_first(now);
             self.rebaseline(now, snapshot);
             self.bucket.reset(now.unix);
@@ -2308,7 +2342,7 @@ impl History {
             // queued live brews with no delta to be subtracted from, so they go
             // too. They keep the credit they were given: they were observed, and
             // this refusal is about a counter reading nobody believes.
-            let _ = self.mature_unreconciled(snapshot.last_success);
+            let _ = self.mature_unreconciled(snapshot.last_success, None);
             self.detail.implausible_buckets = self.detail.implausible_buckets.saturating_add(1);
             self.epoch_uncertain = true;
             if let Some(unix) = now.unix {
@@ -2334,7 +2368,8 @@ impl History {
         // Everything the counter read can account for, taken out of the
         // reconciliation queue in one pass. The per-product loop draws down this
         // tally; what is left when it finishes is a brew no counter reported.
-        let (mut matured, matured_total) = self.mature_unreconciled(snapshot.last_success);
+        let (mut matured, matured_total) =
+            self.mature_unreconciled(snapshot.last_success, Some(snapshot));
 
         // The per-product half. Products with no baseline yet are seeded, not
         // differenced.
@@ -4577,6 +4612,31 @@ mod tests {
         assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 0));
         assert_eq!(summary.live_excess, 0);
         assert_eq!(bridge.events.len(), 1);
+    }
+
+    /// A brew that completed seconds before the read landed, and that the machine
+    /// had not committed yet: it waits for the next read, and does not hide
+    /// another product's unwatched brew from this one.
+    #[test]
+    fn a_brew_the_read_just_missed_is_not_counted_twice() {
+        let mut bridge = Bridge::new(utc_at(2026, 2, 2, 8, 0));
+        bridge.refresh();
+        bridge.advance(300);
+        bridge.machine.brew(COFFEE);
+        let blob = bridge.machine.blob();
+        bridge.live_brew(ESPRESSO);
+        bridge.advance(6);
+        bridge.publish_read_at(blob, bridge.now);
+        let summary = bridge.summary();
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 1));
+        assert_eq!((summary.today, summary.live_excess), (Some(2), 0));
+
+        bridge.advance(300);
+        bridge.refresh();
+        let summary = bridge.summary();
+        assert_eq!((summary.brews_live, summary.brews_synthetic), (1, 1));
+        assert_eq!((summary.today, summary.live_excess), (Some(2), 0));
+        assert_eq!(bridge.events.len(), 2);
     }
 
     /// The machine's counter does not move for a brew this device watched from

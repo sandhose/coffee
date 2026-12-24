@@ -19,7 +19,7 @@ Nothing here was flashed or tried on the machine.
 | 2 | One incident per descale or clean request | 26 falls of the two bits for 2 real services | None | None | 8 B | **Done** |
 | 3 | Seal the boot counter and clock anchor | The board reports boot 100925467, which is 27 plus stray bits | None | None | None | **Done** |
 | 4 | Keep the brew a link drop interrupts | 11 brews in 17 days lost their volume and time | None | None | About 24 B | M |
-| 5 | Trust a running brew during the first 10 s | 15 brews began within 14-23 s of a reconnect | None, or flag bit 5 | None | None | S |
+| 5 | Trust a running brew during the first 10 s | 15 brews began within 14-23 s of a reconnect | Flag bit 5 | None | None | **Done** |
 | 6 | Brews stopped early | About 8 of 558 stored at the full recipe | None | None | None | S, after a test at the machine |
 | 7 | Do not lose a batch to one bad row | A 400 drops up to 30 brews; never happened so far | None | None | 1 B | S |
 | 8 | Grounds countdown on the panel | 22 of 25 intervals were 22-24 brews | None | None | About 8 B | S/M |
@@ -115,7 +115,7 @@ The counter is harmless, since records keep only 16 bits. The clock anchor sits 
 
 **Accept when** a host test drops the link mid-pour and the counters rise by one: one row, right product, volume and start. If the product differs, today's row.
 
-## 5. Trust a running brew during the first 10 s
+## 5. Trust a running brew during the first 10 s (done)
 
 **Evidence.** P4 asks whether PROGRESS is stale after a connect, as STATUS is. The captures answer it. In 11 connects the first PROGRESS read was the empty idle payload ten times and the true state once. It became correct within 3-6 s. It never showed an old brew.
 

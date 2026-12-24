@@ -398,6 +398,21 @@ impl Tracker {
         self.state
     }
 
+    /// Feed one PROGRESS payload read while the dongle's answers are still
+    /// settling after a connect.
+    ///
+    /// The first reads of a session are the empty idle payload whatever the
+    /// machine is doing, so an idle one says nothing. A running brew is real,
+    /// and once one was seen the payload is live and may also end it. There is
+    /// no mask to pass: the status bits are stale for the same seconds.
+    pub fn observe_settling(&mut self, payload: &BrewProgress, now: Uptime) -> Option<Brew> {
+        if payload.active() || self.state.active() {
+            self.observe(0, Some(payload), now)
+        } else {
+            None
+        }
+    }
+
     /// The event the brew in [`Brew::Done`] stands for, with the recipe detail
     /// that state leaves out. `None` exactly when [`BrewEvent::from_done`] is.
     ///
@@ -701,6 +716,12 @@ impl Tracker {
     /// pair (or firmware) that pours its two cups as two banked cycles would
     /// already hold both in the bank, and multiplying would double-count — so a
     /// nonzero bank wins and no multiplier applies.
+    ///
+    /// # A doppio joined in its second shot
+    ///
+    /// The doppio always banks its first shot when both are watched, so an empty
+    /// bank means the shot boundary went unseen. Both shots pour the same target,
+    /// so the one that was seen stands for both.
     fn measurements(&self, product: Option<u8>) -> (Option<u16>, Option<u8>, Option<u8>) {
         if self.source != Source::Progress {
             return (None, None, None);
@@ -709,13 +730,14 @@ impl Tracker {
             .strength2
             .filter(|_| product.is_some_and(strength2_is_genuine_ef562));
         let poured = self.banked_ml.saturating_add(self.step_poured());
-        let cups = if self.banked_ml == 0 {
-            product.map_or(1, cup_count_ef562)
-        } else {
-            1
+        let pours = match product {
+            Some(_) if self.banked_ml != 0 => 1,
+            Some(code) if strength2_is_genuine_ef562(code) => 2,
+            Some(code) => cup_count_ef562(code),
+            None => 1,
         };
         (
-            Some(poured.saturating_mul(u16::from(cups))),
+            Some(poured.saturating_mul(u16::from(pours))),
             self.strength,
             strength2,
         )
@@ -1861,6 +1883,66 @@ mod tests {
 
         // And the fallback machine has to see a ready bit all over again.
         assert_eq!(sim.hold(10, 0, None), None);
+    }
+
+    /// The opening reads of a session: idle payloads say nothing, a running
+    /// brew is real, and its terminal payload ends it.
+    #[test]
+    fn a_settling_session_believes_only_a_running_brew() {
+        let mut tracker = Tracker::new();
+        let at = Uptime::from_secs;
+        assert_eq!(tracker.observe_settling(&parse(&IDLE), at(1)), None);
+        // Finished before anything was seen running: not a brew.
+        assert_eq!(tracker.observe_settling(&parse(&TERMINAL), at(2)), None);
+
+        tracker
+            .observe_settling(&brewing(0x3c, 0x15, 0x17, 90), at(3))
+            .expect("a running brew is real");
+        assert!(tracker.partial);
+        let done = tracker
+            .observe_settling(&parse(&TERMINAL), at(5))
+            .expect("a completion");
+        assert!(matches!(
+            done,
+            Brew::Done {
+                volume_ml: Some(115),
+                ..
+            }
+        ));
+
+        // The next brew is watched from its start.
+        tracker.observe(0, Some(&brewing(0x39, 0x00, 0x17, 0)), at(20));
+        assert!(tracker.state().active() && !tracker.partial);
+    }
+
+    /// The stale mask of the opening reads must not arm the fallback machine.
+    #[test]
+    fn a_settling_brew_leaves_no_status_history() {
+        let mut sim = Sim::new();
+        let running = brewing(0x3c, 0x15, 0x17, 90);
+        sim.tracker.observe_settling(&running, sim.now());
+        sim.tracker.observe_settling(&parse(&TERMINAL), sim.now());
+        assert_eq!(
+            sim.hold(DONE_LINGER_SECS + 5, 0, None),
+            Some(Brew::Idle),
+            "the celebration ends and nothing starts without a ready bit"
+        );
+    }
+
+    /// Joined in its second shot, a doppio still reports both.
+    #[test]
+    fn a_doppio_joined_in_its_second_shot_counts_both() {
+        let mut sim = Sim::new();
+        sim.tick(&brewing_of(0x30, 0x3c, 0x04, 0x09, 70));
+        let done = sim.tick(&parse(&TERMINAL)).expect("a completion");
+        assert!(matches!(
+            done,
+            Brew::Done {
+                volume_ml: Some(90),
+                ..
+            }
+        ));
+        assert!(sim.tracker.partial);
     }
 
     /// A fresh tracker is idle, and `Default` agrees with `new`.

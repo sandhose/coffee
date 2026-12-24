@@ -100,7 +100,7 @@ same way: whatever the record holds.
 | Field      | Type             | Required | Source |
 |------------|------------------|----------|--------|
 | `boot`     | integer 0..65535 | yes | prefix `boot_id` |
-| `flags`    | integer 0..255   | yes | prefix `flags`, verbatim. Bit 0 `TIME_VALID` says how `t` is read; bit 3 `APPROX` and bit 5 `PARTIAL` (the brew was already pouring when first seen, so `dur` is a lower bound) are shown on the read side. |
+| `flags`    | integer 0..255   | yes | prefix `flags`, verbatim. Bit 0 `TIME_VALID` says how `t` is read; bit 3 `APPROX` and bit 5 `PARTIAL` (the brew was first seen already pouring or above 0 %, so `dur` is a lower bound) are shown on the read side. |
 | `t`        | integer 0..2³²−1 | yes | prefix `time`: a unix minute if `TIME_VALID`, else minutes since boot. A unix minute must be ≥ 28401120 (2024-01-01); there is no upper bound. |
 | `total`    | integer 0..2³²−1 | yes | prefix `total` (machine total counter as written to the record) |
 | `code`     | integer 1..255   | yes | entry code: product (< `0x80`) or care code (`0x80` + maintenance kind) |

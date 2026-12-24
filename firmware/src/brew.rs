@@ -92,8 +92,8 @@ static EVENTS: PubSubChannel<CriticalSectionRawMutex, BrewEvent, 4, 1, 1> = PubS
 /// published state to hand a late subscriber.
 static TRACKER: Mutex<RefCell<Tracker>> = Mutex::new(RefCell::new(Tracker::new()));
 
-/// The most recently completed brew's duration, in whole seconds. Zero means
-/// no brew has completed since boot.
+/// The duration of the most recent brew watched from its start to its
+/// completion, in whole seconds. Zero means there was none since boot.
 static LAST_DURATION: AtomicU32 = AtomicU32::new(0);
 
 /// Real brews that started and then ended without ever completing, since boot.
@@ -147,6 +147,19 @@ fn demo_owns() -> bool {
 /// This is the path every real sample takes: the BLE session's, and the `sim`
 /// feature's. A demo brew holding the lease diverts it; see the module docs.
 pub fn observe(mask: u64, progress: Option<&BrewProgress>) -> Brew {
+    observe_real(Some(mask), progress)
+}
+
+/// [`observe`] for a payload read while the session's answers are still
+/// settling, when there is no mask to believe and an idle payload says nothing
+/// (see [`Tracker::observe_settling`]).
+pub fn observe_settling(progress: &BrewProgress) -> Brew {
+    observe_real(None, Some(progress))
+}
+
+/// The body of [`observe`] and [`observe_settling`]. `mask` is `None` while the
+/// session settles.
+fn observe_real(mask: Option<u64>, progress: Option<&BrewProgress>) -> Brew {
     if demo_owns() {
         if !progress.is_some_and(BrewProgress::active) {
             // An idle payload, or a sample that cannot tell. Feeding it to the
@@ -166,13 +179,16 @@ pub fn observe(mask: u64, progress: Option<&BrewProgress>) -> Brew {
 /// Feeds one sample to the tracker and publishes the result. The body
 /// [`observe`] and [`demo_observe`] share; `feeder` is the one thing that tells
 /// them apart downstream (see [`Feeder`]).
-fn publish_observation(mask: u64, progress: Option<&BrewProgress>, feeder: Feeder) -> Brew {
+fn publish_observation(mask: Option<u64>, progress: Option<&BrewProgress>, feeder: Feeder) -> Brew {
     let now = crate::clock::uptime(Instant::now());
     let before = critical_section::with(|cs| TRACKER.borrow_ref(cs).state());
 
     let Some((changed, completed)) = critical_section::with(|cs| {
         let mut tracker = TRACKER.borrow_ref_mut(cs);
-        let changed = tracker.observe(mask, progress, now)?;
+        let changed = match mask {
+            Some(mask) => tracker.observe(mask, progress, now),
+            None => tracker.observe_settling(progress?, now),
+        }?;
         Some((changed, tracker.completed()))
     }) else {
         return before;
@@ -236,7 +252,9 @@ fn on_transition(
         }
         (Brew::Active { .. }, Brew::Done { since, at, .. }) => {
             let secs = at.as_millis().saturating_sub(since.as_millis()) / 1000;
-            LAST_DURATION.store(secs as u32, Ordering::Relaxed);
+            if !completed.is_some_and(|event| event.partial) {
+                LAST_DURATION.store(secs as u32, Ordering::Relaxed);
+            }
             info!("[brew] done after {=u32} s", secs as u32);
             if feeder == Feeder::Real {
                 publish_event(completed);
@@ -336,7 +354,7 @@ pub fn demo_observe(mask: u64, progress: &BrewProgress) -> bool {
     if !demo_owns() {
         return false;
     }
-    publish_observation(mask, Some(progress), Feeder::Demo);
+    publish_observation(Some(mask), Some(progress), Feeder::Demo);
     true
 }
 
@@ -374,8 +392,8 @@ pub fn aborted() -> u32 {
     ABORTED.load(Ordering::Relaxed)
 }
 
-/// The most recently completed brew's duration in whole seconds, or `None` if
-/// no brew has completed since boot.
+/// The duration in whole seconds of the most recent brew watched from start to
+/// completion, or `None` if there was none since boot.
 pub fn last_duration_secs() -> Option<u32> {
     match LAST_DURATION.load(Ordering::Relaxed) {
         0 => None,
