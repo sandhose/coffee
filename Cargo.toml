@@ -10,6 +10,7 @@ members = [
   "epd-ui",
   "firmware",
   "jura-protocol",
+  "tools/board-log",
   "tools/push-fixtures",
   "tools/stats-dump",
 ]

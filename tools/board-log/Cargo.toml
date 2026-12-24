@@ -1,0 +1,22 @@
+[package]
+edition.workspace = true
+name         = "board-log"
+publish      = false
+rust-version.workspace = true
+version      = "0.1.0"
+description  = "Decodes the board's `GET /log` answer with the ELF files of the builds in it"
+
+[dependencies]
+# Names the code a panic's backtrace points at.
+addr2line     = "0.27.1"
+anyhow        = "1"
+# The answer's magic, and local time.
+coffee-core   = { workspace = true }
+defmt-decoder = "1.0.0"
+sha2          = "0.10.9"
+
+# `tests/ring.rs` encodes frames the way the firmware does, for an ELF file it
+# writes itself.
+[dev-dependencies]
+defmt  = { workspace = true, features = ["encoding-rzcobs"] }
+object = { version = "0.40.0", features = ["write"] }

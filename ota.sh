@@ -97,6 +97,15 @@ if [ "$SIZE" -gt "$SLOT_SIZE" ]; then
     echo "ota.sh: the image is $SIZE bytes but the board's slots are $SLOT_SIZE; not pushing" >&2
     exit 1
 fi
+# The board's log is encoded against this ELF file (scripts/logs.sh). espflash
+# puts the hash in the image, so the file is found by it: two builds of an
+# uncommitted tree share a build id.
+BUILD_ID=$(cd firmware && git describe --always --dirty 2>/dev/null || echo unknown)
+ELF_HASH=$(shasum -a 256 "$ELF" | cut -c 1-16)
+mkdir -p elfs
+cp "$ELF" "elfs/$BUILD_ID-$ELF_HASH.elf"
+echo "ota.sh: kept elfs/$BUILD_ID-$ELF_HASH.elf ($(du -sh elfs | cut -f 1) in elfs/)"
+
 echo "ota.sh: pushing $SIZE bytes (of $SLOT_SIZE) to http://$HOST/update"
 
 # --data-binary, not --data: the latter mangles newlines. @ reads the file, so
