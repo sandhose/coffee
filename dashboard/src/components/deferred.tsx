@@ -1,15 +1,18 @@
 import { CatchBoundary } from "@tanstack/react-router";
 import { Suspense, lazy, useEffect, useRef, useState, type ComponentType } from "react";
 import { SECTIONS, type SectionId } from "@/lib/sections";
-import { QueryFallback, Section } from "./common";
+import { MEASURE_LABEL } from "@/lib/volume";
+import { QueryFallback, Section, useDashboardSearch } from "./common";
 import { NearContext } from "./use-near";
 
 /** Distance from the window at which a section starts to load. */
 const MARGIN_PX = 800;
 
 function Placeholder({ id, failed = false }: { id: SectionId; failed?: boolean }) {
+  const { measure } = useDashboardSearch();
+  const title = id === "daily" ? `${MEASURE_LABEL[measure ?? "brews"]} per day` : SECTIONS.find((s) => s.id === id)!.title;
   return (
-    <Section id={id} title={SECTIONS.find((s) => s.id === id)!.title} description={null}>
+    <Section id={id} title={title} description={null}>
       {/* A chunk that failed to load is most often gone after a deployment, and only a new page knows the new ones. */}
       <QueryFallback section={id} query={{ isError: failed, refetch: () => window.location.reload() }} />
     </Section>
