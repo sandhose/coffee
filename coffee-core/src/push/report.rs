@@ -13,7 +13,9 @@
 use jura_protocol::status::mask_has_blocking;
 
 use super::service::ServiceHold;
-use super::signal::{AlertEdges, COFFEE_READY, PLEASE_WAIT, SignalKind, SignalQueue, StatusFilter};
+use super::signal::{
+    AlertEdges, COFFEE_READY, PLEASE_WAIT, PushedStatus, SignalKind, SignalQueue, StatusFilter,
+};
 use crate::brew::Brew;
 use crate::care::Programme;
 use crate::clock::Uptime;
@@ -60,7 +62,7 @@ impl<const N: usize> Reporter<N> {
     /// Feeds one published status, with the care tracker's state at that
     /// moment. Returns whether it queued anything.
     pub fn status(&mut self, now: Uptime, status: SystemStatus, programme: Programme) -> bool {
-        let pushed = status.pushed(programme, self.machine_off);
+        let pushed = PushedStatus::of(status, programme, self.machine_off);
         let Some((at, pushed)) = self.filter.observe(now, pushed) else {
             return false;
         };

@@ -18,8 +18,9 @@
 
 use heapless::Deque;
 
-use crate::care::Kind;
+use crate::care::{Kind, Programme};
 use crate::clock::Uptime;
+use crate::status::SystemStatus;
 
 /// What changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +247,39 @@ pub enum PushedStatus {
 }
 
 impl PushedStatus {
+    /// What the backend is told about `status` while the care tracker reads
+    /// `programme`, or `None` when it is not told anything. `machine_off` says
+    /// whether the last session ended because the machine switched off
+    /// ([`super::report::Reporter::session_ended`]).
+    ///
+    /// The backend's log answers "was the machine reachable, was it blocked,
+    /// and was it running a care programme", so the BLE task's scan/connect
+    /// cycle is one `Away` or one `MachineOff`, and a stale refresh is still
+    /// `Connected`. A running programme outranks both session statuses, because
+    /// its own prompts raise blocking alerts; [`Programme::Done`] does not count
+    /// as running. `WifiDown` is a board fact the backend cannot hear live and
+    /// that the BLE task's next status overwrites. `BleDown` is followed by a
+    /// reset within seconds, which the next boot's `Booting` records.
+    pub const fn of(status: SystemStatus, programme: Programme, machine_off: bool) -> Option<Self> {
+        match (status, programme) {
+            (SystemStatus::Booting, _) => Some(Self::Booting),
+            (SystemStatus::WifiDown | SystemStatus::BleDown, _) => None,
+            (SystemStatus::Scanning | SystemStatus::NoDongle | SystemStatus::Connecting, _) => {
+                Some(if machine_off {
+                    Self::MachineOff
+                } else {
+                    Self::Away
+                })
+            }
+            (
+                SystemStatus::Connected | SystemStatus::Degraded | SystemStatus::MachineAlert,
+                Programme::Running { kind, .. },
+            ) => Some(Self::programme(kind)),
+            (SystemStatus::Connected | SystemStatus::Degraded, _) => Some(Self::Connected),
+            (SystemStatus::MachineAlert, _) => Some(Self::MachineAlert),
+        }
+    }
+
     /// The status for a running programme of this kind.
     pub const fn programme(kind: Kind) -> Self {
         match kind {
@@ -365,8 +399,8 @@ impl StatusFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::care::{Programme, Step};
-    use crate::status::SystemStatus::{self, *};
+    use crate::care::Step;
+    use crate::status::SystemStatus::*;
     use std::vec::Vec;
 
     /// Feeds `(second, status)` pairs, with no care programme, through a
@@ -391,13 +425,19 @@ mod tests {
     ) -> Vec<(u64, &'static str)> {
         let mut filter = StatusFilter::new();
         if let Some(start) = start {
-            let first = filter.observe(Uptime::ZERO, start.pushed(Programme::Idle, false));
+            let first = filter.observe(
+                Uptime::ZERO,
+                PushedStatus::of(start, Programme::Idle, false),
+            );
             assert!(first.is_some());
         }
         statuses
             .into_iter()
             .filter_map(|(secs, status, programme)| {
-                filter.observe(Uptime::from_secs(secs), status.pushed(programme, false))
+                filter.observe(
+                    Uptime::from_secs(secs),
+                    PushedStatus::of(status, programme, false),
+                )
             })
             .map(|(at, pushed)| (at.as_secs(), pushed.wire_name()))
             .collect()
