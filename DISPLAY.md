@@ -1056,14 +1056,11 @@ through every render of the smaller screen, and clippy's
 that builds, gates and draws in place, which also means no view model
 ever crosses an `await`.
 
-**Two accessors were missing and are now there.** `net::ip_v4` caches the
-DHCPv4 address in an atomic beside `RSSI_DBM`, written by the same
-connection-manager heartbeat and cleared on the same link drop — not by
-`wait_for_ip`, which returns after the first lease and would never see a
-renewal. The status screen has since moved to `net::net_info()`, the
-same heartbeat's whole association-and-addresses record that `/metrics`
-renders, because the gateway and the IPv6 address and route have to come
-from one sample with the IPv4 address. `firmware::BUILD_ID` comes from `git describe --always --dirty`
+**One network sample.** The status screen reads `net::net_info()`, the
+connection-manager heartbeat's association-and-addresses record that
+`/metrics` also renders, so the gateway and the IPv6 address and route come
+from the same sample as the IPv4 address. The band's signal bars come from
+`net::rssi_dbm()`, part of that sample. `firmware::BUILD_ID` comes from `git describe --always --dirty`
 in `firmware/build.rs`, falling back to `unknown` with no `.git` or no
 `git`; its `rerun-if-changed` watches `../.git/HEAD` and the ref that
 names, so the `-dirty` suffix follows commits rather than every

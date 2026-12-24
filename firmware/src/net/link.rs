@@ -1,10 +1,8 @@
 //! The station link supervisor: [`connection_task`], the switch to the setup
-//! access point, and the RSSI, IPv4, IPv6 and interface configuration readings
-//! taken while the link is up.
+//! access point, and the [`Sample`] of signal and interface configuration taken
+//! while the link is up.
 
 use core::cell::RefCell;
-use core::net::Ipv4Addr;
-use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, Ordering};
 
 use coffee_core::render::{IpInfo, MAX_DNS, NetInfo, WifiInfo};
 use critical_section::Mutex;
@@ -213,112 +211,81 @@ pub(super) const STABLE_LINK: Duration = Duration::from_secs(30);
 /// inside `wdt::NET_GRACE_SECS`.
 const NET_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Sentinel for "no reading": the link is down, or the controller refused.
-///
-/// A sentinel rather than an `Option` in a mutex because the only writer is
-/// [`wait_for_disconnect_with_heartbeat`] and the readers (the display task and
-/// the `/metrics` render) only load it — one `i32` of shared state does not need
-/// a lock, and `i32::MIN` is not a dBm figure any radio will ever report.
-const RSSI_NONE: i32 = i32::MIN;
+/// One reading of the station link, with every field taken at the same heartbeat.
+#[derive(Clone, Copy)]
+pub struct Sample {
+    /// The association and negotiated addresses, for the `jura_*_info` series.
+    pub info: NetInfo,
+    /// Signal strength in dBm. `esp_radio` only exposes it through the
+    /// [`WifiController`], which the connection manager holds.
+    pub rssi_dbm: Option<i32>,
+}
 
-/// Last RSSI reading of the station link, in dBm (see [`rssi_dbm`]).
-static RSSI_DBM: AtomicI32 = AtomicI32::new(RSSI_NONE);
+impl Sample {
+    const DOWN: Self = Self {
+        info: NetInfo {
+            wifi: None,
+            ipv4: None,
+            ipv6: None,
+        },
+        rssi_dbm: None,
+    };
+}
 
-/// Signal strength of the Wi-Fi link in dBm, or `None` while it is down.
-///
-/// Sampled every [`NET_HEARTBEAT_INTERVAL`] from the connection manager, which
-/// is the one task holding the [`WifiController`] — `esp_radio` only exposes
-/// the figure through it, and it is the reason this reading exists at all
-/// rather than the display inventing bars from "the link is up". Also exposed
-/// as `jura_wifi_rssi_dbm` (see `crate::metrics`).
-///
-/// Up to one heartbeat stale, which is far fresher than the panel that reads
-/// it (see `crate::display`'s refresh policy).
+/// The latest [`Sample`], [`Sample::DOWN`] while the link is down.
+static SAMPLE: Mutex<RefCell<Sample>> = Mutex::new(RefCell::new(Sample::DOWN));
+
+/// The station link's latest reading, up to one [`NET_HEARTBEAT_INTERVAL`] old.
+pub fn sample() -> Sample {
+    critical_section::with(|cs| *SAMPLE.borrow_ref(cs))
+}
+
+/// [`Sample::rssi_dbm`] of the latest reading.
 pub fn rssi_dbm() -> Option<i32> {
-    match RSSI_DBM.load(Ordering::Relaxed) {
-        RSSI_NONE => None,
-        dbm => Some(dbm),
-    }
+    critical_section::with(|cs| SAMPLE.borrow_ref(cs).rssi_dbm)
 }
 
-/// Sentinel for "no address": no lease, or the link is down.
-///
-/// `0.0.0.0` is the unspecified address and can never be a host's own, so it
-/// doubles as the empty value without an `Option` beside it — the same bargain
-/// [`RSSI_NONE`] strikes, and for the same reason: one word of shared state
-/// with one writer and one reader does not need a lock.
-const IP_NONE: u32 = 0;
-
-/// Last DHCPv4 address of the station link (see [`ip_v4`]).
-static IP_V4: AtomicU32 = AtomicU32::new(IP_NONE);
-
-/// The board's IPv4 address, or `None` while there is no lease.
-///
-/// IPv4 only, because IPv4 is the primary path (see the `net` module docs): it is
-/// what the DHCP reservation, the router's client list and the scrape config
-/// are built on, and it is the one a person standing at the board would type.
-///
-/// Sampled every [`NET_HEARTBEAT_INTERVAL`] alongside [`rssi_dbm`] and cleared
-/// the moment the link drops, so it degrades the same way the signal does
-/// rather than leaving a plausible-looking address on the glass after the
-/// network has gone. [`wait_for_ip`] is not the writer: it
-/// returns after the first lease and would never see a renewal that changed
-/// the address.
-pub fn ip_v4() -> Option<Ipv4Addr> {
-    match IP_V4.load(Ordering::Relaxed) {
-        IP_NONE => None,
-        bits => Some(Ipv4Addr::from_bits(bits)),
-    }
-}
-
-/// The station's IPv6 configuration, as [`ipv6_state`] reports it.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub struct Ipv6State {
-    /// The stack has a global (SLAAC) address.
-    pub global_address: bool,
-    /// The stack has an IPv6 default route, i.e. `config_v6()` has a gateway.
-    pub default_route: bool,
-}
-
-/// [`IPV6`] bit: the stack has a global address.
-const IPV6_ADDRESS: u8 = 1 << 0;
-/// [`IPV6`] bit: the stack has an IPv6 default route.
-const IPV6_ROUTE: u8 = 1 << 1;
-
-/// Last IPv6 reading of the station link, as [`IPV6_ADDRESS`] and [`IPV6_ROUTE`] bits.
-static IPV6: AtomicU8 = AtomicU8::new(0);
-
-/// Whether the station has a global IPv6 address and an IPv6 default route.
-///
-/// Sampled every [`NET_HEARTBEAT_INTERVAL`] alongside [`ip_v4`] and cleared
-/// when the link drops. embassy-net copies smoltcp's default IPv6 route into
-/// `config_v6().gateway` at each SLAAC update. smoltcp removes that route on a
-/// router advertisement with router lifetime 0, and when the router lifetime
-/// runs out, which an outage of the link can outlast since no solicitation is
-/// sent on reassociation. An address with no route and neither cause means the
-/// stack failed to install it (smoltcp-rs/smoltcp#1191, patched in vendor/smoltcp).
-pub fn ipv6_state() -> Ipv6State {
-    let bits = IPV6.load(Ordering::Relaxed);
-    Ipv6State {
-        global_address: bits & IPV6_ADDRESS != 0,
-        default_route: bits & IPV6_ROUTE != 0,
-    }
-}
-
-/// Last configuration reading of the station link (see [`net_info`]).
-static NET_INFO: Mutex<RefCell<NetInfo>> = Mutex::new(RefCell::new(NetInfo {
-    wifi: None,
-    ipv4: None,
-    ipv6: None,
-}));
-
-/// The station's association and negotiated addresses, for the `jura_*_info`
-/// series.
-///
-/// Sampled every [`NET_HEARTBEAT_INTERVAL`] alongside [`ip_v4`] and reset to
-/// all `None` when the link drops.
+/// [`Sample::info`] of the latest reading.
 pub fn net_info() -> NetInfo {
-    critical_section::with(|cs| *NET_INFO.borrow_ref(cs))
+    critical_section::with(|cs| SAMPLE.borrow_ref(cs).info)
+}
+
+fn publish(sample: Sample) {
+    critical_section::with(|cs| *SAMPLE.borrow_ref_mut(cs) = sample);
+}
+
+/// Reads the live link.
+///
+/// embassy-net copies smoltcp's default IPv6 route into `config_v6().gateway`
+/// at each SLAAC update. smoltcp removes that route on a router advertisement
+/// with router lifetime 0, and when the router lifetime runs out, which an
+/// outage of the link can outlast since no solicitation is sent on
+/// reassociation. An address with no route and neither cause means the stack
+/// failed to install it (smoltcp-rs/smoltcp#1191, patched in vendor/smoltcp).
+fn take_sample(
+    controller: &WifiController<'static>,
+    stack: &Stack<'static>,
+    wifi: WifiInfo,
+) -> Sample {
+    Sample {
+        info: NetInfo {
+            wifi: Some(wifi),
+            ipv4: stack.config_v4().map(|config| IpInfo {
+                address: config.address.address(),
+                prefix_len: config.address.prefix_len(),
+                gateway: config.gateway,
+                dns: dns(&config.dns_servers),
+            }),
+            ipv6: stack.config_v6().map(|config| IpInfo {
+                address: config.address.address(),
+                prefix_len: config.address.prefix_len(),
+                gateway: config.gateway,
+                dns: dns(&config.dns_servers),
+            }),
+        },
+        // Any error, "not a station" included, reads as no signal.
+        rssi_dbm: controller.rssi().ok(),
+    }
 }
 
 /// The association facts [`connect_async`](WifiController::connect_async)
@@ -401,43 +368,7 @@ pub(super) async fn wait_for_disconnect_with_heartbeat(
 ) -> Result<DisconnectedInfo, WifiError> {
     loop {
         wdt::stamp_net();
-        // Free to take here and nowhere else: this is the only place the
-        // controller sits idle with a live station link. Any error (including
-        // the "not a station" one) reads as no signal rather than as a stale
-        // number.
-        RSSI_DBM.store(controller.rssi().unwrap_or(RSSI_NONE), Ordering::Relaxed);
-        // Cheap: `config_v4` and `config_v6` copy the stack's current
-        // configuration out from behind its own lock. Up to one heartbeat
-        // behind the lease, which is fresher than anything that reads it.
-        let v4 = stack.config_v4();
-        let v6 = stack.config_v6();
-        IP_V4.store(
-            v4.as_ref()
-                .map_or(IP_NONE, |config| config.address.address().to_bits()),
-            Ordering::Relaxed,
-        );
-        let ipv6 = match &v6 {
-            None => 0,
-            Some(config) if config.gateway.is_none() => IPV6_ADDRESS,
-            Some(_) => IPV6_ADDRESS | IPV6_ROUTE,
-        };
-        IPV6.store(ipv6, Ordering::Relaxed);
-        let net = NetInfo {
-            wifi: Some(wifi),
-            ipv4: v4.map(|config| IpInfo {
-                address: config.address.address(),
-                prefix_len: config.address.prefix_len(),
-                gateway: config.gateway,
-                dns: dns(&config.dns_servers),
-            }),
-            ipv6: v6.map(|config| IpInfo {
-                address: config.address.address(),
-                prefix_len: config.address.prefix_len(),
-                gateway: config.gateway,
-                dns: dns(&config.dns_servers),
-            }),
-        };
-        critical_section::with(|cs| *NET_INFO.borrow_ref_mut(cs) = net);
+        publish(take_sample(controller, stack, wifi));
         match select(
             controller.wait_for_disconnect_async(),
             Timer::after(NET_HEARTBEAT_INTERVAL),
@@ -445,10 +376,7 @@ pub(super) async fn wait_for_disconnect_with_heartbeat(
         .await
         {
             Either::First(result) => {
-                RSSI_DBM.store(RSSI_NONE, Ordering::Relaxed);
-                IP_V4.store(IP_NONE, Ordering::Relaxed);
-                IPV6.store(0, Ordering::Relaxed);
-                critical_section::with(|cs| *NET_INFO.borrow_ref_mut(cs) = NetInfo::default());
+                publish(Sample::DOWN);
                 return result;
             }
             Either::Second(()) => continue,

@@ -148,8 +148,7 @@ pub async fn start(
             apply_tx_power(&mut controller);
             // The stack goes to the connection manager as well as to the caller: it is
             // the one task that already sits idle with a live link in hand every few
-            // seconds, which is where both cached readings come from (see [`rssi_dbm`]
-            // and [`ip_v4`]).
+            // seconds, which is where the link's [`Sample`](super::Sample) comes from.
             spawner.spawn(
                 connection_task(controller, config, stack)
                     .expect("Failed to spawn Wi-Fi connection-manager task"),

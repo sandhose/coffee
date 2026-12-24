@@ -24,6 +24,18 @@ pub struct Ipv6 {
     pub default_route: bool,
 }
 
+impl Ipv6 {
+    /// The address and route flags of `net`, beside the advertisement counts.
+    pub fn new(ra_lifetime_zero: u32, ra_lifetime_nonzero: u32, net: &NetInfo) -> Self {
+        Self {
+            ra_lifetime_zero,
+            ra_lifetime_nonzero,
+            global_address: net.ipv6.is_some(),
+            default_route: net.ipv6.is_some_and(|v6| v6.gateway.is_some()),
+        }
+    }
+}
+
 /// DNS servers an [`IpInfo`] carries: embassy-net keeps at most three per
 /// family.
 pub const MAX_DNS: usize = 3;
@@ -119,5 +131,29 @@ mod tests {
     fn the_ssid_is_bounded() {
         let wifi = WifiInfo::new(&[b'x'; 40], [0; 6], 1, [0; 6], None);
         assert_eq!(wifi.ssid(), &[b'x'; MAX_SSID]);
+    }
+
+    /// The default route is the SLAAC configuration's gateway, and there is
+    /// none without a global address.
+    #[test]
+    fn ipv6_flags_follow_the_slaac_configuration() {
+        let flags = |ipv6| {
+            let net = NetInfo {
+                ipv6,
+                ..NetInfo::default()
+            };
+            let state = Ipv6::new(1, 2, &net);
+            assert_eq!((state.ra_lifetime_zero, state.ra_lifetime_nonzero), (1, 2));
+            (state.global_address, state.default_route)
+        };
+        let config = |gateway| Ipv6Info {
+            address: Ipv6Addr::LOCALHOST,
+            prefix_len: 64,
+            gateway,
+            dns: [None; MAX_DNS],
+        };
+        assert_eq!(flags(None), (false, false));
+        assert_eq!(flags(Some(config(None))), (true, false));
+        assert_eq!(flags(Some(config(Some(Ipv6Addr::LOCALHOST)))), (true, true));
     }
 }
