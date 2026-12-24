@@ -259,12 +259,6 @@ const HEADER_BUF_LEN: usize = 2048;
 /// and Chrome ~18. Exceeding it fails the request, so keep real headroom.
 const MAX_HEADERS: usize = 32;
 
-/// Longest request path we log, and the ceiling on any request-supplied string
-/// echoed back in an error body (see [`clamp`]).
-///
-/// [`clamp`]: routes::clamp
-const MAX_LOGGED_PATH: usize = 96;
-
 /// Largest `POST /config` body accepted. Every key at its maximum, spelled out
 /// with its name, is 239 bytes (39 of names, 192 of values, 8 of `=` and
 /// newlines); this leaves room for comments and a repeated key without letting
@@ -340,6 +334,5 @@ const CONFIG_NO_LENGTH_BODY: &str = "a Content-Length is required\n";
 const CONFIG_TOO_LARGE_BODY: &str = "the body is larger than the config store accepts\n";
 const CONFIG_TRUNCATED_BODY: &str = "the body ended before Content-Length\n";
 const CONFIG_NOT_UTF8_BODY: &str = "the body is not valid UTF-8\n";
-const CONFIG_TOO_MANY_BODY: &str = "too many key=value lines in one request\n";
 const CONFIG_STORAGE_BODY: &str = "the config partition could not be written\n";
 const BUSY_BODY: &str = "the body buffer is lent to the pusher; retry shortly\n";

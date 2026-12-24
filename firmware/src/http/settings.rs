@@ -2,6 +2,7 @@
 
 use core::fmt::{Display, Write as _};
 
+use coffee_core::request::{self, ConfigRefusal, LengthRefusal};
 use defmt::{Display2Format, info, warn};
 use edge_http::io::Error as HttpError;
 use edge_http::io::server::Connection;
@@ -11,12 +12,11 @@ use embassy_sync::mutex::Mutex;
 use embedded_io_async::{Read, Write};
 use heapless::String;
 
-use super::routes::clamp;
 use super::toolkit::{Response, refuse, respond};
 use super::{
     CONFIG_BODY_MAX, CONFIG_ERROR_LEN, CONFIG_LISTING_LEN, CONFIG_MAX_ENTRIES,
     CONFIG_NO_LENGTH_BODY, CONFIG_NOT_UTF8_BODY, CONFIG_STORAGE_BODY, CONFIG_TOO_LARGE_BODY,
-    CONFIG_TOO_MANY_BODY, CONFIG_TRUNCATED_BODY, REBOOTING_BODY, TAG,
+    CONFIG_TRUNCATED_BODY, REBOOTING_BODY, TAG,
 };
 use crate::config;
 use crate::ota;
@@ -83,32 +83,35 @@ where
     // Both of these run before a byte is read, and both go through `refuse` for
     // the same reason `/update`'s do: `initiate_response` would drain whatever
     // the client is still sending first.
-    let Some(length) = length else {
-        return refuse(
-            conn,
-            Response::new(TAG, 411, "Length Required", CONFIG_NO_LENGTH_BODY),
-        )
-        .await;
+    let length = match request::body_length(length, CONFIG_BODY_MAX) {
+        Ok(length) => length,
+        Err(LengthRefusal::Missing) => {
+            return refuse(
+                conn,
+                Response::new(TAG, 411, "Length Required", CONFIG_NO_LENGTH_BODY),
+            )
+            .await;
+        }
+        Err(LengthRefusal::TooLarge(declared)) => {
+            warn!(
+                "http[{}]: config body of {=u32} B exceeds {=usize}",
+                Display2Format(&task_id),
+                declared,
+                CONFIG_BODY_MAX
+            );
+            return refuse(
+                conn,
+                Response::new(TAG, 413, "Payload Too Large", CONFIG_TOO_LARGE_BODY),
+            )
+            .await;
+        }
     };
-    if length as usize > CONFIG_BODY_MAX {
-        warn!(
-            "http[{}]: config body of {=u32} B exceeds {=usize}",
-            Display2Format(&task_id),
-            length,
-            CONFIG_BODY_MAX
-        );
-        return refuse(
-            conn,
-            Response::new(TAG, 413, "Payload Too Large", CONFIG_TOO_LARGE_BODY),
-        )
-        .await;
-    }
 
     let mut buf = CONFIG_BUF.lock().await;
-    let body = &mut buf[..length as usize];
+    let body = &mut buf[..length];
     if conn.read_exact(body).await.is_err() {
         warn!(
-            "http[{}]: config body ended before {=u32} B",
+            "http[{}]: config body ended before {=usize} B",
             Display2Format(&task_id),
             length
         );
@@ -131,40 +134,14 @@ where
         .await;
     };
 
-    let mut entries: heapless::Vec<(config::Key, &str), CONFIG_MAX_ENTRIES> = heapless::Vec::new();
-    for line in text.split('\n') {
-        // CRLF from a client that thinks plain text means network newlines, and
-        // blank lines and comments from a human writing a file to `--data-binary
-        // @`. None of the three is worth a 400.
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-
-        // Split on the first `=`: a base64 token or a passphrase may contain
-        // more, and the key name never can.
-        let Some((name, value)) = line.split_once('=') else {
-            return reject_config(task_id, conn, "expected key=value", None).await;
-        };
-        let Some(key) = config::Key::from_name(name) else {
-            return reject_config(task_id, conn, "unknown key", Some(name)).await;
-        };
-        // An empty value is a clear, not a value, so it skips validation.
-        if !value.is_empty()
-            && let Err(e) = config::check(key, value)
-        {
-            return reject_config(task_id, conn, e.message(), Some(key.name())).await;
-        }
-        if entries.push((key, value)).is_err() {
-            return respond(
-                task_id,
-                conn,
-                Response::new(TAG, 400, "Bad Request", CONFIG_TOO_MANY_BODY)
-                    .with_detail("too many key=value lines"),
-            )
-            .await;
-        }
-    }
+    let entries = match request::parse_config::<_, CONFIG_MAX_ENTRIES>(
+        text,
+        config::Key::from_name,
+        |key, value| config::check(key, value).map_err(config::SetError::message),
+    ) {
+        Ok(entries) => entries,
+        Err(refusal) => return reject_config(task_id, conn, refusal).await,
+    };
 
     for &(key, value) in &entries {
         let stored = if value.is_empty() {
@@ -201,33 +178,22 @@ where
     respond(task_id, conn, Response::new(TAG, 200, "OK", &body)).await
 }
 
-/// Answers a `POST /config` line that cannot be applied, naming the key.
-///
-/// `key` is echoed back clamped ([`clamp`]) because it comes off the wire; the
-/// value never is, since half of them are secrets.
+/// Answers a `POST /config` body that cannot be applied.
 async fn reject_config<T, const N: usize>(
     task_id: impl Display + Copy,
     conn: &mut Connection<'_, T, N>,
-    reason: &str,
-    key: Option<&str>,
+    refusal: ConfigRefusal<'_>,
 ) -> Result<(), HttpError<T::Error>>
 where
     T: Read + Write + TcpSplit,
 {
     let mut body: String<CONFIG_ERROR_LEN> = String::new();
-    let _ = match key {
-        Some(key) => writeln!(
-            body,
-            "{}: {}; GET /config lists the keys this build accepts",
-            clamp(key),
-            reason
-        ),
-        None => writeln!(body, "{reason}"),
-    };
+    // Infallible: the key name is clamped, and the rest is one sentence.
+    let _ = refusal.write_body(&mut body);
     respond(
         task_id,
         conn,
-        Response::new(TAG, 400, "Bad Request", &body).with_detail(reason),
+        Response::new(TAG, 400, "Bad Request", &body).with_detail(refusal.reason()),
     )
     .await
 }

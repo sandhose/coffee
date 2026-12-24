@@ -3,6 +3,7 @@
 
 use core::fmt::{Debug, Display};
 
+use coffee_core::request::{bearer_matches, clamp, content_length, strip_query};
 use defmt::{Display2Format, info, warn};
 use edge_http::Method;
 use edge_http::io::Error as HttpError;
@@ -15,8 +16,8 @@ use super::settings::{serve_config, serve_reboot, store_config};
 use super::toolkit::{Response, refuse, respond};
 use super::update::serve_update;
 use super::{
-    CONFIG_PATH, MAX_LOGGED_PATH, METRICS_PATHS, NO_CONFIG_BODY, NOT_ALLOWED_BODY, NOT_FOUND_BODY,
-    REBOOT_PATH, REVERT_PATH, TAG, UNAUTHORIZED_BODY, UPDATE_PATH,
+    CONFIG_PATH, METRICS_PATHS, NO_CONFIG_BODY, NOT_ALLOWED_BODY, NOT_FOUND_BODY, REBOOT_PATH,
+    REVERT_PATH, TAG, UNAUTHORIZED_BODY, UPDATE_PATH,
 };
 use crate::config;
 use crate::ota::Updater;
@@ -273,45 +274,6 @@ impl Handler for Routes {
     }
 }
 
-/// Strips a query string off a request target, so `/metrics?debug=1` still
-/// matches the plain path.
-fn strip_query(target: &str) -> &str {
-    match target.split_once('?') {
-        Some((path, _)) => path,
-        None => target,
-    }
-}
-
-/// Whether an `Authorization` header carries exactly `Bearer <expected>`.
-///
-/// The comparison is constant-time in the token's contents: it walks every
-/// byte and accumulates differences instead of returning at the first mismatch,
-/// so a timing oracle cannot be used to guess the token one byte at a time. The
-/// token's length is not hidden — that is the standard trade, and the tokens
-/// this is used with are fixed-length random hex anyway.
-fn bearer_matches(header: Option<&str>, expected: &str) -> bool {
-    let Some(offered) = header.and_then(|value| value.strip_prefix("Bearer ")) else {
-        return false;
-    };
-    if offered.len() != expected.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (a, b) in offered.bytes().zip(expected.bytes()) {
-        diff |= a ^ b;
-    }
-    diff == 0
-}
-
-/// Parses a `Content-Length` header value.
-///
-/// `None` for a missing, empty, non-numeric or oversized value — all of which
-/// [`serve_update`] turns into the same `411`, because none of them lets it
-/// decide whether the body fits the slot before reading it.
-fn content_length(header: Option<&str>) -> Option<u32> {
-    header?.trim().parse::<u32>().ok()
-}
-
 /// `edge_http::Method::as_str` is private, and `defmt` cannot format a
 /// `Display`-only type without going through [`Display2Format`]; the two
 /// methods worth naming are cheaper spelled out.
@@ -322,20 +284,4 @@ fn method_name(method: Method) -> &'static str {
         Method::Post => "POST",
         _ => "<other>",
     }
-}
-
-/// A request-supplied string, clamped to [`MAX_LOGGED_PATH`] on a UTF-8
-/// boundary — for the request-line log, and for the one error body that echoes
-/// a key name back.
-pub(super) fn clamp(text: &str) -> &str {
-    if text.len() <= MAX_LOGGED_PATH {
-        return text;
-    }
-
-    let mut end = MAX_LOGGED_PATH;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-
-    &text[..end]
 }

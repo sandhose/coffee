@@ -51,7 +51,8 @@ use core::fmt::{Debug, Display, Write as _};
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::time::Duration as CoreDuration;
 
-use coffee_core::setup;
+use coffee_core::request::{self, LengthRefusal};
+use coffee_core::setup::{self, FormRefusal};
 use defmt::{Debug2Format, Display2Format, debug, info, warn};
 use edge_http::Method;
 use edge_http::io::Error as HttpError;
@@ -132,19 +133,17 @@ const SAVE_PATH: &str = "/save";
 /// Costs this much `.bss` in [`SUBMISSION`].
 const SAVE_BODY_MAX: usize = 2048;
 
-/// Longest decoded field name kept. Every name this form uses is a
-/// [`Key::name`], the longest of which is 13 characters, so a name that does
-/// not fit is not one of ours and [`save`] skips it like an unknown one.
-const NAME_MAX: usize = 32;
-
-// Every `Key::name` fits `NAME_MAX` and percent-decodes to itself, so a field
-// name that will not decode cannot be one of ours. `%` would start an escape
-// and `+` would decode to a space.
+// Every `Key::name` fits `setup::FIELD_NAME_MAX` and percent-decodes to itself,
+// so a field name that will not decode cannot be one of ours. `%` would start
+// an escape and `+` would decode to a space.
 const _: () = {
     let mut i = 0;
     while i < Key::ALL.len() {
         let name = Key::ALL[i].name().as_bytes();
-        assert!(name.len() <= NAME_MAX, "a Key::name does not fit NAME_MAX");
+        assert!(
+            name.len() <= setup::FIELD_NAME_MAX,
+            "a Key::name does not fit setup::FIELD_NAME_MAX"
+        );
         let mut j = 0;
         while j < name.len() {
             assert!(
@@ -335,10 +334,7 @@ impl Handler for Routes {
         // the response below needs `conn` mutably.
         let (method, path, length) = {
             let headers = conn.headers()?;
-            let path = match headers.path.split_once('?') {
-                Some((path, _)) => path,
-                None => headers.path,
-            };
+            let path = request::strip_query(headers.path);
             info!("setup[{}]: {}", Display2Format(&task_id), path);
             (
                 headers.method,
@@ -350,10 +346,7 @@ impl Handler for Routes {
                     SAVE_PATH => Some(SAVE_PATH),
                     _ => None,
                 },
-                headers
-                    .headers
-                    .get("Content-Length")
-                    .and_then(|value| value.trim().parse::<u32>().ok()),
+                request::content_length(headers.headers.get("Content-Length")),
             )
         };
 
@@ -535,18 +528,21 @@ where
     // Both of these run before a byte is read, so they go through `refuse`:
     // `initiate_response` would first drain whatever the client is still
     // sending (see `crate::http`'s module docs).
-    let Some(length) = length else {
-        return refuse(conn, 411, "Length Required", NO_LENGTH_BODY).await;
+    let length = match request::body_length(length, SAVE_BODY_MAX) {
+        Ok(length) => length,
+        Err(LengthRefusal::Missing) => {
+            return refuse(conn, 411, "Length Required", NO_LENGTH_BODY).await;
+        }
+        Err(LengthRefusal::TooLarge(_)) => {
+            return refuse(conn, 413, "Payload Too Large", TOO_LARGE_BODY).await;
+        }
     };
-    if length as usize > SAVE_BODY_MAX {
-        return refuse(conn, 413, "Payload Too Large", TOO_LARGE_BODY).await;
-    }
 
     let mut submission = SUBMISSION.lock().await;
     // Reborrowed so the raw bytes and the decoded fields can be borrowed at
     // once: they are disjoint fields of the same struct.
     let submission = &mut *submission;
-    let body = &mut submission.raw[..length as usize];
+    let body = &mut submission.raw[..length];
     if conn.read_exact(body).await.is_err() {
         return refuse(conn, 400, "Bad Request", TRUNCATED_BODY).await;
     }
@@ -563,27 +559,23 @@ where
     };
 
     let fields = &mut submission.fields;
-    fields.clear();
-    for field in setup::fields(text) {
-        let mut name: String<NAME_MAX> = String::new();
-        // A name that will not decode or fit `NAME_MAX` cannot be a
-        // `Key::name` (see the assertion beside `NAME_MAX`), so it is skipped
-        // like an unrecognised one rather than failing the save over a hidden
-        // autofill field. A value that will not decode is still refused.
-        let named = match setup::percent_decode(field.name, &mut name) {
-            Ok(()) => Key::from_name(&name),
-            Err(_) => None,
-        };
-        // An unrecognised field is ignored rather than refused: a portal
-        // browser may add one.
-        let Some(key) = named else {
-            debug!(
-                "setup[{}]: ignoring an unknown field",
-                Display2Format(&task_id)
-            );
-            continue;
-        };
-        if fields.iter().any(|(seen, _)| *seen == key) {
+    // Validation is the store's, shared with `POST /config`. The network name
+    // is the one required field: without it there is nothing to join, and the
+    // board would reboot onto the same dead network.
+    let collected = setup::collect_form(text, fields, Key::from_name, || {
+        debug!(
+            "setup[{}]: ignoring an unknown field",
+            Display2Format(&task_id)
+        );
+    })
+    .and_then(|()| {
+        setup::check_form(fields, Key::WifiSsid, |key, value| {
+            config::check(key, value).map_err(config::SetError::message)
+        })
+    });
+    match collected {
+        Ok(()) => {}
+        Err(FormRefusal::Repeated) => {
             return respond(
                 task_id,
                 conn,
@@ -591,37 +583,16 @@ where
             )
             .await;
         }
-
-        let mut value: String<VALUE_MAX> = String::new();
-        if let Err(e) = setup::percent_decode(field.value, &mut value) {
-            return reject(task_id, conn, e.message()).await;
+        Err(FormRefusal::MissingRequired) => {
+            return respond(
+                task_id,
+                conn,
+                Response::new(TAG, 400, "Bad Request", NO_SSID_BODY),
+            )
+            .await;
         }
-        // Infallible: at most one entry per key, and that is the capacity.
-        let _ = fields.push((key, value));
-    }
-
-    // The one required field: without it there is nothing to join, and the
-    // board would reboot onto the same dead network.
-    if !fields
-        .iter()
-        .any(|(key, value)| *key == Key::WifiSsid && !value.is_empty())
-    {
-        return respond(
-            task_id,
-            conn,
-            Response::new(TAG, 400, "Bad Request", NO_SSID_BODY),
-        )
-        .await;
-    }
-
-    // Validation is the store's, shared with `POST /config`. An empty value
-    // is a clear, not a value, so it skips the check as it does there.
-    for (key, value) in fields.iter() {
-        if !value.is_empty()
-            && let Err(e) = config::check(*key, value)
-        {
-            return reject(task_id, conn, e.message()).await;
-        }
+        Err(FormRefusal::Undecodable(e)) => return reject(task_id, conn, e.message()).await,
+        Err(FormRefusal::BadValue(reason)) => return reject(task_id, conn, reason).await,
     }
 
     let Some(config) = config else {
