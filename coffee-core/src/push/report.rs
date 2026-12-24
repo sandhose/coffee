@@ -13,15 +13,11 @@
 use jura_protocol::status::mask_has_blocking;
 
 use super::service::ServiceHold;
-use super::signal::{AlertEdges, PLEASE_WAIT, SignalKind, SignalQueue, StatusFilter};
+use super::signal::{AlertEdges, COFFEE_READY, PLEASE_WAIT, SignalKind, SignalQueue, StatusFilter};
 use crate::brew::Brew;
 use crate::care::Programme;
 use crate::clock::Uptime;
 use crate::status::SystemStatus;
-
-/// Alert bit 13, `coffee_ready`: the machine shows its ready screen. Not sent:
-/// it moves twice per brew, and [`SignalQueue`] is short.
-const COFFEE_READY: u64 = 1 << 13;
 
 /// Turns what the BLE task observes into queued signals. `N` is the length of
 /// the queue.
@@ -54,7 +50,7 @@ impl<const N: usize> Reporter<N> {
     pub fn alerts(&mut self, now: Uptime, mask: u64) -> bool {
         self.mask = Some(mask);
         let mut queued = false;
-        for (bit, on) in self.edges.observe(self.hold.observe(mask) & !COFFEE_READY) {
+        for (bit, on) in self.edges.observe(self.hold.observe(mask)) {
             self.queue.push(now, SignalKind::Alert { bit, on });
             queued = true;
         }
@@ -298,6 +294,42 @@ mod tests {
             assert!(switched_off(PLEASE_WAIT, brew, programme));
         }
         assert!(switched_off(0, Brew::Idle, Programme::Idle));
+    }
+
+    /// The rows of a start that nothing drains: `booting`, `away`, the seven
+    /// baseline alerts, any other alert that is up, and `connected`.
+    fn undrained_start(mask: u64) -> Reporter<12> {
+        let mut reporter = Reporter::new();
+        let at = Uptime::from_secs;
+        reporter.status(at(0), Booting, Programme::Idle);
+        for t in (2..100).step_by(10) {
+            reporter.status(at(t), Scanning, Programme::Idle);
+        }
+        for t in 100..200 {
+            if t >= 110 {
+                reporter.alerts(at(t), mask);
+            }
+            reporter.status(at(t), Connected, Programme::Idle);
+        }
+        reporter
+    }
+
+    #[test]
+    fn a_start_fits_the_firmware_queue_with_two_more_alerts_up() {
+        let two_more = COFFEE_READY | FILL_WATER | (1 << 12) | (1 << 36);
+        let reporter = undrained_start(two_more);
+        assert_eq!(
+            (reporter.queue().len(), reporter.queue().dropped()),
+            (12, 0)
+        );
+
+        let reporter = undrained_start(two_more | (1 << 37));
+        assert_eq!(
+            (reporter.queue().len(), reporter.queue().dropped()),
+            (12, 1)
+        );
+        let first = reporter.queue().iter().next().unwrap();
+        assert_eq!(first.kind, SignalKind::Status("away"));
     }
 
     #[test]

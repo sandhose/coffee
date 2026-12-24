@@ -80,6 +80,16 @@ describe("buildLog", () => {
     expect(log.state).toBe("on");
   });
 
+  it("ends an incident when a restarted board says that the alert is clear", () => {
+    const old = run([[0, "connected"], [100, 1, 1], [200, 2, 1]], 1);
+    const recent = run([[900, "booting"], [910, "connected"], [920, 2, 1], [920, 0, 0], [920, 1, 0], [990, 2, 0]], 2);
+    expect(shape([...old, ...recent])).toEqual([
+      ["water", 100, 920, "fixed"],
+      ["grounds", 200, 200, "lost"],
+      ["grounds", 920, 990, "fixed"],
+    ]);
+  });
+
   it("counts brews since the previous incident of the same kind", () => {
     const brews = [{ ts: T0 + 50, n: 1 }, { ts: T0 + 300, n: 1 }, { ts: T0 + 400, n: 2 }, { ts: T0 + 600, n: 1 }];
     const log = buildLog(run([[0, "connected"], [100, 1, 1], [150, 1, 0], [500, 1, 1], [550, 1, 0]]), brews);

@@ -5,7 +5,7 @@ import { brewsBetween, type StatusPoint } from "../aggregate";
 import { FLAP_S, SUPPLY_OF_BIT, type Signal, type SupplyKind } from "./signals";
 import { stateOf, type MachineState } from "./spans";
 
-/** `lost`: the monitor restarted before it saw the end. */
+/** `lost`: the monitor restarted before it saw the end, and did not say afterwards that the alert was clear. */
 export type IncidentEnd = "fixed" | "machine_off" | "ongoing" | "lost";
 
 /** One supply that needed someone, from its alert until the alert cleared. Overlapping ones add up to a `Stop`. */
@@ -58,6 +58,8 @@ export function buildLog(signals: Signal[], points: StatusPoint[], brews: { ts: 
   const raw: Incident[] = [];
   const levels = new Set<number>();
   const open = new Map<SupplyKind, Incident>();
+  // Incidents a restart cut short, until the new run tells the level of their alerts.
+  const unheard = new Map<SupplyKind, Incident>();
   let state: MachineState = "away";
   let run: number | null = null;
   // The alerts the board reports are those from before the shutdown until it refreshes them.
@@ -76,21 +78,27 @@ export function buildLog(signals: Signal[], points: StatusPoint[], brews: { ts: 
   for (let i = 0; i < signals.length; ) {
     const ts = signals[i]!.ts;
     if (run !== null && signals[i]!.run !== run) {
+      for (const [kind, incident] of open) unheard.set(kind, incident);
       close(signals[i - 1]!.ts, "lost", KINDS);
       levels.clear();
     }
     run = signals[i]!.run;
     // Signals of the same second are one refresh of the alert mask.
     let refreshed = false;
+    const cleared = new Set<SupplyKind>();
     for (; i < signals.length && signals[i]!.ts === ts && signals[i]!.run === run; i++) {
       const { bit, active } = signals[i]!;
       if (bit === null) continue;
       refreshed = true;
       if (active) levels.add(bit);
-      else levels.delete(bit);
+      else {
+        levels.delete(bit);
+        if (SUPPLY_OF_BIT.has(bit)) cleared.add(SUPPLY_OF_BIT.get(bit)!);
+      }
     }
     state = stateAt.get(ts) ?? state;
     if (state === "off") {
+      unheard.clear();
       if (stateAt.has(ts)) {
         close(ts, "machine_off", KINDS);
         for (const incident of raw) if (incident.endedBy === "fixed" && ts - incident.end! <= SHUTDOWN_CLEAR_S) incident.endedBy = "machine_off";
@@ -104,7 +112,13 @@ export function buildLog(signals: Signal[], points: StatusPoint[], brews: { ts: 
     // A care programme freezes the alerts it started with.
     if (state !== "care" && !stale) for (const bit of levels) if (SUPPLY_OF_BIT.has(bit)) active.add(SUPPLY_OF_BIT.get(bit)!);
     close(ts, "fixed", KINDS.filter((k) => !active.has(k)));
+    for (const kind of cleared) {
+      const incident = unheard.get(kind);
+      if (incident && !active.has(kind)) Object.assign(incident, { end: ts, endedBy: "fixed" });
+      unheard.delete(kind);
+    }
     for (const kind of active) {
+      unheard.delete(kind);
       if (open.has(kind)) continue;
       const incident: Incident = { kind, start: ts, end: null, endedBy: "ongoing", brewsSincePrevious: null };
       open.set(kind, incident);

@@ -60,7 +60,8 @@ fn of_bit(edges: &[(u32, u8, bool)], bit: u8) -> Vec<(u32, bool)> {
 }
 
 /// The machine asked for each service once and got both on 2026-12-23. Its
-/// alert bits fell 12 and 14 times.
+/// alert bits fell 12 and 14 times, and both are reported clear once at the
+/// start of the run.
 #[test]
 fn each_service_request_is_one_incident() {
     let raw = edges(|mask| mask);
@@ -68,15 +69,23 @@ fn each_service_request_is_one_incident() {
     let held = edges(|mask| hold.observe(mask));
 
     let falls = |bit| of_bit(&raw, bit).iter().filter(|(_, on)| !on).count();
-    assert_eq!((falls(33), falls(34)), (12, 14));
+    assert_eq!((falls(33), falls(34)), (13, 15));
     assert_eq!(
         of_bit(&held, 33),
-        [(1_797_242_773, true), (1_798_040_603, false)]
+        [
+            (1_796_643_365, false),
+            (1_797_242_773, true),
+            (1_798_040_603, false)
+        ]
     );
     // The bit fell 22 s earlier, while the machine was still heating up.
     assert_eq!(
         of_bit(&held, 34),
-        [(1_796_978_560, true), (1_798_041_209, false)]
+        [
+            (1_796_643_365, false),
+            (1_796_978_560, true),
+            (1_798_041_209, false)
+        ]
     );
     for bit in (0..64).filter(|bit| ![33, 34].contains(bit)) {
         assert_eq!(of_bit(&held, bit), of_bit(&raw, bit), "bit {bit}");

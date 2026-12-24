@@ -142,40 +142,77 @@ impl<const N: usize> Default for SignalQueue<N> {
     }
 }
 
+/// Alert bit 13, `coffee_ready`: the machine shows its ready screen.
+pub const COFFEE_READY: u64 = 1 << 13;
+
 /// Alert bit 17, `please_wait`: up for the last 5-8 s before the machine
 /// switches off, and for a few seconds after a brew.
 pub const PLEASE_WAIT: u64 = 1 << 17;
 
+/// The alerts whose level is reported once per boot even when they are clear:
+/// `insert_tray`, `fill_water`, `empty_grounds`, `insert_coffee_bin`,
+/// `no_beans`, `decalc_alert` and `cleaning_alert`, the ones the dashboard keeps
+/// open until it hears that they cleared.
+pub const BASELINE_BITS: u64 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 4) | (1 << 10) | SERVICE_BITS;
+
+/// `decalc_alert` and `cleaning_alert`, which the machine also drops while it
+/// starts up or runs a programme.
+const SERVICE_BITS: u64 = (1 << 33) | (1 << 34);
+
 /// Turns successive alert masks into per-bit transitions.
 ///
-/// The first mask of a boot reports every set bit as switched on, so the
-/// backend learns what was already active; a bit that cleared while the board
-/// was down is reported when it next changes. Later masks report only the bits
-/// that moved, so a poll that reads the same mask again reports nothing.
+/// The first mask of a boot reports every set bit as switched on and the clear
+/// ones of [`BASELINE_BITS`] as switched off, so the backend learns what was
+/// already active and what cleared while the board was down. Later masks report
+/// only the bits that moved, so a poll that reads the same mask again reports
+/// nothing. The clear level of `decalc_alert` and `cleaning_alert` waits for the
+/// first mask with [`COFFEE_READY`].
+///
+/// [`COFFEE_READY`] itself is not reported: it moves twice per brew, and
+/// [`SignalQueue`] is short.
 ///
 /// A machine that is switching off clears alerts nobody has dealt with, so a
-/// bit that clears under [`PLEASE_WAIT`] is reported by the first mask without
+/// bit that is clear under [`PLEASE_WAIT`] is reported by the first mask without
 /// it, if it is still clear then.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct AlertEdges {
+    /// The bits to report once even if they are clear.
+    owed: u64,
     /// The bits whose last reported level is on.
     reported: u64,
+}
+
+impl Default for AlertEdges {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AlertEdges {
     /// No mask seen yet.
     pub const fn new() -> Self {
-        Self { reported: 0 }
+        Self {
+            owed: BASELINE_BITS,
+            reported: 0,
+        }
     }
 
     /// Feeds one trusted mask; returns the transitions to report, the bits
     /// that rose before those that cleared.
     pub fn observe(&mut self, mask: u64) -> impl Iterator<Item = (u8, bool)> {
+        let settled = if mask & COFFEE_READY != 0 {
+            u64::MAX
+        } else {
+            !SERVICE_BITS
+        };
+        let mask = mask & !COFFEE_READY;
         let rose = mask & !self.reported;
         let cleared = if mask & PLEASE_WAIT != 0 {
             0
         } else {
-            self.reported & !mask
+            let cleared = (self.reported | (self.owed & settled)) & !mask;
+            self.owed &= !settled;
+            cleared
         };
         self.reported = (self.reported | rose) & !cleared;
         let bits = |set: u64| (0..64u8).filter(move |bit| set & (1 << bit) != 0);
@@ -660,8 +697,18 @@ mod tests {
     fn alert_edges_report_changes_only() {
         let mut edges = AlertEdges::new();
         assert_eq!(
-            edges.observe((1 << 1) | (1 << 33)).collect::<Vec<_>>(),
-            [(1, true), (33, true)]
+            edges
+                .observe(COFFEE_READY | (1 << 1) | (1 << 33))
+                .collect::<Vec<_>>(),
+            [
+                (1, true),
+                (33, true),
+                (0, false),
+                (2, false),
+                (4, false),
+                (10, false),
+                (34, false)
+            ]
         );
         assert_eq!(edges.observe((1 << 1) | (1 << 33)).count(), 0);
         assert_eq!(
@@ -681,6 +728,35 @@ mod tests {
     }
 
     #[test]
+    fn service_requests_are_reported_clear_by_a_ready_machine_only() {
+        let mut edges = AlertEdges::new();
+        let first: Vec<_> = edges.observe(0).map(|(bit, _)| bit).collect();
+        assert_eq!(first, [0, 1, 2, 4, 10]);
+        // The clean was asked for all along; the descale was not.
+        assert_eq!(
+            edges.observe(COFFEE_READY | (1 << 34)).collect::<Vec<_>>(),
+            [(34, true), (33, false)]
+        );
+        assert_eq!(edges.observe(COFFEE_READY | (1 << 34)).count(), 0);
+    }
+
+    #[test]
+    fn a_boot_during_the_wait_reports_the_clear_levels_after_it() {
+        let mut edges = AlertEdges::new();
+        assert_eq!(edges.observe(PLEASE_WAIT).collect::<Vec<_>>(), [(17, true)]);
+        let after: Vec<_> = edges.observe(COFFEE_READY | (1 << 2)).collect();
+        assert_eq!(after[0], (2, true));
+        assert_eq!(
+            after[1..].iter().fold(0, |bits, (bit, on)| {
+                assert!(!on);
+                bits | 1 << bit
+            }),
+            (BASELINE_BITS & !(1 << 2)) | PLEASE_WAIT
+        );
+        assert_eq!(edges.observe(1 << 2).count(), 0);
+    }
+
+    #[test]
     fn a_clear_held_back_is_reported_once_the_wait_ends() {
         let mut edges = AlertEdges::new();
         let _ = edges.observe(1 << 1);
@@ -695,6 +771,7 @@ mod tests {
     fn an_alert_that_rises_during_the_wait_is_reported_at_once() {
         // The drawer fills up: please_wait after the brew, then empty_grounds.
         let mut edges = AlertEdges::new();
+        let _ = edges.observe(0);
         let _ = edges.observe(PLEASE_WAIT);
         assert_eq!(
             edges.observe(PLEASE_WAIT | (1 << 2)).collect::<Vec<_>>(),

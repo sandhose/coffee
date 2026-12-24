@@ -122,7 +122,7 @@ There is no separate seconds field: an exact `at` already carries the second.
 | `seq`    | integer 0..2³²−1 | yes | per-run sequence number, assigned when the transition happens |
 | `boot`   | integer 0..65535 | yes | board boot id; informational only |
 | `at`     | integer ≥ 1704067200 | no | wall-clock unix seconds of the transition; omit when the clock is not synced |
-| `alert`  | integer 0..63    | one of `alert`/`status` | alert bit index (`jura_protocol::status::alert_ef562`); the board does not send bit 13, `coffee_ready` |
+| `alert`  | integer 0..63    | one of `alert`/`status` | alert bit index (`jura_protocol::status::alert_ef562`); the board does not send bit 13, `coffee_ready`, and sends bits 0, 1, 2, 4, 10, 33 and 34 at least once per boot even when they are clear |
 | `on`     | boolean          | with `alert` | new level of that bit |
 | `status` | string `[a-z][a-z0-9_]{0,31}` | one of `alert`/`status` | the board sends `booting` at once, once per boot, then `away` (no session with the machine), `machine_off` (no session because the machine switched off), `connected`, `machine_alert` (a blocking alert), `descaling`, `cleaning` and `care` (a care programme of a kind not yet known, which may later turn into `descaling`) once each has held for 60 s, dated when it began. A running programme outranks `connected` and `machine_alert`. Any name matching the pattern is stored. |
 
