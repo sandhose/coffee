@@ -19,7 +19,7 @@ export interface Brew {
 
 export interface DayUse {
   date: string;
-  /** Seconds. `on` includes care programmes and blocked time. */
+  /** Seconds. `on` includes care programmes and the time of incidents. */
   on: number;
   care: number;
   blocked: Record<SupplyKind, number>;
@@ -85,7 +85,7 @@ export function summarise(log: MachineLog, brews: Brew[]): SuppliesSummary | nul
   return {
     observedSince,
     state: log.state,
-    stateSince: log.state === "off" ? lastOn.end : log.state === "unknown" ? null : lastOn.start,
+    stateSince: log.state === "off" ? lastOn.end : log.state === "away" ? null : lastOn.start,
     incidents,
     intervals,
     since: { water: sinceLast("water"), grounds: sinceLast("grounds"), tray: sinceLast("tray"), beans: sinceLast("beans") },

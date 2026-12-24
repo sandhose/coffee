@@ -1,14 +1,13 @@
 import { brewsBetween } from "@/lib/aggregate";
 import { careSessions, dueEpisodes, dueSince, type ReminderEdge } from "@/lib/care";
 import { gapDates, workdayMean } from "@/lib/incomplete";
-import { statusPoints } from "@/lib/machine/away";
 import { activeAlerts, type StoredSignal } from "@/lib/machine/signals";
 import { PER_WORKDAY_WEEKS, brewsByDate, periodStats, windowStart } from "@/lib/periods";
 import { ALERT_BIT, CARE_CLEANING, CARE_DESCALING, CARE_FILTER, cupsOf, isCare } from "@/lib/products";
 import { median } from "@/lib/stats";
 import { addDays, localParts, midnightUtc } from "@/lib/time";
 import type { MachineSummary, Overview } from "@/lib/types/overview";
-import { allEvents, allSignals, cachedUntilChange, missingBrews, nowS, primaryMachine, toItem, type EventRow } from "./db";
+import { allEvents, allSignals, cachedUntilChange, machineStatus, missingBrews, nowS, primaryMachine, toItem, type EventRow } from "./db";
 
 /** Last signal of each run, in the order the runs were heard from. */
 function runEnds(signals: StoredSignal[]): Map<number, number> {
@@ -56,7 +55,7 @@ export async function getOverview(db: D1Database): Promise<Overview> {
     const reminders = signals.filter(
       (s): s is StoredSignal & ReminderEdge => s.bit === ALERT_BIT.decalc || s.bit === ALERT_BIT.cleaning,
     );
-    const status = statusPoints(signals, events.dated, Infinity, Infinity).at(-1);
+    const status = (await machineStatus(db)).at(-1);
 
     return {
       brews,

@@ -3,6 +3,7 @@ import { formatWhen } from "@/components/overview";
 import { localParts } from "@/lib/time";
 import { useNow } from "@/lib/use-now";
 import { quantile } from "@/lib/stats";
+import { SHUTDOWN_CLEAR_S } from "@/lib/machine/incidents";
 import type { SupplyKind } from "@/lib/machine/signals";
 import { DAY_FROM, KIND, KIND_ORDER, MARK, WithSupplies, formatDuration, formatMoment, plural, secondsOf, tipMark } from "./shared";
 import { groundsForecast, type SuppliesSummary } from "./summary";
@@ -27,7 +28,7 @@ function Headline({ summary, now }: { summary: SuppliesSummary; now: number }) {
     );
   }
   if (summary.state === "off") {
-    const left = summary.incidents.filter((i) => i.endedBy === "machine_off" && Math.abs(i.end! - summary.stateSince!) <= 5);
+    const left = summary.incidents.filter((i) => i.endedBy === "machine_off" && summary.stateSince! - i.end! <= SHUTDOWN_CLEAR_S);
     return (
       <Status color="var(--chart-other)" title="Switched off">
         Since {since}.
@@ -42,10 +43,10 @@ function Headline({ summary, now }: { summary: SuppliesSummary; now: number }) {
       </Status>
     );
   }
-  if (summary.state === "unknown") {
+  if (summary.state === "away") {
     return (
-      <Status color="var(--chart-other)" title="Unknown">
-        The monitor restarted and has not reached the machine yet.
+      <Status color="var(--chart-other)" title="Out of reach">
+        The monitor has no contact with the machine.
       </Status>
     );
   }

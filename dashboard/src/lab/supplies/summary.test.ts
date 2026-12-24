@@ -31,7 +31,7 @@ describe("summarise", () => {
   });
 
   it("returns null before the machine was ever seen on", () => {
-    expect(summarise(log([], { on: [], state: "unknown" }), [])).toBeNull();
+    expect(summarise(log([], { on: [], state: "away" }), [])).toBeNull();
   });
 });
 

@@ -1,12 +1,10 @@
 import { queryOptions } from "@tanstack/react-query";
 import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
-import { LOG_BITS, buildLog } from "@/lib/machine/incidents";
-import type { Signal } from "@/lib/machine/signals";
-import { MACHINE_STATUSES, isCare } from "@/lib/products";
+import { isCare } from "@/lib/products";
 import { dayUse, summarise, type DayUse, type SuppliesSummary } from "@/lab/supplies/summary";
 import { live } from "@/queries/live";
-import { allEvents, allSignals, cachedUntilChange, nowS } from "../db";
+import { allEvents, cachedUntilChange, machineLog, nowS } from "../db";
 
 export interface SuppliesData {
   now: number;
@@ -15,15 +13,10 @@ export interface SuppliesData {
   days: DayUse[];
 }
 
-const inLog = (s: Signal) =>
-  s.bit === null ? (MACHINE_STATUSES as readonly (string | null)[]).includes(s.status) : LOG_BITS.includes(s.bit);
-
 const fetchSupplies = createServerFn({ method: "GET" }).handler(async (): Promise<SuppliesData> => {
   const { log, summary } = await cachedUntilChange(env.DB, "lab:supplies", async () => {
-    const [signals, { dated }] = await Promise.all([allSignals(env.DB), allEvents(env.DB)]);
-    const since = signals[0]?.ts ?? Infinity;
-    const brews = dated.filter((e) => !isCare(e.code) && e.ts >= since);
-    const log = buildLog(signals.filter(inLog), brews);
+    const [log, { dated }] = await Promise.all([machineLog(env.DB), allEvents(env.DB)]);
+    const brews = dated.filter((e) => !isCare(e.code));
     return { log, summary: summarise(log, brews) };
   });
   const now = nowS();

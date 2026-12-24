@@ -2,10 +2,9 @@ import { statusSegments } from "@/lib/aggregate";
 import { CARE_REPEAT_S, collapseCare } from "@/lib/care";
 import { packEvents, type Packed } from "@/lib/event-columns";
 import { gapsIn } from "@/lib/incomplete";
-import { statusPoints } from "@/lib/machine/away";
 import { periodOf, type Zoom } from "@/lib/time";
 import type { TimelineData } from "@/lib/types/timeline";
-import { allEvents, allSignals, cachedUntilChange, missingBrews, nowS, primaryMachine, toItem } from "./db";
+import { allEvents, cachedUntilChange, machineStatus, missingBrews, nowS, primaryMachine, toItem } from "./db";
 
 export async function getTimeline(db: D1Database, zoom: Zoom, anchor: string): Promise<Packed<TimelineData>> {
   const p = periodOf(zoom, anchor);
@@ -17,7 +16,7 @@ export async function getTimeline(db: D1Database, zoom: Zoom, anchor: string): P
       ...p,
       gaps: gapsIn(gaps, p.first, p.next),
       events: packEvents(rows.map((r) => toItem(r, primary))),
-      points: zoom === "month" ? [] : statusPoints(await allSignals(db), dated, p.start, p.end),
+      points: zoom === "month" ? [] : await machineStatus(db),
     };
   });
   const now = nowS();

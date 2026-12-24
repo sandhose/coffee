@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildLog, foldDrawer, type Incident } from "./incidents";
+import { statusPoints } from "./away";
+import { buildLog as build, foldDrawer, type Incident } from "./incidents";
 import type { Signal, SupplyKind } from "./signals";
 
 const T0 = 1_796_630_400;
@@ -12,6 +13,14 @@ function run(rows: ([number, number, 0 | 1] | [number, string])[], id = 1): Sign
       : { run: id, seq, ts: T0 + r[0], bit: null, active: null, status: r[1] },
   );
 }
+
+const byTime = (a: Signal, b: Signal) => a.ts - b.ts || a.seq - b.seq;
+/** Brews in use at every hour keep `away` from being read as the auto-off. */
+const inUse = [-60, 3000, 8950].map((s) => ({ ts: T0 + s }));
+const buildLog = (rows: Signal[], brews: { ts: number; n: number }[]) => {
+  const sorted = [...rows].sort(byTime);
+  return build(sorted, statusPoints(sorted, inUse), brews);
+};
 
 const shape = (rows: Signal[], brews: { ts: number; n: number }[] = []) =>
   buildLog(rows, brews).incidents.map((i) => [i.kind, i.start - T0, i.end === null ? null : i.end - T0, i.endedBy]);
@@ -30,8 +39,8 @@ describe("buildLog", () => {
 
   it("ends an incident at the shutdown, not when the stale alert clears at the next start", () => {
     const rows = run([[0, "connected"], [100, 1, 1], [3600, 17, 1], [3607, "away"], [9000, "connected"], [9018, 1, 0], [9018, 17, 0]]);
-    expect(shape(rows)).toEqual([["water", 100, 3600, "machine_off"]]);
-    expect(buildLog(rows, []).on.map((s) => [s.start - T0, s.end && s.end - T0])).toEqual([[0, 3600], [9018, null]]);
+    expect(shape(rows)).toEqual([["water", 100, 3607, "machine_off"]]);
+    expect(buildLog(rows, []).on.map((s) => [s.start - T0, s.end && s.end - T0])).toEqual([[0, 3607], [9000, null]]);
   });
 
   it("does not take an alert that the shutdown itself cleared for a fix", () => {
@@ -42,7 +51,7 @@ describe("buildLog", () => {
 
   it("opens a new incident when the alert is still there at the next start", () => {
     expect(shape(run([[0, "connected"], [100, 1, 1], [3600, 17, 1], [3607, "away"], [9000, 17, 0], [9100, 1, 0]]))).toEqual([
-      ["water", 100, 3600, "machine_off"],
+      ["water", 100, 3607, "machine_off"],
       ["water", 9000, 9100, "fixed"],
     ]);
   });

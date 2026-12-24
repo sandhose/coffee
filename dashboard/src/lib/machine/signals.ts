@@ -50,8 +50,6 @@ export const SUPPLY_OF_BIT: ReadonlyMap<number, SupplyKind> = new Map([
 
 /** Statuses during a care programme. */
 export const CARE_STATUSES: ReadonlySet<string> = new Set(["care", "descaling", "cleaning"]);
-/** Statuses that show the machine switched on. */
-export const ON_STATUSES: ReadonlySet<string> = new Set(["connected", "machine_alert", ...CARE_STATUSES]);
 
-/** Off/on flaps around reconnects are shorter than this. */
+/** An alert back within this time is the same incident. */
 export const FLAP_S = 45;

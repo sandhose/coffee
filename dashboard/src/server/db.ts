@@ -4,6 +4,9 @@
 import { getRequest } from "@tanstack/react-start/server";
 import { REVISION_TTL_MS } from "@/lib/freshness";
 import { recordingGaps, type RecordingGap } from "@/lib/incomplete";
+import type { StatusPoint } from "@/lib/aggregate";
+import { statusPoints } from "@/lib/machine/away";
+import { buildLog, type MachineLog } from "@/lib/machine/incidents";
 import type { StoredSignal } from "@/lib/machine/signals";
 import { FLAG_APPROX, codeName, isCare } from "@/lib/products";
 import { localParts, todayParis } from "@/lib/time";
@@ -175,6 +178,22 @@ export function allSignals(db: D1Database): Promise<StoredSignal[]> {
       )
       .all<StoredSignal>();
     return results.sort((a, b) => a.ts - b.ts || a.run - b.run || a.seq - b.seq);
+  });
+}
+
+/** Every change of the machine's status; whatever the page says about on, off or out of reach comes from it. */
+export function machineStatus(db: D1Database): Promise<StatusPoint[]> {
+  return cachedUntilChange(db, "machine-status", async () => {
+    const [signals, { dated }] = await Promise.all([allSignals(db), allEvents(db)]);
+    return statusPoints(signals, dated);
+  });
+}
+
+/** When someone had to see to the machine; stops and incidents both come from it. */
+export function machineLog(db: D1Database): Promise<MachineLog> {
+  return cachedUntilChange(db, "machine-log", async () => {
+    const [signals, points, { dated }] = await Promise.all([allSignals(db), machineStatus(db), allEvents(db)]);
+    return buildLog(signals, points, dated.filter((e) => !isCare(e.code)));
   });
 }
 

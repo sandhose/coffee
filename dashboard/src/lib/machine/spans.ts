@@ -1,7 +1,12 @@
-import { ALERT_BIT, MACHINE_STATUSES } from "../products";
-import { CARE_STATUSES, FLAP_S, ON_STATUSES, SUPPLY_OF_BIT, type Signal, type SupplyKind } from "./signals";
+// The machine's day as spans: its state, and the stops when it could not brew.
 
-export type MachineState = "on" | "off" | "care";
+import { statusSegments, type StatusPoint } from "../aggregate";
+import type { MachineStatus } from "../products";
+import type { Incident } from "./incidents";
+import { CARE_STATUSES, type SupplyKind } from "./signals";
+
+/** `away`: out of the monitor's reach, or the monitor is starting, so nothing is known. */
+export type MachineState = "on" | "off" | "care" | "away";
 
 export interface MachineSpan {
   from: number;
@@ -9,7 +14,8 @@ export interface MachineSpan {
   state: MachineState;
 }
 
-export interface BlockSpan {
+/** A time the machine could not brew: incidents that overlap make one stop. */
+export interface Stop {
   from: number;
   to: number;
   reasons: SupplyKind[];
@@ -24,107 +30,43 @@ export const REASON_LABEL: Record<SupplyKind, string> = {
   beans: "No beans",
 };
 
-/** Shorter absences are radio dropouts, unless the machine announced its shutdown. */
-const DROPOUT_S = 300;
-/** The machine raises please_wait this long before it goes off, at most. */
-const SHUTDOWN_NOTICE_S = 20;
-/** Alerts that clear this shortly before the machine goes off were cleared by the shutdown. */
-const FROZEN_S = 20;
-
-function stateOf(status: string): MachineState | null {
+export function stateOf(status: MachineStatus): MachineState {
   if (CARE_STATUSES.has(status)) return "care";
-  if (ON_STATUSES.has(status)) return "on";
-  return status === "away" ? "off" : null;
+  if (status === "connected" || status === "machine_alert") return "on";
+  return status === "off" ? "off" : "away";
 }
 
-/** Statuses `machineSpans` reads: the machine's own, and the monitor's while it searches for it. */
-export const SPAN_STATUSES = [...MACHINE_STATUSES, "scanning", "no_dongle", "connecting", "wifi_down", "ble_down"];
-/** Alert bits `machineSpans` and `blockSpans` read. */
-export const SPAN_BITS: ReadonlySet<number> = new Set([...SUPPLY_OF_BIT.keys(), ALERT_BIT.pleaseWait]);
-
-const byTime = (a: Signal, b: Signal) => a.ts - b.ts || a.seq - b.seq;
-
-type Span = { from: number; to: number; state: MachineState | null };
-
-function joinEqual(spans: Span[]): Span[] {
-  const out: Span[] = [];
-  for (const s of spans) {
-    const last = out[out.length - 1];
-    if (last && last.state === s.state && last.to === s.from) last.to = s.to;
-    else out.push({ ...s });
+/** The machine's states within [start, min(end, now)), from the points of `statusPoints`. */
+export function machineSpans(points: StatusPoint[], start: number, end: number, now: number): MachineSpan[] {
+  const out: MachineSpan[] = [];
+  for (const { from, to, status } of statusSegments(points, start, end, now)) {
+    const state = stateOf(status);
+    const last = out.at(-1);
+    if (last?.state === state && last.to === from) last.to = to;
+    else out.push({ from, to, state });
   }
   return out;
 }
 
-/**
- * When the machine was on, off or in a care programme within [start, min(end, now)).
- * Time without a trustworthy status is left out.
- */
-export function machineSpans(signals: Signal[], start: number, end: number, now: number): MachineSpan[] {
-  const sorted = [...signals].sort(byTime);
-  const waits = sorted.filter((s) => s.bit === ALERT_BIT.pleaseWait && s.active === 1).map((s) => s.ts);
-  const statuses = sorted.filter((s) => s.status !== null);
-  const spans: Span[] = [];
-  statuses.forEach((s, i) => {
-    const to = Math.min(statuses[i + 1]?.ts ?? now, now);
-    if (to <= s.ts) return;
-    let state = stateOf(s.status!);
-    const announced = waits.some((w) => w >= s.ts - SHUTDOWN_NOTICE_S && w <= s.ts + 5);
-    const previous = spans[spans.length - 1];
-    if ((state === null || state === "off") && !announced && to - s.ts < DROPOUT_S && previous) state = previous.state;
-    spans.push({ from: s.ts, to, state });
-  });
-  const steady = joinEqual(spans);
-  steady.forEach((s, i) => {
-    if (i > 0 && s.to - s.from < FLAP_S) s.state = steady[i - 1]!.state;
-  });
-  const stop = Math.min(end, now);
-  return joinEqual(steady)
-    .map((s) => ({ ...s, from: Math.max(s.from, start), to: Math.min(s.to, stop) }))
-    .filter((s): s is MachineSpan => s.state !== null && s.to > s.from);
-}
-
-/**
- * When an alert stopped the machine, one list entry per uninterrupted stop.
- * Alerts only count while the machine is on: the alert mask freezes when it goes off.
- */
-export function blockSpans(signals: Signal[], machine: MachineSpan[], now: number): BlockSpan[] {
-  const raw: { from: number; to: number; reason: SupplyKind }[] = [];
-  const open = new Map<number, number>();
-  let run: number | null = null;
-  const close = (bit: number, to: number) => {
-    const from = open.get(bit);
-    if (from !== undefined) raw.push({ from, to, reason: SUPPLY_OF_BIT.get(bit)! });
-    open.delete(bit);
-  };
-  for (const s of [...signals].sort(byTime)) {
-    // The board forgets its alerts when it restarts, and raises the active ones again.
-    if (run !== null && s.run !== run) for (const bit of [...open.keys()]) close(bit, s.ts);
-    run = s.run;
-    if (s.bit === null || !SUPPLY_OF_BIT.has(s.bit)) continue;
-    if (s.active === 0) close(s.bit, s.ts);
-    else if (!open.has(s.bit)) open.set(s.bit, s.ts);
-  }
-  for (const bit of [...open.keys()]) close(bit, now);
-
-  const offAt = new Set(machine.filter((m) => m.state === "off").map((m) => m.from));
-  const clipped = machine
-    .filter((m) => m.state === "on")
-    .flatMap((m) => raw.map((b) => ({ from: Math.max(b.from, m.from), to: Math.min(b.to, m.to), reason: b.reason, abandoned: offAt.has(m.to) && b.to >= m.to - FROZEN_S })))
-    .filter((b) => b.to > b.from)
-    .sort((a, b) => a.from - b.from);
-  const out: BlockSpan[] = [];
-  for (const b of clipped) {
-    const last = out[out.length - 1];
-    if (last && b.from - last.to < FLAP_S) {
-      last.to = Math.max(last.to, b.to);
-      last.abandoned ||= b.abandoned;
-      if (!last.reasons.includes(b.reason)) last.reasons.push(b.reason);
-    } else {
-      out.push({ from: b.from, to: b.to, reasons: [b.reason], abandoned: b.abandoned });
-    }
+/** The stops that `incidents`, in order of their start, add up to. */
+export function stopsOf(incidents: Incident[], now: number): Stop[] {
+  const out: Stop[] = [];
+  for (const i of incidents) {
+    const to = i.end ?? now;
+    const abandoned = i.endedBy === "machine_off";
+    const last = out.at(-1);
+    if (last && i.start <= last.to) {
+      last.to = Math.max(last.to, to);
+      last.abandoned ||= abandoned;
+      if (!last.reasons.includes(i.kind)) last.reasons.push(i.kind);
+    } else out.push({ from: i.start, to, reasons: [i.kind], abandoned });
   }
   return out;
+}
+
+/** The parts of `spans` within [start, end). */
+export function clip<T extends { from: number; to: number }>(spans: T[], start: number, end: number): T[] {
+  return spans.map((s) => ({ ...s, from: Math.max(s.from, start), to: Math.min(s.to, end) })).filter((s) => s.to > s.from);
 }
 
 export function totalSeconds(spans: { from: number; to: number }[]): number {

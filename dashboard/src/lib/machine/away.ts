@@ -39,14 +39,25 @@ export function classifyAway(points: StatusPoint[], waits: number[], uses: numbe
 const isMachineStatus = (s: Signal): s is Signal & StatusPoint => (MACHINE_STATUSES as readonly (string | null)[]).includes(s.status);
 
 /**
- * The machine's status changes in [start, end) and the last one before `start`,
- * with `away` and `off` told apart. `signals` and `events` are in time order.
+ * The board can pass on alerts minutes before it reports a status. Only a
+ * machine within reach has alerts, so the first one ends `booting` and `away`.
  */
-export function statusPoints(signals: Signal[], events: { ts: number }[], start: number, end: number): StatusPoint[] {
-  const points = signals.filter(isMachineStatus);
-  const from = points.findLastIndex((p) => p.ts < start);
+function heardAlerts(signals: Signal[]): StatusPoint[] {
+  const out: StatusPoint[] = [];
+  for (const s of signals) {
+    if (isMachineStatus(s)) out.push({ ts: s.ts, status: s.status });
+    else if (s.bit !== null && ["booting", "away"].includes(out.at(-1)?.status ?? "")) out.push({ ts: s.ts, status: "connected" });
+  }
+  return out;
+}
+
+/**
+ * Every change of the machine's status, with `away` and `off` told apart.
+ * `signals` and `events` are all there are, in time order.
+ */
+export function statusPoints(signals: Signal[], events: { ts: number }[]): StatusPoint[] {
   return classifyAway(
-    points.slice(Math.max(0, from)).filter((p) => p.ts < end).map(({ ts, status }) => ({ ts, status })),
+    heardAlerts(signals),
     signals.filter((s) => s.bit === ALERT_BIT.pleaseWait && s.active === 1).map((s) => s.ts),
     events.map((e) => e.ts),
   );

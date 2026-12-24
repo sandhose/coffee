@@ -31,12 +31,28 @@ describe("classifyAway", () => {
   });
 });
 
-it("selects the changes of a period and the one before it", () => {
-  const status = (ts: number, name: string) => ({ ts, run: 1, seq: ts, status: name, bit: null, active: null });
-  const signals = [status(0, "connected"), status(5000, "scanning"), status(6000, "away"), status(7000, "connected"), status(9000, "away")];
-  expect(statusPoints(signals, [{ ts: 100 }, { ts: 8900 }], 6500, 9000)).toEqual([
-    { ts: 6000, status: "off" },
-    { ts: 7000, status: "connected" },
-  ]);
-  expect(statusPoints(signals, [{ ts: 8900 }], Infinity, Infinity)).toEqual([{ ts: 9000, status: "away" }]);
+const status = (ts: number, name: string) => ({ ts, run: 1, seq: ts, status: name, bit: null, active: null });
+const alert = (ts: number, bit: number) => ({ ts, run: 1, seq: ts, status: null, bit, active: 1 });
+
+describe("statusPoints", () => {
+  it("skips the monitor's own statuses", () => {
+    const signals = [status(0, "connected"), status(5000, "scanning"), status(6000, "away"), status(7000, "connected"), status(9000, "away")];
+    expect(statusPoints(signals, [{ ts: 100 }, { ts: 8900 }]).map((p) => [p.ts, p.status])).toEqual([
+      [0, "connected"],
+      [6000, "off"],
+      [7000, "connected"],
+      [9000, "away"],
+    ]);
+  });
+
+  it("takes the first alert after a restart or an absence as contact with the machine", () => {
+    const signals = [status(0, "booting"), alert(77, 33), alert(82, 2), status(188, "machine_alert"), status(9000, "away"), alert(9900, 1)];
+    expect(statusPoints(signals, [])).toEqual([
+      { ts: 0, status: "booting" },
+      { ts: 77, status: "connected" },
+      { ts: 188, status: "machine_alert" },
+      { ts: 9000, status: "off" },
+      { ts: 9900, status: "connected" },
+    ]);
+  });
 });

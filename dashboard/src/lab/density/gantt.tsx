@@ -2,22 +2,23 @@ import type { ReactNode } from "react";
 import { TipRow } from "@/components/common";
 import { formatClock, formatShortDate, localParts } from "@/lib/time";
 import { daySecond, swarm, type DayEvents } from "./layout";
-import { REASON_LABEL, totalSeconds, type BlockSpan, type MachineSpan, type MachineState } from "@/lib/machine/spans";
+import { REASON_LABEL, totalSeconds, type MachineSpan, type MachineState, type Stop } from "@/lib/machine/spans";
 import { BrewDot, BrewTip, DayRow, DensityPanel, HourAxis, HourGrid, Legend, LegendItem, NowLine, ScrubRow, eventText, type Mark, type Plot } from "./shared";
 
 export const meta = {
   title: "The machine's day",
   blurb:
-    "When the machine was on, off (it switches itself off after an hour without a brew) or stopped until someone filled or emptied something, with the brews above. Machine state is known since 6 December.",
+    "When the machine was on, off (it switches itself off after an hour without a brew) or stopped until someone filled or emptied something, with the brews above. Alerts that overlap make one stop. Machine state is known since 6 December.",
 };
 
-const STATE_LABEL: Record<MachineState, string> = { on: "On", off: "Off", care: "Care programme" };
+const STATE_LABEL: Record<MachineState, string> = { on: "On", off: "Off", care: "Care programme", away: "Out of reach" };
 const STATE_COLOR: Record<MachineState, string> = {
   on: "color-mix(in srgb, var(--status-good) 45%, var(--card))",
   off: "var(--baseline)",
   care: "var(--foreground)",
+  away: "transparent",
 };
-const BLOCK_COLOR = "var(--status-critical)";
+const STOP_COLOR = "var(--status-critical)";
 const ABANDONED_COLOR = "color-mix(in srgb, var(--status-critical) 40%, var(--card))";
 
 function duration(s: number): string {
@@ -26,16 +27,16 @@ function duration(s: number): string {
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`;
 }
 
-function stops(n: number): string {
+function stopCount(n: number): string {
   return `${n} ${n === 1 ? "stop" : "stops"}`;
 }
 
-function summary(on: number, blocks: BlockSpan[]): string {
-  const fixed = blocks.filter((b) => !b.abandoned);
-  const abandoned = blocks.length - fixed.length;
+function summary(on: number, stops: Stop[]): string {
+  const fixed = stops.filter((b) => !b.abandoned);
+  const abandoned = stops.length - fixed.length;
   const parts = [
-    fixed.length > 0 && `${stops(fixed.length)} dealt with, ${duration(totalSeconds(fixed))} in all`,
-    abandoned > 0 && `${stops(abandoned)} left until the machine switched off`,
+    fixed.length > 0 && `${stopCount(fixed.length)} dealt with, ${duration(totalSeconds(fixed))} in all`,
+    abandoned > 0 && `${stopCount(abandoned)} left until the machine switched off`,
   ].filter(Boolean);
   return `On for ${duration(on)}${parts.length ? `; ${parts.join("; ")}` : ""}.`;
 }
@@ -52,7 +53,7 @@ function SpanTip({ title, span, now, children }: { title: string; span: { from: 
   );
 }
 
-function MachineRow({ plot, day, spans, blocks }: { plot: Plot; day: DayEvents; spans: MachineSpan[]; blocks: BlockSpan[] }) {
+function MachineRow({ plot, day, spans, stops }: { plot: Plot; day: DayEvents; spans: MachineSpan[]; stops: Stop[] }) {
   const { x, lo, hi, data, plotWidth } = plot;
   const week = data.zoom === "week";
   const size = week ? (plotWidth > 700 ? 8 : 6) : plotWidth > 700 ? 12 : 9;
@@ -76,7 +77,7 @@ function MachineRow({ plot, day, spans, blocks }: { plot: Plot; day: DayEvents; 
   // Stops come first so that they win over the span they lie on.
   const marks: Mark[] = [
     ...events.map((e, i) => ({ x: xs[i]!, y: cy(i), w: size, h: size, text: eventText(e), content: () => <BrewTip e={e} /> })),
-    ...blocks.map((b) => {
+    ...stops.map((b) => {
       const title = b.reasons.map((r) => REASON_LABEL[r]).join(", ");
       return spanMark(b, `${title} for ${duration(b.to - b.from)} from ${formatClock(b.from)}`, () => (
         <SpanTip title={title} span={b} now={data.now}>
@@ -100,9 +101,9 @@ function MachineRow({ plot, day, spans, blocks }: { plot: Plot; day: DayEvents; 
             <rect key={s.from} x={a} y={above + 2} width={Math.max(1, width)} height={bar} rx={2} fill={STATE_COLOR[s.state]} />
           );
         })}
-        {blocks.map((b) => {
+        {stops.map((b) => {
           const { a, width } = place(b);
-          return <rect key={b.from} x={a} y={above + 2} width={Math.max(1.5, width)} height={bar} fill={b.abandoned ? ABANDONED_COLOR : BLOCK_COLOR} />;
+          return <rect key={b.from} x={a} y={above + 2} width={Math.max(1.5, width)} height={bar} fill={b.abandoned ? ABANDONED_COLOR : STOP_COLOR} />;
         })}
         {events.map((e, i) => (
           <BrewDot key={i} e={e} cx={xs[i]!} cy={cy(i)} size={size} />
@@ -129,7 +130,7 @@ export function Variant() {
             <Bar color={STATE_COLOR.off} thin />
           </LegendItem>
           <LegendItem label="Stopped, needs someone">
-            <Bar color={BLOCK_COLOR} />
+            <Bar color={STOP_COLOR} />
           </LegendItem>
           <LegendItem label="Same, left until it switched off">
             <Bar color={ABANDONED_COLOR} />
@@ -143,14 +144,14 @@ export function Variant() {
       {(plot) => {
         const { data } = plot;
         const rows = plot.days.map((day, i) => ({ day, ...data.machine[i]! }));
-        const on = totalSeconds(rows.flatMap((r) => r.spans.filter((s) => s.state !== "off")));
-        const blocks = rows.flatMap((r) => r.blocks);
+        const on = totalSeconds(rows.flatMap((r) => r.spans.filter((s) => s.state === "on" || s.state === "care")));
+        const stops = rows.flatMap((r) => r.stops);
         const known = rows.some((r) => r.spans.length > 0);
         return (
           <>
             <p className="pb-2 text-xs text-muted-foreground">
               {known
-                ? summary(on, blocks)
+                ? summary(on, stops)
                 : "No machine state was recorded in this period."}
             </p>
             {rows.map((r) => (
