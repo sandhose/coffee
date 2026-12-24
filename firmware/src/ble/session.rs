@@ -22,7 +22,7 @@
 //! errors: see [`is_fatal`] for why the session can never observe one, and why
 //! the caller's link watcher is what actually ends a session.
 
-use embassy_time::{Duration, Instant};
+use coffee_core::session::{AlertWatch, Heartbeat, Schedule};
 use trouble_host::prelude::*;
 
 use crate::ble::MAX_SERVICES;
@@ -32,9 +32,6 @@ mod open;
 mod poll;
 mod refresh;
 mod run;
-mod schedule;
-
-use schedule::Schedule;
 
 /// Largest statistics blob we are prepared to read.
 const STATS_BUF_LEN: usize = 256;
@@ -112,17 +109,10 @@ pub struct Session<'a, 'd, C: Controller, P: PacketPool> {
     /// Who we are talking to, as `/metrics` labels it. Fixed for the session:
     /// About wins over the advertisement, and neither changes underneath us.
     machine: Option<MachineId>,
-    last_heartbeat: Instant,
-    /// Set when a heartbeat write failed non-fatally; see
-    /// [`HEARTBEAT_RETRY_INTERVAL`].
-    ///
-    /// [`HEARTBEAT_RETRY_INTERVAL`]: run::HEARTBEAT_RETRY_INTERVAL
-    heartbeat_retry: Option<Instant>,
-    session_start: Instant,
+    heartbeat: Heartbeat,
+    /// The last mask read, trusted or not, for the change-only log.
     last_alerts: Option<u64>,
-    /// The last mask read after the trust window, i.e. the only one an edge
-    /// may be computed against (see `read_status`).
-    last_trusted: Option<u64>,
+    watch: AlertWatch,
     /// The two inputs to the session's LED status. They are combined by
     /// [`status::session_status`] (MachineAlert > Degraded > Connected) and
     /// republished after every status read and every refresh outcome, so
@@ -134,14 +124,6 @@ pub struct Session<'a, 'd, C: Controller, P: PacketPool> {
     /// Set once a PROGRESS read or decode has failed non-fatally, so repeats
     /// warn only once per session instead of at every status poll.
     progress_warned: bool,
-    /// The status cadence in force: [`STATUS_INTERVAL`], or
-    /// [`BREW_STATUS_INTERVAL`] while the last payload showed a brew running.
-    /// Session-local like every other cadence here, and it starts slow — a
-    /// session opens with nothing observed, which is not a pour.
-    ///
-    /// [`STATUS_INTERVAL`]: poll::STATUS_INTERVAL
-    /// [`BREW_STATUS_INTERVAL`]: poll::BREW_STATUS_INTERVAL
-    status_interval: Duration,
     /// Last decoded PROGRESS payload, for the change-only capture log in
     /// [`Session::read_progress`] (byte 1's phase enum is only partially
     /// mapped; this is how future values get captured).

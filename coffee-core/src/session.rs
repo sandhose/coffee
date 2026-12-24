@@ -17,9 +17,14 @@ use jura_protocol::status::{BREW_EVENT_BITS, CARE_EVENT_BITS};
 use crate::clock::Uptime;
 use crate::snapshot::Trigger;
 
-/// Delay between two rounds, and the first delay of the failure backoff: every
-/// round that produced no counters doubles it, capped at
-/// [`ROUND_RETRY_MAX_MS`], and one that publishes resets it.
+/// Idle time before reconnecting after a session ended. BLE connection
+/// establishment to the dongle fails transiently (HCI 0x3E) often enough that
+/// reconnecting instantly would mostly produce failed attempts, and the dongle
+/// wants a moment to notice it is alone again.
+///
+/// Also the first delay of the failure backoff: every round that produced no
+/// counters doubles it, capped at [`ROUND_RETRY_MAX_MS`], and one that
+/// publishes resets it.
 ///
 /// A switched-off machine (the office one sleeps overnight) costs a 20 s scan
 /// per round, and scans take coex airtime from Wi-Fi.
@@ -813,7 +818,7 @@ mod tests {
             );
             // Far past the width of the shift.
             for _ in 0..100 {
-                assert!(sched.failed(counters, at(1050)) == 300_000);
+                assert_eq!(sched.failed(counters, at(1050)), 300_000);
             }
         }
     }

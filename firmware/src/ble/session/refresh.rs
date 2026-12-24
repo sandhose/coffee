@@ -1,6 +1,7 @@
 //! The statistics handshake that reads the lifetime and maintenance counters
 //! and the service-interval percentages.
 
+use coffee_core::session::{ANSWER_ATTEMPTS, AnswerPoll, AnswerStep, Counters};
 use defmt::{debug, info, warn};
 use embassy_time::{Duration, Instant, Timer};
 use jura_protocol as jura;
@@ -16,11 +17,6 @@ use crate::metrics::{self, Rejected, Trigger};
 /// taken much earlier still shows the previous command's completion marker.
 const STATS_SETTLE: Duration = Duration::from_millis(4000);
 pub(super) const STATS_POLL_INTERVAL: Duration = Duration::from_millis(500);
-/// Read-backs during which a marker for this query's mode may still belong to
-/// the previous query of the same mode (phase 1 of the readiness poll, see 5e).
-const STATS_ACK_ATTEMPTS: usize = 6;
-/// Read-backs spent waiting for this command's own marker (phase 2).
-const STATS_POLL_ATTEMPTS: usize = 20;
 /// How often the data characteristic is re-read when the blob it returns does
 /// not have the shape the query asked for.
 const STATS_DATA_ATTEMPTS: usize = 3;
@@ -34,6 +30,15 @@ pub(super) enum Query {
     Maintenance,
     /// The service-interval percentages.
     Wear,
+}
+
+impl From<Counters> for Query {
+    fn from(counters: Counters) -> Self {
+        match counters {
+            Counters::Lifetime => Self::Lifetime,
+            Counters::Maintenance => Self::Maintenance,
+        }
+    }
 }
 
 impl Query {
@@ -122,22 +127,13 @@ where
         // -------------------------------------------------------
         // 5e. Two-phase readiness poll.
         //
-        // The read-back carries a marker and the mode of the query it
-        // belongs to (see `jura::stats::readiness`), and keeps both until
-        // the dongle picks the next command up. A marker with another
-        // mode's echo is therefore never this query's; one with the right
-        // echo can still be the previous query of the same mode.
-        //
-        // So: for the first STATS_ACK_ATTEMPTS reads a marker only counts
-        // once a read-back without it has been seen; after that it is
-        // accepted. Missing the transition is possible — the dongle may
-        // finish before the first read, as it regularly does for the care
-        // query — which is why the shape check in 5f still guards the
-        // metrics.
+        // `jura::stats::readiness` reads one read-back, `AnswerPoll` says
+        // when a marker is this query's. It can be wrong, which is why the
+        // shape check in 5f still guards the metrics.
         // -------------------------------------------------------
-        let mut acked = false;
+        let mut poll = AnswerPoll::default();
         let mut ready = false;
-        for attempt in 0..STATS_ACK_ATTEMPTS + STATS_POLL_ATTEMPTS {
+        for attempt in 0..ANSWER_ATTEMPTS {
             self.heartbeat_if_due().await?;
             // A status read is a different characteristic from `stats_cmd` and
             // writes nothing, so it perturbs the sticky-0x0E completion marker
@@ -173,21 +169,22 @@ where
             );
 
             let readiness = jura::stats::readiness(&buf[..n], mode);
-            if readiness == Readiness::Pending {
-                if !acked {
+            match poll.observe(attempt, readiness) {
+                AnswerStep::Wait => {}
+                AnswerStep::TakenUp => {
                     info!("[{}] command taken up after {} poll(s)", tag, attempt + 1);
                 }
-                acked = true;
-            } else if acked || attempt >= STATS_ACK_ATTEMPTS {
-                info!(
-                    "[{}] {:?} after {} poll(s) (ack seen: {})",
-                    tag,
-                    readiness,
-                    attempt + 1,
-                    acked
-                );
-                ready = readiness == Readiness::Complete;
-                break;
+                AnswerStep::Answered => {
+                    info!(
+                        "[{}] {:?} after {} poll(s) (ack seen: {})",
+                        tag,
+                        readiness,
+                        attempt + 1,
+                        poll.acked()
+                    );
+                    ready = readiness == Readiness::Complete;
+                    break;
+                }
             }
             Timer::after(STATS_POLL_INTERVAL).await;
         }

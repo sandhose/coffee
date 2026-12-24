@@ -3,29 +3,17 @@
 use core::cell::Cell;
 
 use coffee_core::care::Programme;
+use coffee_core::session::{Due, HEARTBEAT_RETRY_MS};
 use defmt::{info, warn};
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Instant, Timer};
 use jura_protocol as jura;
 use trouble_host::prelude::*;
 
 use super::refresh::Query;
 use super::{Session, is_fatal};
+use crate::clock::now_uptime;
 use crate::metrics::Trigger;
 use crate::{metrics, wdt};
-
-/// The dongle drops an unattended connection ~20 s after it was established
-/// and wants a heartbeat at least every ~10 s; stay well inside that.
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(6);
-/// How long after a heartbeat write that failed non-fatally before trying
-/// again.
-///
-/// Without it the retry would be immediate — the write leaves
-/// `last_heartbeat` untouched precisely so the dongle still sees one every
-/// [`HEARTBEAT_INTERVAL`], which also means the deadline stays in the past —
-/// and the tick loop would spin on an error that comes back instantly (an
-/// empty packet pool does). One second is short against the dongle's ~10 s
-/// tolerance and long enough not to be a busy loop.
-pub(super) const HEARTBEAT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 impl<'a, 'd, C, P> Session<'a, 'd, C, P>
 where
@@ -44,32 +32,10 @@ where
     // cannot race — a status read falling due during the ~10 s
     // statistics handshake just waits for it.
     //
-    // Scheduling, in one place:
-    //
-    // - status every STATUS_INTERVAL — BREW_STATUS_INTERVAL while
-    //   the payload says a brew is running — and a heartbeat
-    //   every HEARTBEAT_INTERVAL, both unconditional;
-    // - the lifetime counters right away, then every
-    //   BACKGROUND_STATS_INTERVAL — but the status read diffs the
-    //   alert mask and pulls that deadline in to
-    //   EVENT_REFRESH_DELAY whenever a brew-completion bit rises
-    //   (5a), which is what actually keeps `jura_brews_total`
-    //   fresh;
-    // - the maintenance counters once at session start, then only
-    //   on a care event or every MAINTENANCE_FALLBACK_EVERY
-    //   background lifetime refresh. They move a handful of times
-    //   a week, so a cadence of their own would be pure link
-    //   traffic;
-    // - the service-interval percentages once after each
-    //   maintenance refresh that published. The machine may refuse
-    //   them while a care programme runs, so their outcome reaches
-    //   neither the round counters, the backoff nor the LED.
-    //
-    // A refresh whose deadline is pulled in is never pushed out
-    // by a later trigger (see `pull_in`), and only one runs per
-    // wake — lifetime first when both are due (5c). One that
-    // fails puts itself back on the schedule sooner than the
-    // background cadence, on a backoff (see `Schedule::retry`).
+    // When each read is due is `coffee_core::session::Schedule`'s to
+    // say. Only one statistics query runs per wake (5c), and the
+    // outcome of the wear read reaches neither the round counters,
+    // the backoff nor the LED.
     // -----------------------------------------------------------
     /// Runs until the link dies; `refreshes` counts the statistics refreshes
     /// that published, which the caller reads after the session is gone.
@@ -82,18 +48,8 @@ where
             // statistics right away; a handshake that overruns a
             // deadline leaves it in the past too, and `Timer::at` then
             // returns at once rather than drifting.
-            let mut wake = self
-                .sched
-                .next_status
-                .min(self.sched.next_lifetime)
-                .min(self.heartbeat_due_at());
-            for at in [self.sched.next_care, self.sched.next_wear]
-                .into_iter()
-                .flatten()
-            {
-                wake = wake.min(at);
-            }
-            Timer::at(wake).await;
+            let wake = self.sched.wake_at().min(self.heartbeat.due_at());
+            Timer::at(Instant::from_millis(wake.as_millis())).await;
             wdt::stamp_ble();
 
             // 5a, on its own cadence — rescheduled before the read, so a read
@@ -103,7 +59,7 @@ where
             // -------------------------------------------------------
             // 5b. Heartbeat, tracked across the whole session: only a
             // heartbeat write resets the timer, so the dongle keeps
-            // seeing one every HEARTBEAT_INTERVAL no matter what else
+            // seeing one every HEARTBEAT_INTERVAL_MS no matter what else
             // the session was busy with.
             // -------------------------------------------------------
             self.heartbeat_if_due().await?;
@@ -117,36 +73,28 @@ where
             // command's completion marker (see 5e), so a read hands
             // back the other query's answer (the maintenance blob
             // parsed as lifetime product counters gives 1.6 M
-            // ristretti). STATS_STAGGER keeps them apart.
+            // ristretti). The schedule keeps them STATS_STAGGER_MS apart.
             //
             // Rescheduling happens here, before the handshake, so no
             // refresh can retry itself in a tight loop: a failed one
             // comes back only because 5e/5f pull its deadline in
-            // explicitly, on a backoff (see `Schedule::retry`).
+            // explicitly, on a backoff (see `Schedule::failed`).
             // -------------------------------------------------------
-            let now = Instant::now();
-            let lifetime = now >= self.sched.next_lifetime;
-            let care_due = self.sched.next_care.is_some_and(|at| now >= at);
-            if !lifetime && !care_due {
-                if self.sched.next_wear.is_some_and(|at| now >= at) {
-                    self.sched.take_wear(now);
+            let (counters, trigger) = match self.sched.take_due(now_uptime()) {
+                None => continue,
+                Some(Due::Wear) => {
                     // The maintenance refresh after the programme brings the
                     // next read.
                     if !matches!(crate::care::snapshot(), Programme::Running { .. }) {
                         self.refresh(Query::Wear, Trigger::Interval).await?;
                     }
+                    continue;
                 }
-                continue;
-            }
-
-            let trigger = self.sched.take(lifetime, now);
+                Some(Due::Counters(counters, trigger)) => (counters, trigger),
+            };
             metrics::record_refresh(trigger);
 
-            let query = if lifetime {
-                Query::Lifetime
-            } else {
-                Query::Maintenance
-            };
+            let query = Query::from(counters);
             // The refresh's verdict also drives the LED: a session
             // that stays up but stops producing usable counters is
             // `Degraded`, not `Connected` (and not, on its own,
@@ -154,32 +102,15 @@ where
             if self.refresh(query, trigger).await? {
                 refreshes.set(refreshes.get() + 1);
                 metrics::record_round(true);
-                // This query is healthy again: the next failure starts
-                // over at STATS_RETRY_INITIAL rather than at whatever the
-                // backoff had climbed to.
-                if lifetime {
-                    self.sched.lifetime_failures = 0;
-                } else {
-                    self.sched.care_failures = 0;
-                    self.sched.wear_after_care();
-                }
+                self.sched.succeeded(counters, now_uptime());
                 self.refresh_failed = false;
             } else {
                 metrics::record_round(false);
-                let delay = self.sched.retry(lifetime);
-                warn!("[{}] retrying in {=u64} s", query.tag(), delay.as_secs());
+                let delay_ms = self.sched.failed(counters, now_uptime());
+                warn!("[{}] retrying in {=u64} s", query.tag(), delay_ms / 1000);
                 self.refresh_failed = true;
             }
             self.publish_status();
-        }
-    }
-
-    /// When the next heartbeat write is allowed to happen.
-    fn heartbeat_due_at(&self) -> Instant {
-        let due = self.last_heartbeat + HEARTBEAT_INTERVAL;
-        match self.heartbeat_retry {
-            Some(at) => due.max(at),
-            None => due,
         }
     }
 
@@ -189,7 +120,7 @@ where
     /// Checked from the main tick and from both inner polling loops, so that a
     /// ~10 s statistics handshake cannot starve it.
     pub(super) async fn heartbeat_if_due(&mut self) -> Result<(), BleHostError<C::Error>> {
-        if Instant::now() < self.heartbeat_due_at() {
+        if now_uptime() < self.heartbeat.due_at() {
             return Ok(());
         }
         let written = self
@@ -198,8 +129,7 @@ where
             .await;
         match written {
             Ok(()) => {
-                self.last_heartbeat = Instant::now();
-                self.heartbeat_retry = None;
+                self.heartbeat.sent(now_uptime());
                 info!("[ble] heartbeat sent");
                 Ok(())
             }
@@ -207,9 +137,9 @@ where
                 warn!(
                     "[ble] heartbeat write failed: {:?}, retrying in {=u64} s",
                     e,
-                    HEARTBEAT_RETRY_INTERVAL.as_secs()
+                    HEARTBEAT_RETRY_MS / 1000
                 );
-                self.heartbeat_retry = Some(Instant::now() + HEARTBEAT_RETRY_INTERVAL);
+                self.heartbeat.failed(now_uptime());
                 Ok(())
             }
             Err(e) => Err(e),

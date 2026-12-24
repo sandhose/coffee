@@ -144,10 +144,6 @@ Open items:
 - Add a `cause` label to `jura_ble_rounds_total`: it changes the `/metrics`
   output and its golden test, and the in-session failures and `sim.rs` would
   need a cause too.
-- Move `ble::session::schedule::Schedule` into `coffee-core` for host tests:
-  it must first stop using `embassy_time::Instant` (coffee-core has its own
-  `Uptime`), take `now` in `new`/`retry`, and gain methods in place of the
-  field access `Session` does.
 
 ## Current milestone
 

@@ -9,6 +9,7 @@
 
 use core::cell::Cell;
 
+use coffee_core::session::RoundBackoff;
 use defmt::{info, warn};
 use embassy_futures::select::{Either3, select3};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
@@ -37,24 +38,6 @@ const SCAN_WINDOW: Duration = Duration::from_micros(6_875);
 const MERGE_WINDOW: Duration = Duration::from_millis(800);
 /// How long to wait for the connection to be established.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// Idle time before reconnecting after a session ended. BLE connection
-/// establishment to the dongle fails transiently (HCI 0x3E) often enough that
-/// reconnecting instantly would mostly produce failed attempts, and the dongle
-/// wants a moment to notice it is alone again.
-///
-/// Also the first delay of the failure backoff: every round that produced no
-/// counters doubles it, capped at [`RETRY_INTERVAL_MAX`], and the first one
-/// that publishes resets it. Without the backoff a switched-off machine (the
-/// office one sleeps overnight) would cost a 20 s scan every 10 s, taking coex
-/// airtime from Wi-Fi (see [`SCAN_INTERVAL`] on what that costs).
-const RETRY_INTERVAL: Duration = Duration::from_secs(10);
-/// Cap on the backoff over consecutive failed rounds (see [`RETRY_INTERVAL`]).
-///
-/// It bounds how long a machine that has just been switched on goes unnoticed.
-/// At the cap, a machine that is off costs one [`SCAN_TIMEOUT`] scan every
-/// 50 s: scanning 40% of the time, the receiver on about 3.4% of it at
-/// [`SCAN_WINDOW`] in [`SCAN_INTERVAL`].
-const RETRY_INTERVAL_MAX: Duration = Duration::from_secs(30);
 /// How often the watchdog is stamped while waiting between rounds (see
 /// [`idle`]). Short enough to leave the grace period most of its margin, and
 /// the only periodic wake left in a round that has nothing to do.
@@ -117,9 +100,7 @@ impl RoundFailure {
 /// `record_round(false)`, one log line, one backoff.
 #[embassy_executor::task]
 pub async fn run(stack: &'static BleStack, mut central: BleCentral, sink: &'static AdvSink) {
-    // Delay before the next round. Reset by a round that published counters,
-    // doubled by one that did not — see [`RETRY_INTERVAL`].
-    let mut retry = RETRY_INTERVAL;
+    let mut backoff = RoundBackoff::new();
 
     loop {
         let peer = find_dongle(&mut central, sink).await;
@@ -134,27 +115,17 @@ pub async fn run(stack: &'static BleStack, mut central: BleCentral, sink: &'stat
 
         // The one place a round becomes a metric. Everything above logs what
         // it saw and returns; nothing above counts.
-        match outcome {
-            Ok(_) => retry = RETRY_INTERVAL,
-            Err(cause) => {
-                warn!(
-                    "[ble] round failed ({}), retrying in {=u64} s",
-                    cause.as_str(),
-                    retry.as_secs()
-                );
-                metrics::record_round(false);
-            }
+        let retry = Duration::from_millis(backoff.after_round(outcome.is_ok()));
+        if let Err(cause) = outcome {
+            warn!(
+                "[ble] round failed ({}), retrying in {=u64} s",
+                cause.as_str(),
+                retry.as_secs()
+            );
+            metrics::record_round(false);
         }
 
         idle(retry).await;
-        if outcome.is_err() {
-            retry = Duration::from_secs(
-                retry
-                    .as_secs()
-                    .saturating_mul(2)
-                    .min(RETRY_INTERVAL_MAX.as_secs()),
-            );
-        }
     }
 }
 
@@ -373,7 +344,7 @@ async fn attempt(
     crate::brew::reset();
     crate::care::reset();
     // Back to `Scanning` immediately rather than waiting out
-    // `RETRY_INTERVAL` showing a stale `Connected`; the top of the
+    // the retry delay showing a stale `Connected`; the top of the
     // next iteration will set it again regardless.
     status::set(status::SystemStatus::Scanning);
 

@@ -1,14 +1,13 @@
 //! [`Session::open`]: discovery, the first heartbeat and the About read.
 
+use coffee_core::session::{AlertWatch, Heartbeat, Schedule};
 use defmt::{info, warn};
-use embassy_time::Instant;
 use jura_protocol as jura;
 use trouble_host::prelude::*;
 
-use super::poll::STATUS_INTERVAL;
-use super::schedule::Schedule;
 use super::{PROGRESS_BUF_LEN, Session, is_fatal};
 use crate::ble::{MAX_SERVICES, Peer, log_machine_info, uuid};
+use crate::clock::now_uptime;
 use crate::metrics::MachineId;
 
 impl<'a, 'd, C, P> Session<'a, 'd, C, P>
@@ -44,7 +43,7 @@ where
             .characteristic_by_uuid(service, &uuid(jura::uuids::P_MODE))
             .await?;
 
-        let mut last_heartbeat = Instant::now();
+        let mut heartbeat = Heartbeat::new(now_uptime());
         if let Some(info) = peer.info {
             client
                 .write_characteristic(&p_mode, &jura::heartbeat(info.key))
@@ -122,7 +121,7 @@ where
             client
                 .write_characteristic(&p_mode, &jura::heartbeat(key))
                 .await?;
-            last_heartbeat = Instant::now();
+            heartbeat.sent(now_uptime());
             info!("[ble] heartbeat sent");
         }
 
@@ -137,20 +136,17 @@ where
             machine: about_info
                 .or(peer.info)
                 .map(|info| MachineId::new(info, peer.addr.into_inner())),
-            last_heartbeat,
-            heartbeat_retry: None,
-            session_start: Instant::now(),
+            heartbeat,
             last_alerts: None,
-            last_trusted: None,
+            watch: AlertWatch::new(now_uptime()),
             blocking_alert: false,
             refresh_failed: false,
             progress_warned: false,
-            status_interval: STATUS_INTERVAL,
             last_progress: [0u8; PROGRESS_BUF_LEN],
             last_progress_len: 0,
             last_progress_active: false,
             opening_log: Default::default(),
-            sched: Schedule::new(),
+            sched: Schedule::new(now_uptime()),
         }))
     }
 }
