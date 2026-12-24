@@ -41,7 +41,7 @@ As of 2026-12-24. "Built" means merged with host tests. Nothing has been flashed
 | 4 | Built: the backoff cap is 30 s, PROGRESS is logged in the trust window, a running brew is tracked from link-up, and a brew a dropped link interrupts is kept | The week of overnight scrape times, and what PROGRESS reports while a session opens |
 | 5 | Built: `POST /v1/snapshots`, its table, the board's Baseline ring delivery, the dashboard's missing brews and rinses, and `tools/stats-dump` | How far back the flash ring reaches (not read) |
 | 6 | Built: heartbeat, `contacts` and `outages`, and the dashboard's offline state | The 12 min freshness and single outage row on the real board |
-| 7 | Trial only: the mode echo check, and mode 8 read after each maintenance refresh, logged and on `/metrics` as `jura_care_wear_percent`. Nothing is pushed | The trial itself: one care cycle |
+| 7 | Built: the mode echo check, mode 8 read after each maintenance refresh, `POST /v1/readings` on change and once per boot, the `readings` table, and the dashboard's percentages with a range of brews and days until due | One care cycle: the step size, whether the percentage grows evenly with brews, and whether 100 coincides with the alerts |
 | 8 | Optional detail section built (raw byte, first target, `PARTIAL`), with a smaller event batch; no marker byte added to the decode table | The knob sweep, and whether doubles report strength at all |
 | 9 | Skipped: the board counted 1 aborted brew in 17 days (`jura_brew_aborted_total`, read 2026-12-24), so a table would stay nearly empty. Brews stopped early probably arrive as completed ones; see `docs/firmware-ideas-round3.md` | |
 | 10 | Not built: needs the owner's decision | |

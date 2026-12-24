@@ -9,7 +9,8 @@ import { addDays, localParts, midnightUtc } from "@/lib/time";
 import { totalsOf } from "@/lib/totals";
 import type { MachineSummary, Overview, PeriodPour } from "@/lib/types/overview";
 import { asMeasure } from "@/lib/volume";
-import { allEvents, allSignals, cachedUntilChange, careLog, countedByMachine, machineStatus, missingBrews, nowS, primaryMachine, productMedians, toItem, type EventRow } from "./db";
+import { serviceWear } from "@/lib/wear";
+import { allEvents, allSignals, cachedUntilChange, careLog, countedByMachine, machineStatus, missingBrews, nowS, primaryMachine, productMedians, toItem, wearReadings, type EventRow } from "./db";
 
 function perMachine(brews: EventRow[], undated: Omit<EventRow, "ts">[], primary: number | null): MachineSummary[] {
   const machines = new Map<number, MachineSummary>();
@@ -39,6 +40,13 @@ export async function getOverview(db: D1Database): Promise<Overview> {
 
     const { sessions, due, brewsSince, careTimes } = care;
     const status = (await machineStatus(db)).at(-1);
+    const regular = events.dated.filter((e) => e.machine === primary);
+    const wearInput = {
+      readings: await wearReadings(db),
+      care: regular.filter((e) => isCare(e.code)),
+      brews: regular.filter((e) => !isCare(e.code)),
+      paceUntil: midnightUtc(today),
+    };
 
     return {
       brews,
@@ -61,6 +69,7 @@ export async function getOverview(db: D1Database): Promise<Overview> {
         sessions,
         due,
         brewsSince,
+        wear: (["descaling", "cleaning"] as const).flatMap((kind) => serviceWear(kind, wearInput) ?? []),
         medianDays: median(sessions.flatMap((s) => s.daysSincePrevious ?? [])),
         medianBrews: median(sessions.flatMap((s) => s.brewsSincePrevious ?? [])),
         lastFilterChange: events.dated.findLast((e) => e.code === CARE_FILTER)?.ts ?? null,

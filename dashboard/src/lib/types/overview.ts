@@ -4,6 +4,7 @@ import type { MachineStatus } from "../products";
 import type { MachineCount } from "../snapshots";
 import type { EventItem } from "./event";
 import type { Poured } from "../volume";
+import type { ServiceWear } from "../wear";
 
 export interface SparkPoint {
   /** First and last Paris dates counted; `last` is today for the running period. */
@@ -40,6 +41,8 @@ export interface Maintenance {
   /** When the machine started asking for care; null when it is not. */
   dueSince: number | null;
   brewsSince: number;
+  /** The machine's own percentages, of the services it told since their last programme. */
+  wear: ServiceWear[];
   medianDays: number | null;
   medianBrews: number | null;
   lastFilterChange: number | null;

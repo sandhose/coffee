@@ -88,6 +88,7 @@ beforeAll(async () => {
     db.prepare("UPDATE contacts SET last_ms = ?1").bind(NOW),
     db.prepare("UPDATE events SET received_ms = ?1").bind(NOW),
     db.prepare("UPDATE signals SET received_ms = ?1").bind(NOW),
+    db.prepare("UPDATE readings SET received_ms = ?1").bind(NOW),
   ]);
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
 }, 60_000);
@@ -105,6 +106,17 @@ describe("the sections over the firmware's requests", () => {
     expect(undated).toHaveLength(sent.filter((e) => e.at === undefined).length);
     expect(await allSignals(db)).toHaveLength(bodies.flatMap((b) => b.signals ?? []).length);
     expect(await countedByMachine(db)).not.toHaveLength(0);
+  });
+
+  it("read the service percentages of the regular machine", async () => {
+    const { wear } = (await getOverview(db)).maintenance;
+    expect(wear).toMatchObject([
+      { kind: "descaling", percent: 10, left: null },
+      { kind: "cleaning", percent: 20 },
+    ]);
+    // 20 % after 42 brews, right to one step of 10.
+    const [, to] = wear[1]!.left!.brews;
+    expect(to).toBeCloseTo(4200 / 10 - 42);
   });
 
   it.each([

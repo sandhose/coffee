@@ -4,10 +4,10 @@ import { cachedUntilChange } from "./db";
 
 /** A database whose revision query answers with what `state` holds. */
 function fakeDb() {
-  const state = { cursor: 1, snapshots: 1, outages: 0, boardRuns: 1, revisionReads: 0 };
+  const state = { cursor: 1, snapshots: 1, readings: 1, outages: 0, boardRuns: 1, revisionReads: 0 };
   const first = async () => {
     state.revisionReads++;
-    return { events: state.cursor, snapshots: state.snapshots, outages: state.outages, boardRuns: state.boardRuns, runs: 1, seqs: 1 };
+    return { events: state.cursor, snapshots: state.snapshots, readings: state.readings, outages: state.outages, boardRuns: state.boardRuns, runs: 1, seqs: 1 };
   };
   return { state, db: { prepare: () => ({ first }) } as unknown as D1Database };
 }
@@ -35,13 +35,13 @@ describe("cachedUntilChange", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  it("reloads for a snapshot that came without events", async () => {
+  it.each(["snapshots", "readings"] as const)("reloads for %s that came without events", async (table) => {
     const { db, state } = fakeDb();
-    const load = vi.fn(async () => state.snapshots);
-    expect(await cachedUntilChange(db, "s", load)).toBe(1);
-    state.snapshots = 2;
+    const load = vi.fn(async () => state[table]);
+    expect(await cachedUntilChange(db, table, load)).toBe(1);
+    state[table] = 2;
     vi.advanceTimersByTime(REVISION_TTL_MS);
-    expect(await cachedUntilChange(db, "s", load)).toBe(2);
+    expect(await cachedUntilChange(db, table, load)).toBe(2);
   });
 
   it.each(["outages", "boardRuns"] as const)("reloads when a heartbeat adds to %s", async (table) => {

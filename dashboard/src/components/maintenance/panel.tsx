@@ -3,6 +3,7 @@ import { kindsLabel, type CareSession, type DueEpisode } from "@/lib/care";
 import { addMonths, formatClock, formatDate, formatDayMonth, formatShortDate, localParts, midnightUtc, startOfMonth } from "@/lib/time";
 import type { Overview } from "@/lib/types/overview";
 import { useNow } from "@/lib/use-now";
+import { PACE_DAYS, rangeText, type ServiceWear } from "@/lib/wear";
 import { cn } from "@/lib/utils";
 import { Panel, Swatch, TipRow, fmt, useTip } from "../common";
 import { formatDaysAgo, formatWhen, plural } from "../overview/format";
@@ -15,19 +16,22 @@ const LONG_GAP = 1.5;
 
 export function MaintenancePanel({ overview }: { overview: Overview }) {
   const now = useNow(overview.now);
-  const { sessions, due, dueSince, brewsSince, medianDays, medianBrews } = overview.maintenance;
+  const { sessions, due, dueSince, brewsSince, wear, medianDays, medianBrews } = overview.maintenance;
   const last = sessions[sessions.length - 1];
   if (!last) return <Panel>No descaling or cleaning recorded yet.</Panel>;
   const lastDue = due[due.length - 1];
   const intervals = sessions.length - 1;
   return (
     <Panel>
-      <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-3">
+      <dl className={cn("grid gap-x-6 gap-y-4", wear.length === 0 ? "sm:grid-cols-3" : "sm:grid-cols-2 lg:grid-cols-4")}>
         <Stat label="Last done" value={formatDaysAgo(last.ts, now)}>
           {formatDate(last.date)}, {formatClock(last.ts)} · {fmt.format(brewsSince)} brews since
           {last.kinds.length < 2 && ` · ${kindsLabel(last.kinds).toLowerCase()} only`}
         </Stat>
-        {medianDays !== null && medianBrews !== null && (
+        {wear.map((w) => (
+          <WearStat key={w.kind} wear={w} />
+        ))}
+        {wear.length === 0 && medianDays !== null && medianBrews !== null && (
           <Stat label="Usual interval" value={`Every ${plural(Math.round(medianDays), "day")}`}>
             or {fmt.format(Math.round(medianBrews))} brews, medians of {plural(intervals, "interval")}
           </Stat>
@@ -70,6 +74,39 @@ function Stat({ label, value, children }: { label: string; value: ReactNode; chi
         <div className="text-xs tabular-nums text-muted-foreground">{children}</div>
       </dd>
     </div>
+  );
+}
+
+function WearStat({ wear: { kind, percent, brewsSince, left } }: { wear: ServiceWear }) {
+  const due = percent >= 100;
+  return (
+    <Stat
+      label={`${kindsLabel([kind])} interval used`}
+      value={
+        <span className="flex items-center gap-2">
+          <span className="tabular-nums">{percent} %</span>
+          <span aria-hidden className="h-1.5 w-20 overflow-hidden rounded-full bg-secondary">
+            <span
+              className="block h-full rounded-full"
+              style={{ width: `${Math.min(percent, 100)}%`, background: due ? "var(--status-warning)" : "var(--chart-1)" }}
+            />
+          </span>
+        </span>
+      }
+    >
+      {brewsSince === null ? "None recorded yet" : `${plural(brewsSince, "brew")} since the last`}
+      {due ? (
+        " · due"
+      ) : (
+        left && (
+          <span title={`If it keeps growing evenly. Days at the pace of the last ${PACE_DAYS}.`}>
+            {" "}
+            · due in {rangeText(left.brews, "brew")}
+            {left.days && `, or ${rangeText(left.days, "day")}`}
+          </span>
+        )
+      )}
+    </Stat>
   );
 }
 

@@ -34,7 +34,7 @@ section nav reads. Each one has:
 | Per day | `daily`, `calendar` |
 | Patterns | `patterns` |
 | Machine | `supplies`; its state comes from `overview` and `contact`, like the Machine tile |
-| Maintenance | `overview`, `care` |
+| Maintenance | `overview` (also the machine's own percentages), `care` |
 | Records | `rush` |
 
 The route loader in `src/routes/index.tsx` prefetches Now, Today and Timeline for
@@ -75,6 +75,9 @@ counting again:
   any and else guessed from jumps of the counter; complete days, brews per workday, and the days
   that "usual" is taken from.
 - `care.ts`: care sessions and reminders, loaded with `careLog`.
+- `wear.ts`: how much of each service interval the machine says is used up, and
+  when that makes it due. Loaded with `wearReadings`; the medians of `care.ts`
+  stand in until there is a reading.
 - `machine/away.ts`: whether the machine was on, off or out of reach, loaded with
   `machineStatus`; `machine/firmware.ts`: which of the monitor's runs say
   `machine_off` themselves, so that the rules that guess it from what happened
@@ -118,6 +121,8 @@ The page uses one word per quantity:
 | fixed, not fixed | Whether an incident cleared before the machine went off |
 | programme | One descaling or cleaning |
 | session | The programmes run within a day, dated at the start of the first. Brews between sessions run from the end of one to the start of the next |
+| used up | Share of the interval to the next descaling or cleaning, by the machine's own count. 100 % is due |
+| reading | One such percentage, sent when it changes and when the monitor starts |
 | due | The machine shows its descaling or cleaning reminder |
 | loaner machine | The machine that stood in while the regular one was repaired |
 

@@ -15,6 +15,7 @@ import { ALERT_BIT, FLAG_APPROX, FLAG_PARTIAL, codeName, isCare, recipeMl } from
 import { localParts, todayParis } from "@/lib/time";
 import type { MonitorRun, Outage } from "@/lib/types/contact";
 import type { EventItem } from "@/lib/types/event";
+import type { WearReading } from "@/lib/wear";
 import { medianVolumes, plausibleVolume, type MedianVolumes } from "@/lib/volume";
 
 // How the read endpoints date an event: the board's `at`, else the unix
@@ -119,10 +120,11 @@ export function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): P
   return memoize(key, ttlMs, null, load);
 }
 
-// Every event batch and every snapshot bumps its machine's cursor, and signals
-// are numbered per run, so this changes on every ingest. A heartbeat only
-// changes it when it ends an outage or is the first of its run: rows of `outages`
-// and `board_runs` never change, so their number says whether there are new ones. The recursion hops from run to run on
+// Every event batch and every snapshot bumps its machine's cursor, signals are
+// numbered per run and readings are indexed by arrival, so this changes on every
+// ingest. A heartbeat only changes it when it ends an outage or is the first of
+// its run: rows of `outages` and `board_runs` never change, so their number says
+// whether there are new ones. The recursion hops from run to run on
 // the primary key and reads a few rows per run instead of the whole table.
 const REVISION = `
   WITH RECURSIVE runs(run) AS (
@@ -132,6 +134,7 @@ const REVISION = `
   )
   SELECT (SELECT MAX(updated_ms) FROM cursors) AS events,
          (SELECT MAX(updated_ms) FROM snapshot_cursors) AS snapshots,
+         (SELECT MAX(received_ms) FROM readings) AS readings,
          (SELECT COUNT(*) FROM outages) AS outages,
          (SELECT COUNT(*) FROM board_runs) AS boardRuns,
          COUNT(run) AS runs,
@@ -140,8 +143,8 @@ const REVISION = `
 
 function databaseRevision(db: D1Database): Promise<string> {
   return cached("revision", REVISION_TTL_MS, async () => {
-    const row = await db.prepare(REVISION).first<{ events: number | null; snapshots: number | null; outages: number; boardRuns: number; runs: number; seqs: number | null }>();
-    return `${row?.events}:${row?.snapshots}:${row?.outages}:${row?.boardRuns}:${row?.runs}:${row?.seqs}`;
+    const row = await db.prepare(REVISION).first<{ events: number | null; snapshots: number | null; readings: number | null; outages: number; boardRuns: number; runs: number; seqs: number | null }>();
+    return `${row?.events}:${row?.snapshots}:${row?.readings}:${row?.outages}:${row?.boardRuns}:${row?.runs}:${row?.seqs}`;
   });
 }
 
@@ -267,6 +270,17 @@ export function careLog(db: D1Database): Promise<CareHistory> {
       runEnds: runEnds(signals.filter((s) => hearing.has(s.run))),
       remindersSince: signals[0]?.ts ?? null,
     });
+  });
+}
+
+/** The regular machine's own service percentages, in time order. */
+export function wearReadings(db: D1Database): Promise<WearReading[]> {
+  return cachedUntilChange(db, "readings", async () => {
+    const { results } = await db
+      .prepare(`SELECT ${SIGNAL_TS} AS ts, seq, kind, value, total FROM readings WHERE machine = ?1`)
+      .bind(await primaryMachine(db))
+      .all<WearReading & { seq: number }>();
+    return results.sort((a, b) => a.ts - b.ts || a.seq - b.seq).map(({ seq: _, ...r }) => r);
   });
 }
 
