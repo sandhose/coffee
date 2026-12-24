@@ -44,6 +44,8 @@ export function Segmented({
           to="/"
           search={withSearch(item.update)}
           resetScroll={false}
+          // Otherwise a link without a parameter also counts as current when the URL has one.
+          activeOptions={{ exact: true }}
           aria-current={item.active ? "true" : undefined}
           className={cn(
             "rounded-[5px] px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground",

@@ -41,7 +41,7 @@ export function MeasureSwitch() {
   const { measure = "brews" } = useDashboardSearch();
   return (
     <Segmented
-      label="Measure"
+      label="Brews, cups or litres"
       items={MEASURES.map((m) => ({
         key: m,
         label: MEASURE_LABEL[m],

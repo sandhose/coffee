@@ -17,12 +17,12 @@ export type SectionId = (typeof SECTIONS)[number]["id"];
  * for the placeholder that stands there until its data arrives.
  */
 export const SECTION_HEIGHT: Record<SectionId, string> = {
-  now: "h-[663px] sm:h-[419px] lg:h-[272px]",
+  now: "h-[699px] sm:h-[455px] lg:h-[290px]",
   today: "h-[898px] sm:h-[790px] lg:h-[432px]",
   timeline: "h-[1033px] sm:h-[819px] lg:h-[785px]",
-  daily: "h-[953px] sm:h-[877px] lg:h-[667px]",
-  patterns: "h-[2253px] sm:h-[1770px] lg:h-[1103px]",
-  machine: "h-[1848px] sm:h-[1414px] lg:h-[1030px]",
+  daily: "h-[1057px] sm:h-[953px] lg:h-[683px]",
+  patterns: "h-[2817px] sm:h-[2192px] lg:h-[1513px]",
+  machine: "h-[2386px] sm:h-[1828px] lg:h-[1094px]",
   maintenance: "h-[867px] sm:h-[627px] lg:h-[611px]",
-  records: "h-[481px] sm:h-[243px]",
+  records: "h-[715px] sm:h-[368px] lg:h-[352px]",
 };

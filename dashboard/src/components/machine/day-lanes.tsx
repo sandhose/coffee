@@ -1,4 +1,5 @@
 import { useTip } from "../common";
+import { isEarly } from "@/lib/early";
 import { addDays, daysBetween, formatWeekdayDay, localParts } from "@/lib/time";
 import type { SuppliesData } from "@/lib/types/supplies";
 import { IncidentTip, KIND, Legend, MARK, formatDuration, hatch, secondsOf, tipMark } from "./shared";
@@ -48,7 +49,7 @@ export function IncidentLanes({ summary, data: { now, days } }: { summary: Suppl
                       className={`absolute inset-y-[3px] rounded-[2px] ${MARK}`}
                       style={{
                         left: `min(${x(i.start)}%, 100% - 3px)`,
-                        width: `max(3px, ${x(i.end ?? now) - x(i.start)}%)`,
+                        width: isEarly(i.start) ? 3 : `max(3px, ${x(i.end ?? now) - x(i.start)}%)`,
                         background: unfixed ? `${hatch(color)}, var(--card)` : color,
                         boxShadow: unfixed ? `inset 0 0 0 1px ${color}` : "0 0 0 1px var(--card)",
                       }}

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTip } from "@/components/common";
+import { isEarly } from "@/lib/early";
 import { addDays, daysBetween, formatWeekdayDay, localParts } from "@/lib/time";
 import { IncidentTip, KIND, KIND_ORDER, MARK, Toggle, formatDuration, hatch, plural, secondsOf, tipMark } from "@/components/machine/shared";
 import { WithSupplies } from "./with-supplies";
@@ -66,7 +67,7 @@ function Log({ incidents, now }: { incidents: SupplyIncident[]; now: number }) {
                         className={`absolute inset-y-1 rounded-[2px] ${MARK}`}
                         style={{
                           left: `min(${left}%, 100% - 3px)`,
-                          width: `max(3px, ${x(i.end ?? now) - left}%)`,
+                          width: isEarly(i.start) ? 3 : `max(3px, ${x(i.end ?? now) - left}%)`,
                           background: unfixed ? hatch(KIND[kind].color) : KIND[kind].color,
                           boxShadow: unfixed ? `inset 0 0 0 1px ${KIND[kind].color}` : undefined,
                         }}

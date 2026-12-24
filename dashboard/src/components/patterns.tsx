@@ -380,7 +380,7 @@ export function Patterns() {
                 update: { cmp: c.key === "12w" ? undefined : c.key },
               }))}
             />
-            {data && !query.isPlaceholderData && <span className="tabular-nums">{comparisonText(data)}</span>}
+            {data && <span className={cn("tabular-nums transition-opacity", query.isPlaceholderData && "opacity-50 delay-100")}>{comparisonText(data)}</span>}
           </div>
         )
       }
