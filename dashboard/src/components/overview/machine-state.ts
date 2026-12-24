@@ -3,6 +3,7 @@ import { STATUS_LABEL, type MachineStatus } from "@/lib/products";
 export const STATUS_COLOR: Record<MachineStatus, string> = {
   connected: "var(--status-good)",
   away: "var(--chart-other)",
+  off: "var(--grid)",
   machine_alert: "var(--status-critical)",
   care: "var(--seq-6)",
   descaling: "var(--seq-6)",
