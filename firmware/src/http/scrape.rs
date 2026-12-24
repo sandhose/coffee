@@ -12,7 +12,7 @@ use heapless::String;
 
 use super::toolkit::{Response, respond};
 use super::{BUSY_BODY, CONTENT_TYPE, RESPONSE_TIMEOUT, TAG};
-use crate::{metrics, scratch};
+use crate::{exposition, scratch};
 
 /// Renders the snapshot into the shared body buffer and writes it out.
 pub(super) async fn serve_metrics<T, const N: usize>(
@@ -39,7 +39,7 @@ where
         )
         .await;
     };
-    let len = metrics::render(&mut body.0);
+    let len = exposition::render(&mut body.0);
 
     let mut content_length: String<20> = String::new();
     // Infallible: 20 digits is more than a `usize` on this chip can need.

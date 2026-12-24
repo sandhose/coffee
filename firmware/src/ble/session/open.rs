@@ -8,7 +8,7 @@ use trouble_host::prelude::*;
 use super::{PROGRESS_BUF_LEN, Session, is_fatal};
 use crate::ble::{MAX_SERVICES, Peer, log_machine_info, uuid};
 use crate::clock::now_uptime;
-use crate::metrics::MachineId;
+use crate::machine::MachineId;
 
 impl<'a, 'd, C, P> Session<'a, 'd, C, P>
 where

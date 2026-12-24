@@ -48,10 +48,10 @@ pub mod provider;
 pub(crate) mod rsa;
 pub mod stream;
 
-pub use crate::crypto as hw;
-
+// `provider` names these through its parent, which the host proof in
+// `tools/tls-proof` replaces with its own modules.
+use crate::crypto as backend;
 use crate::crypto::{ecdsa, rsa_verify};
-use hw as backend;
 
 extern crate alloc;
 

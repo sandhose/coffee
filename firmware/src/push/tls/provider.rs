@@ -9,7 +9,7 @@
 //! cipher under AES-GCM come from `super::backend`, a module each includer
 //! declares: the board's `crypto`, or its `soft` on the host, with the trait
 //! contracts documented in `soft`. SHA-384 and the P-384 arithmetic
-//! are RustCrypto's directly. RSA verification is the sibling `super::rsa`,
+//! are RustCrypto's directly. RSA verification is the sibling `super::rsa_verify`,
 //! and P-256 ECDSA verification is `super::ecdsa`.
 //!
 //! Every P-256 scalar multiplication goes through `backend::p256_mul`: the key
@@ -73,8 +73,8 @@ use rustls::{
 use sha2::{Digest, Sha384};
 
 use super::backend::{Aes128, Sha256};
-pub use super::ecdsa::{P256_G, p256_verify_prehash};
-use super::rsa;
+use super::ecdsa::{P256_G, p256_verify_prehash};
+use super::rsa_verify;
 
 type Aes128Gcm = AesGcm<Aes128, U12>;
 
@@ -469,10 +469,10 @@ static ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
         &ECDSA_P256_SHA384,
         &ECDSA_P384_SHA256,
         &ECDSA_P384_SHA384,
-        &rsa::RSA_PKCS1_SHA256,
-        &rsa::RSA_PKCS1_SHA384,
-        &rsa::RSA_PSS_SHA256,
-        &rsa::RSA_PSS_SHA384,
+        &rsa_verify::RSA_PKCS1_SHA256,
+        &rsa_verify::RSA_PKCS1_SHA384,
+        &rsa_verify::RSA_PSS_SHA256,
+        &rsa_verify::RSA_PSS_SHA384,
     ],
     // TLS 1.3 binds the curve to the scheme for CertificateVerify. The order
     // is the order of preference advertised to the server.
@@ -485,10 +485,22 @@ static ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
             SignatureScheme::ECDSA_NISTP384_SHA384,
             &[&ECDSA_P384_SHA384],
         ),
-        (SignatureScheme::RSA_PSS_SHA256, &[&rsa::RSA_PSS_SHA256]),
-        (SignatureScheme::RSA_PSS_SHA384, &[&rsa::RSA_PSS_SHA384]),
-        (SignatureScheme::RSA_PKCS1_SHA256, &[&rsa::RSA_PKCS1_SHA256]),
-        (SignatureScheme::RSA_PKCS1_SHA384, &[&rsa::RSA_PKCS1_SHA384]),
+        (
+            SignatureScheme::RSA_PSS_SHA256,
+            &[&rsa_verify::RSA_PSS_SHA256],
+        ),
+        (
+            SignatureScheme::RSA_PSS_SHA384,
+            &[&rsa_verify::RSA_PSS_SHA384],
+        ),
+        (
+            SignatureScheme::RSA_PKCS1_SHA256,
+            &[&rsa_verify::RSA_PKCS1_SHA256],
+        ),
+        (
+            SignatureScheme::RSA_PKCS1_SHA384,
+            &[&rsa_verify::RSA_PKCS1_SHA384],
+        ),
     ],
 };
 

@@ -18,7 +18,7 @@
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
-use coffee_core::render::BufWriter;
+use coffee_core::text::BufWriter;
 
 /// A selftested primitive, and its `primitive` label.
 #[derive(Clone, Copy)]

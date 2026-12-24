@@ -112,7 +112,7 @@
 //! value. There are two ways back to an ordinary station, and both are a boot
 //! — the form saving credentials, and the station coming back on its own (a
 //! link that holds [`STABLE_LINK`] while provisioning asks
-//! [`crate::ota::request_reset`] for a restart). Tearing the AP down with
+//! [`crate::restart::request_reset`] for a restart). Tearing the AP down with
 //! another `set_config` would mean a third mode change under a live BLE
 //! session for no gain.
 //!
@@ -216,7 +216,7 @@ const SOCKET_COUNT: usize = 1 + HTTP_SOCKETS + 1 + 1 + 1 + 1;
 /// [`crate::config`] validates that on the way in.
 ///
 /// The value is [`crate::config`]'s: from flash when configured,
-/// [`crate::config::DEFAULT_HOSTNAME`] (`"coffee"`) otherwise. It never changes while the
+/// [`coffee_core::config::DEFAULT_HOSTNAME`] (`"coffee"`) otherwise. It never changes while the
 /// firmware runs, so callers may cache it.
 pub fn hostname() -> &'static str {
     crate::config::hostname()

@@ -10,9 +10,7 @@ use rustls::pki_types::{
 };
 
 use super::provider::before_op;
-pub use super::rsa_verify::{
-    RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PSS_SHA256, RSA_PSS_SHA384, Rsa,
-};
+use super::rsa_verify::Rsa;
 
 impl SignatureVerificationAlgorithm for Rsa {
     fn verify_signature(

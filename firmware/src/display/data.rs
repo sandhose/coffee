@@ -4,11 +4,11 @@ use coffee_core::snapshot::MachineId;
 use coffee_screens::view::{Band, Network, Status, StatusView, View};
 
 use crate::status::SystemStatus;
-use crate::{BUILD_ID, VERSION, clock, config, history, metrics, net, ota, storage};
+use crate::{BUILD_ID, VERSION, boot, clock, config, history, machine, net, ota, storage};
 
 /// The machine-link facts every screen's band is built from.
 ///
-/// Its own `#[inline(never)]` function so the ~600-byte [`metrics::Snapshot`]
+/// Its own `#[inline(never)]` function so the ~600-byte [`machine::Snapshot`]
 /// clone lives in a frame that is gone before anything in the render path is
 /// on one.
 ///
@@ -21,7 +21,7 @@ use crate::{BUILD_ID, VERSION, clock, config, history, metrics, net, ota, storag
 /// dashboard's answer to hour zero.
 #[inline(never)]
 pub(super) fn link() -> (bool, Option<u64>, Option<MachineId>, Option<u32>) {
-    let snapshot = metrics::snapshot();
+    let snapshot = machine::snapshot();
     let now_uptime = clock::now_uptime();
     (
         snapshot.connected,
@@ -102,7 +102,7 @@ pub(super) async fn build_status(
         slot: storage::booted_slot().map(storage::Slot::label),
         synced: clock::is_synced(),
         sync_age: clock::last_sync_age_secs(),
-        boots: metrics::boot_count(),
+        boots: boot::boot_count(),
         heap_used: heap.current_usage,
         heap_total: heap.size,
         health: storage::health().label(),

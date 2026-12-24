@@ -18,7 +18,7 @@ use trouble_host::prelude::*;
 use crate::ble::scan::AdvSink;
 use crate::ble::{BleCentral, BleStack, MAX_SERVICES, Peer, session};
 use crate::status::SystemStatus;
-use crate::{metrics, observe, wdt};
+use crate::{machine, observe, wdt};
 
 /// Give up on a connection attempt if the dongle does not advertise within
 /// this window.
@@ -123,7 +123,7 @@ pub async fn run(stack: &'static BleStack, mut central: BleCentral, sink: &'stat
                 cause.as_str(),
                 retry.as_secs()
             );
-            metrics::record_round(false);
+            machine::record_round(false);
         }
 
         idle(retry).await;

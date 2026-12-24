@@ -38,15 +38,15 @@ pub struct Board {
     /// SPI flash, for `crate::storage`. Constructed once only:
     /// `FlashStorage::new` panics on a second instance.
     pub flash: FLASH<'static>,
-    /// SHA accelerator, for `crate::push::tls::hw::sha`'s work queue.
+    /// SHA accelerator, for `crate::crypto::sha`'s work queue.
     pub sha: SHA<'static>,
-    /// AES accelerator, for `crate::push::tls::hw::aes`'s work queue.
+    /// AES accelerator, for `crate::crypto::aes`'s work queue.
     pub aes: AES<'static>,
-    /// RSA accelerator, for `crate::push::tls::hw::rsa`.
+    /// RSA accelerator, for `crate::crypto::rsa`.
     pub rsa: RSA<'static>,
     /// RTC timer, for `crate::clock`'s anchor across soft resets.
     pub rtc: RTC_TIMER<'static>,
-    /// ECC accelerator, for `crate::push::tls::hw::ecc`.
+    /// ECC accelerator, for `crate::crypto::ecc`.
     pub ecc: ECC<'static>,
     /// Both radios. See [`radios`].
     pub radio: RadioPeripherals,

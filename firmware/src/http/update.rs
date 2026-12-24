@@ -10,7 +10,8 @@ use embedded_io_async::{Read, Write};
 
 use super::toolkit::{Response, refuse, respond};
 use super::{REVERTING_BODY, TAG, UPDATED_BODY};
-use crate::ota::{self, Reject, Updater};
+use crate::ota::{Reject, Updater};
+use crate::restart;
 
 /// Takes a firmware image (or a revert request) and, if everything checks out,
 /// asks for a reboot into it.
@@ -40,7 +41,7 @@ where
     if revert {
         return match update.revert().await {
             Ok(slot) => {
-                ota::request_reset("revert requested over HTTP");
+                restart::request_reset("revert requested over HTTP");
                 // A revert has no body to worry about, so it can answer the
                 // ordinary way.
                 respond(task_id, conn, Response::new(TAG, 200, "OK", REVERTING_BODY))
@@ -68,7 +69,7 @@ where
 
     match update.apply(conn, length).await {
         Ok(slot) => {
-            ota::request_reset("update applied over HTTP");
+            restart::request_reset("update applied over HTTP");
             info!(
                 "http[{}]: 200, {=u32} bytes written to {}, rebooting",
                 Display2Format(&task_id),

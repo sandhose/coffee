@@ -5,7 +5,7 @@
 //! and a 32.8 KiB [`Gray4Frame`] — one buffer per panel mode, because which of
 //! the two a screen is drawn in is a property of the screen ([`mode_of`]) —
 //! and it reads the rest of the firmware through these seams: [`crate::history`]'s two
-//! statics, [`crate::metrics`]'s publish watch, [`crate::clock`]'s receiver,
+//! statics, [`crate::machine`]'s publish watch, [`crate::clock`]'s receiver,
 //! and [`crate::net::rssi_dbm`] — plus, for the status screen,
 //! [`crate::net::net_info`] and the accessors [`crate::config`],
 //! [`crate::ota`], [`crate::storage`] and [`crate::status`] already expose to
@@ -24,7 +24,7 @@
 //! [`history::summary`] clone, one short
 //! [`history::with_detail`] closure that copies out the seven typical-week
 //! sums, the twenty-four hour cells and the ticker, plus a
-//! [`metrics::snapshot`] and a clock read — and everything after that draws
+//! [`machine::snapshot`] and a clock read — and everything after that draws
 //! from the copy. The 18 KiB `DETAIL` lock is therefore never held anywhere
 //! near an SPI transfer, which is the one hard rule the read API has: a panel
 //! refresh is two seconds of DMA and the history task must not wait on it.
@@ -108,7 +108,7 @@ use esp_hal::Async;
 use esp_hal::gpio::{self, Output};
 use esp_hal::spi::master::SpiDma;
 
-use crate::{clock, config, metrics, net};
+use crate::{clock, config, machine, net};
 
 mod data;
 mod panel;
@@ -144,7 +144,7 @@ fn announce(screen: Screen) {
 /// task's frame.
 #[inline(never)]
 fn alerts() -> u64 {
-    metrics::snapshot().alerts.unwrap_or(0)
+    machine::snapshot().alerts.unwrap_or(0)
 }
 
 /// Why the setup screen is up, in the screen's vocabulary.
@@ -232,7 +232,7 @@ pub async fn run(mut panel: Panel) {
     // for, which every host test run checks. A screen that silently drew no
     // dates would be the worse outcome.
     let l10n = L10n::new().expect("display: coffee-l10n has no en-GB data in this image");
-    let mut published = metrics::published();
+    let mut published = machine::published();
     let mut clock_steps = clock::receiver();
     // Held for the whole task rather than taken per render: a `Watch` receiver
     // is a cursor, and `crate::status`'s slot count is what decides whether

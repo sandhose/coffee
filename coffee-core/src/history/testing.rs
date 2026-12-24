@@ -1,13 +1,14 @@
 //! The fake machine and the firmware seam every history test drives.
 
+use crate::anchors::Precision;
 use crate::brew::{Brew, Interrupted, Tracker};
 use crate::care;
 use crate::clock::Uptime;
 use crate::event::BrewEvent;
 use crate::history::{Batch, History, Now, Summary, TickerEntry};
 use crate::record::{
-    Baseline, CARE_KINDS, Event, HourlyDelta, Prefix, ProductDelta, Record, RecordView, Ring,
-    Stamp, care_code, is_care_code,
+    Baseline, BrewTiming, CARE_KINDS, Event, Flags, HourlyDelta, Prefix, ProductDelta, Record,
+    RecordView, Ring, Stamp, care_code, is_care_code,
 };
 use crate::snapshot::{Candidate, MachineId, Snapshot};
 use crate::time::{self, SECS_PER_HOUR, next_utc_hour_boundary, unix_from_civil};
@@ -456,4 +457,65 @@ pub(super) fn unsynced_hourly(
             .encode(b)
             .unwrap()
     })
+}
+
+/// One events-ring record read back, dated through the anchors replay has seen,
+/// with its timing and brew detail. See [`History::replayed_event`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ReplayedEvent {
+    /// Product code, or a care code (see [`crate::record::CARE_CODE_BASE`]).
+    pub(super) code: u8,
+    /// Operations the record stands for. Above 1 it is a catch-up.
+    pub(super) count: u8,
+    /// The record's [`Flags::APPROX`]: the instant is an interval, not a brew.
+    pub(super) approx: bool,
+    /// Unix seconds of the brew's completion (or of the counter read that
+    /// revealed a synthetic event), or `None` for an uptime-stamped record whose
+    /// boot has no anchor.
+    pub(super) completed_unix: Option<i64>,
+    /// How far [`ReplayedEvent::completed_unix`] can be trusted.
+    pub(super) precision: Precision,
+    /// Seconds from the brew's start to its completion, from the record's
+    /// timing. `None` on version 1 and 2 records, synthetic and care events, and
+    /// a live brew whose duration was not observed.
+    pub(super) duration_secs: Option<u16>,
+    /// Millilitres dispensed, if measured.
+    pub(super) volume_ml: Option<u16>,
+    /// Ground coffee in half-bean units summed across the shots, if measured.
+    pub(super) strength: Option<u8>,
+}
+
+impl ReplayedEvent {
+    /// Unix seconds of the brew's start, when both its completion and its
+    /// duration are known. Same [`ReplayedEvent::precision`] as the completion.
+    pub(super) fn started_unix(&self) -> Option<i64> {
+        Some(self.completed_unix? - i64::from(self.duration_secs?))
+    }
+}
+
+impl History {
+    /// Reads back one events-ring record.
+    ///
+    /// Call it after [`History::replay_record`] has seen the whole ring, so
+    /// every anchor on flash is known; it mutates nothing and suppresses no
+    /// duplicates. `None` for another ring's record or one with no entry.
+    pub(super) fn replayed_event(&self, ring: Ring, view: RecordView<'_>) -> Option<ReplayedEvent> {
+        if ring != Ring::Events {
+            return None;
+        }
+        let prefix = view.prefix();
+        let entry = view.product_deltas().next()?;
+        let timing = view.brew_timing();
+        let (completed_unix, precision) = self.date_record(prefix, timing);
+        Some(ReplayedEvent {
+            code: entry.code,
+            count: entry.delta,
+            approx: prefix.flags.contains(Flags::APPROX),
+            completed_unix,
+            precision,
+            duration_secs: timing.and_then(BrewTiming::duration_secs),
+            volume_ml: view.brew_volume_ml(),
+            strength: view.brew_strength(),
+        })
+    }
 }

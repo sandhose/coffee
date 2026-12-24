@@ -35,7 +35,7 @@
 //! Event records carry no serial. The ledger is filled from the Baseline ring
 //! at boot ([`observe_replayed`], called from the history replay) and from every
 //! baseline written since. With one serial on record every event gets it; the
-//! machine in range ([`crate::metrics::snapshot`]) stands in while the ledger
+//! machine in range ([`crate::machine::snapshot`]) stands in while the ledger
 //! is empty.
 //!
 //! # Heartbeat
@@ -87,7 +87,7 @@ use coffee_core::push::signal::SignalItem;
 use coffee_core::push::snapshots::{SnapshotDelivery, SnapshotId, SnapshotItem};
 use coffee_core::push::{Identity, delivery::BATCH_SIGNALS};
 use coffee_core::record::{Record, RecordView, Ring};
-use coffee_core::render::BufWriter;
+use coffee_core::text::BufWriter;
 use critical_section::Mutex as CsMutex;
 use defmt::{info, warn};
 use embassy_futures::select::select;
@@ -101,7 +101,7 @@ use self::connector::{AnyConnector, Connection, Connector, NetBuffers};
 use crate::scratch::{self, Placed};
 use crate::status::SystemStatus;
 use crate::storage::Rings;
-use crate::{clock, config, history, metrics};
+use crate::{boot, clock, config, history, machine};
 
 /// Signals held while they wait to be sent.
 pub const SIGNAL_QUEUE: usize = 12;
@@ -152,12 +152,12 @@ static STATS: CsMutex<RefCell<Stats>> = CsMutex::new(RefCell::new(Stats::new(Sta
 
 /// Feeds one record of the boot replay to the ledger. Call in the replay's
 /// order.
-pub fn observe_replayed(ring: Ring, view: RecordView<'_>) {
+pub(crate) fn observe_replayed(ring: Ring, view: RecordView<'_>) {
     critical_section::with(|cs| LEDGER.borrow_ref_mut(cs).observe(ring, view));
 }
 
 /// Tells the pusher the history task wrote `record`.
-pub fn observe_written(record: &Record<'_>) {
+pub(crate) fn observe_written(record: &Record<'_>) {
     match record {
         Record::Baseline(baseline) => {
             critical_section::with(|cs| {
@@ -177,7 +177,7 @@ pub fn observe_written(record: &Record<'_>) {
 
 /// Queues the alert bits that changed. Call with every trusted alert mask;
 /// a mask equal to the last one queues nothing.
-pub fn observe_alerts(mask: u64) {
+pub(crate) fn observe_alerts(mask: u64) {
     let now = clock::now_uptime();
     if critical_section::with(|cs| SIGNALS.borrow_ref_mut(cs).alerts(now, mask)) {
         NUDGE.signal(());
@@ -187,7 +187,7 @@ pub fn observe_alerts(mask: u64) {
 /// Decides whether the session that just ended did so because the machine
 /// switched off. Reads the brew and care trackers, so call it before they are
 /// reset, and before publishing the status that follows.
-pub fn observe_session_end() {
+pub(crate) fn observe_session_end() {
     let (brew, programme) = (crate::brew::snapshot(), crate::care::snapshot());
     if critical_section::with(|cs| SIGNALS.borrow_ref_mut(cs).session_ended(brew, programme)) {
         info!("push: the machine is switched off");
@@ -199,7 +199,7 @@ pub fn observe_session_end() {
 ///
 /// A session feeds the care tracker and then publishes its status from the
 /// same poll, so [`crate::care::snapshot`] is current here every second.
-pub fn observe_status(status: SystemStatus) {
+pub(crate) fn observe_status(status: SystemStatus) {
     let now = clock::now_uptime();
     let programme = crate::care::snapshot();
     if critical_section::with(|cs| SIGNALS.borrow_ref_mut(cs).status(now, status, programme)) {
@@ -444,7 +444,7 @@ impl Pusher {
     /// (whose body goes into `request`), or `None` when there is nothing to
     /// send.
     async fn next_job(&mut self, work: &mut Work, request: &mut [u8]) -> Option<Job> {
-        let live = metrics::snapshot().machine.map(|m| m.serial);
+        let live = machine::snapshot().machine.map(|m| m.serial);
         let mut machines: heapless::Vec<u16, 9> =
             critical_section::with(|cs| LEDGER.borrow_ref(cs).machines().collect());
         if let Some(live) = live
@@ -459,7 +459,7 @@ impl Pusher {
         let scanned = self.read_ring(&mut work.scan).await;
 
         let run = RUN.load(Ordering::Relaxed);
-        let boot = metrics::boot_count() as u16;
+        let boot = boot::boot_count() as u16;
         let anchor = clock::anchor();
         let signals: heapless::Vec<SignalItem, BATCH_SIGNALS> = critical_section::with(|cs| {
             SIGNALS
@@ -590,7 +590,7 @@ impl Pusher {
             Job::Heartbeat { machine, heap } => {
                 let facts = Facts {
                     run: RUN.load(Ordering::Relaxed),
-                    boot: metrics::boot_count() as u16,
+                    boot: boot::boot_count() as u16,
                     up: clock::now_uptime().as_secs() as u32,
                     heap,
                     rssi: crate::net::rssi_dbm(),
@@ -727,7 +727,7 @@ impl Pusher {
 
 /// The machine a heartbeat names: the one in range, else the last on record.
 fn heartbeat_machine() -> Option<u16> {
-    metrics::snapshot()
+    machine::snapshot()
         .machine
         .map(|m| m.serial)
         .or_else(|| critical_section::with(|cs| LEDGER.borrow_ref(cs).newest()))

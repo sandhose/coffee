@@ -33,7 +33,7 @@ use super::{
 /// Cached `FlashStorage::capacity()`, exported as `jura_flash_capacity_bytes`.
 ///
 /// Cached because the real thing lives behind an async mutex while
-/// [`crate::metrics::render`] is a plain `fn`. It never changes at runtime:
+/// [`crate::exposition::render`] is a plain `fn`. It never changes at runtime:
 /// esp-storage reads it once, out of the flashed bootloader header, which is
 /// why it is worth a gauge — see [`init`].
 static CAPACITY_BYTES: AtomicU32 = AtomicU32::new(0);

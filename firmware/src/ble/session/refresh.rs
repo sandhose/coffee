@@ -9,7 +9,7 @@ use jura_protocol::stats::Readiness;
 use trouble_host::prelude::*;
 
 use super::{STATS_BUF_LEN, Session, is_fatal};
-use crate::metrics::{self, Rejected, Trigger};
+use crate::machine::{self, Rejected, Trigger};
 
 /// Settle time between writing the statistics query and the first read-back.
 ///
@@ -63,7 +63,7 @@ impl Query {
     /// and would drown the failures those series exist to show.
     fn record_rejected(self, reason: Rejected) {
         if self != Self::Wear {
-            metrics::record_rejected(reason);
+            machine::record_rejected(reason);
         }
     }
 }
@@ -271,7 +271,7 @@ where
                         // history task itself when it accepts; what
                         // comes back is only whether the refresh
                         // counted.
-                        published = metrics::publish(
+                        published = machine::publish(
                             jura::stats::counters(&data[..n]),
                             self.machine,
                             Instant::now(),
@@ -289,7 +289,7 @@ where
                         for (kind, count) in jura::stats::maintenance_counters(&values) {
                             info!("[care] {} = {=u16}", kind, count);
                         }
-                        metrics::publish_care(values, Instant::now());
+                        machine::publish_care(values, Instant::now());
                         published = true;
                         break;
                     }
@@ -300,7 +300,7 @@ where
                 },
                 Query::Wear => match jura::stats::maintenance_wear(&data[..n]) {
                     Ok(wear) => {
-                        metrics::publish_wear(wear);
+                        machine::publish_wear(wear);
                         published = true;
                         break;
                     }

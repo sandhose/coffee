@@ -8,50 +8,12 @@ use super::now::Now;
 use super::{
     BASELINE_READ_LAG_MINUTES, History, MAX_PLAUSIBLE_BUCKET_BREWS, WINDOW_PRODUCTS, credit_instant,
 };
-use crate::anchors::Precision;
 use crate::clock::Uptime;
 use crate::record::{
-    BrewTiming, Flags, Prefix, RecordView, Ring, STRENGTH_UNKNOWN, TOTAL_CODE, care_kind,
-    is_care_code,
+    Flags, Prefix, RecordView, Ring, STRENGTH_UNKNOWN, TOTAL_CODE, care_kind, is_care_code,
 };
 use crate::snapshot::{Accepted, Snapshot};
 use crate::time::{self, local_day_number};
-
-/// One events-ring record read back for a consumer outside the aggregates: the
-/// instant dated through the anchors replay has seen, with the record's timing
-/// and brew detail. See [`History::replayed_event`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct ReplayedEvent {
-    /// Product code, or a care code (see [`crate::record::CARE_CODE_BASE`]).
-    pub code: u8,
-    /// Operations the record stands for. Above 1 it is a catch-up.
-    pub count: u8,
-    /// The record's [`Flags::APPROX`]: the instant is an interval, not a brew.
-    pub approx: bool,
-    /// Unix seconds of the brew's completion (or of the counter read that
-    /// revealed a synthetic event), or `None` for an uptime-stamped record whose
-    /// boot has no anchor.
-    pub completed_unix: Option<i64>,
-    /// How far [`ReplayedEvent::completed_unix`] can be trusted.
-    pub precision: Precision,
-    /// Seconds from the brew's start to its completion, from the record's
-    /// timing. `None` on version 1 and 2 records, synthetic and care events, and
-    /// a live brew whose duration was not observed.
-    pub duration_secs: Option<u16>,
-    /// Millilitres dispensed, if measured.
-    pub volume_ml: Option<u16>,
-    /// Ground coffee in half-bean units summed across the shots, if measured.
-    pub strength: Option<u8>,
-}
-
-impl ReplayedEvent {
-    /// Unix seconds of the brew's start, when both its completion and its
-    /// duration are known. Same [`ReplayedEvent::precision`] as the completion.
-    pub fn started_unix(&self) -> Option<i64> {
-        Some(self.completed_unix? - i64::from(self.duration_secs?))
-    }
-}
 
 /// A record replay could not date yet, reduced to what the aggregates need.
 ///
@@ -241,32 +203,6 @@ impl History {
     pub fn newest_record_unix_minute(&self) -> Option<u32> {
         let unix = self.newest_record_unix?;
         u32::try_from(unix / 60).ok()
-    }
-
-    /// An events-ring record as a consumer outside the aggregates reads it,
-    /// dated through the anchors replay has registered so far.
-    ///
-    /// Call it after [`History::replay_record`] has seen the whole ring, so
-    /// every anchor on flash is known; it mutates nothing and suppresses no
-    /// duplicates. `None` for another ring's record or one with no entry.
-    pub fn replayed_event(&self, ring: Ring, view: RecordView<'_>) -> Option<ReplayedEvent> {
-        if ring != Ring::Events {
-            return None;
-        }
-        let prefix = view.prefix();
-        let entry = view.product_deltas().next()?;
-        let timing = view.brew_timing();
-        let (completed_unix, precision) = self.date_record(prefix, timing);
-        Some(ReplayedEvent {
-            code: entry.code,
-            count: entry.delta,
-            approx: prefix.flags.contains(Flags::APPROX),
-            completed_unix,
-            precision,
-            duration_secs: timing.and_then(BrewTiming::duration_secs),
-            volume_ml: view.brew_volume_ml(),
-            strength: view.brew_strength(),
-        })
     }
 
     /// Holds a record that has no anchor yet, reduced to what a dated one would
@@ -597,15 +533,16 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use super::ReplayedEvent;
+    use crate::anchors::Precision;
     use crate::clock::Uptime;
+    use crate::history::testing::ReplayedEvent;
     use crate::history::testing::{
         Bridge, COFFEE, DOPPIO, ESPRESSO, RISTRETTO, START_TOTAL, replay_into, round_trip,
         unsynced_hourly, utc_at,
     };
     use crate::history::{
         BOOT_RECORD_INTERVAL_SECS, DAYS_PER_WEEK, Detail, HOURS_PER_DAY, History,
-        MAX_PENDING_REPLAY, MAX_PLAUSIBLE_BUCKET_BREWS, Now, Precision, TICKER_LEN,
+        MAX_PENDING_REPLAY, MAX_PLAUSIBLE_BUCKET_BREWS, Now, TICKER_LEN,
     };
     use crate::record::{
         Baseline, BrewTiming, Event, Flags, HourlyDelta, Prefix, ProductCount, ProductDelta,

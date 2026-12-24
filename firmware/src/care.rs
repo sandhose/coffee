@@ -53,7 +53,7 @@ static ENDS: Mutex<Cell<[Option<Uptime>; 2]>> = Mutex::new(Cell::new([None; 2]))
 /// from the same status poll: a programme is read off the PROGRESS payload's
 /// product byte, and the mask only for the two service alerts that hint at
 /// which programme it is.
-pub fn observe(mask: u64, progress: Option<&BrewProgress>) -> Programme {
+pub(crate) fn observe(mask: u64, progress: Option<&BrewProgress>) -> Programme {
     let now = crate::clock::uptime(Instant::now());
     let before = critical_section::with(|cs| TRACKER.borrow_ref(cs).programme());
     let (after, timed_out) = critical_section::with(|cs| {
@@ -77,7 +77,7 @@ pub fn observe(mask: u64, progress: Option<&BrewProgress>) -> Programme {
 /// machine, not about the link), and a programme still running when the link
 /// comes back is picked up again from its payloads with a fresh start instant,
 /// so its elapsed time restarts.
-pub fn reset() {
+pub(crate) fn reset() {
     let before = critical_section::with(|cs| TRACKER.borrow_ref(cs).programme());
     critical_section::with(|cs| TRACKER.borrow_ref_mut(cs).reset());
     if before == Programme::Idle {

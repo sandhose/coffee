@@ -1,8 +1,8 @@
-//! Known-answer tests of `rsa.rs` and the software `rsa_public`.
+//! Known-answer tests of `rsa_verify.rs` and the software `rsa_public`.
 
 use rustls::pki_types::SignatureVerificationAlgorithm;
 
-use crate::{backend, provider, rsa};
+use crate::{backend, provider, rsa_verify};
 
 mod vectors;
 
@@ -17,10 +17,10 @@ pub enum Alg {
 impl Alg {
     fn verifier(self) -> &'static dyn SignatureVerificationAlgorithm {
         match self {
-            Alg::Pkcs1Sha256 => &rsa::RSA_PKCS1_SHA256,
-            Alg::Pkcs1Sha384 => &rsa::RSA_PKCS1_SHA384,
-            Alg::PssSha256 => &rsa::RSA_PSS_SHA256,
-            Alg::PssSha384 => &rsa::RSA_PSS_SHA384,
+            Alg::Pkcs1Sha256 => &rsa_verify::RSA_PKCS1_SHA256,
+            Alg::Pkcs1Sha384 => &rsa_verify::RSA_PKCS1_SHA384,
+            Alg::PssSha256 => &rsa_verify::RSA_PSS_SHA256,
+            Alg::PssSha384 => &rsa_verify::RSA_PSS_SHA384,
         }
     }
 }
@@ -110,7 +110,7 @@ fn valid_case() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
 #[test]
 fn key_encoding() {
     install();
-    let alg = &rsa::RSA_PKCS1_SHA256;
+    let alg = &rsa_verify::RSA_PKCS1_SHA256;
     let (n, e, msg, sig) = valid_case();
     let verify = |key: &[u8]| alg.verify_signature(key, &msg, &sig).is_ok();
 
@@ -148,7 +148,7 @@ fn key_encoding() {
 fn key_limits() {
     install();
     for (label, key, msg, sig, valid) in vectors::LIMITS {
-        let ok = rsa::RSA_PKCS1_SHA256
+        let ok = rsa_verify::RSA_PKCS1_SHA256
             .verify_signature(&hex(key), &hex(msg), &hex(sig))
             .is_ok();
         assert_eq!(ok, *valid, "{label}");
@@ -178,7 +178,7 @@ fn exponent_one() {
     let mut signed = vec![0];
     signed.extend(n);
     let verify = |e: &[u8], sig: &[u8]| {
-        rsa::RSA_PKCS1_SHA256
+        rsa_verify::RSA_PKCS1_SHA256
             .verify_signature(&rsa_public_key(&signed, e), &msg, sig)
             .is_ok()
     };
@@ -186,7 +186,7 @@ fn exponent_one() {
     let mut even = signed.clone();
     *even.last_mut().unwrap() &= !1;
     assert!(
-        !rsa::RSA_PKCS1_SHA256
+        !rsa_verify::RSA_PKCS1_SHA256
             .verify_signature(&rsa_public_key(&even, &e), &msg, &em)
             .is_ok(),
         "even modulus"

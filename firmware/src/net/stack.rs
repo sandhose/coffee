@@ -48,7 +48,7 @@ pub struct Stacks {
 /// [`crate::mdns`] as well; this costs one option in the DHCP request.
 fn dhcp_config() -> DhcpConfig {
     let mut config = DhcpConfig::default();
-    // Infallible: embassy-net's buffer holds 32 bytes, the ceiling `config::Key::Hostname`
+    // Infallible: embassy-net's buffer holds 32 bytes, the ceiling `Key::Hostname`
     // enforces. Failing would only cost the name, so it is not worth a panic either.
     config.hostname = HeaplessString::try_from(hostname()).ok();
     config

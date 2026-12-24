@@ -2,6 +2,7 @@
 
 use core::fmt::{Display, Write as _};
 
+use coffee_core::config::{Key, SetError, check};
 use coffee_core::request::{self, ConfigRefusal, LengthRefusal};
 use defmt::{Display2Format, info, warn};
 use edge_http::io::Error as HttpError;
@@ -19,7 +20,7 @@ use super::{
     CONFIG_TRUNCATED_BODY, REBOOTING_BODY, TAG,
 };
 use crate::config;
-use crate::ota;
+use crate::restart;
 
 /// Where a `POST /config` body is read before it is parsed.
 ///
@@ -134,14 +135,13 @@ where
         .await;
     };
 
-    let entries = match request::parse_config::<_, CONFIG_MAX_ENTRIES>(
-        text,
-        config::Key::from_name,
-        |key, value| config::check(key, value).map_err(config::SetError::message),
-    ) {
-        Ok(entries) => entries,
-        Err(refusal) => return reject_config(task_id, conn, refusal).await,
-    };
+    let entries =
+        match request::parse_config::<_, CONFIG_MAX_ENTRIES>(text, Key::from_name, |key, value| {
+            check(key, value).map_err(SetError::message)
+        }) {
+            Ok(entries) => entries,
+            Err(refusal) => return reject_config(task_id, conn, refusal).await,
+        };
 
     for &(key, value) in &entries {
         let stored = if value.is_empty() {
@@ -200,7 +200,7 @@ where
 
 /// Asks for a plain restart, so stored configuration takes effect.
 ///
-/// Reuses [`crate::ota::request_reset`] rather than calling `software_reset()`
+/// Reuses [`crate::restart::request_reset`] rather than calling `software_reset()`
 /// here, for the reason the `http` module docs give for `/update`: the response
 /// is only written after this handler returns. It is the only thing this does —
 /// no otadata, no slot selection — so the board comes back on the image it was
@@ -214,7 +214,7 @@ pub(super) async fn serve_reboot<T, const N: usize>(
 where
     T: Read + Write + TcpSplit,
 {
-    ota::request_reset("reboot requested over HTTP");
+    restart::request_reset("reboot requested over HTTP");
     respond(task_id, conn, Response::new(TAG, 200, "OK", REBOOTING_BODY))
         .await
         .inspect(|()| info!("http[{}]: 200, rebooting", Display2Format(&task_id)))

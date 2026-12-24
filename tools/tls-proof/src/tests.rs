@@ -7,7 +7,7 @@ use p256::elliptic_curve::sec1::ToEncodedPoint;
 use sha2::{Digest, Sha256, Sha512};
 
 use crate::wycheproof::{P256_SHA256, P256_SHA512, Vector};
-use crate::{PLATFORM, backend, provider};
+use crate::{PLATFORM, backend, ecdsa, provider};
 
 const N: [u8; 32] = [
     0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -47,7 +47,7 @@ fn reference(key: &[u8], prehash: &[u8], sig: &[u8]) -> bool {
 }
 
 fn ours(key: &[u8], prehash: &[u8], sig: &[u8]) -> bool {
-    provider::p256_verify_prehash(key, prehash, sig).is_ok()
+    ecdsa::p256_verify_prehash(key, prehash, sig).is_ok()
 }
 
 fn check(vectors: &[Vector], hash: fn(&[u8]) -> Vec<u8>) {
@@ -82,7 +82,7 @@ fn wycheproof_sha512() {
 
 #[test]
 fn mul_contract() {
-    let g = provider::P256_G;
+    let g = ecdsa::P256_G;
     let mut one = [0; 32];
     one[31] = 1;
     assert_eq!(backend::p256_mul(&one, &g), Some(g));

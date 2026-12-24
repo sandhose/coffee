@@ -57,7 +57,7 @@
 //! The other is the pusher's TLS provider ([`crate::push::tls`]), before
 //! each public-key operation of a handshake, which together hold the executor
 //! for up to about a second. Under the `crypto-selftest` feature,
-//! [`crate::push::tls::hw::selftest`] feeds it between its checks.
+//! [`crate::crypto::selftest`] feeds it between its checks.
 //!
 //! [`feed_now`] ignores the heartbeats: it is an unconditional feed for an
 //! operation that monopolises the executor, so it is only sound for callers

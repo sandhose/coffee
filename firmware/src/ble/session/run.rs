@@ -12,8 +12,8 @@ use trouble_host::prelude::*;
 use super::refresh::Query;
 use super::{Session, is_fatal};
 use crate::clock::now_uptime;
-use crate::metrics::Trigger;
-use crate::{metrics, wdt};
+use crate::machine::Trigger;
+use crate::{machine, wdt};
 
 impl<'a, 'd, C, P> Session<'a, 'd, C, P>
 where
@@ -92,7 +92,7 @@ where
                 }
                 Some(Due::Counters(counters, trigger)) => (counters, trigger),
             };
-            metrics::record_refresh(trigger);
+            machine::record_refresh(trigger);
 
             let query = Query::from(counters);
             // The refresh's verdict also drives the LED: a session
@@ -101,11 +101,11 @@ where
             // enough to clear a `MachineAlert`).
             if self.refresh(query, trigger).await? {
                 refreshes.set(refreshes.get() + 1);
-                metrics::record_round(true);
+                machine::record_round(true);
                 self.sched.succeeded(counters, now_uptime());
                 self.refresh_failed = false;
             } else {
-                metrics::record_round(false);
+                machine::record_round(false);
                 let delay_ms = self.sched.failed(counters, now_uptime());
                 warn!("[{}] retrying in {=u64} s", query.tag(), delay_ms / 1000);
                 self.refresh_failed = true;

@@ -37,7 +37,7 @@ async fn main(spawner: Spawner) -> ! {
     // Boot diagnostics: why did we come up, and how many times has that
     // happened? Both are cheap boot-time facts exposed on `/metrics` (see
     // `firmware::metrics`) rather than anything gated on Wi-Fi or BLE.
-    let boot_count = firmware::metrics::record_boot();
+    let boot_count = firmware::boot::record_boot();
     let reset_reason = esp_hal::rtc_cntl::reset_reason(esp_hal::system::Cpu::ProCpu);
     info!(
         "boot: #{=u32}, reset reason {}",
@@ -81,20 +81,20 @@ async fn main(spawner: Spawner) -> ! {
     // than next to the task spawns below.
     let updater = firmware::ota::init(flash.slots).await;
 
-    // The crypto accelerators (see `firmware::push::tls::hw`). Their drivers
+    // The crypto accelerators (see `firmware::crypto`). Their drivers
     // busy-wait on the hardware, so they start only once the watchdog is armed
     // and a trial boot is marked `Invalid`: a wait that never ends then resets
     // onto the previous slot. Before the HTTP server (OTA's image digest) and
     // the pusher (TLS), whose SHA and AES operations spin forever on a work
     // queue that has no driver yet.
-    firmware::push::tls::hw::sha::start(board.sha);
-    firmware::push::tls::hw::aes::start(board.aes);
-    firmware::push::tls::hw::ecc::start(board.ecc);
-    firmware::push::tls::hw::rsa::start(board.rsa);
+    firmware::crypto::sha::start(board.sha);
+    firmware::crypto::aes::start(board.aes);
+    firmware::crypto::ecc::start(board.ecc);
+    firmware::crypto::rsa::start(board.rsa);
     // Holds the executor for a few seconds, feeding the watchdog between its
     // checks.
     #[cfg(feature = "crypto-selftest")]
-    firmware::push::tls::hw::selftest();
+    firmware::crypto::selftest();
 
     // Runtime configuration: the hostname, the Wi-Fi credentials and the
     // bearer token, read off the `nvs` partition (see `firmware::config` and
@@ -193,7 +193,7 @@ async fn main(spawner: Spawner) -> ! {
     // its shutdown record, so the reboot's hour is not hatched on the way back up
     // (see `firmware::history::flush_shutdown`) — which is why it needs no handle
     // of its own here.
-    spawner.spawn(firmware::ota::rebooter().expect("Failed to spawn the OTA reboot task"));
+    spawner.spawn(firmware::restart::rebooter().expect("Failed to spawn the OTA reboot task"));
     // Makes the board reachable as `coffee.local` on the same LAN, so the
     // metrics endpoint does not depend on knowing the DHCP address.
     spawner.spawn(firmware::mdns::respond(net_stack).expect("Failed to spawn the mDNS responder"));
@@ -220,7 +220,7 @@ async fn main(spawner: Spawner) -> ! {
 
     // Synthetic counter movements for developing away from the machine. Only
     // publishes while the BLE session is down, and goes through the same
-    // `metrics::publish` seam the BLE loop does — see `firmware::sim`.
+    // `machine::publish` seam the BLE loop does — see `firmware::sim`.
     #[cfg(feature = "sim")]
     spawner.spawn(firmware::sim::run().expect("Failed to spawn the synthetic publisher"));
 

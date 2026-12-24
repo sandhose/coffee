@@ -127,7 +127,8 @@ impl BrewEvent {
     ///
     /// Every quantitative field is `None` and stays that way: this constructor
     /// is the whole of what a counter delta knows.
-    pub const fn synthetic(code: u8, count: u8, at: Uptime) -> Self {
+    #[cfg(test)]
+    pub(crate) const fn synthetic(code: u8, count: u8, at: Uptime) -> Self {
         Self {
             code,
             count,

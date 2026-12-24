@@ -10,7 +10,7 @@
 //! fabricates a machine (counters, care state, alerts) that ends up on
 //! `/metrics` and in the history. This only touches [`crate::brew`]'s
 //! tracker, through the lease that module documents, and goes near neither
-//! [`crate::metrics`] nor [`crate::history`]. `jura_brewing` does read 1 while
+//! [`crate::machine`] nor [`crate::history`]. `jura_brewing` does read 1 while
 //! a demo runs.
 //!
 //! # What it plays

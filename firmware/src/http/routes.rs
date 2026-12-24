@@ -48,7 +48,7 @@ enum Route {
         authorized: bool,
     },
     /// `/reboot`: nothing but the verdict. The reset itself needs no handle —
-    /// [`crate::ota::request_reset`] is a signal to a task that always runs.
+    /// [`crate::restart::request_reset`] is a signal to a task that always runs.
     Reboot { authorized: bool },
     /// Anything else — including the token-gated paths on a build with no
     /// token or no OTA slots.

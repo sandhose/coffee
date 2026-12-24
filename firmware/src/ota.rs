@@ -118,8 +118,6 @@ use crate::crypto::sha::Sha256;
 use crate::storage::{FlashError, FlashPartition, SECTOR_SIZE, Slot, Slots};
 use crate::{http, wdt};
 
-pub use crate::restart::{rebooter, request_reset};
-
 /// Bytes of the ESP-IDF image header, all of which the pre-checks look at.
 const HEADER_LEN: usize = 24;
 /// Bytes of SHA-256 appended to every espflash-produced image.

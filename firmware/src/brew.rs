@@ -5,7 +5,7 @@
 //! clocked through [`coffee_core::clock::Uptime`] — and everything here is the
 //! seam that cannot leave the target: the shared statics, the critical
 //! section around the tracker, the `Instant` -> `Uptime` conversion (shared
-//! with [`crate::metrics`] and [`crate::clock`]), and the logging of a
+//! with [`crate::machine`] and [`crate::clock`]), and the logging of a
 //! transition worth a human's attention.
 //!
 //! Like [`crate::status`], [`Brew`] is a *level*: [`observe`] and [`reset`]
@@ -42,7 +42,7 @@
 //!   scene) rather than inheriting the demo's, [`demo_observe`] starts
 //!   answering `false`, and the demo task stops where it is.
 //!
-//! A demo touches nothing cumulative: [`crate::metrics`] never hears about it,
+//! A demo touches nothing cumulative: [`crate::machine`] never hears about it,
 //! no [`BrewEvent`] is published, no abort is counted, no record is written.
 //! Only the two level readings, `jura_brewing` and
 //! `jura_last_brew_duration_seconds`, read off [`snapshot`] and
@@ -139,21 +139,21 @@ fn demo_owns() -> bool {
 /// never fails.
 ///
 /// `mask` is the alert bitfield from the same status read that already calls
-/// [`crate::metrics::publish_alerts`]; `progress` is the PROGRESS payload
+/// [`crate::machine::publish_alerts`]; `progress` is the PROGRESS payload
 /// when the dongle serves it and the read succeeded, or `None` for a fallback
 /// sample or a failed read. Returns the current state, so a caller that wants
 /// to log or render the outcome does not need a second lookup.
 ///
 /// This is the path every real sample takes: the BLE session's, and the `sim`
 /// feature's. A demo brew holding the lease diverts it; see the module docs.
-pub fn observe(mask: u64, progress: Option<&BrewProgress>) -> Brew {
+pub(crate) fn observe(mask: u64, progress: Option<&BrewProgress>) -> Brew {
     observe_real(Some(mask), progress)
 }
 
 /// [`observe`] for a payload read while the session's answers are still
 /// settling, when there is no mask to believe and an idle payload says nothing
 /// (see [`Tracker::observe_settling`]).
-pub fn observe_settling(progress: &BrewProgress) -> Brew {
+pub(crate) fn observe_settling(progress: &BrewProgress) -> Brew {
     observe_real(None, Some(progress))
 }
 
@@ -212,7 +212,7 @@ fn publish_observation(mask: Option<u64>, progress: Option<&BrewProgress>, feede
 /// [`coffee_core::history::History::on_publish`]'s reconciliation finds it in
 /// the counter delta a refresh later and synthesises it, from what the tracker
 /// kept of it ([`interrupted`]), unless the next session finds it still running.
-pub fn reset() {
+pub(crate) fn reset() {
     if demo_owns() {
         return;
     }

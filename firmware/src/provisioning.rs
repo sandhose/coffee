@@ -43,7 +43,7 @@
 //! request possible, since the board has no route to the internet.
 //!
 //! Saving writes the same store `POST /config` writes ([`crate::config`],
-//! CONFIG.md) and then reboots through [`crate::ota::request_reset`], because
+//! CONFIG.md) and then reboots through [`crate::restart::request_reset`], because
 //! stored values only take effect at boot. That is also what takes the access
 //! point down.
 
@@ -51,6 +51,7 @@ use core::fmt::{Debug, Display, Write as _};
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::time::Duration as CoreDuration;
 
+use coffee_core::config::{Key, SetError, Source, check};
 use coffee_core::request::{self, LengthRefusal};
 use coffee_core::setup::{self, FormRefusal};
 use defmt::{Debug2Format, Display2Format, debug, info, warn};
@@ -67,10 +68,10 @@ use embedded_io_async::{Read, Write};
 use heapless::{String, Vec};
 use static_cell::ConstStaticCell;
 
-use crate::config::{self, Key};
+use crate::config;
 use crate::http::toolkit::{self, Heartbeat, Response, respond};
 use crate::net::{self, AP_ADDRESS, AP_URL, Provisioning, SETUP_SOCKETS as SOCKET_QUEUE};
-use crate::{ota, wdt};
+use crate::{restart, wdt};
 
 // -- shared shape ------------------------------------------------------------
 
@@ -118,7 +119,7 @@ const SAVE_PATH: &str = "/save";
 /// 39 bytes of field names and 7 of `=`/`&`: 622. UTF-8 does not make that
 /// worse (the limits are in bytes), but a portal browser may add fields of its
 /// own, hence 2048: any submission whose decoded fields could pass
-/// [`config::check`] must reach the parser and get a per-field answer, never a
+/// [`check`] must reach the parser and get a per-field answer, never a
 /// 413.
 ///
 /// Costs this much `.bss` in [`SUBMISSION`].
@@ -435,7 +436,7 @@ where
 /// Each field's `maxlength={Key::max_len()}` is only a hint: `max_len` is a
 /// byte limit and HTML's `maxlength` counts UTF-16 code units, so a passphrase
 /// of accented characters can satisfy the browser and still be too long. The
-/// authoritative check is [`config::check`] in [`save`], which answers with a
+/// authoritative check is [`check`] in [`save`], which answers with a
 /// per-field 400.
 fn render_form(out: &mut String<PAGE_MAX>, reason: Provisioning) -> core::fmt::Result {
     let hostname = config::hostname();
@@ -497,7 +498,7 @@ fn render_form(out: &mut String<PAGE_MAX>, reason: Provisioning) -> core::fmt::R
 /// thing a page may say about a stored secret is whether there is one.
 fn set_or_unset(key: Key) -> &'static str {
     match config::source(key) {
-        config::Source::Unset => "(unset)",
+        Source::Unset => "(unset)",
         _ => "(set)",
     }
 }
@@ -561,7 +562,7 @@ where
     })
     .and_then(|()| {
         setup::check_form(fields, Key::WifiSsid, |key, value| {
-            config::check(key, value).map_err(config::SetError::message)
+            check(key, value).map_err(SetError::message)
         })
     });
     match collected {
@@ -625,7 +626,7 @@ where
         Display2Format(&task_id),
         stored
     );
-    ota::request_reset("provisioning saved");
+    restart::request_reset("provisioning saved");
     respond(
         task_id,
         conn,
@@ -650,7 +651,7 @@ const SAVED_PAGE: &str = "<!doctype html><html lang=en><head><meta charset=utf-8
 /// Answers a submission that cannot be applied, naming the reason.
 ///
 /// The reason is one of a closed set of `&'static str`s, a
-/// [`setup::DecodeError`]'s or a [`config::SetError`]'s, so nothing the client
+/// [`setup::DecodeError`]'s or a [`SetError`]'s, so nothing the client
 /// sent is echoed back. Half the fields here are secrets.
 async fn reject<T, const N: usize>(
     task_id: impl Display + Copy,

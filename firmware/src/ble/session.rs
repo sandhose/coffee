@@ -26,7 +26,7 @@ use coffee_core::session::{AlertWatch, Heartbeat, Schedule};
 use trouble_host::prelude::*;
 
 use crate::ble::MAX_SERVICES;
-use crate::metrics::MachineId;
+use crate::machine::MachineId;
 
 mod open;
 mod poll;

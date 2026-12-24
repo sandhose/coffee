@@ -453,6 +453,7 @@ impl History {
 
 #[cfg(test)]
 mod tests {
+    use crate::anchors::Precision;
     use crate::brew::Brew;
     use crate::clock::Uptime;
     use crate::event::{BrewEvent, BrewSource};
@@ -460,8 +461,7 @@ mod tests {
         Bridge, COFFEE, DOPPIO, ESPRESSO, HOTWATER, RISTRETTO, round_trip, utc_at,
     };
     use crate::history::{
-        History, MAX_EVENTS_PER_PUBLISH, MAX_OBSERVATION_GAP_SECS, Now, Precision, TICKER_LEN,
-        UNRECONCILED,
+        History, MAX_EVENTS_PER_PUBLISH, MAX_OBSERVATION_GAP_SECS, Now, TICKER_LEN, UNRECONCILED,
     };
     use crate::record::{
         Flags, ProductDelta, RecipeDetail, Record, RecordView, Ring, STRENGTH_UNKNOWN, Stamp,

@@ -135,12 +135,10 @@ use care::CareDone;
 use live::Unreconciled;
 use replay::{Deferred, ReplayKey};
 
-pub use crate::anchors::{MAX_REPLAY_ANCHORS, Precision};
 pub use batch::Batch;
 pub use containers::{CounterSet, DeltaSet, Recent};
 pub use detail::{CareState, DayWindow, Detail, HourWindow, Records, TickerEntry, WeekdayStat};
 pub use now::Now;
-pub use replay::ReplayedEvent;
 pub use summary::Summary;
 
 /// Hours in a heatmap row. A local day can be 23 or 25 hours long; the heatmap

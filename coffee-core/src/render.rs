@@ -116,11 +116,11 @@ use jura_protocol as jura;
 use crate::care::{Kind, Step};
 use crate::clock::Uptime;
 use crate::history::Summary;
-pub use crate::netinfo::{IpInfo, Ipv4Info, Ipv6, Ipv6Info, MAX_DNS, MAX_SSID, NetInfo, WifiInfo};
-pub use crate::push::metrics::PushFailure;
+use crate::netinfo::{IpInfo, Ipv6, MAX_DNS, NetInfo};
+use crate::push::metrics::PushFailure;
 use crate::record::Ring;
 use crate::snapshot::{Rejected, Snapshot, Trigger};
-pub use crate::text::BufWriter;
+use crate::text::BufWriter;
 
 /// Bytes the firmware gives [`render`] to write a whole exposition into.
 ///
@@ -1148,6 +1148,7 @@ pub fn product_label(code: u8) -> String<MAX_PRODUCT_LABEL> {
 
 #[cfg(test)]
 mod tests {
+    use crate::netinfo::{MAX_SSID, WifiInfo};
     use core::net::{Ipv4Addr, Ipv6Addr};
 
     use super::*;

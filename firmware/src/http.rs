@@ -1,4 +1,4 @@
-//! An HTTP/1.1 server exposing [`crate::metrics`], built on [`edge_http`].
+//! An HTTP/1.1 server exposing [`crate::exposition`], built on [`edge_http`].
 //!
 //! smoltcp (and therefore `embassy-net`) has no kernel accept backlog: a SYN
 //! that arrives with no socket sitting in `accept` is refused, not queued. A
@@ -28,7 +28,7 @@
 //!
 //! # Routing
 //!
-//! - `GET /metrics` and `GET /` both render [`crate::metrics::render`]. The
+//! - `GET /metrics` and `GET /` both render [`crate::exposition::render`]. The
 //!   scraper only ever asks for `/metrics` (and that is what the DNS-SD `path`
 //!   TXT key advertises, see [`crate::mdns`]); `/` is there so that typing
 //!   `http://coffee.local/` into a browser shows something useful.
@@ -86,7 +86,7 @@
 //!
 //! ## The reboot
 //!
-//! The handler does not reset the board; it asks [`crate::ota::rebooter`] to,
+//! The handler does not reset the board; it asks [`crate::restart::rebooter`] to,
 //! and returns. Resetting inside the handler would cut off the very response
 //! that says the update worked — `edge-http` writes the body, finishes the
 //! response and closes the socket only after `handle` returns.
@@ -115,7 +115,7 @@
 //! lines and `#` comments skipped, and `key=` with nothing after it clearing
 //! the key so the compile-time fallback shows through again. A value
 //! therefore cannot contain a newline — nor any other control character,
-//! which [`crate::config::check`] rejects outright. Nothing this configures
+//! which [`coffee_core::config::check`] rejects outright. Nothing this configures
 //! (an SSID, a passphrase, a hex token, a DNS label) needs one.
 //!
 //! The whole body is validated before anything is written, so a typo in the
@@ -125,11 +125,11 @@
 //!
 //! Stored values do not affect the running firmware; they are read at boot.
 //! `POST /reboot` is how that is made to happen without a power cycle, and it
-//! goes through the very same [`crate::ota::rebooter`] an `/update` uses — the
+//! goes through the very same [`crate::restart::rebooter`] an `/update` uses — the
 //! reset is signalled and performed out of band so the response drains first.
 //! It touches no otadata and changes no slot state — the only thing it does
 //! besides the reset is what any deliberate reboot does, let the brew history
-//! write the record that says when it happened (see [`crate::ota::rebooter`]) —
+//! write the record that says when it happened (see [`crate::restart::rebooter`]) —
 //! so a board that reboots this way comes back on exactly the image it was
 //! running.
 //!
@@ -205,9 +205,9 @@
 //! [`TcpBuffers`]: edge_nal_embassy::TcpBuffers
 //! [`Server`]: edge_http::io::server::Server
 
+use coffee_core::config::Key;
 use embassy_time::Duration;
 
-use crate::config;
 use crate::net::HTTP_SOCKETS as SOCKET_QUEUE;
 
 mod routes;
@@ -254,13 +254,13 @@ const MAX_HEADERS: usize = 32;
 /// newlines); this leaves room for comments and a repeated key without letting
 /// the endpoint become a place to park a kilobyte.
 const CONFIG_BODY_MAX: usize = 512;
-/// `key=value` lines one request may carry. [`config::Key::ALL`] plus slack — a
+/// `key=value` lines one request may carry. [`Key::ALL`] plus slack — a
 /// request that repeats a key is a client bug, not a use case.
 const CONFIG_MAX_ENTRIES: usize = 8;
 // "Plus slack" as a fact rather than a claim: a body that sets every key at
 // once must fit, or the endpoint would refuse the one request that configures a
 // board from scratch.
-const _: () = assert!(CONFIG_MAX_ENTRIES >= config::Key::ALL.len());
+const _: () = assert!(CONFIG_MAX_ENTRIES >= Key::ALL.len());
 /// Rendered `GET /config` listing. One line per key plus a header, each at most
 /// ~95 bytes; the writer reports truncation rather than overflowing (see
 /// [`serve_config`]).

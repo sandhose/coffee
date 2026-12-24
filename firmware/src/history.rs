@@ -10,7 +10,7 @@
 //! # Three statics, two kinds of lock
 //!
 //! - [`SUMMARY`] is ~200 bytes behind a `critical_section::Mutex`, because
-//!   [`crate::metrics::render`] is a plain `fn` called from the HTTP handler
+//!   [`crate::exposition::render`] is a plain `fn` called from the HTTP handler
 //!   and can only get data out from behind one of those. Cloning 200 bytes with
 //!   interrupts masked is the same order as the snapshot clone next to it.
 //! - [`DETAIL`] is ~18 KiB behind an async mutex, held across `await`s like
@@ -79,7 +79,7 @@
 //! [`observe::record_replayed`].
 //!
 //! [`History::on_shutdown`] is the fifth. It is requested by the graceful-reboot
-//! path ([`flush_shutdown`], reached from [`crate::ota::rebooter`]), and it
+//! path ([`flush_shutdown`], reached from [`crate::restart::rebooter`]), and it
 //! changes nothing in the aggregate: it writes a timestamp for the next boot to
 //! be continuous against.
 //!
@@ -103,8 +103,8 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 
 use crate::clock::{self, now_uptime, uptime};
-use crate::metrics;
 use crate::storage::{self, Health, Rings};
+use crate::{boot, machine};
 use crate::{brew, care, observe};
 
 /// Seconds in an hour, as an `embassy_time` duration.
@@ -253,7 +253,7 @@ fn next_tick(anchor: Option<ClockAnchor>) -> Instant {
 /// empty; the two share [`DETAIL`], so the ordering is the handover.
 #[embassy_executor::task]
 pub async fn run(rings: Option<Rings>) {
-    let mut published = match metrics::published() {
+    let mut published = match machine::published() {
         Some(receiver) => receiver,
         None => {
             // Only reachable if more consumers subscribed than `metrics`
@@ -280,14 +280,14 @@ pub async fn run(rings: Option<Rings>) {
         // Truncated, like the record prefix's field: the boot id only has to
         // distinguish the boots whose uptime stamps are still waiting for an
         // anchor.
-        history.set_boot_id(metrics::boot_count() as u16);
+        history.set_boot_id(boot::boot_count() as u16);
         // Settles whatever [`replay`] could not date, and, if no baseline record
         // on flash carried counters, seeds the diff baseline from whatever the
         // BLE loop already published. Never from
         // zero: a zero baseline turns the first publish of the session into one
         // fabricated event per product, each the size of the machine's lifetime
         // counter.
-        history.finish_replay(now(), &metrics::snapshot());
+        history.finish_replay(now(), &machine::snapshot());
     }
     republish().await;
 
@@ -339,7 +339,7 @@ pub async fn run(rings: Option<Rings>) {
         .await
         {
             Either5::First(published) => {
-                let snapshot = metrics::snapshot();
+                let snapshot = machine::snapshot();
                 let mut history = DETAIL.lock().await;
                 let now = now();
                 for (kind, at) in care::take_ends() {
@@ -363,7 +363,7 @@ pub async fn run(rings: Option<Rings>) {
                 batch
             }
             Either5::Second(()) => {
-                let snapshot = metrics::snapshot();
+                let snapshot = machine::snapshot();
                 let mut history = DETAIL.lock().await;
                 let batch = history.on_boundary(now(), &snapshot);
                 drop(history);
@@ -406,7 +406,7 @@ pub async fn run(rings: Option<Rings>) {
                 continue;
             }
             // This boot is ending on purpose (an update, a commanded restart),
-            // and [`crate::ota::rebooter`] is holding the reset until this arm
+            // and [`crate::restart::rebooter`] is holding the reset until this arm
             // answers. One prefix-only baseline record, stamped now, for the
             // next boot's replay: a hole of seconds between it and the first
             // publish after the restart is inside the observation window, so the
@@ -418,7 +418,7 @@ pub async fn run(rings: Option<Rings>) {
             // to write), and `FLUSHED` is raised either way: the caller waits
             // for "settled", not "wrote".
             Either5::Fifth(()) => {
-                let snapshot = metrics::snapshot();
+                let snapshot = machine::snapshot();
                 let batch = DETAIL.lock().await.on_shutdown(now(), &snapshot);
                 info!(
                     "history: graceful shutdown, {=usize} record(s) to write",
@@ -458,8 +458,8 @@ async fn anchor(rings: Option<Rings>, done: &mut bool) {
     // this function, and put its ~650 bytes in the task's future.
     //
     // The reset reason rides along on the boot record; it is the one field
-    // whose type cannot leave the firmware (see `metrics::reset_reason_code`).
-    let batch = history.on_clock_sync(now(), &metrics::snapshot(), metrics::reset_reason_code());
+    // whose type cannot leave the firmware (see `boot::reset_reason_code`).
+    let batch = history.on_clock_sync(now(), &machine::snapshot(), boot::reset_reason_code());
     publish_anchors(&history);
     drop(history);
 
@@ -475,7 +475,7 @@ async fn anchor(rings: Option<Rings>, done: &mut bool) {
 /// timestamp behind.
 ///
 /// Call it from a reboot path immediately before the reset; see
-/// [`crate::ota::rebooter`], the one choke point every requested reset goes
+/// [`crate::restart::rebooter`], the one choke point every requested reset goes
 /// through. What gets written is one small baseline-ring record
 /// ([`History::on_shutdown`]: the prefix and nothing else, stamped now) for the
 /// next boot: [`replay`] raises the newest-record bound to this instant, so the
@@ -486,7 +486,7 @@ async fn anchor(rings: Option<Rings>, done: &mut bool) {
 /// # Why this asks rather than writes
 ///
 /// Awaiting [`write`] here would put a [`Batch`] and its push (~2 KiB) into
-/// [`crate::ota::rebooter`]'s future, and `.bss` on this chip comes off the
+/// [`crate::restart::rebooter`]'s future, and `.bss` on this chip comes off the
 /// CPU0 stack byte for byte (see `build.rs`'s floor). It also keeps every
 /// stored record written by the history task, under the [`DETAIL`] lock it
 /// mutates under.
@@ -542,7 +542,7 @@ async fn write(rings: Option<Rings>, batch: &Batch) {
 
 /// Rebuilds the small view and puts it where `render` can reach it.
 async fn republish() {
-    let snapshot = metrics::snapshot();
+    let snapshot = machine::snapshot();
     let summary = DETAIL.lock().await.summary(now(), &snapshot);
     critical_section::with(|cs| SUMMARY.borrow_ref_mut(cs).replace(summary));
 }

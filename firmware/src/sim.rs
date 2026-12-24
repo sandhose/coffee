@@ -2,7 +2,7 @@
 //!
 //! The devkit spends most of its life away from the coffee machine. This task
 //! plays a scripted office day plus a random walk through the real
-//! [`crate::metrics::publish`] seam, so the watch, the history task, the
+//! [`crate::machine::publish`] seam, so the watch, the history task, the
 //! aggregates, the e-paper and the dashboard all run unmodified against
 //! fabricated but well-formed data.
 //!
@@ -30,7 +30,7 @@
 //! The sim publishes only while the BLE session is down, and re-seeds its
 //! counters from the current snapshot every time it takes over, so switching
 //! between real and synthetic data is a continuation rather than a step. It
-//! never calls [`crate::metrics::set_connected`]: `jura_ble_connected` stays 0
+//! never calls [`crate::machine::set_connected`]: `jura_ble_connected` stays 0
 //! while synthetic data flows, so renderers show their "no machine in range"
 //! state.
 //!
@@ -40,12 +40,13 @@
 //! [`Accepted::Discontinuity`](coffee_core::snapshot::Accepted::Discontinuity)
 //! and re-baseline, as for a machine swap.
 
+use coffee_core::record::CARE_KINDS;
 use defmt::{info, warn};
 use embassy_time::{Duration, Timer};
 use heapless::Vec;
 use jura_protocol::progress::{BrewProgress, Payload, encode};
 
-use crate::{metrics, observe};
+use crate::{machine, observe};
 
 /// How much faster than real time the synthetic machine brews.
 ///
@@ -118,7 +119,7 @@ impl Rng {
 struct Machine {
     total: u32,
     counters: Vec<(u8, u32), SIM_PRODUCTS>,
-    care: [u16; 6],
+    care: [u16; CARE_KINDS],
     /// Brews since the last synthetic rinse / clean.
     since_rinse: u32,
     since_clean: u32,
@@ -138,7 +139,7 @@ impl Machine {
     /// Takes the published counters as the starting point, so handing over from
     /// a real machine (or from a previous sim session) is continuous and the
     /// sanity window has nothing to object to.
-    fn seed_from(&mut self, snapshot: &metrics::Snapshot) {
+    fn seed_from(&mut self, snapshot: &machine::Snapshot) {
         if snapshot.last_success.is_none() {
             return;
         }
@@ -200,7 +201,7 @@ pub async fn run() {
     loop {
         Timer::after(TICK).await;
 
-        let snapshot = metrics::snapshot();
+        let snapshot = machine::snapshot();
         if snapshot.connected {
             if active {
                 info!("sim: a real machine is back, standing down");
@@ -248,7 +249,7 @@ pub async fn run() {
         };
 
         // Straight through the real seam, as the BLE loop does it.
-        let published = metrics::publish(
+        let published = machine::publish(
             machine.blob().into_iter(),
             snapshot.machine,
             embassy_time::Instant::now(),
@@ -256,9 +257,9 @@ pub async fn run() {
         if published.is_none() {
             warn!("sim: the sanity window turned a synthetic snapshot down");
         }
-        metrics::publish_care(machine.care, embassy_time::Instant::now());
-        metrics::record_round(published.is_some());
-        metrics::record_refresh(metrics::Trigger::Interval);
+        machine::publish_care(machine.care, embassy_time::Instant::now());
+        machine::record_round(published.is_some());
+        machine::record_refresh(machine::Trigger::Interval);
 
         // Give the alerts strip something to render: "ready", plus an
         // occasional water-fill nag. Bit numbers from

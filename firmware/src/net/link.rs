@@ -4,7 +4,7 @@
 
 use core::cell::RefCell;
 
-use coffee_core::render::{IpInfo, MAX_DNS, NetInfo, WifiInfo};
+use coffee_core::netinfo::{IpInfo, MAX_DNS, NetInfo, WifiInfo};
 use critical_section::Mutex;
 use defmt::{info, warn};
 use embassy_futures::select::{Either, select};
@@ -21,7 +21,7 @@ use super::ap::{
 use super::wait_for_ip;
 use super::{WifiConfig, link_local_address, station_config};
 use crate::status::SystemStatus;
-use crate::{observe, ota, wdt};
+use crate::{observe, restart, wdt};
 
 /// Keeps the Wi-Fi station connected: configures the connection, connects, and reconnects with
 /// exponential backoff whenever it drops.
@@ -350,8 +350,8 @@ async fn hold_link(
                  of setup mode",
                 STABLE_LINK.as_secs()
             );
-            ota::request_reset("wifi recovered during provisioning");
-            // The reset lands in `ota::RESET_DELAY`; the ordinary wait keeps the watchdog
+            restart::request_reset("wifi recovered during provisioning");
+            // The reset lands in `restart::RESET_DELAY`; the ordinary wait keeps the watchdog
             // stamped until then.
             wait_for_disconnect_with_heartbeat(controller, stack, wifi).await
         }

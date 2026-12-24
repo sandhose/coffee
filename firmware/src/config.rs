@@ -102,8 +102,7 @@
 
 use core::fmt::Write;
 
-use coffee_core::config::MAX_VALUE_LEN;
-pub use coffee_core::config::{DEFAULT_HOSTNAME, Key, SetError, Source, check};
+use coffee_core::config::{DEFAULT_HOSTNAME, Key, MAX_VALUE_LEN, SetError, Source, check};
 use defmt::{debug, error, info, warn};
 use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;

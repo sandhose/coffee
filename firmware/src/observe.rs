@@ -28,7 +28,7 @@ pub fn status(status: SystemStatus) {
 }
 
 /// A BLE session is up.
-pub fn connected() {
+pub(crate) fn connected() {
     machine::set_connected(true);
 }
 
@@ -37,7 +37,7 @@ pub fn connected() {
 ///
 /// The push tells a machine that switched off from a lost link by the state the
 /// session left the brew and care trackers in, so it hears first.
-pub fn disconnected() {
+pub(crate) fn disconnected() {
     machine::set_connected(false);
     push::observe_session_end();
     brew::reset();
@@ -48,33 +48,33 @@ pub fn disconnected() {
 ///
 /// Separate from [`sample`] because the session reads PROGRESS in between: the
 /// alerts must not wait for that read, nor be lost when it ends the session.
-pub fn alerts(mask: u64) {
+pub(crate) fn alerts(mask: u64) {
     machine::publish_alerts(mask);
     push::observe_alerts(mask);
 }
 
 /// One status poll: the mask given to [`alerts`], and the PROGRESS payload read
 /// after it, or `None` when there is none to go by.
-pub fn sample(mask: u64, progress: Option<&BrewProgress>) {
+pub(crate) fn sample(mask: u64, progress: Option<&BrewProgress>) {
     brew::observe(mask, progress);
     care::observe(mask, progress);
 }
 
 /// A PROGRESS payload read while the session's answers are still settling, when
 /// no mask can be trusted.
-pub fn settling(progress: &BrewProgress) {
+pub(crate) fn settling(progress: &BrewProgress) {
     brew::observe_settling(progress);
 }
 
 /// A stored record the boot replay read back from `ring`. Call for every one,
 /// in the replay's order.
-pub fn record_replayed(ring: Ring, view: RecordView<'_>) {
+pub(crate) fn record_replayed(ring: Ring, view: RecordView<'_>) {
     push::observe_replayed(ring, view);
 }
 
 /// A record the history task handed to its ring, whether or not the flash took
 /// it.
-pub fn record_written(record: &Record<'_>) {
+pub(crate) fn record_written(record: &Record<'_>) {
     push::observe_written(record);
 }
 
@@ -82,7 +82,8 @@ pub fn record_written(record: &Record<'_>) {
 ///
 /// It reaches neither the push nor the care tracker: the backend must not store
 /// alerts no machine raised.
-pub fn synthetic(mask: u64, progress: &BrewProgress) {
+#[allow(dead_code)] // Only the `sim` feature calls it.
+pub(crate) fn synthetic(mask: u64, progress: &BrewProgress) {
     machine::publish_alerts(mask);
     brew::observe(mask, Some(progress));
 }

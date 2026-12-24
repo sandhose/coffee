@@ -4,7 +4,7 @@
 //! The chip has no battery-backed clock. What it has is
 //! [`embassy_time::Instant`], which is monotonic and restarts at zero on
 //! every boot, software resets included (`ble::host_runner`'s recovery,
-//! `ota::request_reset`'s reboots). Everything hour- and day-keyed in the brew
+//! `restart::request_reset`'s reboots). Everything hour- and day-keyed in the brew
 //! history therefore hangs off a single `(unix, uptime)` pair:
 //! [`coffee_core::clock::ClockAnchor`], learned from the network, and applied
 //! to a monotonic reading whenever something needs to be dated.
@@ -15,7 +15,7 @@
 //! it cannot justify — is [`ClockAnchor`]'s, in the host-tested core crate.
 //! What lives here is everything that cannot: the statics, the critical
 //! sections, the `Instant` → [`Uptime`] seam ([`uptime`], which
-//! [`crate::metrics`] shares), the UDP socket, and the RTC peripheral.
+//! [`crate::boot`] shares), the UDP socket, and the RTC peripheral.
 //!
 //! # One `Watch`, not a mutex plus a flag
 //!
@@ -54,7 +54,7 @@
 //! make that avoidable, both verified in esp-hal 1.2.3:
 //!
 //! - RTC-fast memory marked `persistent` is only zeroed on a genuine power-on
-//!   reset (the same mechanism [`crate::metrics`]'s boot counter rides on).
+//!   reset (the same mechanism [`crate::boot`]'s boot counter rides on).
 //! - The LP timer's main counter, which [`Rtc::time_since_power_up`] reads,
 //!   keeps running across every reset that is not a power-up: esp-hal's own
 //!   doc comment says so ("any reset or sleep, other than a power-up reset,
@@ -128,7 +128,7 @@ static LAST_SYNC_UNIX: AtomicU32 = AtomicU32::new(0);
 /// The RTC peripheral, whose counter is the only clock on this chip that
 /// survives a software reset (see the module docs).
 ///
-/// A `Mutex<RefCell<..>>` like [`crate::metrics`]'s snapshot, for the same
+/// A `Mutex<RefCell<..>>` like [`crate::machine`]'s snapshot, for the same
 /// reason: [`init`] runs in `main` and [`resync`] runs in the SNTP task, and
 /// both do nothing but a couple of register reads under the lock.
 static RTC: Mutex<RefCell<Option<Rtc<'static>>>> = Mutex::new(RefCell::new(None));
@@ -155,7 +155,7 @@ static ANCHOR_RTC_UNITS: AtomicU32 = AtomicU32::new(0);
 /// The [`seal`] of the two statics above, or 0 while they are being written.
 /// `persistent` means "not zeroed on a software reset", *not* "initialised":
 /// on the first boot after a flash the region holds whatever was there before.
-/// Same pattern, and the same hazard, as [`crate::metrics`]'s boot counter.
+/// Same pattern, and the same hazard, as [`crate::boot`]'s boot counter.
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static ANCHOR_SEAL: AtomicU32 = AtomicU32::new(0);
 
@@ -233,7 +233,7 @@ const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// The core crate's view of an embassy instant.
 ///
 /// The one place `embassy_time` meets [`coffee_core`]: millisecond resolution,
-/// which is what [`Uptime`] carries. Public because [`crate::metrics`] needs
+/// which is what [`Uptime`] carries. Public because [`crate::exposition`] needs
 /// the same conversion and there must not be two of them.
 pub fn uptime(at: Instant) -> Uptime {
     Uptime::from_millis(at.as_millis())

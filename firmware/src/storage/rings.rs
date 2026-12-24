@@ -45,13 +45,14 @@
 //! strictly worse
 //! event: corruption that survived the repair, which surfaces as
 //! `jura_stats_push_errors_total{reason="corrupted"}`. See
-//! [`coffee_core::render::PushFailure`].
+//! [`coffee_core::push::metrics::PushFailure`].
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use coffee_core::layout;
+use coffee_core::push::metrics::PushFailure;
 use coffee_core::record::{MAX_LEN, Record, RecordView, Ring};
-use coffee_core::render::{PushFailure, Replay};
+use coffee_core::render::Replay;
 use defmt::{debug, error, info};
 use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
@@ -75,7 +76,7 @@ use super::{
 
 /// Whether [`Rings::replay`] has run, and the three counters it publishes.
 ///
-/// Separate atomics rather than a mutex because [`crate::metrics::render`] is a
+/// Separate atomics rather than a mutex because [`crate::exposition::render`] is a
 /// plain `fn`; they are written once, at boot, before anything can read them.
 static REPLAY_DONE: AtomicBool = AtomicBool::new(false);
 static REPLAY_ITEMS: AtomicU32 = AtomicU32::new(0);

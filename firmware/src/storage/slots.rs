@@ -28,7 +28,7 @@ use super::{FlashPartition, OTA_APP_SLOTS, SECTOR_SIZE, SharedFlash};
 /// (`jura_ota_slot` is simply absent instead — see [`booted_slot`]).
 const SLOT_UNKNOWN: u8 = u8::MAX;
 
-/// [`Slots::booted`] as a plain integer, for [`crate::metrics::render`] — a
+/// [`Slots::booted`] as a plain integer, for [`crate::exposition::render`] — a
 /// `fn` that cannot be handed the `Slots` handle. Written once, in [`init`].
 ///
 /// [`init`]: super::init

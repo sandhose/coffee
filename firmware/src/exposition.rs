@@ -5,7 +5,9 @@
 //! [`render`] takes its own copy of each input, so the formatting of a few
 //! kilobytes of text happens with interrupts enabled.
 
-use coffee_core::render::{BufWriter, Diagnostics, Ipv6, render_into};
+use coffee_core::netinfo::Ipv6;
+use coffee_core::render::{Diagnostics, render_into};
+use coffee_core::text::BufWriter;
 use defmt::warn;
 use esp_hal::rtc_cntl::reset_reason;
 use esp_hal::system::Cpu;
@@ -64,7 +66,7 @@ pub fn render(buf: &mut [u8]) -> usize {
     render_into(&mut out, &snapshot, summary.as_ref(), &diagnostics);
     crate::push::render_metrics(&mut out);
     #[cfg(feature = "crypto-selftest")]
-    crate::push::tls::hw::report::render(&mut out);
+    crate::crypto::report::render(&mut out);
 
     if out.overflowed() {
         warn!(
