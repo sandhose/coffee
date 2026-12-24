@@ -1,0 +1,103 @@
+import { useState } from "react";
+import { fmt, fmt1 } from "@/components/common";
+import { daysBetween, formatDayMonth } from "@/lib/time";
+import { cn } from "@/lib/utils";
+import { byMonth, sumDays, workdayAverage, type Group } from "./days";
+import { useDays } from "./shared";
+
+export const meta = {
+  title: "All time",
+  blurb: "Everything since records began. The small bars are months; point at one for its value. Faded bars are part months.",
+};
+
+const monthFmt = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "short" });
+const monthName = (key: string) => monthFmt.format(new Date(`${key}T00:00:00Z`));
+
+function Tile({
+  label,
+  value,
+  note,
+  months,
+  valueOf,
+  format,
+  trend,
+}: {
+  label: string;
+  value: string;
+  note: string;
+  months: Group[];
+  valueOf: (m: Group) => number;
+  format: (v: number) => string;
+  trend: string;
+}) {
+  const [picked, setPicked] = useState<string | null>(null);
+  const month = months.find((m) => m.key === picked) ?? months.at(-1)!;
+  const max = Math.max(...months.map(valueOf), 1);
+  return (
+    <div className="flex min-w-0 flex-col gap-1 rounded-lg border p-3">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className="text-2xl font-semibold tabular-nums">{value}</div>
+      <div className="grow text-xs text-muted-foreground">{note}</div>
+      <div className="mt-1 flex h-10 items-end gap-[2px] border-b" style={{ borderColor: "var(--baseline)" }}>
+        {months.map((m) => (
+          <button
+            key={m.key}
+            type="button"
+            aria-label={`${monthName(m.key)}: ${format(valueOf(m))}`}
+            onPointerEnter={() => setPicked(m.key)}
+            onFocus={() => setPicked(m.key)}
+            onClick={() => setPicked(m.key)}
+            className="flex h-full flex-1 items-end justify-center"
+          >
+            <span
+              className={cn("block w-full max-w-6 rounded-t-[3px]", m.partial && "opacity-45", m === month && "outline outline-1 outline-foreground")}
+              style={{ height: `${(valueOf(m) / max) * 100}%`, background: "var(--seq-4)" }}
+            />
+          </button>
+        ))}
+      </div>
+      <div className="text-xs tabular-nums text-muted-foreground">
+        {monthName(month.key)}: <span className="text-foreground">{format(valueOf(month))}</span> {trend}
+        {month.partial ? " (part)" : ""}
+      </div>
+    </div>
+  );
+}
+
+export function Variant() {
+  const days = useDays();
+  if (!days.length) return <p className="text-sm text-muted-foreground">No brews recorded yet.</p>;
+  const first = days[0]!.date;
+  const last = days.at(-1)!.date;
+  const months = byMonth(days);
+  const all = sumDays(days);
+  const covered = daysBetween(first, last) + 1;
+  const incomplete = days.filter((d) => d.incomplete).length;
+  const { average, workdays } = workdayAverage(days, first);
+  const count = (v: number) => fmt.format(Math.round(v));
+  const litres = (v: number) => `${fmt1.format(v / 1000)} L`;
+
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <Tile label="Brews" value={fmt.format(all.brews)} note="Button presses, hot water included" months={months} valueOf={(m) => m.brews} format={count} trend="brews" />
+        <Tile label="Cups" value={fmt.format(all.cups)} note="A double button counts as 2 cups" months={months} valueOf={(m) => m.cups} format={count} trend="cups" />
+        <Tile label="Litres poured" value={fmt.format(Math.round(all.ml / 1000))} note={`Reported volume; known for ${fmt.format(all.volumeKnown)} of ${fmt.format(all.brews)} brews`} months={months} valueOf={(m) => m.ml} format={litres} trend="" />
+        <Tile label="Shots (estimate)" value={`≈ ${fmt.format(all.shots)}`} note="Assumes 1 per cup of coffee, 2 per doppio, none for hot water" months={months} valueOf={(m) => m.shots} format={count} trend="shots" />
+        <Tile label="Days covered" value={fmt.format(covered)} note={`${formatDayMonth(first)} to ${formatDayMonth(last)}; ${incomplete} with incomplete records`} months={months} valueOf={(m) => m.days.length} format={count} trend="days" />
+        <Tile
+          label="Average per workday"
+          value={average === null ? "–" : fmt.format(Math.round(average))}
+          note={`Brews, over ${workdays} complete Mon–Fri days`}
+          months={months}
+          valueOf={(m) => workdayAverage(m.days, first).average ?? 0}
+          format={count}
+          trend="a workday"
+        />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Totals cover only brews that reached the database, so they run slightly under the machine's own counter.
+      </p>
+    </div>
+  );
+}
