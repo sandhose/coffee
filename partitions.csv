@@ -19,9 +19,8 @@
 # - `otadata` must be exactly 0x2000; `Ota::new` rejects any other size.
 # - No `factory` slot: espflash then targets the first *app* partition, so a
 #   plain `cargo run` over USB always lands in `ota_0`.
-# - `ota_0`/`ota_1` are 2 MiB each against a ~0.93 MiB release image — the
-#   slack is free here and unreachable later, because growing a slot means
-#   moving `stats` and losing every stored record.
+# - `ota_0`/`ota_1` are 2 MiB each. Growing them means moving `stats`, over USB
+#   (docs/repartition.md); docs/image-size.md has the size of the image.
 # - `stats` is 2 MiB of data partition, subdivided *in firmware* (a ring is
 #   just a flash range — see `firmware::storage`). Its subtype is `undefined`,
 #   which is exactly why the runner must never use espflash's

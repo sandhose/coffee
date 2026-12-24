@@ -1,8 +1,8 @@
 //! Host-testable core of the coffee bridge.
 //!
 //! Pure `core` — no embassy, no esp-hal, no alloc. The firmware crate cannot
-//! host-test anything (`[lib] test = false`, target pinned to riscv32 with
-//! build-std), so everything with an edge case worth arguing about lives here
+//! host-test anything (`[lib] test = false`, target pinned to riscv32), so
+//! everything with an edge case worth arguing about lives here
 //! instead: the counter snapshot and its sanity window, the Prometheus
 //! exposition, civil-time math, the on-flash record codec, the clock-offset
 //! conversion between monotonic uptime and unix time, the brew-tracking state

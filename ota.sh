@@ -74,7 +74,7 @@ if [ "${1:-}" = "--revert" ]; then
 fi
 
 # From firmware/, because that is where .cargo/config.toml sets the riscv32
-# target and build-std; from the repo root cargo would build for the host.
+# target and rustflags; from the repo root cargo would build for the host.
 # firmware/build.rs rebuilds when OTA_TOKEN changes.
 echo "ota.sh: building"
 (cd firmware && cargo build --release)
