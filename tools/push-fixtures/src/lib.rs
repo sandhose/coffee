@@ -79,6 +79,8 @@ fn wire_keys() -> String {
         ("event", table(wire::EVENT)),
         ("signal", table(wire::SIGNAL)),
         ("snapshot", table(wire::SNAPSHOT)),
+        ("reading", table(wire::READING)),
+        ("wear", table(wire::WEAR)),
         ("heartbeat", table(wire::HEARTBEAT)),
     ]);
     serde_json::to_string_pretty(&tables).expect("strings serialize") + "\n"

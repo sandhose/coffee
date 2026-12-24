@@ -12,6 +12,7 @@ use coffee_core::push::delivery::{
 };
 use coffee_core::push::http::ResponseParser;
 use coffee_core::push::json::{parse_ack, parse_cursor, parse_snapshot_cursor};
+use coffee_core::push::readings::{Reading, ReadingQueue};
 use coffee_core::push::snapshots::{SnapshotDelivery, SnapshotId};
 use coffee_core::push::{EventItem, Identity};
 use push_fixtures::{Case, Sent, corpus, dir};
@@ -204,6 +205,43 @@ fn an_accepted_snapshot_is_stepped_past() {
     }
 }
 
+/// A queue holding only `reading`, as the first of its boot.
+fn reading_queue(reading: &Reading) -> ReadingQueue<1> {
+    let mut queue = ReadingQueue::new();
+    let Reading {
+        at,
+        machine,
+        total,
+        wear,
+        ..
+    } = *reading;
+    assert!(queue.observe(at, machine, total, wear));
+    queue
+}
+
+#[test]
+fn an_accepted_reading_settles_with_its_counts() {
+    for exchange in exchanges().iter().filter(|e| e.accepted()) {
+        let Sent::Reading { reading, .. } = &exchange.case.sent else {
+            continue;
+        };
+        let name = exchange.name();
+        let parser = parse(&exchange.response);
+        let ack = parse_ack(parser.body()).expect(&name);
+        let wear = reading.wear;
+        let values = [wear.cleaning, wear.filter_change, wear.descaling];
+        let values = values.iter().flatten().count() as u32;
+        let counts = match exchange.response.situation.as_str() {
+            "first" => (values, 0),
+            _ => (0, values),
+        };
+        assert_eq!((ack.inserted, ack.duplicates), counts, "{name}");
+        let mut queue = reading_queue(reading);
+        queue.settle(reading.seq, Result::of_status(parser.status()), NOW, 0);
+        assert_eq!(queue.wait_secs(NOW), None, "{name}");
+    }
+}
+
 /// What the firmware is to make of each refusal: only one that names the batch
 /// itself may cost the batch.
 fn expected(situation: &str) -> Result {
@@ -257,6 +295,19 @@ fn a_refusal_costs_the_batch_only_when_it_is_about_the_batch() {
                 } else {
                     waits(wait)
                 });
+            }
+            Sent::Reading { reading, .. } => {
+                let mut queue = reading_queue(reading);
+                queue.settle(reading.seq, result, NOW, 0);
+                let wait = queue.wait_secs(NOW);
+                assert!(
+                    if result == Result::Dropped {
+                        wait.is_none()
+                    } else {
+                        waits(wait.unwrap())
+                    },
+                    "{name}"
+                );
             }
             Sent::SnapshotCursor(machine) => {
                 let mut delivery = SnapshotDelivery::new();

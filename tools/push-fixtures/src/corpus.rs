@@ -8,11 +8,14 @@ use coffee_core::brew::Brew;
 use coffee_core::care::{Kind, Programme, Step};
 use coffee_core::clock::Uptime;
 use coffee_core::push::arena::{HEAD_LEN, REQUEST_LEN};
-use coffee_core::push::delivery::{BATCH_EVENTS, BATCH_SIGNALS, Batch, Delivery, ScanOutcome};
+use coffee_core::push::delivery::{
+    BATCH_EVENTS, BATCH_SIGNALS, Batch, Delivery, Result as Outcome, ScanOutcome,
+};
 use coffee_core::push::endpoint::Endpoint;
 use coffee_core::push::heartbeat::Facts;
 use coffee_core::push::http::{Request, write_head};
-use coffee_core::push::json::{Ack, render_batch, render_snapshot};
+use coffee_core::push::json::{Ack, render_batch, render_reading, render_snapshot};
+use coffee_core::push::readings::{Reading, ReadingQueue};
 use coffee_core::push::report::Reporter;
 use coffee_core::push::signal::{COFFEE_READY, PLEASE_WAIT, SignalItem, SignalKind};
 use coffee_core::push::snapshots::{SnapshotDelivery, SnapshotItem};
@@ -21,7 +24,7 @@ use coffee_core::record::{
     ProductDelta, RecipeDetail, RecordView, STRENGTH_UNKNOWN, Stamp, VOLUME_UNKNOWN,
 };
 use coffee_core::status::SystemStatus;
-use jura_protocol::stats::product_name_ef562;
+use jura_protocol::stats::{Wear, product_name_ef562};
 
 /// The device token of the backend's test configuration.
 pub const TOKEN: &str = "test-device-token";
@@ -30,6 +33,8 @@ const URL: &str = "https://coffee-log.test";
 const MACHINE: u16 = 4660;
 /// The machine whose requests carry the largest values.
 const LARGEST_MACHINE: u16 = u16::MAX;
+/// A machine of which only one reading is sent.
+const LOANER: u16 = 5;
 const BOOT: u16 = 17;
 const RUN: u32 = 0xdead_beef;
 /// 2026-12-06T10:00Z, in unix minutes.
@@ -50,6 +55,15 @@ pub enum Sent {
     SnapshotCursor(u16),
     /// `POST /v1/snapshots`.
     Snapshot(Box<SnapshotItem>),
+    /// `POST /v1/readings`.
+    Reading {
+        /// The run id.
+        run: u32,
+        /// The reading.
+        reading: Reading,
+        /// Its time in unix seconds.
+        at: Option<i64>,
+    },
 }
 
 /// One request.
@@ -91,6 +105,7 @@ pub fn corpus() -> Vec<Case> {
     corpus.every_code();
     corpus.signals();
     corpus.snapshots();
+    corpus.readings();
     corpus.largest();
     corpus.cursors("after");
     corpus.0
@@ -123,6 +138,11 @@ impl Corpus {
                 content_length =
                     render_snapshot(body, machine, item, at).expect("a snapshot fits its region");
                 Request::Snapshot { content_length }
+            }
+            Sent::Reading { run, reading, at } => {
+                content_length =
+                    render_reading(body, *run, reading, *at).expect("a reading fits its region");
+                Request::Reading { content_length }
             }
         };
         let head_len = write_head(head, &endpoint, request, TOKEN).expect("the head fits");
@@ -436,6 +456,51 @@ impl Corpus {
         self.snapshot("snapshot-uptime-anchored", uptime(BOOT, 1).epoch_break());
     }
 
+    /// The service percentages after the programmes of [`Corpus::every_code`],
+    /// read every 100 minutes.
+    fn readings(&mut self) {
+        let wear = |cleaning, descaling| Wear {
+            cleaning: Some(cleaning),
+            filter_change: None,
+            descaling: Some(descaling),
+        };
+        let mut queue = ReadingQueue::<8>::new();
+        let read = [
+            (10_440, wear(0, 0)),
+            (10_458, wear(10, 0)),
+            (10_460, wear(10, 0)),
+            (10_476, wear(20, 10)),
+        ];
+        for (i, (total, wear)) in (3..).zip(read) {
+            queue.observe(Uptime::from_secs(i * 6000), MACHINE, total, wear);
+        }
+        let mut number = 0;
+        while let Some(reading) = queue.due(Uptime::from_secs(40_000)) {
+            number += 1;
+            let at = i64::from(T0) * 60 + reading.at.as_secs() as i64;
+            let sent = Sent::Reading {
+                run: RUN,
+                reading,
+                at: Some(at),
+            };
+            self.push(&format!("reading-{number}"), sent, None);
+            queue.settle(reading.seq, Outcome::Ok, Uptime::from_secs(40_000), 0);
+        }
+        // Another machine, with a filter, before the clock was set.
+        let filter = Wear {
+            cleaning: None,
+            filter_change: Some(7),
+            descaling: None,
+        };
+        queue.observe(Uptime::from_secs(90), LOANER, 310, filter);
+        let sent = Sent::Reading {
+            run: RUN + 1,
+            reading: queue.due(Uptime::from_secs(90)).expect("a new machine"),
+            at: None,
+        };
+        self.push("reading-undated", sent, None);
+    }
+
     /// The longest requests whose values the backend's integer ranges hold.
     fn largest(&mut self) {
         // An uptime stamp is the one that can have ten digits and still be
@@ -475,6 +540,23 @@ impl Corpus {
                 .with_care([u16::MAX; CARE_KINDS])
                 .with_machine_serial(LARGEST_MACHINE),
         );
+        let reading = Reading {
+            seq: u32::MAX,
+            at: Uptime::ZERO,
+            machine: LARGEST_MACHINE,
+            total: u32::MAX,
+            wear: Wear {
+                cleaning: Some(254),
+                filter_change: Some(254),
+                descaling: Some(254),
+            },
+        };
+        let sent = Sent::Reading {
+            run: u32::MAX,
+            reading,
+            at: Some(i64::from(u32::MAX)),
+        };
+        self.push("reading-largest", sent, None);
     }
 }
 

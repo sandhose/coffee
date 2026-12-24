@@ -32,7 +32,7 @@ const fn key(name: &'static str, stored: &'static str, migration: &'static str) 
 const fn container(name: &'static str) -> Key {
     Key {
         name,
-        optional: true,
+        optional: false,
         stored: None,
         migration: None,
     }
@@ -49,12 +49,13 @@ const BASE: &str = "0002_board_dated_cursor";
 const CONTACTS: &str = "0003_contacts";
 const RECIPE: &str = "0004_recipe_detail";
 const SNAPSHOTS: &str = "0005_snapshots";
+const READINGS: &str = "0007_readings";
 
 /// The `POST /v1/events` body. `machine` is stored with each item.
 pub const BATCH: &[Key] = &[
-    container("machine"),
-    container("events"),
-    container("signals"),
+    container("machine").optional(),
+    container("events").optional(),
+    container("signals").optional(),
 ];
 
 /// One element of `events`.
@@ -95,6 +96,23 @@ pub const SNAPSHOT: &[Key] = &[
     key("at", "snapshots.at", SNAPSHOTS).optional(),
     key("counters", "snapshots.counters", SNAPSHOTS),
     key("care", "snapshots.care", SNAPSHOTS).optional(),
+];
+
+/// The `POST /v1/readings` body.
+pub const READING: &[Key] = &[
+    key("machine", "readings.machine", READINGS),
+    key("run", "readings.run", READINGS),
+    key("seq", "readings.seq", READINGS),
+    key("at", "readings.at", READINGS).optional(),
+    key("total", "readings.total", READINGS),
+    container("wear"),
+];
+
+/// The `wear` object of a reading. Each key is stored as the `kind` of a row.
+pub const WEAR: &[Key] = &[
+    key("cleaning", "readings.value", READINGS).optional(),
+    key("filter_change", "readings.value", READINGS).optional(),
+    key("descaling", "readings.value", READINGS).optional(),
 ];
 
 /// The query of a `GET /v1/cursor` heartbeat. The backend ignores a parameter

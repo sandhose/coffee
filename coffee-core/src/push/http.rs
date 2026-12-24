@@ -47,6 +47,11 @@ pub enum Request<'a> {
         /// Body length.
         content_length: usize,
     },
+    /// `POST /v1/readings` with a JSON body of this many bytes.
+    Reading {
+        /// Body length.
+        content_length: usize,
+    },
     /// `GET /v1/snapshots/cursor?machine=<serial>`.
     SnapshotCursor {
         /// Machine serial.
@@ -89,6 +94,7 @@ pub fn write_head(
                 facts.write_query(&mut out)?;
             }
             Request::Snapshot { .. } => write!(out, "POST {}/v1/snapshots", endpoint.prefix)?,
+            Request::Reading { .. } => write!(out, "POST {}/v1/readings", endpoint.prefix)?,
             Request::SnapshotCursor { machine } => write!(
                 out,
                 "GET {}/v1/snapshots/cursor?machine={machine}",
@@ -100,7 +106,10 @@ pub fn write_head(
             write!(out, ":{}", endpoint.port)?;
         }
         write!(out, "\r\nAuthorization: Bearer {token}\r\n")?;
-        if let Request::Events { content_length } | Request::Snapshot { content_length } = request {
+        if let Request::Events { content_length }
+        | Request::Snapshot { content_length }
+        | Request::Reading { content_length } = request
+        {
             write!(
                 out,
                 "Content-Type: application/json\r\nContent-Length: {content_length}\r\n"
@@ -415,6 +424,12 @@ mod tests {
         assert!(
             head(Request::Snapshot { content_length: 7 }, "http://h/log").starts_with(
                 "POST /log/v1/snapshots HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer tok\r\n\
+                 Content-Type: application/json\r\nContent-Length: 7\r\n\r\n"
+            )
+        );
+        assert!(
+            head(Request::Reading { content_length: 7 }, "http://h").starts_with(
+                "POST /v1/readings HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer tok\r\n\
                  Content-Type: application/json\r\nContent-Length: 7\r\n\r\n"
             )
         );

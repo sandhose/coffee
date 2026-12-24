@@ -15,6 +15,7 @@ use core::mem::{align_of, size_of};
 
 use super::delivery::{Batch, ScanOutcome, WORST_BODY};
 use super::http::ResponseParser;
+use super::readings::WORST_READING_BODY;
 use super::snapshots::{SnapshotItem, WORST_SNAPSHOT_BODY};
 use crate::render::BODY_LEN;
 
@@ -63,6 +64,7 @@ pub const REQUEST_LEN: usize = BODY_LEN - WORK_LEN - TCP_RX - TCP_TX - TLS_IN - 
 
 const _: () = assert!(WORK_ALIGN <= 8);
 const _: () = assert!(HEAD_LEN + WORST_BODY <= REQUEST_LEN);
+const _: () = assert!(HEAD_LEN + WORST_READING_BODY <= REQUEST_LEN);
 // The response is read through the request region, one TLS record at a time.
 const _: () = assert!(REQUEST_LEN >= TLS_IN);
 

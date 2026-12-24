@@ -5,7 +5,7 @@
 import { env, exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import worker from "../src/index";
-import { BATCH_KEYS, EVENT_KEYS, SIGNAL_KEYS, SNAPSHOT_KEYS } from "../src/validate";
+import { BATCH_KEYS, EVENT_KEYS, READING_KEYS, SIGNAL_KEYS, SNAPSHOT_KEYS, WEAR_KINDS } from "../src/validate";
 import requestLines from "./fixtures/requests.jsonl?raw";
 import wireKeysJson from "./fixtures/wire-keys.json?raw";
 
@@ -30,7 +30,7 @@ const requests = requestLines
   .trimEnd()
   .split("\n")
   .map((line) => JSON.parse(line) as Sent);
-const wireKeys = JSON.parse(wireKeysJson) as Record<"batch" | "event" | "signal" | "snapshot" | "heartbeat", WireKey[]>;
+const wireKeys = JSON.parse(wireKeysJson) as Record<"batch" | "event" | "signal" | "snapshot" | "reading" | "wear" | "heartbeat", WireKey[]>;
 
 /** Sends a fixture request, or a variation of it. */
 function send(name: string, over: Partial<Sent> = {}, brokenEnv?: Partial<typeof env>): Promise<Response> {
@@ -49,7 +49,7 @@ async function get(path: string): Promise<Row[]> {
   return Object.values(body)[0];
 }
 
-const TABLES = ["events", "signals", "snapshots", "board_runs", "cursors", "snapshot_cursors"];
+const TABLES = ["events", "signals", "snapshots", "readings", "board_runs", "cursors", "snapshot_cursors"];
 
 /** Everything the requests stored, without the time of the last request. */
 async function stored(): Promise<Record<string, Row[]>> {
@@ -151,6 +151,15 @@ describe("requests of the firmware", () => {
     expect(read.sort(order)).toEqual(expected.sort(order));
   });
 
+  it("stores a row per value of a reading", () => {
+    const order = (a: Row, b: Row) => by("run", "seq")(a, b) || (a.kind as string).localeCompare(b.kind as string);
+    const read = afterFirst.readings.map(({ received_ms, ...row }) => row);
+    const expected = posted("/v1/readings").flatMap(({ wear, ...r }) =>
+      Object.entries(wear as Row).map(([kind, value]): Row => ({ at: null, ...r, kind, value })),
+    );
+    expect(read.sort(order)).toEqual(expected.sort(order));
+  });
+
   it("keeps every fact of a heartbeat", async () => {
     const beats = requests
       .map((r) => new URL(r.path, "https://coffee-log.test").searchParams)
@@ -182,6 +191,8 @@ describe("keys of the wire format", () => {
     expect(names("event")).toEqual([...EVENT_KEYS].sort());
     expect(names("signal")).toEqual([...SIGNAL_KEYS].sort());
     expect(names("snapshot")).toEqual([...SNAPSHOT_KEYS].sort());
+    expect(names("reading")).toEqual([...READING_KEYS].sort());
+    expect(names("wear")).toEqual([...WEAR_KINDS].sort());
   });
 
   const columns = Object.entries(wireKeys).flatMap(([table, keys]) =>
@@ -198,13 +209,13 @@ describe("keys of the wire format", () => {
 
 // Every status the firmware tells apart, on each endpoint it calls.
 describe("answers the firmware has to understand", () => {
-  const ENDPOINTS = ["brew", "snapshot", "heartbeat", "cursor-after", "snapshot-cursor-after"];
-  const POSTS = ["brew", "snapshot"];
+  const ENDPOINTS = ["brew", "snapshot", "reading-1", "heartbeat", "cursor-after", "snapshot-cursor-after"];
+  const POSTS = ["brew", "snapshot", "reading-1"];
   const original = (name: string) => requests.find((r) => r.name === name) as Sent;
 
   it("refuses a key it does not know", async () => {
     for (const name of POSTS) {
-      const body = (original(name).body as string).replace('"boot":', '"later":1,"boot":');
+      const body = (original(name).body as string).replace("{", '{"later":1,');
       expect(await capture(name, "unknown-key", await send(name, { body }))).toBe(400);
     }
   });

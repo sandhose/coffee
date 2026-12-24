@@ -8,13 +8,14 @@
 //! consumers and pins that order, so it may use nothing but `crate::` functions
 //! that test stands in for, `coffee_core` and `jura_protocol`.
 //!
-//! The counters ([`crate::machine::publish`] and its siblings) do not pass
-//! through here: they have one consumer, which announces them itself. Nor does
-//! [`crate::demo`], whose brew must reach nothing but the brew tracker.
+//! The counters ([`crate::machine::publish`] and [`crate::machine::publish_care`])
+//! do not pass through here: they have one consumer, which announces them
+//! itself. Nor does [`crate::demo`], whose brew must reach nothing but the brew tracker.
 
 use coffee_core::record::{Record, RecordView, Ring};
 use coffee_core::status::SystemStatus;
 use jura_protocol::progress::BrewProgress;
+use jura_protocol::stats::Wear;
 
 use crate::{brew, care, machine, push, status};
 
@@ -64,6 +65,16 @@ pub(crate) fn sample(mask: u64, progress: Option<&BrewProgress>) {
 /// no mask can be trusted.
 pub(crate) fn settling(progress: &BrewProgress) {
     brew::observe_settling(progress);
+}
+
+/// The machine's service percentages, moved or not.
+///
+/// The push hears of them once the snapshot can say which machine they are
+/// about and at which total.
+pub(crate) fn wear(wear: Wear) {
+    if let Some((serial, total)) = machine::publish_wear(wear) {
+        push::observe_wear(serial, total, wear);
+    }
 }
 
 /// A stored record the boot replay read back from `ring`. Call for every one,

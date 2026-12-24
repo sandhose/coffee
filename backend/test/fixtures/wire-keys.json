@@ -143,6 +143,44 @@
       "migration": "0003_contacts"
     }
   ],
+  "reading": [
+    {
+      "name": "machine",
+      "optional": false,
+      "stored": "readings.machine",
+      "migration": "0007_readings"
+    },
+    {
+      "name": "run",
+      "optional": false,
+      "stored": "readings.run",
+      "migration": "0007_readings"
+    },
+    {
+      "name": "seq",
+      "optional": false,
+      "stored": "readings.seq",
+      "migration": "0007_readings"
+    },
+    {
+      "name": "at",
+      "optional": true,
+      "stored": "readings.at",
+      "migration": "0007_readings"
+    },
+    {
+      "name": "total",
+      "optional": false,
+      "stored": "readings.total",
+      "migration": "0007_readings"
+    },
+    {
+      "name": "wear",
+      "optional": false,
+      "stored": null,
+      "migration": null
+    }
+  ],
   "signal": [
     {
       "name": "run",
@@ -235,6 +273,26 @@
       "optional": true,
       "stored": "snapshots.care",
       "migration": "0005_snapshots"
+    }
+  ],
+  "wear": [
+    {
+      "name": "cleaning",
+      "optional": true,
+      "stored": "readings.value",
+      "migration": "0007_readings"
+    },
+    {
+      "name": "filter_change",
+      "optional": true,
+      "stored": "readings.value",
+      "migration": "0007_readings"
+    },
+    {
+      "name": "descaling",
+      "optional": true,
+      "stored": "readings.value",
+      "migration": "0007_readings"
     }
   ]
 }

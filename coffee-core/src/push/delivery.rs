@@ -231,6 +231,11 @@ pub struct Backoff {
 }
 
 impl Backoff {
+    /// No failure yet.
+    pub const fn new() -> Self {
+        Self { failures: 0 }
+    }
+
     /// Counts one failure and returns the delay before the next attempt:
     /// uniformly between half and all of `BASE × 2^(failures−1)`, capped at
     /// [`BACKOFF_CAP_SECS`]. `random` is any 32 random bits.

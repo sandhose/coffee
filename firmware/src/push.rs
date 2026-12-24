@@ -30,6 +30,12 @@
 //! and its failures end the session without a wait, so it delays a brew by one
 //! request at most.
 //!
+//! # Service percentages
+//!
+//! A reading ([`coffee_core::push::readings`]) goes to `POST /v1/readings`
+//! after the heartbeat and before the baselines. Its failures end the session
+//! without a wait, like a baseline's.
+//!
 //! # Machine serial
 //!
 //! Event records carry no serial. The ledger is filled from the Baseline ring
@@ -55,7 +61,7 @@
 //! is let in between two requests (see [`crate::scratch`]).
 //!
 //! What stays static is small: the signal queue ([`SIGNAL_QUEUE`] entries),
-//! the ledger, the statistics and the task's future, which holds the delivery
+//! the reading queue ([`READING_QUEUE`] entries), the ledger, the statistics and the task's future, which holds the delivery
 //! state and the session's futures but no buffer.
 //!
 //! # Watchdog, OTA and the network
@@ -82,6 +88,7 @@ use coffee_core::push::heartbeat::{Facts, Heartbeat};
 use coffee_core::push::http::{self, Request, ResponseParser};
 use coffee_core::push::json::{self, Ack};
 use coffee_core::push::ledger::Ledger;
+use coffee_core::push::readings::ReadingQueue;
 use coffee_core::push::report::Reporter;
 use coffee_core::push::signal::SignalItem;
 use coffee_core::push::snapshots::{SnapshotDelivery, SnapshotId, SnapshotItem};
@@ -96,6 +103,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, with_timeout};
 use esp_hal::rng::Rng;
+use jura_protocol::stats::Wear;
 
 use self::connector::{AnyConnector, Connection, Connector, NetBuffers};
 use crate::scratch::{self, Placed};
@@ -105,6 +113,9 @@ use crate::{boot, clock, config, history, machine};
 
 /// Signals held while they wait to be sent.
 pub const SIGNAL_QUEUE: usize = 12;
+
+/// Service percentage readings held while they wait to be sent.
+const READING_QUEUE: usize = 8;
 
 /// DNS, TCP connect and (with TLS) the handshake.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -139,6 +150,10 @@ static LEDGER: CsMutex<RefCell<Ledger>> = CsMutex::new(RefCell::new(Ledger::new(
 /// unsent ones.
 static SIGNALS: CsMutex<RefCell<Reporter<SIGNAL_QUEUE>>> =
     CsMutex::new(RefCell::new(Reporter::new()));
+
+/// The unsent readings of the service percentages.
+static READINGS: CsMutex<RefCell<ReadingQueue<READING_QUEUE>>> =
+    CsMutex::new(RefCell::new(ReadingQueue::new()));
 
 /// This boot's signal run id, drawn from the hardware RNG when the task
 /// starts (the radios are up by then, so the RNG has its entropy source).
@@ -207,6 +222,20 @@ pub(crate) fn observe_status(status: SystemStatus) {
     }
 }
 
+/// Queues the service percentages of the machine `serial`, read at its counter
+/// `total`, if they moved.
+pub(crate) fn observe_wear(serial: u16, total: u32, wear: Wear) {
+    let now = clock::now_uptime();
+    let queued = critical_section::with(|cs| {
+        READINGS
+            .borrow_ref_mut(cs)
+            .observe(now, serial, total, wear)
+    });
+    if queued {
+        NUDGE.signal(());
+    }
+}
+
 /// Appends the `jura_push_*` series to a `/metrics` body.
 pub fn render_metrics(out: &mut BufWriter<'_>) {
     let stats = critical_section::with(|cs| *STATS.borrow_ref(cs));
@@ -267,7 +296,7 @@ pub async fn run(stack: Stack<'static>, rings: Option<Rings>) {
 /// What a drain session ended with.
 enum End {
     /// Nothing left to send for now. Wait for a nudge or for the next
-    /// snapshot to come due.
+    /// reading or snapshot to come due.
     Drained,
     /// Start another session at once: the server closed the connection, or a
     /// scrape is waiting for the buffer.
@@ -289,6 +318,13 @@ enum Job {
         /// Free heap when the job was made: a TLS session takes its share of
         /// the heap before the request is rendered.
         heap: u32,
+    },
+    /// `POST /v1/readings` with the body [`Pusher::next_reading`] rendered.
+    Reading {
+        /// The reading sent.
+        seq: u32,
+        /// Length of the body, which starts at [`HEAD_LEN`].
+        body_len: usize,
     },
     /// `GET /v1/snapshots/cursor` for this machine.
     SnapshotCursor(u16),
@@ -345,9 +381,11 @@ impl Pusher {
     fn idle_wait(&self) -> Duration {
         let now = clock::now_uptime();
         let heartbeat = heartbeat_machine().map(|machine| self.heartbeat.due_in(machine, now));
+        let reading = critical_section::with(|cs| READINGS.borrow_ref(cs).wait_secs(now));
         let snapshot = self.snapshots.wait_secs(now);
         heartbeat
             .into_iter()
+            .chain(reading)
             .chain(snapshot)
             .map(|secs| Duration::from_secs(u64::from(secs.max(1))))
             .fold(RESCAN_INTERVAL, Duration::min)
@@ -440,9 +478,9 @@ impl Pusher {
     }
 
     /// The next request: a cursor read while the position is unknown, else
-    /// the next batch, else a heartbeat if one is due, else the next snapshot
-    /// (whose body goes into `request`), or `None` when there is nothing to
-    /// send.
+    /// the next batch, else a heartbeat if one is due, else the next reading,
+    /// else the next snapshot (these two render their body into `request`), or
+    /// `None` when there is nothing to send.
     async fn next_job(&mut self, work: &mut Work, request: &mut [u8]) -> Option<Job> {
         let live = machine::snapshot().machine.map(|m| m.serial);
         let mut machines: heapless::Vec<u16, 9> =
@@ -503,7 +541,25 @@ impl Pusher {
         if let Some(heartbeat) = self.heartbeat_job() {
             return Some(heartbeat);
         }
+        if let Some(reading) = self.next_reading(request) {
+            return Some(reading);
+        }
         self.next_snapshot(&machines, live, request).await
+    }
+
+    /// The oldest reading of the service percentages, if it may go now.
+    fn next_reading(&self, request: &mut [u8]) -> Option<Job> {
+        let now = clock::now_uptime();
+        let reading = critical_section::with(|cs| READINGS.borrow_ref(cs).due(now))?;
+        let at = clock::anchor().and_then(|a| a.unix_at(reading.at));
+        let run = RUN.load(Ordering::Relaxed);
+        let Ok(body_len) = json::render_reading(&mut request[HEAD_LEN..], run, &reading, at) else {
+            unreachable!("the request region holds the longest body");
+        };
+        Some(Job::Reading {
+            seq: reading.seq,
+            body_len,
+        })
     }
 
     /// The next request about the Baseline ring, if one is due.
@@ -609,6 +665,12 @@ impl Pusher {
                     len,
                 )
             }
+            Job::Reading { body_len, .. } => (
+                Request::Reading {
+                    content_length: body_len,
+                },
+                body_len,
+            ),
             Job::SnapshotCursor(machine) => (Request::SnapshotCursor { machine }, 0),
             Job::Snapshot { body_len, .. } => (
                 Request::Snapshot {
@@ -636,6 +698,14 @@ impl Pusher {
                     .wait_secs
             }
             Job::Heartbeat { .. } => self.delivery.heartbeat_settled(outcome, now, random),
+            Job::Reading { seq, .. } => {
+                critical_section::with(|cs| {
+                    READINGS
+                        .borrow_ref_mut(cs)
+                        .settle(seq, outcome, now, random)
+                });
+                return End::Drained;
+            }
             Job::SnapshotCursor(_) | Job::Snapshot { .. } => {
                 self.snapshots.put_off(outcome, now, random);
                 return End::Drained;
@@ -699,6 +769,16 @@ impl Pusher {
                     critical_section::with(|cs| SIGNALS.borrow_ref_mut(cs).settle_through(seq));
                 }
                 settled.wait_secs
+            }
+            Job::Reading { seq, .. } => {
+                info!("push: service reading {=u32}: {}", seq, outcome);
+                critical_section::with(|cs| {
+                    READINGS
+                        .borrow_ref_mut(cs)
+                        .settle(seq, outcome, now, random)
+                });
+                return (!matches!(outcome, Outcome::Ok | Outcome::Dropped))
+                    .then_some(End::Drained);
             }
             Job::SnapshotCursor(machine) => {
                 let answer = match outcome {

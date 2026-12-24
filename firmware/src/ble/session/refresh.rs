@@ -10,6 +10,7 @@ use trouble_host::prelude::*;
 
 use super::{STATS_BUF_LEN, Session, is_fatal};
 use crate::machine::{self, Rejected, Trigger};
+use crate::observe;
 
 /// Settle time between writing the statistics query and the first read-back.
 ///
@@ -300,7 +301,7 @@ where
                 },
                 Query::Wear => match jura::stats::maintenance_wear(&data[..n]) {
                     Ok(wear) => {
-                        machine::publish_wear(wear);
+                        observe::wear(wear);
                         published = true;
                         break;
                     }

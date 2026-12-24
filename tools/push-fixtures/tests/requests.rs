@@ -230,6 +230,10 @@ fn the_keys_sent_are_the_ones_listed() {
     check("signal", wire::SIGNAL, &items("signals"));
     let snapshots = bodies(|sent| matches!(sent, Sent::Snapshot(_)));
     check("snapshot", wire::SNAPSHOT, &all(&snapshots));
+    let readings = bodies(|sent| matches!(sent, Sent::Reading { .. }));
+    check("reading", wire::READING, &all(&readings));
+    let wear: Vec<_> = readings.iter().map(|r| keys(&r["wear"])).collect();
+    check("wear", wire::WEAR, &wear);
 
     let heartbeats: Vec<Vec<String>> = corpus
         .iter()

@@ -20,6 +20,7 @@
 //! - [`delivery`]: the state machine that walks the Events ring in order,
 //!   builds batches, and steps past what the backend acked or refused.
 //! - [`snapshots`]: the same for the Baseline ring, one record at a time.
+//! - [`readings`]: the RAM queue of the machine's service percentages.
 //! - [`position`]: where in a ring the backend is, shared by the two.
 //! - [`metrics`]: the `jura_push_*` series.
 //! - [`arena`]: how one drain divides the buffer it borrows from `/metrics`.
@@ -52,6 +53,7 @@ pub mod json;
 pub mod ledger;
 pub mod metrics;
 pub mod position;
+pub mod readings;
 pub mod report;
 pub mod service;
 pub mod signal;

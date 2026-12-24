@@ -8,6 +8,7 @@
 
 use core::fmt::{self, Write as _};
 
+use super::readings::Reading;
 use super::signal::{SignalItem, SignalKind};
 use super::snapshots::{SnapshotId, SnapshotItem};
 use super::{EventItem, Identity};
@@ -198,6 +199,52 @@ fn write_snapshot(
         out.write_char(']')?;
     }
     out.write_char('}')
+}
+
+/// Renders one `POST /v1/readings` body into `buf` and returns its length.
+/// `run` is the run id the signals carry, `at` the reading's time in unix
+/// seconds if the clock can date it.
+pub fn render_reading(
+    buf: &mut [u8],
+    run: u32,
+    reading: &Reading,
+    at: Option<i64>,
+) -> Result<usize, Overflow> {
+    let mut out = Out {
+        buf,
+        len: 0,
+        overflow: false,
+    };
+    if write_reading(&mut out, run, reading, at).is_err() || out.overflow {
+        return Err(Overflow);
+    }
+    Ok(out.len)
+}
+
+fn write_reading(out: &mut Out<'_>, run: u32, r: &Reading, at: Option<i64>) -> fmt::Result {
+    write!(
+        out,
+        "{{\"machine\":{},\"run\":{run},\"seq\":{}",
+        r.machine, r.seq
+    )?;
+    if let Some(at) = at.filter(|at| *at >= MIN_AT) {
+        write!(out, ",\"at\":{at}")?;
+    }
+    write!(out, ",\"total\":{},\"wear\":{{", r.total)?;
+    let mut first = true;
+    for (kind, percent) in [
+        ("cleaning", r.wear.cleaning),
+        ("filter_change", r.wear.filter_change),
+        ("descaling", r.wear.descaling),
+    ] {
+        if let Some(percent) = percent {
+            if !core::mem::take(&mut first) {
+                out.write_char(',')?;
+            }
+            write!(out, "\"{kind}\":{percent}")?;
+        }
+    }
+    out.write_str("}}")
 }
 
 /// A `200` answer to `POST /v1/events`.

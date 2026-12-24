@@ -10,6 +10,7 @@ use coffee_core::record::{
 };
 use coffee_core::status::SystemStatus;
 use jura_protocol::progress::{BrewProgress, Payload, encode};
+use jura_protocol::stats::Wear;
 
 #[path = "../../firmware/src/observe.rs"]
 mod observe;
@@ -35,6 +36,12 @@ mod machine {
     pub fn publish_alerts(mask: u64) {
         super::record(format!("machine alerts {mask:#x}"));
     }
+
+    /// Knows its machine from a cleaning percentage of 10 on.
+    pub fn publish_wear(wear: super::Wear) -> Option<(u16, u32)> {
+        super::record(format!("machine wear {:?}", wear.cleaning));
+        (wear.cleaning >= Some(10)).then_some((100, 7))
+    }
 }
 
 mod status {
@@ -54,6 +61,10 @@ mod push {
 
     pub fn observe_alerts(mask: u64) {
         super::record(format!("push alerts {mask:#x}"));
+    }
+
+    pub fn observe_wear(machine: u16, total: u32, wear: super::Wear) {
+        super::record(format!("push wear {machine} {total} {:?}", wear.cleaning));
     }
 
     pub fn observe_replayed(ring: super::Ring, view: super::RecordView<'_>) {
@@ -152,6 +163,22 @@ fn a_settling_payload_reaches_the_brew_tracker_alone() {
 fn a_synthetic_poll_reaches_neither_the_push_nor_the_care_tracker() {
     observe::synthetic(0x2000, &finished(3));
     assert_eq!(calls(), ["machine alerts 0x2000", "brew 0x2000 Some(3)"]);
+}
+
+#[test]
+fn wear_reaches_the_push_once_its_machine_is_known() {
+    let wear = |cleaning| Wear {
+        cleaning: Some(cleaning),
+        filter_change: None,
+        descaling: None,
+    };
+    observe::wear(wear(0));
+    assert_eq!(calls(), ["machine wear Some(0)"]);
+    observe::wear(wear(10));
+    assert_eq!(
+        calls(),
+        ["machine wear Some(10)", "push wear 100 7 Some(10)"]
+    );
 }
 
 #[test]

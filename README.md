@@ -26,7 +26,8 @@ Eleven workspace members:
     trackers), `history/` (the aggregate and its boot replay), `event`,
     `record` (the flash codec), `anchors` and `layout` (dating records, the
     stats partition's rings), `time` and `clock`.
-  - Delivery: `push/` (cursors, batches, signals, heartbeat, HTTP and JSON),
+  - Delivery: `push/` (cursors, batches, signals, heartbeat,
+    service percentages, HTTP and JSON),
     `status`.
   - Firmware decisions: `session` (the BLE session's schedule, alert trust and
     backoff), `config` (keys and value rules), `request` and `setup` (what the

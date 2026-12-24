@@ -163,15 +163,21 @@ pub fn publish_care(values: [u16; CARE_KINDS], at: Instant) {
 }
 
 /// Stores freshly read service-interval percentages, and logs them when they
-/// moved.
-pub fn publish_wear(wear: jura_protocol::stats::Wear) {
-    let change = critical_section::with(|cs| SNAPSHOT.borrow_ref_mut(cs).record_wear(wear));
+/// moved. Returns the serial and total counter of the machine they are about,
+/// once both have been read.
+pub fn publish_wear(wear: jura_protocol::stats::Wear) -> Option<(u16, u32)> {
+    let (change, machine, total) = critical_section::with(|cs| {
+        let mut snapshot = SNAPSHOT.borrow_ref_mut(cs);
+        let change = snapshot.record_wear(wear);
+        (change, snapshot.machine.map(|m| m.serial), snapshot.total)
+    });
     if let Some(change) = change {
         info!(
             "[wear] {:?} -> {:?} at total {:?}",
             change.previous, change.wear, change.total
         );
     }
+    machine.zip(total)
 }
 
 /// Counts one statistics read thrown away before it reached the snapshot.
