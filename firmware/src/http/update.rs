@@ -8,7 +8,7 @@ use edge_http::io::server::Connection;
 use edge_nal::TcpSplit;
 use embedded_io_async::{Read, Write};
 
-use super::response::{Response, refuse, respond};
+use super::toolkit::{Response, refuse, respond};
 use super::{REVERTING_BODY, TAG, UPDATED_BODY};
 use crate::ota::{self, Reject, Updater};
 

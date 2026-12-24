@@ -10,7 +10,8 @@ use embassy_time::with_timeout;
 use embedded_io_async::{Read, Write};
 use heapless::String;
 
-use super::{BUSY_BODY, CONTENT_TYPE, RESPONSE_TIMEOUT, Response, TAG, respond};
+use super::toolkit::{Response, respond};
+use super::{BUSY_BODY, CONTENT_TYPE, RESPONSE_TIMEOUT, TAG};
 use crate::{metrics, scratch};
 
 /// Renders the snapshot into the shared body buffer and writes it out.

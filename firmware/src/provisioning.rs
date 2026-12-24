@@ -14,7 +14,7 @@
 //! - [`serve`] is the form: `GET /` and `POST /save`, and a `302` back to `/`
 //!   for everything else. A `HEAD` is routed as the `GET` it asks about and
 //!   answered with that response's status line and headers and none of its
-//!   body (see `crate::http::respond`); a portal sheet probes with one.
+//!   body (see `crate::http::toolkit::respond`); a portal sheet probes with one.
 //!
 //! All three wait on [`crate::net::provisioning_active`] before they bind
 //! anything: the softAP stack is statically addressed, so it is "up" from the
@@ -67,7 +67,7 @@ use heapless::{String, Vec};
 use static_cell::ConstStaticCell;
 
 use crate::config::{self, Key};
-use crate::http::{self, Heartbeat, Response, respond};
+use crate::http::toolkit::{self, Heartbeat, Response, respond};
 use crate::net::{self, AP_ADDRESS, AP_URL, Provisioning};
 use crate::{ota, wdt};
 
@@ -220,7 +220,7 @@ const PAGE_TOO_LONG_BODY: &str = "the setup page does not fit its buffer\n";
 const HTML: &str = "text/html; charset=utf-8";
 
 /// This server's log prefix, so its lines read `setup[..]` where the metrics
-/// server's read `http[..]`. See [`crate::http::Response`].
+/// server's read `http[..]`. See [`crate::http::toolkit::Response`].
 const TAG: &str = "setup";
 
 /// Where a `POST /save` body is read and decoded.
@@ -704,10 +704,10 @@ where
     respond(task_id, conn, Response::new(TAG, 400, "Bad Request", &body)).await
 }
 
-/// [`crate::http::refuse`] plus this server's log line.
+/// [`crate::http::toolkit::refuse`] plus this server's log line.
 ///
 /// The writer is shared (its `unbind` soundness argument is in
-/// [`crate::http`]'s module docs). [`crate::http::refuse`] does not log,
+/// [`crate::http`]'s module docs). [`crate::http::toolkit::refuse`] does not log,
 /// because its callers there already have; here they have not, and a request
 /// that never reached a route is worth a line.
 async fn refuse<T, const N: usize>(
@@ -720,7 +720,7 @@ where
     T: Read + Write + TcpSplit,
 {
     warn!("setup: {=u16} {} (body not drained)", status, reason);
-    http::refuse(conn, Response::new(TAG, status, reason, body)).await
+    toolkit::refuse(conn, Response::new(TAG, status, reason, body)).await
 }
 
 // -- DHCP --------------------------------------------------------------------

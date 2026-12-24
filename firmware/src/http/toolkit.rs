@@ -1,16 +1,29 @@
-//! The short-response writers both HTTP servers share.
+//! What the metrics server and the setup portal ([`crate::provisioning`])
+//! share: the short-response writers and the acceptor heartbeat.
 
 use core::fmt::{Display, Write as _};
+use core::net::SocketAddr;
+use core::pin::pin;
 
 use defmt::{Display2Format, debug, warn};
 use edge_http::Method;
 use edge_http::io::Error as HttpError;
 use edge_http::io::server::Connection;
 use edge_nal::TcpSplit;
+use embassy_futures::select::{Either, select};
+use embassy_time::{Duration, Timer};
 use embedded_io_async::{Read, Write};
 use heapless::String;
 
-use super::PLAIN;
+/// What every short response here is, and what a [`Response`] is unless the
+/// caller says otherwise. `crate::provisioning` serves HTML through the same
+/// pair of writers and passes its own.
+const PLAIN: &str = "text/plain; charset=utf-8";
+/// How long [`Heartbeat`] waits in `accept()` before stamping the watchdog and
+/// waiting again. Comfortably inside `wdt::HTTP_GRACE_SECS` so an idle server
+/// stamps several times per grace period, and long enough that an idle board
+/// wakes for this a negligible number of times.
+const ACCEPT_HEARTBEAT: Duration = Duration::from_secs(15);
 
 /// One short response: everything about it except the connection it goes out
 /// on.
@@ -203,4 +216,65 @@ where
     }
 
     Ok(())
+}
+
+/// An acceptor that calls `stamp` every time it finishes waiting for a
+/// connection — whether one arrived or not.
+///
+/// This is the whole of the watchdog wiring for HTTP (see the `http` module
+/// docs). It sits outside [`edge_nal::WithTimeout`] and passes its socket type straight through,
+/// so it changes nothing about the accepted connections; it only turns
+/// `edge-http`'s acceptor tasks into a periodic checkpoint the feeder can see.
+///
+/// The tick is a `select` against a pinned accept future rather than an
+/// `embassy_time::with_timeout` around it: `with_timeout` drops
+/// the loser, and `edge-nal-embassy` builds its `TcpSocket` inside
+/// `accept()`, so dropping the future every [`ACCEPT_HEARTBEAT`] would return
+/// the socket to the pool and reset any connection that happened to be
+/// completing its handshake right then. Keeping one accept future alive across
+/// ticks means the listening socket is never torn down at all.
+///
+/// The stamp is a parameter rather than a hardcoded [`crate::wdt::stamp_http`]
+/// because [`crate::provisioning`] runs a second, unrelated server on the
+/// softAP stack and has its own watchdog facet: the mechanism is the same, the
+/// thing being vouched for is not.
+pub(crate) struct Heartbeat<A> {
+    acceptor: A,
+    stamp: fn(),
+}
+
+impl<A> Heartbeat<A> {
+    /// Wraps `acceptor`, stamping through `stamp`.
+    pub(crate) const fn new(acceptor: A, stamp: fn()) -> Self {
+        Self { acceptor, stamp }
+    }
+}
+
+impl<A> edge_nal::TcpAccept for Heartbeat<A>
+where
+    A: edge_nal::TcpAccept,
+{
+    type Error = A::Error;
+
+    type Socket<'a>
+        = A::Socket<'a>
+    where
+        Self: 'a;
+
+    async fn accept(&self) -> Result<(SocketAddr, Self::Socket<'_>), Self::Error> {
+        let mut accept = pin!(self.acceptor.accept());
+
+        loop {
+            match select(accept.as_mut(), Timer::after(ACCEPT_HEARTBEAT)).await {
+                // Alive, and it has a client.
+                Either::First(accepted) => {
+                    (self.stamp)();
+                    return accepted;
+                }
+                // Alive with nobody knocking — the normal state of a scrape
+                // target between scrapes, and just as healthy.
+                Either::Second(()) => (self.stamp)(),
+            }
+        }
+    }
 }

@@ -10,9 +10,9 @@ use edge_http::io::server::{Connection, Handler};
 use edge_nal::TcpSplit;
 use embedded_io_async::{Read, Write};
 
-use super::response::{Response, refuse, respond};
 use super::scrape::serve_metrics;
 use super::settings::{serve_config, serve_reboot, store_config};
+use super::toolkit::{Response, refuse, respond};
 use super::update::serve_update;
 use super::{
     CONFIG_PATH, MAX_LOGGED_PATH, METRICS_PATHS, NO_CONFIG_BODY, NOT_ALLOWED_BODY, NOT_FOUND_BODY,

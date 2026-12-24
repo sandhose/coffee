@@ -199,6 +199,8 @@
 //!
 //! [`Server::run_with_socket_queue`]: edge_http::io::server::Server::run_with_socket_queue
 //! [`serve_update`]: update::serve_update
+//! [`refuse`]: toolkit::refuse
+//! [`Heartbeat`]: toolkit::Heartbeat
 //! [`Connection::unbind`]: edge_http::io::server::Connection::unbind
 //! [`TcpBuffers`]: edge_nal_embassy::TcpBuffers
 //! [`Server`]: edge_http::io::server::Server
@@ -207,15 +209,13 @@ use embassy_time::Duration;
 
 use crate::config;
 
-mod response;
 mod routes;
 mod scrape;
 mod server;
 mod settings;
+pub(crate) mod toolkit;
 mod update;
 
-pub(crate) use response::{Response, refuse, respond};
-pub(crate) use server::Heartbeat;
 pub use server::{is_listening, serve};
 
 /// Port the metrics endpoint listens on.
@@ -305,11 +305,6 @@ const IO_TIMEOUT_MS: u32 = 10_000;
 /// window on a LAN is a handful of round trips. A response that has not
 /// finished by then is not going to.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long [`Heartbeat`] waits in `accept()` before stamping the watchdog and
-/// waiting again. Comfortably inside `wdt::HTTP_GRACE_SECS` so an idle server
-/// stamps several times per grace period, and long enough that an idle board
-/// wakes for this a negligible number of times.
-const ACCEPT_HEARTBEAT: Duration = Duration::from_secs(15);
 /// How long a connection may sit without sending a request before it is closed.
 /// Since every response says `Connection: Close`, this only ever applies to the
 /// first request, which is exactly the "connected and went quiet" case worth
@@ -330,11 +325,7 @@ const CONFIG_PATH: &str = "/config";
 const REBOOT_PATH: &str = "/reboot";
 /// Prometheus text format v0.0.4.
 const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
-/// What every short response here is, and what a [`Response`] is unless the
-/// caller says otherwise. `crate::provisioning` serves HTML through the same
-/// pair of writers and passes its own.
-pub(crate) const PLAIN: &str = "text/plain; charset=utf-8";
-/// This module's log prefix. A field on [`Response`] rather than a literal in
+/// This module's log prefix. A field on [`Response`](toolkit::Response) rather than a literal in
 /// the format string because [`crate::provisioning`] answers on a different
 /// server and its lines say `setup[..]`.
 const TAG: &str = "http";
