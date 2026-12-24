@@ -69,6 +69,7 @@ CORE = {
     "history": "anchors brew care clock event record snapshot time",
     "label": "",
     "layout": "record",
+    "log_ring": "retained",
     "netinfo": "",
     "push": "anchors brew care clock record render status text",
     "ra": "",

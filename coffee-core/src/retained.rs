@@ -125,9 +125,14 @@ impl Default for Retained {
 /// The seal of `words` under `tag`, which tells one user of the memory from
 /// another, and [`LAYOUT`]. Never 0, the value that marks the words invalid.
 const fn seal(tag: u32, words: &[u32]) -> u32 {
+    checksum(tag ^ (LAYOUT << 16), words)
+}
+
+/// A checksum of `words` that starts from `start`. Never 0.
+pub(crate) const fn checksum(start: u32, words: &[u32]) -> u32 {
     // Each step is a bijection of the running value, so words that differ in
-    // one place always have different seals before the final zero check.
-    let mut hash = tag ^ (LAYOUT << 16);
+    // one place always have different sums before the final zero check.
+    let mut hash = start;
     let mut i = 0;
     while i < words.len() {
         hash = (hash ^ words[i]).wrapping_mul(0x9E37_79B1);

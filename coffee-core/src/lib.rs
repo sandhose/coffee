@@ -30,6 +30,7 @@ pub mod event;
 pub mod history;
 pub mod label;
 pub mod layout;
+pub mod log_ring;
 pub mod netinfo;
 pub mod push;
 pub mod ra;
