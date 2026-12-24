@@ -5,7 +5,7 @@ import { Basis, COLOR, Legend, PaceFrame, range, whole, type PaceProps } from ".
 
 export const meta = {
   title: "Ahead or behind",
-  blurb: "Brews more or fewer than a normal day had by the same time. Zero is the median day on the same weekday.",
+  blurb: "Brews more or fewer than a usual day had by the same time. Zero is the median day on the same weekday.",
 };
 
 const signed = (n: number) => (Math.round(n) > 0 ? `+${Math.round(n)}` : String(Math.round(n)).replace("-", "−"));
@@ -28,7 +28,7 @@ export function Variant({ date }: PaceProps) {
           />
           <Difference pace={pace} dayLabel={dayLabel} weekday={weekday} markerLabel={isToday ? "Now" : "As of"} />
           <Basis pace={pace} weekday={weekday}>
-            Inside the grey area the day is within their usual spread.
+            Inside the grey area the day is within the usual range.
           </Basis>
         </>
       )}

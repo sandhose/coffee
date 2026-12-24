@@ -53,7 +53,7 @@ const columns: ColumnDef<typeof features, Entry>[] = [
     id: "notes",
     header: "Notes",
     enableSorting: false,
-    cell: ({ row }) => [row.original.approx && "Approximate time", row.original.loaner && "Loaner"].filter(Boolean).join(", "),
+    cell: ({ row }) => [row.original.approx && "Approximate time", row.original.loaner && "Loaner machine"].filter(Boolean).join(", "),
   },
 ];
 
@@ -87,7 +87,7 @@ function SummaryRow({ entries }: { entries: Entry[] }) {
     ["Cups", fmt.format(s.cups), "A double counts as two cups"],
     [
       "Volume",
-      s.volumes === 0 ? "–" : s.volumeMl < 1000 ? `${s.volumeMl} ml` : `${fmt1.format(s.volumeMl / 1000)} l`,
+      s.volumes === 0 ? "–" : s.volumeMl < 1000 ? `${s.volumeMl} ml` : `${fmt1.format(s.volumeMl / 1000)} L`,
       `Known for ${fmt.format(s.volumes)} of ${fmt.format(s.brews)} brews`,
     ],
     [
@@ -96,7 +96,7 @@ function SummaryRow({ entries }: { entries: Entry[] }) {
       `Known for ${fmt.format(s.durations)} of ${fmt.format(s.brews)} brews`,
     ],
   ];
-  if (s.care > 0) items.push(["Care", fmt.format(s.care), "Cleaning and descaling programmes"]);
+  if (s.care > 0) items.push(["Care", fmt.format(s.care), "Descaling and cleaning programmes"]);
   return (
     <dl className="flex flex-wrap gap-x-6 gap-y-1 border-b px-3 py-2 text-xs">
       {items.map(([label, value, title]) => (

@@ -5,7 +5,7 @@ import { quantile } from "@/lib/stats";
 
 export const meta = {
   title: "Time to fix",
-  blurb: "One dot per incident, by how long the machine waited. The scale is logarithmic; the line marks the median.",
+  blurb: "One dot per incident, by how long it lasted. The scale is logarithmic; the line marks the median.",
 };
 
 const MIN_S = 1;
@@ -90,7 +90,7 @@ function Strips({ incidents, now }: { incidents: SupplyIncident[]; now: number }
         {tip.node}
       </div>
       <p className="text-xs text-muted-foreground">
-        Shaded: over 5 minutes. A ring was not fixed: the machine switched itself off after waiting that long, so the real wait was longer.
+        Shaded: over 5 minutes. A ring was not fixed: the machine went off by itself after that long, so fixing it took longer.
         For the drawer, the time runs until it is back in place.
       </p>
     </div>

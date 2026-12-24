@@ -21,7 +21,7 @@ import type { SupplyIncident } from "@/lib/machine/incidents";
 
 export const meta = {
   title: "Incident table",
-  blurb: "Every time the machine asked for something, with the brews made since the previous incident of the same kind.",
+  blurb: "Every time a supply needed someone, with the brews made since the previous incident of the same kind.",
 };
 
 const features = tableFeatures({

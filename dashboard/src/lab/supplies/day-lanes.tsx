@@ -6,7 +6,7 @@ import { KINDS, type SuppliesSummary } from "./summary";
 
 export const meta = {
   title: "Incident log by day",
-  blurb: "One row per day, 08:00 to 19:00, with the time spent waiting on the right. Earlier and later incidents sit at the edges.",
+  blurb: "One row per day, 08:00 to 19:00, with the time it was stopped on the right. Earlier and later incidents sit at the edges.",
 };
 
 const LO = 8;
@@ -30,7 +30,7 @@ function Lanes({ summary, data: { now, days } }: { summary: SuppliesSummary; dat
       <Legend>
         <li className="flex items-center gap-1.5">
           <span aria-hidden className="inline-block h-3 w-4 rounded-[2px]" style={{ background: hatch("var(--muted-foreground)"), boxShadow: "inset 0 0 0 1px var(--muted-foreground)" }} />
-          not fixed before switch-off
+          not fixed before the machine went off
         </li>
       </Legend>
       <div ref={tip.ref} className="relative grid grid-cols-[3.25rem_minmax(0,1fr)_4.5rem] gap-y-[3px] text-xs">
@@ -40,7 +40,7 @@ function Lanes({ summary, data: { now, days } }: { summary: SuppliesSummary; dat
             .filter((i) => localParts(i.start).date === date)
             .sort((a, b) => secondsOf(b, now) - secondsOf(a, now));
           const use = days.find((d) => d.date === date);
-          const waited = use ? KINDS.reduce((sum, k) => sum + use.blocked[k], 0) : 0;
+          const stopped = use ? KINDS.reduce((sum, k) => sum + use.blocked[k], 0) : 0;
           return (
             <div key={date} className="contents">
               <span className="flex items-center text-muted-foreground">{formatWeekdayDay(date)}</span>
@@ -67,7 +67,7 @@ function Lanes({ summary, data: { now, days } }: { summary: SuppliesSummary; dat
                 })}
               </div>
               <span className="flex items-center justify-end tabular-nums text-muted-foreground">
-                {waited ? formatDuration(Math.round(waited / 60) * 60 || waited) : use?.on ? "none" : "off"}
+                {stopped ? formatDuration(Math.round(stopped / 60) * 60 || stopped) : use?.on ? "none" : "off"}
               </span>
             </div>
           );
@@ -80,7 +80,7 @@ function Lanes({ summary, data: { now, days } }: { summary: SuppliesSummary; dat
             </span>
           ))}
         </div>
-        <span className="text-right text-[11px] text-muted-foreground">waited</span>
+        <span className="text-right text-[11px] text-muted-foreground">stopped</span>
         {tip.node}
       </div>
     </div>

@@ -8,7 +8,7 @@ import { SessionTip, days } from "./shared";
 
 export const meta = {
   title: "Next care",
-  blurb: "Where the running interval stands against the earlier ones, and whether the machine is asking.",
+  blurb: "Where the running interval stands against the earlier ones, and whether care is due.",
 };
 
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -105,7 +105,7 @@ export function Variant() {
           <div>
             <div className="font-medium">{kindsLabel(due.kinds)} due</div>
             <div className="text-muted-foreground">
-              The machine has been asking since {formatShortDate(localParts(due.since).date)}, {formatClock(due.since)}:{" "}
+              The machine has shown the reminder since {formatShortDate(localParts(due.since).date)}, {formatClock(due.since)}:{" "}
               {days(daysBetween(localParts(due.since).date, today))} and {fmt.format(due.brews)} brews ago.
             </div>
           </div>
@@ -114,8 +114,8 @@ export function Variant() {
         <div className="flex gap-2 rounded-lg border p-3 text-sm" role="status">
           <span aria-hidden className="mt-1.5 size-2.5 shrink-0 rounded-full" style={{ background: "var(--status-good)" }} />
           <div>
-            <div className="font-medium">No care reminder</div>
-            <div className="text-muted-foreground">The machine is not asking for descaling or cleaning.</div>
+            <div className="font-medium">Not due</div>
+            <div className="text-muted-foreground">The machine shows no reminder for descaling or cleaning.</div>
           </div>
         </div>
       )}

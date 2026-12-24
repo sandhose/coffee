@@ -57,9 +57,9 @@ export function formatMoment(ts: number): string {
 
 export function endingText(incident: SupplyIncident): string {
   if (incident.endedBy === "fixed") return "Fixed";
-  if (incident.endedBy === "ongoing") return "Still waiting";
+  if (incident.endedBy === "ongoing") return "Ongoing";
   if (incident.endedBy === "lost") return "End not seen";
-  return "Machine off";
+  return "Not fixed";
 }
 
 export function IncidentTip({ incident, now }: { incident: SupplyIncident; now: number }) {
@@ -139,7 +139,7 @@ export function Toggle<T extends string>({
   );
 }
 
-/** Fill of a bar whose incident nobody fixed before the machine switched off. */
+/** Fill of a bar whose incident nobody fixed before the machine went off. */
 export function hatch(color: string): string {
   return `repeating-linear-gradient(135deg, ${color} 0 2px, transparent 2px 5px)`;
 }

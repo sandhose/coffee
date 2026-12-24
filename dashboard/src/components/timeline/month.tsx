@@ -80,7 +80,7 @@ export function MonthView({
           const future = date > today;
           const names = care.get(date);
           const missed = gapsIn(data.gaps, date, addDays(date, 1));
-          const gap = missed.length > 0 && `Not recorded: ${missed.map(gapText).join("; ")}`;
+          const gap = missed.length > 0 && `Missing: ${missed.map(gapText).join("; ")}`;
           const total = hours.reduce((a, h) => a + brewsOf(cells.get(`${date} ${h}`) ?? []), 0);
           return (
             <div role="row" key={date} className="contents">

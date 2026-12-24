@@ -41,7 +41,7 @@ import type { LabVariant } from "./variant";
 
 /** Variants by topic, in display order. */
 export const registry: Record<string, LabVariant[]> = {
-  "Today against a normal day": [paceGlance, paceCurve, paceHours, paceWeek, paceRace, paceDifference],
+  "Today against a usual day": [paceGlance, paceCurve, paceHours, paceWeek, paceRace, paceDifference],
   "Every brew of a day or week": [beeswarm, hours, histogram, gantt, barcode, ridgeline],
   Example: [topProducts],
   Maintenance: [careNext, careTimeline, careIntervals, careLog],

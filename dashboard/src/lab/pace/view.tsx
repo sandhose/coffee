@@ -42,9 +42,9 @@ export function weekdayName(date: string): string {
 }
 
 export const VERDICT: Record<Verdict, string> = {
-  below: "Below the normal range",
-  normal: "In the normal range",
-  above: "Above the normal range",
+  below: "Below the usual range",
+  usual: "In the usual range",
+  above: "Above the usual range",
 };
 
 /** Counts from the reference days are medians, which can fall on a half. */
@@ -119,14 +119,14 @@ export function PaceFrame({ date: fixed, children }: PaceProps & { children: (vi
         {pace.reference.length < MIN_USUAL_DAYS ? (
           <p className="text-sm text-muted-foreground">
             {pace.count} brews. There {pace.reference.length === 1 ? "is" : "are"} only {pace.reference.length} earlier {weekday}
-            {pace.reference.length === 1 ? "" : "s"} on record, too few to say what is normal.
+            {pace.reference.length === 1 ? "" : "s"} on record, too few to say what is usual.
           </p>
         ) : (
           children({ data, pace, isToday, dayLabel, weekday })
         )}
       </div>
       {pace.incomplete && (
-        <p className="mt-2 text-xs text-muted-foreground">Some brews of this day were never recorded, so its count is too low.</p>
+        <p className="mt-2 text-xs text-muted-foreground">Brews are missing from this day, so its count is too low.</p>
       )}
     </div>
   );
@@ -136,7 +136,7 @@ export function PaceFrame({ date: fixed, children }: PaceProps & { children: (vi
 export function Basis({ pace, weekday, children }: { pace: Pace; weekday: string; children?: ReactNode }) {
   return (
     <p className="mt-3 text-xs text-muted-foreground">
-      Normal is taken from the last {pace.reference.length} {weekday}s with complete data. {children}
+      What is usual comes from the last {pace.reference.length} {weekday}s without missing brews. {children}
     </p>
   );
 }

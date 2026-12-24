@@ -60,7 +60,7 @@ function Legend({ data }: { data: TimelineData }) {
         ))}
       </div>
       {data.gaps.map((gap) => (
-        <p key={gap.from}>Not recorded: {gapText(gap)}.</p>
+        <p key={gap.from}>Missing: {gapText(gap)}.</p>
       ))}
     </div>
   );

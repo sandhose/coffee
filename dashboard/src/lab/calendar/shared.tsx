@@ -98,7 +98,7 @@ export function DayMark({
       to="/"
       search={{ zoom: "day", date: day.date }}
       hash="timeline"
-      aria-label={`${formatDate(day.date)}: ${day.brews} brews${day.incomplete ? ", incomplete" : ""}${day.care.length ? ", care run" : ""}`}
+      aria-label={`${formatDate(day.date)}: ${day.brews} brews${day.incomplete ? ", incomplete" : ""}${day.care.length ? ", care programme" : ""}`}
       {...mark(day.date)}
       className={cn(
         "relative flex aspect-square w-full items-center justify-center rounded-[3px] text-[11px] leading-none tabular-nums",
@@ -137,10 +137,10 @@ export function Legend({ width, max }: { width: number; max: number }) {
           <span className="relative size-3 rounded-[2px]" style={{ background: "var(--seq-4)" }}>
             <span className="absolute inset-0" style={{ background: HATCH }} />
           </span>
-          Records incomplete
+          Incomplete day, brews missing
         </span>
         <span className="flex items-center gap-1.5">
-          <CareMark /> Care programme run
+          <CareMark /> Care programme that day
         </span>
         <span className="flex items-center gap-1.5">
           <span className="size-3 rounded-[2px] outline outline-2 -outline-offset-1 outline-foreground" /> Today, so far
@@ -181,7 +181,7 @@ export function DayReadout({ day }: { day: Day }) {
   const notes = [
     day.today && "today, so far",
     day.weekend && "weekend",
-    day.incomplete && "records incomplete",
+    day.incomplete && "incomplete",
     day.loaner && "loaner machine",
     day.care.length > 0 && `care: ${day.care.map((c) => codeName(c).toLowerCase()).join(" and ")}`,
   ].filter(Boolean);

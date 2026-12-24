@@ -28,7 +28,7 @@ export function MaintenancePanel({ overview }: { overview: Overview }) {
           {last.kinds.length < 2 && ` · ${kindsLabel(last.kinds).toLowerCase()} only`}
         </Stat>
         {medianDays !== null && medianBrews !== null && (
-          <Stat label="Usual rhythm" value={`Every ${plural(Math.round(medianDays), "day")}`}>
+          <Stat label="Usual interval" value={`Every ${plural(Math.round(medianDays), "day")}`}>
             or {fmt.format(Math.round(medianBrews))} brews, medians of {plural(intervals, "interval")}
           </Stat>
         )}
@@ -48,7 +48,7 @@ export function MaintenancePanel({ overview }: { overview: Overview }) {
           {dueSince !== null
             ? `since ${formatWhen(dueSince, now)}`
             : lastDue?.to
-              ? `last asked from ${dayOf(lastDue.from)} to ${dayOf(lastDue.to)}`
+              ? `last due from ${dayOf(lastDue.from)} to ${dayOf(lastDue.to)}`
               : "no reminder recorded"}
         </Stat>
       </dl>
@@ -147,11 +147,11 @@ function CareStrip({ sessions, due, now, longDays }: { sessions: CareSession[]; 
       <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-2">
           <Swatch color="" shape="diamond" />
-          Descaling and cleaning, {fmt.format(shown.length)} times since {formatDate(firstDate)}
+          {fmt.format(shown.length)} sessions of descaling and cleaning since {formatDate(firstDate)}
         </span>
         <span className="inline-flex items-center gap-2">
           <span aria-hidden className="h-[5px] w-4 rounded-full bg-[var(--status-warning)]" />
-          Machine asking for it, recorded since 6 Dec 2026
+          Care due, recorded since 6 Dec 2026
         </span>
       </div>
       {tip.node}
@@ -167,7 +167,7 @@ function SessionTip({ session }: { session: CareSession }) {
       <p className="text-muted-foreground">{kindsLabel(session.kinds)}</p>
       {daysSincePrevious !== null && <TipRow label="Since the one before" value={plural(daysSincePrevious, "day")} />}
       {brewsSincePrevious !== null && <TipRow label="Brews in between" value={fmt.format(brewsSincePrevious)} />}
-      {daysWhileDue !== undefined && <TipRow label="Machine asked" value={daysWhileDue ? `${plural(daysWhileDue, "day")} earlier` : "the same day"} />}
+      {daysWhileDue !== undefined && <TipRow label="Became due" value={daysWhileDue ? `${plural(daysWhileDue, "day")} earlier` : "the same day"} />}
     </>
   );
 }

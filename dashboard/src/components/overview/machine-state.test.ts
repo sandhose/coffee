@@ -18,7 +18,7 @@ describe("machineState", () => {
   });
 
   it("tells a machine that is off from one out of reach", () => {
-    expect(machineState("off")).toMatchObject({ label: "Switched off", shape: "ring" });
+    expect(machineState("off")).toMatchObject({ label: "Off", shape: "ring" });
     expect(machineState("away")).toMatchObject({ label: "Out of reach", shape: "dot" });
   });
 });

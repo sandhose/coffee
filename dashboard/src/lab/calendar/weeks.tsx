@@ -27,7 +27,7 @@ function niceStep(max: number): number {
 const weekNotes = (w: Group) =>
   [
     w.days.some((d) => d.today) ? "this week, so far" : w.partial && "part week",
-    w.incomplete && "records incomplete",
+    w.incomplete && "incomplete",
     w.days.some((d) => d.loaner) && "loaner machine",
   ].filter(Boolean);
 
@@ -157,7 +157,7 @@ export function Variant() {
       {best && worst && (
         <p className="text-xs text-muted-foreground">
           Busiest full week: {formatDayMonth(best.key)}, {best.brews} brews. Quietest: {formatDayMonth(worst.key)}, {worst.brews}.
-          Part weeks and weeks with missing records are not ranked; hatched bars have missing records, the faded bar is this week.
+          Part weeks and weeks with missing brews are not ranked; hatched bars have missing brews, the faded bar is this week.
         </p>
       )}
       <details className="text-xs">
@@ -214,7 +214,7 @@ function WeekTable({ weeks }: { weeks: Group[] }) {
           ))}
         </TableBody>
       </Table>
-      <p className="mt-1 text-muted-foreground">* part week or missing records</p>
+      <p className="mt-1 text-muted-foreground">* part week or missing brews</p>
     </div>
   );
 }

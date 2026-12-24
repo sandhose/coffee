@@ -11,7 +11,7 @@ import { TimelineLink, clockRange, minutesLong, tipProps } from "./parts";
 
 export const meta = {
   title: "Biggest rushes",
-  blurb: "Every run of 5 or more brews finishing at most 2 minutes apart. A row opens its day.",
+  blurb: "Every rush: 5 or more brews in a row, finishing at most 2 minutes apart. A row opens its day.",
 };
 
 const features = tableFeatures({ rowSortingFeature, sortedRowModel: createSortedRowModel() });

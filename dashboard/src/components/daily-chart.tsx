@@ -225,7 +225,7 @@ function DailyBars({ data }: { data: DailyData }) {
               </svg>
             }
           >
-            Some brews missing
+            Incomplete, brews missing
           </LegendItem>
         )}
         {loaner && (

@@ -42,7 +42,7 @@ export function Variant() {
   }
   if (run) {
     goals.push({
-      label: "Today's longest run",
+      label: "Most brews in a row today",
       current: current.run,
       record: run.brews,
       unit: "brews in a row",

@@ -85,7 +85,7 @@ export function Variant() {
         <Tile label="Cups" value={fmt.format(all.cups)} note="A double button counts as 2 cups" months={months} valueOf={(m) => m.cups} format={count} trend="cups" />
         <Tile label="Litres poured" value={fmt.format(Math.round(all.ml / 1000))} note={`Reported volume; known for ${fmt.format(all.volumeKnown)} of ${fmt.format(all.brews)} brews`} months={months} valueOf={(m) => m.ml} format={litres} trend="" />
         <Tile label="Shots (estimate)" value={`≈ ${fmt.format(all.shots)}`} note="Assumes 1 per cup of coffee, 2 per doppio, none for hot water" months={months} valueOf={(m) => m.shots} format={count} trend="shots" />
-        <Tile label="Days covered" value={fmt.format(covered)} note={`${formatDayMonth(first)} to ${formatDayMonth(last)}; ${incomplete} with incomplete records`} months={months} valueOf={(m) => m.days.length} format={count} trend="days" />
+        <Tile label="Days covered" value={fmt.format(covered)} note={`${formatDayMonth(first)} to ${formatDayMonth(last)}; ${incomplete} incomplete, with brews missing`} months={months} valueOf={(m) => m.days.length} format={count} trend="days" />
         <Tile
           label="Brews per workday"
           value={average === null ? "–" : fmt1.format(average.mean)}
@@ -93,7 +93,7 @@ export function Variant() {
           months={months}
           valueOf={(m) => workdayAverage(m.days)?.mean ?? 0}
           format={fmt1.format}
-          trend="a workday"
+          trend="per workday"
         />
       </div>
       <p className="text-xs text-muted-foreground">

@@ -8,7 +8,7 @@ import { BrewDot, BrewTip, DayRow, DensityPanel, HourAxis, HourGrid, Legend, Leg
 export const meta = {
   title: "The machine's day",
   blurb:
-    "When the machine was on, off (it switches itself off after an hour without a brew) or stopped until someone filled or emptied something, with the brews above. Alerts that overlap make one stop. Machine state is known since 6 December.",
+    "When the machine was on, off (it goes off by itself after an hour without a brew) or stopped until someone filled or emptied something, with the brews above. Alerts that overlap make one stop. Machine state is known since 6 December.",
 };
 
 const STATE_LABEL: Record<MachineState, string> = { on: "On", off: "Off", care: "Care programme", away: "Out of reach" };
@@ -35,8 +35,8 @@ function summary(on: number, stops: Stop[]): string {
   const fixed = stops.filter((b) => !b.abandoned);
   const abandoned = stops.length - fixed.length;
   const parts = [
-    fixed.length > 0 && `${stopCount(fixed.length)} dealt with, ${duration(totalSeconds(fixed))} in all`,
-    abandoned > 0 && `${stopCount(abandoned)} left until the machine switched off`,
+    fixed.length > 0 && `${stopCount(fixed.length)} fixed, ${duration(totalSeconds(fixed))} in all`,
+    abandoned > 0 && `${stopCount(abandoned)} not fixed before the machine went off`,
   ].filter(Boolean);
   return `On for ${duration(on)}${parts.length ? `; ${parts.join("; ")}` : ""}.`;
 }
@@ -81,7 +81,7 @@ function MachineRow({ plot, day, spans, stops }: { plot: Plot; day: DayEvents; s
       const title = b.reasons.map((r) => REASON_LABEL[r]).join(", ");
       return spanMark(b, `${title} for ${duration(b.to - b.from)} from ${formatClock(b.from)}`, () => (
         <SpanTip title={title} span={b} now={data.now}>
-          {b.abandoned && <div className="text-muted-foreground">Still unresolved when the machine switched off</div>}
+          {b.abandoned && <div className="text-muted-foreground">Not fixed before the machine went off</div>}
         </SpanTip>
       ));
     }),
@@ -129,10 +129,10 @@ export function Variant() {
           <LegendItem label="Off">
             <Bar color={STATE_COLOR.off} thin />
           </LegendItem>
-          <LegendItem label="Stopped, needs someone">
+          <LegendItem label="Stopped until fixed">
             <Bar color={STOP_COLOR} />
           </LegendItem>
-          <LegendItem label="Same, left until it switched off">
+          <LegendItem label="Stopped, not fixed before it went off">
             <Bar color={ABANDONED_COLOR} />
           </LegendItem>
           <LegendItem label="Care programme">

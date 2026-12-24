@@ -101,10 +101,10 @@ describe("projectAt", () => {
 describe("verdictOf", () => {
   it("treats the quartiles as normal", () => {
     const usual = { low: 2, mid: 4, high: 6 };
-    expect([1, 2, 6, 7].map((n) => verdictOf(n, usual))).toEqual(["below", "normal", "normal", "above"]);
+    expect([1, 2, 6, 7].map((n) => verdictOf(n, usual))).toEqual(["below", "usual", "usual", "above"]);
   });
   it("finds nothing unusual in an empty early morning", () => {
-    expect(verdictOf(0, usualAt([day("2026-12-13", 5)], DAY_START))).toBe("normal");
+    expect(verdictOf(0, usualAt([day("2026-12-13", 5)], DAY_START))).toBe("usual");
   });
 });
 

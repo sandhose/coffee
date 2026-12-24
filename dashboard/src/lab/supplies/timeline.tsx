@@ -6,7 +6,7 @@ import type { SupplyIncident } from "@/lib/machine/incidents";
 
 export const meta = {
   title: "Incident log by supply",
-  blurb: "One row per supply, one bar per incident, as long as the machine waited. Days are cut to 08:00 to 19:00.",
+  blurb: "One row per supply, one bar per incident, as long as it lasted. Days are cut to 08:00 to 19:00.",
 };
 
 const LO = 8;
@@ -47,12 +47,12 @@ function Log({ incidents, now }: { incidents: SupplyIncident[]; now: number }) {
         <div className="space-y-2">
           {KIND_ORDER.map((kind) => {
             const row = shown.filter((i) => i.kind === kind);
-            const waited = row.reduce((sum, i) => sum + secondsOf(i, now), 0);
+            const lasted = row.reduce((sum, i) => sum + secondsOf(i, now), 0);
             return (
               <div key={kind}>
                 <div className="flex justify-between text-xs">
                   <span className="font-medium">{KIND[kind].label}</span>
-                  <span className="tabular-nums text-muted-foreground">{row.length ? `${plural(row.length, "incident")}, ${formatDuration(waited)}` : "none"}</span>
+                  <span className="tabular-nums text-muted-foreground">{row.length ? `${plural(row.length, "incident")}, ${formatDuration(lasted)}` : "none"}</span>
                 </div>
                 <div className="relative mt-1 h-7 overflow-hidden rounded-[3px] bg-muted/60">
                   <DayLines count={count} />
@@ -89,7 +89,7 @@ function Log({ incidents, now }: { incidents: SupplyIncident[]; now: number }) {
       </div>
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <span aria-hidden className="inline-block h-3 w-4 rounded-[2px]" style={{ background: hatch("var(--muted-foreground)"), boxShadow: "inset 0 0 0 1px var(--muted-foreground)" }} />
-        Nobody fixed it before the machine switched off
+        Not fixed before the machine went off
       </p>
     </div>
   );

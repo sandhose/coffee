@@ -118,7 +118,7 @@ export function Variant() {
                   key={m.month}
                   className="absolute text-center"
                   style={{ left: `${left}%`, width: `${width}%` }}
-                  title={`${monthLong.format(date)}: ${fmt1.format(m.mean)} brews a workday, over ${m.days} workdays`}
+                  title={`${monthLong.format(date)}: ${fmt1.format(m.mean)} brews per workday, over ${m.days} workdays`}
                 >
                   <div className="text-muted-foreground">{monthName.format(date)}</div>
                   <div className="text-sm font-semibold">{fmt1.format(m.mean)}</div>
@@ -129,7 +129,7 @@ export function Variant() {
         </div>
       </div>
       <p className="mt-2 text-muted-foreground">
-        Hollow dots are left out of the averages: today, and {data.days.filter((d) => !d.complete && d.date !== data.today).length} days on which some brews went unrecorded.
+        Hollow dots are left out of the averages: today, and {data.days.filter((d) => !d.complete && d.date !== data.today).length} incomplete days, with brews missing.
       </p>
       {tip.node}
     </div>
@@ -151,7 +151,7 @@ function DayTip({ day, today }: { day: WorkdayTrend["days"][number]; today: stri
       <div className="mb-1 font-medium">{formatDate(day.date)}</div>
       <TipRow label="Brews" value={day.brews} />
       {!day.complete && (
-        <div className="mt-1 text-muted-foreground">{day.date === today ? "Not over yet" : "Some brews went unrecorded"}</div>
+        <div className="mt-1 text-muted-foreground">{day.date === today ? "Not over yet" : "Incomplete, brews are missing"}</div>
       )}
     </>
   );

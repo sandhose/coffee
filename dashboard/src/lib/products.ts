@@ -135,9 +135,9 @@ export type MachineStatus = (typeof MACHINE_STATUSES)[number];
 
 /** `care` is a running care programme whose kind the board does not know yet. */
 export const STATUS_LABEL: Record<MachineStatus, string> = {
-  connected: "Connected",
+  connected: "On",
   away: "Out of reach",
-  off: "Switched off",
+  off: "Off",
   machine_alert: "Needs attention",
   care: "Care programme",
   descaling: "Descaling",

@@ -51,7 +51,7 @@ function Race({ days, pace, isToday, weekday }: { days: PaceDay[]; pace: Pace; i
     },
     {
       key: "median",
-      label: "Normal",
+      label: "Usual",
       detail: `median ${weekday}`,
       tipTitle: `Median ${weekday}`,
       count: Math.round(pace.usual.mid),

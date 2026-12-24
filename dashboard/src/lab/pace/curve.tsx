@@ -5,7 +5,7 @@ import { Basis, COLOR, Legend, PaceFrame, range, whole, type PaceProps } from ".
 
 export const meta = {
   title: "Running total",
-  blurb: "Brews so far through the day, over the running total of a normal day on the same weekday.",
+  blurb: "Brews so far through the day, over the running total of a usual day on the same weekday.",
 };
 
 export function Variant({ date }: PaceProps) {
@@ -49,7 +49,7 @@ function Curve({ pace, dayLabel, weekday, markerLabel }: { pace: Pace; dayLabel:
         marker={done ? null : minute}
         markerLabel={`${markerLabel} ${minuteLabel(minute)}`}
         endLabels={[
-          { value: usualTotal.mid, text: `${whole(usualTotal.mid)} normal` },
+          { value: usualTotal.mid, text: `${whole(usualTotal.mid)} usual` },
           { value: expected.mid, text: done ? `${count} brews` : `${whole(expected.mid)} likely` },
         ]}
         label={`Running total of brews. ${dayLabel}: ${count} by ${minuteLabel(minute)}; a median ${weekday} has ${whole(pace.usual.mid)}.`}

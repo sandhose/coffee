@@ -4,7 +4,7 @@ import { Basis, COLOR, PaceFrame, VERDICT, range, whole, type PaceProps } from "
 
 export const meta = {
   title: "At a glance",
-  blurb: "One number, what is normal by this time, and where the day is likely to end.",
+  blurb: "One number, what is usual by this time, and where the day is likely to end.",
 };
 
 export function Variant({ date }: PaceProps) {
@@ -38,8 +38,8 @@ function Glance({ pace, weekday, isToday }: { pace: Pace; weekday: string; isTod
         </span>
       </div>
       <p className="mt-3 text-sm">
-        {done ? `A normal ${weekday} has ${whole(usualTotal.mid)}.` : `Normally ${whole(usual.mid)} by ${at} on a ${weekday}.`} {VERDICT[verdict]}.
-        {reached !== null && verdict === "below" && ` A normal ${weekday} gets to ${count} at ${minuteLabel(reached)}.`}
+        {done ? `A usual ${weekday} has ${whole(usualTotal.mid)}.` : `Usually ${whole(usual.mid)} by ${at} on a ${weekday}.`} {VERDICT[verdict]}.
+        {reached !== null && verdict === "below" && ` A usual ${weekday} gets to ${count} at ${minuteLabel(reached)}.`}
       </p>
       <div className="mt-5 space-y-4">
         {!done && <Bullet label={`By ${at}`} value={count} text={String(count)} usual={usual} top={top} />}
@@ -92,13 +92,13 @@ function Bullet({
         <span>
           {label}: <span className="font-medium text-foreground">{text}</span>
         </span>
-        <span>normally {range(usual.low, usual.high)}</span>
+        <span>usually {range(usual.low, usual.high)}</span>
       </div>
       <div ref={tip.ref} className="relative">
         <button
           type="button"
           data-tip-mark
-          aria-label={`${label}: ${text}, normally ${range(usual.low, usual.high)}`}
+          aria-label={`${label}: ${text}, usually ${range(usual.low, usual.high)}`}
           className="relative block h-7 w-full cursor-default rounded-[4px] bg-secondary outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
           onPointerEnter={(e) => tip.show(e.currentTarget, describe)}
           onPointerLeave={(e) => e.pointerType === "mouse" && tip.hide()}

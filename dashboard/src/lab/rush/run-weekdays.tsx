@@ -8,7 +8,7 @@ import { TimelineLink, clockRange, minutesLong, tipProps } from "./parts";
 
 export const meta = {
   title: "When rushes happen",
-  blurb: "Each dot is a run of 5 or more brews finishing at most 2 minutes apart, placed at its first brew. A bigger dot is a longer run.",
+  blurb: "Each dot is a rush: 5 or more brews in a row, finishing at most 2 minutes apart. It is placed at its first brew. A bigger dot has more brews.",
 };
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -45,7 +45,7 @@ export function Variant() {
             </span>
           ))}
         </div>
-        <span className="text-right text-muted-foreground">Runs</span>
+        <span className="text-right text-muted-foreground">Rushes</span>
         {WEEKDAYS.map((name, weekday) => {
           const runs = data.filter((r) => weekdayOf(r.date) === weekday).sort((a, b) => startMinute(a) - startMinute(b));
           const lanes = packLanes(runs.map((r) => ({ from: startMinute(r) - DOT_MINUTES / 2, to: startMinute(r) + DOT_MINUTES / 2 })));
@@ -85,10 +85,10 @@ export function Variant() {
             </div>
           );
         })}
-        <span className="border-t pt-1.5 text-muted-foreground">Runs</span>
+        <span className="border-t pt-1.5 text-muted-foreground">Rushes</span>
         <div className="grid border-t pt-1.5" style={{ gridTemplateColumns: `repeat(${hours.length}, minmax(0, 1fr))` }}>
           {perHour.map((n, i) => (
-            <span key={hours[i]} aria-label={`${hourLabel(hours[i]!)}: ${n} runs`} className="text-center">
+            <span key={hours[i]} aria-label={`${hourLabel(hours[i]!)}: ${n} rushes`} className="text-center">
               {n}
             </span>
           ))}

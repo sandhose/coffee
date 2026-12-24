@@ -23,16 +23,16 @@ function Headline({ summary, now }: { summary: SuppliesSummary; now: number }) {
   if (ongoing.length) {
     return (
       <Status color="var(--status-critical)" title={ongoing.map((i) => KIND[i.kind].action).join(", then ").replace(/, then \w/g, (s) => s.toLowerCase())}>
-        Waiting for {formatDuration(Math.max(...ongoing.map((i) => secondsOf(i, now))))}
+        Stopped for {formatDuration(Math.max(...ongoing.map((i) => secondsOf(i, now))))}
       </Status>
     );
   }
   if (summary.state === "off") {
     const left = summary.incidents.filter((i) => i.endedBy === "machine_off" && summary.stateSince! - i.end! <= SHUTDOWN_CLEAR_S);
     return (
-      <Status color="var(--chart-other)" title="Switched off">
+      <Status color="var(--chart-other)" title="Off">
         Since {since}.
-        {left.length > 0 && ` Still to do when it switched off: ${left.map((i) => KIND[i.kind].action.toLowerCase()).join(", ")}.`}
+        {left.length > 0 && ` Not fixed before it went off: ${left.map((i) => KIND[i.kind].action.toLowerCase()).join(", ")}.`}
       </Status>
     );
   }

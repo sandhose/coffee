@@ -8,7 +8,7 @@ import { COLOR, Legend, PaceFrame, VERDICT, range, whole, type PaceProps } from 
 
 export const meta = {
   title: "This week, day by day",
-  blurb: "The running total of each day of the week over its own normal range. All seven share one scale.",
+  blurb: "The running total of each day of the week over its own usual range. All seven share one scale.",
 };
 
 export function Variant({ date }: PaceProps) {
@@ -53,7 +53,7 @@ function Week({ days, pace }: { days: PaceDay[]; pace: Pace }) {
               <TipRow label="Median day total" value={whole(p.usualTotal.mid)} />
               <TipRow label="Middle half" value={range(p.usualTotal.low, p.usualTotal.high)} />
               {state !== "future" && known && <div className="mt-1">{VERDICT[verdictOf(p.count, p.usual)]}</div>}
-              {p.incomplete && <div className="mt-1">Some brews were not recorded</div>}
+              {p.incomplete && <div className="mt-1">Incomplete: brews are missing</div>}
             </>
           );
           return (
@@ -89,8 +89,8 @@ function Week({ days, pace }: { days: PaceDay[]; pace: Pace }) {
         })}
       </div>
       <p className="mt-3 text-xs text-muted-foreground">
-        {count} brews from Monday to this point, against {whole(usual)} normally. Under each day: brews, then the median for that weekday over the 12
-        weeks before.
+        {count} brews from Monday to this point, against {whole(usual)} usually. Under each day: brews, then the median for that weekday over the 12
+        weeks before, incomplete days left out.
       </p>
       {tip.node}
     </div>

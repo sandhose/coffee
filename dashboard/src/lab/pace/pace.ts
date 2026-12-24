@@ -137,13 +137,13 @@ export function paceOf(days: PaceDay[], date: string, at: number): Pace {
   };
 }
 
-export type Verdict = "below" | "normal" | "above";
+export type Verdict = "below" | "usual" | "above";
 
 /** Where `count` falls against the middle half of the reference days. */
 export function verdictOf(count: number, usual: Band): Verdict {
   if (count < usual.low) return "below";
   if (count > usual.high) return "above";
-  return "normal";
+  return "usual";
 }
 
 /**

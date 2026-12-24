@@ -25,8 +25,8 @@ export interface Stop {
 
 export const REASON_LABEL: Record<SupplyKind, string> = {
   water: "Water tank empty",
-  grounds: "Grounds bin full",
-  tray: "Tray or grounds bin out",
+  grounds: "Grounds drawer full",
+  tray: "Drip tray out",
   beans: "No beans",
 };
 

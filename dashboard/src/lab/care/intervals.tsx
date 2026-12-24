@@ -23,7 +23,7 @@ interface Bar {
   key: string;
   date: string;
   value: number;
-  /** Part of `value` that passed with the machine asking. */
+  /** Part of `value` that passed while care was due. */
   due: number;
   running: boolean;
   tip: ReactNode;
@@ -161,7 +161,7 @@ export function Variant() {
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
         <Key swatch={<span className="h-2.5 w-3 rounded-[2px]" style={{ background: "var(--chart-1)" }} />}>{metric === "brews" ? "Brews" : "Days"}</Key>
-        <Key swatch={<span className="h-2.5 w-3 rounded-[2px]" style={{ background: "var(--status-warning)" }} />}>With the machine asking</Key>
+        <Key swatch={<span className="h-2.5 w-3 rounded-[2px]" style={{ background: "var(--status-warning)" }} />}>While care was due</Key>
         <Key swatch={<span className="w-4 border-t border-dashed border-foreground/60" />}>Median</Key>
         <Key swatch={<span className="h-2.5 w-3 rounded-[2px] border border-dashed border-foreground/60" />}>Running, {days(daysBetween(last.date, today))} in</Key>
       </div>

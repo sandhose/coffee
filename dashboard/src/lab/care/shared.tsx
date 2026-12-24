@@ -23,8 +23,8 @@ export function SessionTip({ session: s }: { session: CareSession }) {
       )}
       {s.daysWhileDue !== undefined && (
         <>
-          <TipRow label="Machine asked for" value={days(s.daysWhileDue)} />
-          <TipRow label="Brews while asking" value={fmt.format(s.brewsWhileDue!)} />
+          <TipRow label="Due for" value={days(s.daysWhileDue)} />
+          <TipRow label="Brews while due" value={fmt.format(s.brewsWhileDue!)} />
         </>
       )}
     </>

@@ -107,7 +107,7 @@ export function Variant() {
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
         <Key swatch={<span className="size-2.5 rounded-full" style={{ background: "var(--chart-1)" }} />}>Session</Key>
-        <Key swatch={<span className="h-2.5 w-3 rounded-sm" style={{ background: "var(--status-warning)" }} />}>Machine asking</Key>
+        <Key swatch={<span className="h-2.5 w-3 rounded-sm" style={{ background: "var(--status-warning)" }} />}>Care due</Key>
         <Key swatch={<span className="h-2.5 w-3 rounded-sm border bg-secondary" />}>Week without a session</Key>
         <Key swatch={<span className="h-3 border-l border-dashed border-foreground/50" />}>Today</Key>
       </div>

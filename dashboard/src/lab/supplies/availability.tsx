@@ -7,7 +7,7 @@ import type { DayUse, SuppliesSummary } from "./summary";
 
 export const meta = {
   title: "Availability",
-  blurb: "Of the time the machine was switched on, how much of it could make coffee.",
+  blurb: "Of the time the machine was on, how much of it could make coffee.",
 };
 
 type Range = "7" | "all";
@@ -48,7 +48,7 @@ function Availability({ summary, data }: { summary: SuppliesSummary; data: Suppl
         <div>
           <div className="text-3xl font-semibold tabular-nums">{on ? percent(ready, on) : "No data"}</div>
           <p className="text-sm text-muted-foreground">
-            ready for {formatDuration(ready)} of {formatDuration(on)} switched on, since {formatDayMonth(from)}
+            ready for {formatDuration(ready)} of {formatDuration(on)} on, since {formatDayMonth(from)}
           </p>
         </div>
         <Toggle
@@ -90,9 +90,9 @@ function Availability({ summary, data }: { summary: SuppliesSummary; data: Suppl
         ))}
       </ul>
       <p className="text-xs text-muted-foreground">
-        Every minute is counted once, under its first cause. Hot water still works without beans. Waiting ends when the machine
-        switches itself off, after an hour without a brew. Recorded since {formatDayMonth(data.days[0]!.date)},{" "}
-        {plural(summary.incidents.length, "incident")}.
+        Every minute is counted once, under its first cause. Hot water still works without beans. A stop ends when the machine
+        goes off by itself, after an hour without a brew. Recorded since {formatDayMonth(data.days[0]!.date)},{" "}
+        {plural(summary.incidents.length, "incident")}; those that overlap make one stop.
       </p>
       {tip.node}
     </div>

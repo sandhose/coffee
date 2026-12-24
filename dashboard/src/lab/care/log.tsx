@@ -69,8 +69,8 @@ function columns(maxBrews: number): ColumnDef<typeof features, CareSession>[] {
         ),
     },
     {
-      id: "asked",
-      header: "Asked for",
+      id: "due",
+      header: "Due for",
       accessorFn: (s) => s.daysWhileDue ?? -1,
       sortFn: "basic",
       cell: ({ row: { original: s } }) =>
@@ -131,7 +131,7 @@ export function Variant() {
         </Table>
       </div>
       <p className="text-xs text-muted-foreground">
-        {sessions.length} sessions. Days and brews count from the previous session; "Asked for" is how long the machine's reminder had
+        {sessions.length} sessions. Days and brews count from the previous session; "Due for" is how long the machine's reminder had
         been up.
       </p>
     </div>
