@@ -100,7 +100,7 @@ embassy-net = { version = "0.9.1", features = [
   "tcp",
   "udp",
 ] }
-embedded-io-async = { version = "0.7.0", features = ["defmt"] }
+embedded-io-async = { workspace = true, features = ["defmt"] }
 # `alloc-hooks`: the pusher watches the free heap while a TLS connection is
 # open (`push::tls`).
 esp-alloc = { version = "0.11.0", features = ["alloc-hooks", "defmt", "esp32c6"] }
@@ -120,7 +120,7 @@ esp-println = { version = "0.18.0", features = ["esp32c6"] }
 # lock beside this one.
 bt-hci = "0.10.1"
 embassy-executor = { version = "0.10.0", features = ["defmt"] }
-embassy-time = { version = "0.5.1", features = ["defmt"] }
+embassy-time = { workspace = true, features = ["defmt"] }
 # A pre-release, pinned exactly: 0.18, the last stable line, requires
 # esp-hal ~1.1, and 1.0.0-beta.1 is the first release on esp-hal ~1.2.
 esp-radio = { version = "=1.0.0-beta.1", features = [
@@ -254,13 +254,10 @@ edge-mdns = { version = "0.9.0", default-features = false, features = [
   "defmt",
   "io",
 ] }
-edge-http = { version = "0.9.0", default-features = false, features = [
-  "defmt",
-  # `io` is edge-http's default feature and what `io::server::Server` (and its
-  # `run_with_socket_queue`) live behind.
-  "io",
-] }
-edge-nal = "0.7.0"
+# `io` is edge-http's default feature and what `io::server::Server` (and its
+# `run_with_socket_queue`) live behind; the workspace entry turns it on.
+edge-http = { workspace = true, features = ["defmt"] }
+edge-nal = { workspace = true }
 # Only for the `Signal` and mutex kinds `edge-mdns`'s API asks for; must stay on
 # the same 0.8 line the rest of the tree (esp-hal, embassy-net) resolves to.
 embassy-sync = { version = "0.8.0", features = ["defmt"] }

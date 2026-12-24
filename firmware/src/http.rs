@@ -200,7 +200,7 @@
 //! Clients must not be able to park every socket for `wdt::HTTP_GRACE_SECS`,
 //! or anyone could reboot the board. A client without the token holds a worker
 //! for under a minute: [`IDLE_TIMEOUT_MS`], the pace of
-//! [`PacedSocket`](toolkit::PacedSocket), then [`IO_TIMEOUT_MS`] each for a
+//! [`Paced`](coffee_core::paced::Paced), then [`IO_TIMEOUT_MS`] each for a
 //! last read, the response and the close. Every response closes its
 //! connection, so a client cannot extend that by sending more requests.
 //!
@@ -288,7 +288,7 @@ const CONFIG_ERROR_LEN: usize = 224;
 /// connection that stops making progress rather than pinning a worker forever.
 ///
 /// This does not bound a client that makes a little progress on every
-/// operation. [`PacedSocket`](toolkit::PacedSocket) bounds what such a client
+/// operation. [`Paced`](coffee_core::paced::Paced) bounds what such a client
 /// sends, and [`RESPONSE_TIMEOUT`] how long it holds the shared body buffer.
 ///
 /// [`WithTimeout`]: edge_nal::WithTimeout

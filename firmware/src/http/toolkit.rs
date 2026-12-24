@@ -6,15 +6,15 @@ use core::fmt::{Display, Write as _};
 use core::net::SocketAddr;
 use core::pin::pin;
 
-use coffee_core::request::Pace;
+use coffee_core::paced::Paced;
 use defmt::{Display2Format, debug, warn};
 use edge_http::Method;
 use edge_http::io::Error as HttpError;
 use edge_http::io::server::Connection;
-use edge_nal::{Close, Readable, TcpShutdown, TcpSplit};
+use edge_nal::TcpSplit;
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Timer};
-use embedded_io_async::{ErrorType, Read, Write};
+use embedded_io_async::{Read, Write};
 use heapless::String;
 
 /// What every short response here is, and what a [`Response`] is unless the
@@ -226,7 +226,7 @@ where
 /// This is the whole of the watchdog wiring for HTTP (see the `http` module
 /// docs): it turns `edge-http`'s acceptor tasks into a periodic checkpoint the
 /// feeder can see. It sits outside [`edge_nal::WithTimeout`], and hands the
-/// accepted connections on as [`PacedSocket`]s; a wrapper of its own for that
+/// accepted connections on as [`Paced`] sockets; a wrapper of its own for that
 /// would add an accept future to every acceptor task.
 ///
 /// The tick is a `select` against a pinned accept future rather than an
@@ -260,7 +260,7 @@ where
     type Error = A::Error;
 
     type Socket<'a>
-        = PacedSocket<A::Socket<'a>>
+        = Paced<A::Socket<'a>>
     where
         Self: 'a;
 
@@ -273,8 +273,9 @@ where
                 Either::First(accepted) => {
                     (self.stamp)();
                     return accepted.map(|(peer, socket)| {
-                        let pace = Pace::new();
-                        (peer, PacedSocket { socket, pace })
+                        let now_ms = || Instant::now().as_millis();
+                        let cut = || warn!("http: dropping a client that sends too slowly");
+                        (peer, Paced::new(socket, now_ms, cut))
                     });
                 }
                 // Alive with nobody knocking — the normal state of a scrape
@@ -282,73 +283,5 @@ where
                 Either::Second(()) => (self.stamp)(),
             }
         }
-    }
-}
-
-/// A socket that reports the end of the stream once its client falls behind
-/// [`Pace`].
-///
-/// Goes around [`edge_nal::WithTimeout`], which bounds the one read this cannot
-/// interrupt. Only reads through the whole socket are paced: `edge-http` splits
-/// one only for a protocol upgrade, which no handler here does.
-pub(crate) struct PacedSocket<T> {
-    socket: T,
-    pace: Pace,
-}
-
-impl<T: ErrorType> ErrorType for PacedSocket<T> {
-    type Error = T::Error;
-}
-
-impl<T: Read> Read for PacedSocket<T> {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
-        if !self.pace.allows(Instant::now().as_millis()) {
-            warn!("http: dropping a client that sends too slowly");
-            return Ok(0);
-        }
-        let n = self.socket.read(buf).await?;
-        self.pace.received(n);
-        Ok(n)
-    }
-}
-
-impl<T: Write> Write for PacedSocket<T> {
-    async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
-        self.socket.write(buf).await
-    }
-
-    async fn flush(&mut self) -> Result<(), Self::Error> {
-        self.socket.flush().await
-    }
-}
-
-impl<T: Readable> Readable for PacedSocket<T> {
-    async fn readable(&mut self) -> Result<(), Self::Error> {
-        self.socket.readable().await
-    }
-}
-
-impl<T: TcpSplit> TcpSplit for PacedSocket<T> {
-    type Read<'a>
-        = T::Read<'a>
-    where
-        Self: 'a;
-    type Write<'a>
-        = T::Write<'a>
-    where
-        Self: 'a;
-
-    fn split(&mut self) -> (Self::Read<'_>, Self::Write<'_>) {
-        self.socket.split()
-    }
-}
-
-impl<T: TcpShutdown> TcpShutdown for PacedSocket<T> {
-    async fn close(&mut self, what: Close) -> Result<(), Self::Error> {
-        self.socket.close(what).await
-    }
-
-    async fn abort(&mut self) -> Result<(), Self::Error> {
-        self.socket.abort().await
     }
 }

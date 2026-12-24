@@ -7,6 +7,9 @@ description  = "Host-testable core of the coffee bridge: the counter snapshot, i
 
 [dependencies]
 defmt = { workspace = true, optional = true }
+# The socket traits `paced` implements.
+edge-nal          = { workspace = true }
+embedded-io-async = { workspace = true }
 # The snapshot's fixed-capacity counter vector and the rendering's label
 # buffers.
 heapless = { workspace = true }
@@ -18,6 +21,12 @@ jura-protocol = { workspace = true }
 defmt = ["dep:defmt", "jura-protocol/defmt"]
 
 [dev-dependencies]
+# `tests/upload.rs`, a firmware upload through the HTTP server the firmware
+# runs, on a clock the test advances. The mock time driver needs a
+# critical-section implementation.
+critical-section = { version = "1.2.0", features = ["std"] }
+edge-http        = { workspace = true }
+embassy-time     = { workspace = true, features = ["generic-queue-8", "mock-driver"] }
 # `tests/slaac_*.rs`, regression tests for the patched smoltcp the firmware
 # links (see vendor/smoltcp/VENDORED.md). `alloc` is for `Loopback`;
 # smoltcp does not compile without at least one socket kind; the DHCPv4 socket

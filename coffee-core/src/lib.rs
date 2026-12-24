@@ -1,6 +1,7 @@
 //! Host-testable core of the coffee bridge.
 //!
-//! Pure `core` — no embassy, no esp-hal, no alloc. The firmware crate cannot
+//! Pure `core` — no embassy (but for the socket traits [`paced`] wraps, whose
+//! crate pulls in `embassy-time`), no esp-hal, no alloc. The firmware crate cannot
 //! host-test anything (`[lib] test = false`, target pinned to riscv32), so
 //! everything with an edge case worth arguing about lives here
 //! instead: the counter snapshot and its sanity window, the Prometheus
@@ -32,6 +33,7 @@ pub mod label;
 pub mod layout;
 pub mod log_ring;
 pub mod netinfo;
+pub mod paced;
 pub mod push;
 pub mod ra;
 pub mod reader;

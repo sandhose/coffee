@@ -72,6 +72,7 @@ CORE = {
     "layout": "record",
     "log_ring": "retained",
     "netinfo": "",
+    "paced": "request",
     "push": "anchors brew care clock record render status text",
     "ra": "",
     "reader": "clock",

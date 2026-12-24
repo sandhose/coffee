@@ -386,7 +386,12 @@ dependencies = [
 name = "coffee-core"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "defmt 1.1.1",
+ "edge-http",
+ "edge-nal",
+ "embassy-time",
+ "embedded-io-async 0.7.0",
  "heapless 0.9.4",
  "jura-protocol",
  "smoltcp",
@@ -1198,6 +1203,7 @@ dependencies = [
  "defmt 1.1.1",
  "document-features",
  "embassy-time-driver",
+ "embassy-time-queue-utils",
  "embedded-hal 0.2.7",
  "embedded-hal 1.0.0",
  "embedded-hal-async",
