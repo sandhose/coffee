@@ -122,7 +122,8 @@ The page uses one word per quantity:
 
 Polling and cache times are in `src/lib/freshness.ts`. Wrap queries in
 `cachedUntilChange` so that polls only run them again after the database changed.
-Heartbeats do not count as a change: `contact` is read on its own.
+A heartbeat only counts as a change when it ends an outage or is the first of
+its run: `contact` is read on its own.
 
 ## Lab
 

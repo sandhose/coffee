@@ -120,7 +120,9 @@ export function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): P
 }
 
 // Every event batch and every snapshot bumps its machine's cursor, and signals
-// are numbered per run, so this changes on every ingest. The recursion hops from run to run on
+// are numbered per run, so this changes on every ingest. A heartbeat only
+// changes it when it ends an outage or is the first of its run: rows of `outages`
+// and `board_runs` never change, so their number says whether there are new ones. The recursion hops from run to run on
 // the primary key and reads a few rows per run instead of the whole table.
 const REVISION = `
   WITH RECURSIVE runs(run) AS (
@@ -130,14 +132,16 @@ const REVISION = `
   )
   SELECT (SELECT MAX(updated_ms) FROM cursors) AS events,
          (SELECT MAX(updated_ms) FROM snapshot_cursors) AS snapshots,
+         (SELECT COUNT(*) FROM outages) AS outages,
+         (SELECT COUNT(*) FROM board_runs) AS boardRuns,
          COUNT(run) AS runs,
          SUM((SELECT MAX(seq) FROM signals s WHERE s.run = runs.run)) AS seqs
   FROM runs`;
 
 function databaseRevision(db: D1Database): Promise<string> {
   return cached("revision", REVISION_TTL_MS, async () => {
-    const row = await db.prepare(REVISION).first<{ events: number | null; snapshots: number | null; runs: number; seqs: number | null }>();
-    return `${row?.events}:${row?.snapshots}:${row?.runs}:${row?.seqs}`;
+    const row = await db.prepare(REVISION).first<{ events: number | null; snapshots: number | null; outages: number; boardRuns: number; runs: number; seqs: number | null }>();
+    return `${row?.events}:${row?.snapshots}:${row?.outages}:${row?.boardRuns}:${row?.runs}:${row?.seqs}`;
   });
 }
 

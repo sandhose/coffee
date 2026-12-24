@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POLL_MS, REVISION_TTL_MS } from "@/lib/freshness";
 import { cachedUntilChange } from "./db";
 
-/** A database whose revision query answers with `cursor` and `snapshots`. */
+/** A database whose revision query answers with what `state` holds. */
 function fakeDb() {
-  const state = { cursor: 1, snapshots: 1, revisionReads: 0 };
+  const state = { cursor: 1, snapshots: 1, outages: 0, boardRuns: 1, revisionReads: 0 };
   const first = async () => {
     state.revisionReads++;
-    return { events: state.cursor, snapshots: state.snapshots, runs: 1, seqs: 1 };
+    return { events: state.cursor, snapshots: state.snapshots, outages: state.outages, boardRuns: state.boardRuns, runs: 1, seqs: 1 };
   };
   return { state, db: { prepare: () => ({ first }) } as unknown as D1Database };
 }
@@ -42,6 +42,15 @@ describe("cachedUntilChange", () => {
     state.snapshots = 2;
     vi.advanceTimersByTime(REVISION_TTL_MS);
     expect(await cachedUntilChange(db, "s", load)).toBe(2);
+  });
+
+  it.each(["outages", "boardRuns"] as const)("reloads when a heartbeat adds to %s", async (table) => {
+    const { db, state } = fakeDb();
+    const load = vi.fn(async () => state[table]);
+    const before = await cachedUntilChange(db, table, load);
+    state[table]++;
+    vi.advanceTimersByTime(REVISION_TTL_MS);
+    expect(await cachedUntilChange(db, table, load)).toBe(before + 1);
   });
 
   it("reloads when the Paris date changes", async () => {
