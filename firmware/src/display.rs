@@ -10,9 +10,8 @@
 //! [`crate::net::net_info`] and the accessors [`crate::config`],
 //! [`crate::ota`], [`crate::storage`] and [`crate::status`] already expose to
 //! `/metrics`, and, for the NFC screen,
-//! [`crate::nfc::snapshot`]. It writes nothing anywhere except [`SCREENS`],
-//! which says which screen is up and is read by exactly one consumer for
-//! exactly one purpose (see below).
+//! [`crate::nfc::snapshot`]. The only thing it tells the rest of the
+//! firmware is [`crate::nfc::set_foreground`].
 //!
 //! # One pass over the data, then no locks at all
 //!
@@ -32,10 +31,9 @@
 //!
 //! # Screens, and the one button
 //!
-//! [`Screen`] is which of them is up, and it is very nearly display-task-local
-//! state: the one thing published outward is [`screens`], a read-only
-//! announcement [`crate::nfc`] paces its RF duty cycle from and can do nothing
-//! else with. [`crate::button`] turns a BOOT press into a queued event and has
+//! [`Screen`] is which of them is up, and it is display-task-local state: all
+//! that leaves is whether the card screen is up, which [`crate::nfc`] paces its
+//! RF duty cycle from. [`crate::button`] turns a BOOT press into a queued event and has
 //! no opinion beyond that; the task drains the queue when it wakes and folds
 //! however many presses it finds into that many [`Screen::next`] advances and
 //! one redraw — pressing three times is one refresh, not three.
@@ -235,8 +233,7 @@ mod screen;
 use data::{build_dashboard, build_status, care_beat, care_kind, care_step, link};
 use panel::{PanelState, Surface, show, show_window};
 use schedule::{Attention, Stamp, Woke, arm, redraw_debounce};
-use screen::{SCREENS, home, mode_of};
-pub(crate) use screen::{Screen, screens};
+use screen::{Screen, home, mode_of};
 
 /// The shared SPI2 bus, as `main` builds it.
 ///
@@ -526,6 +523,12 @@ fn badge_worthy(mask: u64) -> u64 {
     out
 }
 
+/// Tells the card reader whether its screen is up, for its poll pacing. Called
+/// at every screen change.
+fn announce(screen: Screen) {
+    crate::nfc::set_foreground(screen == Screen::Nfc);
+}
+
 // -- the task ----------------------------------------------------------------
 
 /// Draws whichever screen is selected, forever.
@@ -651,10 +654,6 @@ pub async fn run(mut panel: Panel) {
         warn!("display: no care receiver left, the care screen will never be shown");
     }
 
-    // The one thing this task tells the rest of the firmware: which screen is
-    // up, for `crate::nfc`'s poll pacing. Sent here and at every change below.
-    let announce = SCREENS.sender();
-
     let mut panel_state = PanelState::Fresh;
     let mut painted: Option<Stamp> = None;
     let mut fast_since_full = 0u32;
@@ -676,7 +675,7 @@ pub async fn run(mut panel: Panel) {
     // return from.
     let mut screen = home(provisioning);
     let mut return_at: Option<Instant> = None;
-    announce.send(screen);
+    announce(screen);
 
     // The brew being drawn, when one is. Kept rather than re-read at render
     // time because the watch's published value is the view — see `brews`
@@ -890,7 +889,7 @@ pub async fn run(mut panel: Panel) {
                 // the screen taken away mid-stack.
                 if screen != Screen::Nfc {
                     screen = Screen::Nfc;
-                    announce.send(screen);
+                    announce(screen);
                     debug!("display: card presented, screen -> {}", screen.name());
                 }
                 return_at = Some(now + AUTO_RETURN);
@@ -907,7 +906,7 @@ pub async fn run(mut panel: Panel) {
                 screen = Screen::Provisioning;
                 return_at = None;
                 arm(&mut armed, Instant::now());
-                announce.send(screen);
+                announce(screen);
                 info!("display: provisioning started, screen -> {}", screen.name());
                 continue;
             }
@@ -936,7 +935,7 @@ pub async fn run(mut panel: Panel) {
                             return_at = None;
                             brew_leave = Some(now + BREW_SCREEN_MAX);
                             arm(&mut armed, now);
-                            announce.send(screen);
+                            announce(screen);
                             info!("display: brew started, screen -> {}", screen.name());
                         }
                     }
@@ -957,7 +956,7 @@ pub async fn run(mut panel: Panel) {
                         screen = home(provisioning);
                         brew_leave = None;
                         arm(&mut armed, now);
-                        announce.send(screen);
+                        announce(screen);
                         debug!("display: brew ended, back to {}", screen.name());
                     }
                     Brew::Done { .. } | Brew::Idle => {}
@@ -994,7 +993,7 @@ pub async fn run(mut panel: Panel) {
                             return_at = None;
                             care_since = Some(now);
                             arm(&mut armed, now);
-                            announce.send(screen);
+                            announce(screen);
                             info!(
                                 "display: care programme started, screen -> {}",
                                 screen.name()
@@ -1016,7 +1015,7 @@ pub async fn run(mut panel: Panel) {
                         screen = home(provisioning);
                         care_since = None;
                         arm(&mut armed, now);
-                        announce.send(screen);
+                        announce(screen);
                         debug!("display: care programme over, back to {}", screen.name());
                     }
                     Programme::Done { .. } | Programme::Idle => {}
@@ -1113,7 +1112,7 @@ pub async fn run(mut panel: Panel) {
                 if let Some(at) = return_at {
                     arm(&mut armed, at);
                 }
-                announce.send(screen);
+                announce(screen);
                 debug!("display: screen -> {}", screen.name());
                 continue;
             }
@@ -1157,7 +1156,7 @@ pub async fn run(mut panel: Panel) {
             screen = home(provisioning);
             return_at = None;
             arm(&mut armed, now);
-            announce.send(screen);
+            announce(screen);
             debug!("display: idle, back to {}", screen.name());
             continue;
         }
@@ -1173,7 +1172,7 @@ pub async fn run(mut panel: Panel) {
             screen = home(provisioning);
             return_at = None;
             arm(&mut armed, now);
-            announce.send(screen);
+            announce(screen);
             debug!("display: brew over, back to {}", screen.name());
             continue;
         }
@@ -1187,7 +1186,7 @@ pub async fn run(mut panel: Panel) {
             screen = home(provisioning);
             return_at = None;
             arm(&mut armed, now);
-            announce.send(screen);
+            announce(screen);
             debug!(
                 "display: care programme unheard from, back to {}",
                 screen.name()
@@ -1315,7 +1314,7 @@ pub async fn run(mut panel: Panel) {
                 // is total rather than because it can be reached.
                 let Some(reason) = provisioning else {
                     screen = Screen::Dashboard;
-                    announce.send(screen);
+                    announce(screen);
                     continue;
                 };
                 let view = ProvisioningView {
@@ -1417,7 +1416,7 @@ pub async fn run(mut panel: Panel) {
                 // reached.
                 let (Some(kind), Some(step)) = (programme.kind(), programme.step()) else {
                     screen = home(provisioning);
-                    announce.send(screen);
+                    announce(screen);
                     continue;
                 };
                 let elapsed = coffee_core::care::elapsed_secs(&programme, clock::uptime(now));

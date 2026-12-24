@@ -1,18 +1,13 @@
-//! Which screen is up: the [`Screen`] cycle, each screen's panel mode, and
-//! the watch that announces the selection to [`crate::nfc`].
+//! Which screen is up: the [`Screen`] cycle and each screen's panel mode.
 
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::watch::{self, Watch};
 use epd3in7::Mode;
 
 use crate::net;
 
 /// Which screen the BOOT button currently selects.
 ///
-/// Nearly task-local: [`crate::button`] emits presses, not screen names, so
-/// the cycle can grow without any other module being told. The one exception is
-/// [`screens`], a read-only announcement for [`crate::nfc`]'s poll pacing —
-/// which observes and never decides. Another screen is one arm here, one arm
+/// Task-local: [`crate::button`] emits presses, not screen names, so the cycle
+/// can grow without any other module being told. Another screen is one arm here, one arm
 /// in [`run`]'s render match, and one composition module beside [`dashboard`],
 /// [`status`], [`nfc`], [`brewing`] and [`care`]; every match is exhaustive, so
 /// the compiler names each place that still has to grow.
@@ -24,7 +19,7 @@ use crate::net;
 /// [`brewing`]: coffee_screens::brewing
 /// [`care`]: coffee_screens::care
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Screen {
+pub(super) enum Screen {
     /// The brew statistics — DISPLAY.md's screen, drawn by [`dashboard`].
     ///
     /// [`dashboard`]: coffee_screens::dashboard
@@ -144,27 +139,4 @@ pub(super) const fn mode_of(screen: Screen) -> Mode {
         Screen::Dashboard | Screen::Status => Mode::Gray4,
         Screen::Nfc | Screen::Provisioning | Screen::Brewing | Screen::Care => Mode::Bw,
     }
-}
-
-/// Receiver slots on [`SCREENS`]: exactly one, held by [`crate::nfc`].
-///
-/// This watch exists for one
-/// consumer and one purpose — pacing a poll loop — and a second observer of
-/// "which screen is up" would almost certainly be a module making a rendering
-/// decision from outside the render task, which is the thing this shape is
-/// meant to prevent. Raising it should take an argument.
-const SCREEN_SLOTS: usize = 1;
-
-/// The selected screen, published for [`crate::nfc`].
-///
-/// Not a watch on anything richer: pacing is not rendering,
-/// and handing the scan loop a view model would invite it to have opinions
-/// about what is drawn. A one-byte [`Screen`] also costs nothing to observe,
-/// where a view would cost a copy per poll.
-pub(super) static SCREENS: Watch<CriticalSectionRawMutex, Screen, SCREEN_SLOTS> = Watch::new();
-
-/// Subscribes to screen changes. `None` once the one slot is taken.
-pub(crate) fn screens()
--> Option<watch::Receiver<'static, CriticalSectionRawMutex, Screen, SCREEN_SLOTS>> {
-    SCREENS.receiver()
 }

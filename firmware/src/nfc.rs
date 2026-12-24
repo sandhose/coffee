@@ -56,11 +56,12 @@
 //!
 //! # And how this task hears about the display
 //!
-//! One-way, and only for pacing: [`crate::display::screens`] publishes which
-//! screen is selected, and this task samples it without blocking to decide
-//! whether to poll at [`POLL_FAST`] or [`POLL_SLOW`]. The reader observes the
-//! display, never the reverse; polling runs on every screen and only its rate
-//! changes.
+//! One-way, and only for pacing: the display calls [`set_foreground`] when the
+//! selected screen changes, and this task samples the flag before each poll to
+//! decide whether to wait [`POLL_FAST`] or [`POLL_SLOW`]. Polling runs on every
+//! screen and only its rate changes.
+
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use defmt::{Debug2Format, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDeviceWithConfig;
@@ -77,8 +78,6 @@ use esp_hal::spi::master::SpiDma;
 use nfc_cards::fingerprint::{self, CardKind, FollowUp};
 use pn532_async::desfire::{self, DesfireReport, Verdict};
 use pn532_async::{FelicaBaud, MAX_UID_LEN, Pn532, Uid};
-
-use crate::display::Screen;
 
 // -- tuning ------------------------------------------------------------------
 
@@ -301,6 +300,17 @@ pub fn snapshot() -> State {
     STATE.try_get().unwrap_or(State::new())
 }
 
+/// Whether the card screen is on the glass.
+static FOREGROUND: AtomicBool = AtomicBool::new(false);
+
+/// Tells the reader whether the card screen is up, which sets its poll rate.
+///
+/// Takes effect at the end of the poll or wait in progress, at most
+/// [`POLL_SLOW`] later on an idle reader; it does not wake the task.
+pub fn set_foreground(foreground: bool) {
+    FOREGROUND.store(foreground, Ordering::Relaxed);
+}
+
 // -- the task ----------------------------------------------------------------
 
 /// Brings the reader up and polls it forever.
@@ -316,14 +326,6 @@ pub async fn run(mut reader: Reader) {
     // Published before the first await, so the screen has a state from its
     // first paint.
     publish.send(state);
-
-    // Pacing only, and non-blocking: see the module docs. Without a receiver
-    // this polls at `POLL_SLOW` forever.
-    let mut screens = crate::display::screens();
-    if screens.is_none() {
-        warn!("nfc: no screen receiver left, polling at the background rate always");
-    }
-    let mut screen = Screen::Dashboard;
 
     let mut backoff = INIT_BACKOFF_MIN;
 
@@ -345,11 +347,7 @@ pub async fn run(mut reader: Reader) {
             // loop is an error, so the outer loop's backoff is the single place
             // a failure is waited out.
             loop {
-                if let Some(receiver) = screens.as_mut()
-                    && let Some(latest) = receiver.try_changed()
-                {
-                    screen = latest;
-                }
+                let foreground = FOREGROUND.load(Ordering::Relaxed);
 
                 // `shown` doubles as the probe's "already done this one" mark,
                 // so a resting badge is not re-probed once per poll. See `poll`.
@@ -386,12 +384,7 @@ pub async fn run(mut reader: Reader) {
                     }
                 }
 
-                Timer::after(if matches!(screen, Screen::Nfc) {
-                    POLL_FAST
-                } else {
-                    POLL_SLOW
-                })
-                .await;
+                Timer::after(if foreground { POLL_FAST } else { POLL_SLOW }).await;
             }
         }
 
