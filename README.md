@@ -75,7 +75,8 @@ Eleven workspace members:
   Sources report to `observe`, never to a consumer, and `exposition` is the only
   module that reads every subsystem. `scripts/check-layers.py` holds the allowed
   dependencies of each module, here and in `coffee-core`, and CI runs it;
-  [docs/architecture-plan.md](docs/architecture-plan.md) has the reasoning.
+  [docs/architecture-plan.md](docs/architecture-plan.md) has the reasoning, and
+  [docs/memory.md](docs/memory.md) the RAM budget.
 - **`epd-ui/`** — the e-paper widget/theme toolkit the stats display is built
   from (imported from an earlier e-paper playground).
 - **`drivers/epd3in7/`** — the Waveshare 3.7" e-paper panel driver.
