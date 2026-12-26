@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "cf dev",
     "build": "cf build",
+    "migrate": "cf d1 migrations apply 7ffed791-f4cd-4fd1-b4e7-7054aaf2796a",
     "deploy": "cf deploy",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",

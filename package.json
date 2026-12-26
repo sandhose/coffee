@@ -1,0 +1,7 @@
+{
+  "name": "coffee",
+  "private": true,
+  "scripts": {
+    "deploy": "pnpm --filter coffee-log run migrate && pnpm --filter coffee-log run deploy && pnpm --filter coffee-dashboard run deploy"
+  }
+}

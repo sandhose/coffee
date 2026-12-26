@@ -449,7 +449,9 @@ pnpm typecheck
 export CF_SEND_TELEMETRY=false
 pnpm exec cf auth login
 # Applies to the remote database; add --local for the one `pnpm dev` uses.
-pnpm exec cf d1 migrations apply 7ffed791-f4cd-4fd1-b4e7-7054aaf2796a
+pnpm run migrate
+pnpm run deploy
+# From the repository root: migrations, this Worker, then the dashboard.
 pnpm run deploy
 pnpm exec cf workers secrets update DEVICE_TOKEN --worker coffee-log --type secret_text   # and READ_TOKEN
 ```
