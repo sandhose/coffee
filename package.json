@@ -2,6 +2,9 @@
   "name": "coffee",
   "private": true,
   "scripts": {
+    "typecheck": "pnpm -r run typecheck",
+    "test": "pnpm -r run test",
+    "build": "pnpm -r run build",
     "deploy": "pnpm --filter coffee-log run migrate && pnpm --filter coffee-log run deploy && pnpm --filter coffee-dashboard run deploy"
   }
 }

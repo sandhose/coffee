@@ -17,7 +17,7 @@ env:
   CF_SEND_TELEMETRY: "false"
 
 # The fixtures in backend/test/fixtures tie the jobs together: rust-host fails when
-# the committed requests are not what the firmware sends, backend when the committed
+# the committed requests are not what the firmware sends, workers when the committed
 # responses are not what the Worker answers. No job regenerates them.
 jobs:
   rust-host:
@@ -85,12 +85,9 @@ jobs:
       - name: build
         run: cargo build --release --locked
 
-  backend:
-    name: Backend worker
+  workers:
+    name: Workers (backend, dashboard)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,35 +101,8 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
 
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run typecheck
-      - run: pnpm run test
-      - run: pnpm run build
-
-  dashboard:
-    name: Dashboard worker
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: dashboard
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 12.30.1
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-
-      # postinstall runs `cf workers types`, which generates the .cloudflare/types that typecheck needs.
+      # The dashboard's postinstall runs `cf workers types`, which generates the .cloudflare/types that its typecheck needs.
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
       - run: pnpm run test
