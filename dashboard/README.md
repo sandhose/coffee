@@ -6,6 +6,9 @@ It is a TanStack Start app on a Cloudflare Worker, built with the `cf` CLI
 
 ## Commands
 
+`dashboard/` and `backend/` are one pnpm workspace with its lockfile at the
+repository root; `pnpm install` from either installs both.
+
 | Command | What it does |
 |---------|--------------|
 | `pnpm dev` | `cf dev`: serves <http://localhost:3000> on the local D1 copy |

@@ -439,6 +439,9 @@ UTC (−720..840). Only days with events are listed:
 
 ## Development
 
+`backend/` and `dashboard/` are one pnpm workspace with its lockfile at the
+repository root; `pnpm install` from either installs both.
+
 ```sh
 pnpm install
 pnpm test                 # vitest in workerd, against a local D1 with the migrations applied

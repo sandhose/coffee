@@ -1,3 +1,6 @@
+packages:
+  - backend
+  - dashboard
 allowBuilds:
   esbuild: true
   workerd: true
